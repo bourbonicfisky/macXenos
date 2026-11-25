@@ -1,0 +1,738 @@
+{
+ "corpus": "xnet_syslink",
+ "source": "Xbox 360 Trinity (Peer Pressure, Aurora), 2026-11-25, two identical runs",
+ "steps": [
+  {
+   "scenario": "startup and syslink port",
+   "name": "xnet startup",
+   "export": "NetDll_XNetStartup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "params",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "startup and syslink port",
+   "name": "wsa startup",
+   "export": "NetDll_WSAStartup",
+   "r3": "0000000000000000",
+   "capture": {
+    "wsadata[:0x4]": "02020202"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 514
+    },
+    {
+     "pointer": "wsadata",
+     "offset": 16
+    }
+   ]
+  },
+  {
+   "scenario": "startup and syslink port",
+   "name": "get syslink port default",
+   "export": "NetDll_XNetGetSystemLinkPort",
+   "r3": "000000000000271D",
+   "capture": {
+    "port out": "cdcdcdcd"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "port out",
+     "offset": 416
+    }
+   ]
+  },
+  {
+   "scenario": "startup and syslink port",
+   "name": "set syslink port 3074",
+   "export": "NetDll_XNetSetSystemLinkPort",
+   "r3": "000000000000271D",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 3074
+    }
+   ]
+  },
+  {
+   "scenario": "startup and syslink port",
+   "name": "broadcast version status",
+   "export": "NetDll_XNetGetBroadcastVersionStatus",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "startup and syslink port",
+   "name": "logon title id",
+   "export": "XNetLogonGetTitleID",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "startup and syslink port",
+   "name": "logon nat type",
+   "export": "XNetLogonGetNatType",
+   "r3": "FFFFFFFF80151802",
+   "args": []
+  },
+  {
+   "scenario": "startup and syslink port",
+   "name": "logon state",
+   "export": "XNetLogonGetState",
+   "r3": "FFFFFFFF80151802",
+   "args": []
+  },
+  {
+   "scenario": "startup and syslink port",
+   "name": "logon extended status",
+   "export": "XNetLogonGetExtendedStatus",
+   "capture": {
+    "ext status": "00000000",
+    "ext hr": "00000000"
+   },
+   "args": [
+    {
+     "pointer": "ext status",
+     "offset": 424
+    },
+    {
+     "pointer": "ext hr",
+     "offset": 432
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "unregister unknown key",
+   "export": "NetDll_XNetUnregisterKey",
+   "r3": "0000000000002726",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "fixed kid",
+     "offset": 40
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "register fixed key",
+   "export": "NetDll_XNetRegisterKey",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "fixed kid",
+     "offset": 40
+    },
+    {
+     "pointer": "fixed key",
+     "offset": 48
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "register fixed key duplicate",
+   "export": "NetDll_XNetRegisterKey",
+   "r3": "0000000000002735",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "fixed kid",
+     "offset": 40
+    },
+    {
+     "pointer": "fixed key",
+     "offset": 48
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "replace fixed key",
+   "export": "NetDll_XNetReplaceKey",
+   "r3": "0000000000002726",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "fixed kid",
+     "offset": 40
+    },
+    {
+     "pointer": "xnkey2",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "unregister fixed key",
+   "export": "NetDll_XNetUnregisterKey",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "fixed kid",
+     "offset": 40
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "unregister fixed key twice",
+   "export": "NetDll_XNetUnregisterKey",
+   "r3": "0000000000002726",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "fixed kid",
+     "offset": 40
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "create key",
+   "export": "NetDll_XNetCreateKey",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "xnkid",
+     "offset": 0
+    },
+    {
+     "pointer": "xnkey",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "register created key",
+   "export": "NetDll_XNetRegisterKey",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "xnkid",
+     "offset": 0
+    },
+    {
+     "pointer": "xnkey",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "replace created key",
+   "export": "NetDll_XNetReplaceKey",
+   "r3": "0000000000002726",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "xnkid",
+     "offset": 0
+    },
+    {
+     "pointer": "xnkey2",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "get own xnaddr",
+   "export": "NetDll_XNetGetTitleXnAddr",
+   "r3": "0000000000000068",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "own xnaddr",
+     "offset": 72
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "own xnaddr platform",
+   "export": "NetDll_XNetGetXnAddrPlatform",
+   "r3": "0000000000000000",
+   "capture": {
+    "platform": "00000001"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "own xnaddr",
+     "offset": 72
+    },
+    {
+     "pointer": "platform",
+     "offset": 112
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "own xnaddr to machine id",
+   "export": "NetDll_XNetXnAddrToMachineId",
+   "r3": "0000000000002726",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "own xnaddr",
+     "offset": 72
+    },
+    {
+     "pointer": "machine id",
+     "offset": 120
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "own xnaddr to in_addr",
+   "export": "NetDll_XNetXnAddrToInAddr",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "own xnaddr",
+     "offset": 72
+    },
+    {
+     "pointer": "xnkid",
+     "offset": 0
+    },
+    {
+     "pointer": "own in_addr",
+     "offset": 128
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "own in_addr back to xnaddr",
+   "export": "NetDll_XNetInAddrToXnAddr",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "own_ina"
+    },
+    {
+     "pointer": "round own xna",
+     "offset": 136
+    },
+    {
+     "pointer": "round own kid",
+     "offset": 176
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "peer xnaddr platform",
+   "export": "NetDll_XNetGetXnAddrPlatform",
+   "r3": "0000000000000000",
+   "capture": {
+    "platform": "00000001"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "peer xnaddr",
+     "offset": 184
+    },
+    {
+     "pointer": "platform",
+     "offset": 112
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "peer xnaddr to machine id",
+   "export": "NetDll_XNetXnAddrToMachineId",
+   "r3": "0000000000002726",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "peer xnaddr",
+     "offset": 184
+    },
+    {
+     "pointer": "machine id",
+     "offset": 120
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "peer xnaddr to in_addr",
+   "export": "NetDll_XNetXnAddrToInAddr",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "peer xnaddr",
+     "offset": 184
+    },
+    {
+     "pointer": "xnkid",
+     "offset": 0
+    },
+    {
+     "pointer": "peer in_addr",
+     "offset": 224
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "peer connect status",
+   "export": "NetDll_XNetGetConnectStatus",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "peer_ina"
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "peer in_addr to xnaddr",
+   "export": "NetDll_XNetInAddrToXnAddr",
+   "r3": "0000000000000000",
+   "capture": {
+    "peer back xna": "c0a800fa0000000000000050f2aabbcc0000000000000000000000000000000001000000"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "peer_ina"
+    },
+    {
+     "pointer": "peer back xna",
+     "offset": 232
+    },
+    {
+     "pointer": "peer back kid",
+     "offset": 272
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "unregister peer in_addr",
+   "export": "NetDll_XNetUnregisterInAddr",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "peer_ina"
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "unregister peer in_addr twice",
+   "export": "NetDll_XNetUnregisterInAddr",
+   "r3": "0000000000002726",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "peer_ina"
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "peer in_addr after unregister",
+   "export": "NetDll_XNetInAddrToXnAddr",
+   "r3": "0000000000002726",
+   "capture": {
+    "peer back xna[:0x4]": "00000000"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "peer_ina"
+    },
+    {
+     "pointer": "peer back xna",
+     "offset": 232
+    },
+    {
+     "pointer": "peer back kid",
+     "offset": 272
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "peer xnaddr with unregistered key",
+   "export": "NetDll_XNetXnAddrToInAddr",
+   "r3": "0000000000002726",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "peer xnaddr",
+     "offset": 184
+    },
+    {
+     "pointer": "unreg kid",
+     "offset": 64
+    },
+    {
+     "pointer": "peer in_addr",
+     "offset": 224
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "qos listen enable+set_data",
+   "export": "NetDll_XNetQosListen",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "xnkid",
+     "offset": 0
+    },
+    {
+     "pointer": "qos data",
+     "offset": 280
+    },
+    {
+     "value": 12
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 5
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "qos get listen stats",
+   "export": "NetDll_XNetQosGetListenStats",
+   "r3": "0000000000000000",
+   "capture": {
+    "qos stats[:0x24]": "000000240000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "xnkid",
+     "offset": 0
+    },
+    {
+     "pointer": "qos stats",
+     "offset": 296
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "qos listen disable",
+   "export": "NetDll_XNetQosListen",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "xnkid",
+     "offset": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 2
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "qos listen release",
+   "export": "NetDll_XNetQosListen",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "xnkid",
+     "offset": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "qos listen unregistered key",
+   "export": "NetDll_XNetQosListen",
+   "r3": "0000000000002726",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "unreg kid",
+     "offset": 64
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 1
+    }
+   ]
+  },
+  {
+   "scenario": "key xnaddr and qos lifecycle",
+   "name": "unregister created key",
+   "export": "NetDll_XNetUnregisterKey",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "xnkid",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "cleanup",
+   "name": "wsa cleanup",
+   "export": "NetDll_WSACleanup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    }
+   ]
+  },
+  {
+   "scenario": "cleanup",
+   "name": "xnet cleanup",
+   "export": "NetDll_XNetCleanup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    }
+   ]
+  }
+ ]
+}

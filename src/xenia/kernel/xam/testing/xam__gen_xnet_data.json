@@ -1,0 +1,1460 @@
+{
+ "corpus": "xnet_data",
+ "source": "Xbox 360 Trinity (Peer Pressure, Aurora), 2026-11-25, two identical runs",
+ "steps": [
+  {
+   "scenario": "startup and helpers",
+   "name": "xnet startup",
+   "export": "NetDll_XNetStartup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "params",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "startup and helpers",
+   "name": "wsa startup",
+   "export": "NetDll_WSAStartup",
+   "r3": "0000000000000000",
+   "capture": {
+    "wsadata[:0x4]": "02020202"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 514
+    },
+    {
+     "pointer": "wsadata",
+     "offset": 16
+    }
+   ]
+  },
+  {
+   "scenario": "startup and helpers",
+   "name": "inet_addr '192.168.1.10'",
+   "export": "NetDll_inet_addr",
+   "r3": "00000000C0A8010A",
+   "args": [
+    {
+     "pointer": "ip '192.168.1.10'",
+     "offset": 416
+    }
+   ]
+  },
+  {
+   "scenario": "startup and helpers",
+   "name": "inet_addr '127.0.0.1'",
+   "export": "NetDll_inet_addr",
+   "r3": "000000007F000001",
+   "args": [
+    {
+     "pointer": "ip '127.0.0.1'",
+     "offset": 432
+    }
+   ]
+  },
+  {
+   "scenario": "startup and helpers",
+   "name": "inet_addr '0.0.0.0'",
+   "export": "NetDll_inet_addr",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "pointer": "ip '0.0.0.0'",
+     "offset": 448
+    }
+   ]
+  },
+  {
+   "scenario": "startup and helpers",
+   "name": "inet_addr '255.255.255.255'",
+   "export": "NetDll_inet_addr",
+   "r3": "00000000FFFFFFFF",
+   "args": [
+    {
+     "pointer": "ip '255.255.255.255'",
+     "offset": 456
+    }
+   ]
+  },
+  {
+   "scenario": "startup and helpers",
+   "name": "inet_addr ''",
+   "export": "NetDll_inet_addr",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "pointer": "ip ''",
+     "offset": 472
+    }
+   ]
+  },
+  {
+   "scenario": "startup and helpers",
+   "name": "inet_addr 'not.an.ip'",
+   "export": "NetDll_inet_addr",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "args": [
+    {
+     "pointer": "ip 'not.an.ip'",
+     "offset": 480
+    }
+   ]
+  },
+  {
+   "scenario": "startup and helpers",
+   "name": "in_addr_to_string full",
+   "export": "NetDll_XNetInAddrToString",
+   "r3": "0000000000000000",
+   "capture": {
+    "ip str": "3139322e3136382e312e313000cdcdcdcdcdcdcd"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 3232235786
+    },
+    {
+     "pointer": "ip str",
+     "offset": 496
+    },
+    {
+     "value": 20
+    }
+   ]
+  },
+  {
+   "scenario": "startup and helpers",
+   "name": "in_addr_to_string trunc 8",
+   "export": "NetDll_XNetInAddrToString",
+   "r3": "0000000000000000",
+   "capture": {
+    "ip str[:0xa]": "3139322e31363800cdcd"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 3232235786
+    },
+    {
+     "pointer": "ip str",
+     "offset": 496
+    },
+    {
+     "value": 8
+    }
+   ]
+  },
+  {
+   "scenario": "startup and helpers",
+   "name": "set err 0x2733",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 10035
+    }
+   ]
+  },
+  {
+   "scenario": "startup and helpers",
+   "name": "get err 0x2733",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002733",
+   "args": []
+  },
+  {
+   "scenario": "startup and helpers",
+   "name": "set err 0",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "startup and helpers",
+   "name": "get err 0",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "wsa wait events",
+   "name": "create event",
+   "export": "NetDll_WSACreateEvent",
+   "args": []
+  },
+  {
+   "scenario": "wsa wait events",
+   "name": "store ev",
+   "export": "RtlFillMemoryUlong",
+   "args": [
+    {
+     "pointer": "events",
+     "offset": 0
+    },
+    {
+     "value": 4
+    },
+    {
+     "variable": "ev"
+    }
+   ]
+  },
+  {
+   "scenario": "wsa wait events",
+   "name": "wait unsignaled t=0",
+   "export": "NetDll_WSAWaitForMultipleEvents",
+   "r3": "0000000000000102",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "events",
+     "offset": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "wsa wait events",
+   "name": "wait unsignaled t=20ms",
+   "export": "NetDll_WSAWaitForMultipleEvents",
+   "r3": "0000000000000102",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "events",
+     "offset": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 20
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "wsa wait events",
+   "name": "set event",
+   "export": "NetDll_WSASetEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "ev"
+    }
+   ]
+  },
+  {
+   "scenario": "wsa wait events",
+   "name": "wait signaled t=0",
+   "export": "NetDll_WSAWaitForMultipleEvents",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "events",
+     "offset": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "wsa wait events",
+   "name": "wait count=65 invalid",
+   "export": "NetDll_WSAWaitForMultipleEvents",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "args": [
+    {
+     "value": 65
+    },
+    {
+     "pointer": "events",
+     "offset": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "wsa wait events",
+   "name": "wait count=65 err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000057",
+   "args": []
+  },
+  {
+   "scenario": "wsa wait events",
+   "name": "close event",
+   "export": "NetDll_WSACloseEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "ev"
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "create udp_a",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "create udp_b",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "a fionbio",
+   "export": "NetDll_ioctlsocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_a"
+    },
+    {
+     "value": 2147772030
+    },
+    {
+     "pointer": "one",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "b fionbio",
+   "export": "NetDll_ioctlsocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_b"
+    },
+    {
+     "value": 2147772030
+    },
+    {
+     "pointer": "one",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "bind a",
+   "export": "NetDll_bind",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_a"
+    },
+    {
+     "pointer": "addr_a",
+     "offset": 8
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "bind b",
+   "export": "NetDll_bind",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_b"
+    },
+    {
+     "pointer": "addr_b",
+     "offset": 24
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "idle recvfrom",
+   "export": "NetDll_recvfrom",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_b"
+    },
+    {
+     "pointer": "rx",
+     "offset": 40
+    },
+    {
+     "value": 32
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "from",
+     "offset": 72
+    },
+    {
+     "pointer": "fromlen",
+     "offset": 88
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "idle recvfrom err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002733",
+   "args": []
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "sendto 8B",
+   "export": "NetDll_sendto",
+   "r3": "0000000000000008",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_a"
+    },
+    {
+     "pointer": "tx",
+     "offset": 96
+    },
+    {
+     "value": 8
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "dst_b",
+     "offset": 112
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "settle udp",
+   "export": "KeDelayExecutionThread",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "delay 10ms",
+     "offset": 128
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "udp select: fill fd",
+   "export": "RtlFillMemoryUlong",
+   "args": [
+    {
+     "pointer": "rfds+0x4",
+     "offset": 140
+    },
+    {
+     "value": 4
+    },
+    {
+     "variable": "udp_b"
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "select readable",
+   "export": "NetDll_select",
+   "r3": "0000000000000001",
+   "capture": {
+    "rfds[:0x4]": "00000001"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "rfds",
+     "offset": 136
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "tv",
+     "offset": 400
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "fd_isset b",
+   "export": "NetDll___WSAFDIsSet",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "udp_b"
+    },
+    {
+     "pointer": "rfds",
+     "offset": 136
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "fd_isset a",
+   "export": "NetDll___WSAFDIsSet",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "variable": "udp_a"
+    },
+    {
+     "pointer": "rfds",
+     "offset": 136
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "fionread 8B",
+   "export": "NetDll_ioctlsocket",
+   "r3": "0000000000000000",
+   "capture": {
+    "avail": "00000008"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_b"
+    },
+    {
+     "value": 1074030207
+    },
+    {
+     "pointer": "avail",
+     "offset": 408
+    }
+   ]
+  },
+  {
+   "scenario": "udp loopback",
+   "name": "recvfrom 8B",
+   "export": "NetDll_recvfrom",
+   "r3": "0000000000000008",
+   "capture": {
+    "rx[:0xc]": "4d414358454e4f53cdcdcdcd",
+    "from": "000234597f0000010000000000000000",
+    "fromlen": "00000010"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_b"
+    },
+    {
+     "pointer": "rx",
+     "offset": 40
+    },
+    {
+     "value": 32
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "from",
+     "offset": 72
+    },
+    {
+     "pointer": "fromlen",
+     "offset": 88
+    }
+   ]
+  },
+  {
+   "scenario": "wsa scatter gather udp",
+   "name": "wsasendto 2 bufs (for 1-buf recv)",
+   "export": "NetDll_WSASendTo",
+   "r3": "0000000000000000",
+   "capture": {
+    "sent_cnt": "00000008"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_a"
+    },
+    {
+     "pointer": "tx_wsabuf",
+     "offset": 16
+    },
+    {
+     "value": 2
+    },
+    {
+     "pointer": "sent_cnt",
+     "offset": 32
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "dst_b2",
+     "offset": 40
+    },
+    {
+     "value": 16
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "wsa scatter gather udp",
+   "name": "wsasendto 1 err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002733",
+   "args": []
+  },
+  {
+   "scenario": "wsa scatter gather udp",
+   "name": "settle wsa udp 1",
+   "export": "KeDelayExecutionThread",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "delay 10ms",
+     "offset": 56
+    }
+   ]
+  },
+  {
+   "scenario": "wsa scatter gather udp",
+   "name": "wsarecvfrom 1 buf",
+   "export": "NetDll_WSARecvFrom",
+   "r3": "0000000000000000",
+   "capture": {
+    "recv_cnt": "00000008",
+    "flags": "00000000",
+    "g_all[:0x8]": "58424f5833363021",
+    "wfrom": "000234597f0000010000000000000000",
+    "wfromlen": "00000010"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_b"
+    },
+    {
+     "pointer": "rx_wsabuf1",
+     "offset": 80
+    },
+    {
+     "value": 1
+    },
+    {
+     "pointer": "recv_cnt",
+     "offset": 88
+    },
+    {
+     "pointer": "flags",
+     "offset": 96
+    },
+    {
+     "pointer": "wfrom",
+     "offset": 104
+    },
+    {
+     "pointer": "wfromlen",
+     "offset": 120
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "wsa scatter gather udp",
+   "name": "wsarecvfrom 1 err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002733",
+   "args": []
+  },
+  {
+   "scenario": "wsa scatter gather udp",
+   "name": "wsasendto 2 bufs",
+   "export": "NetDll_WSASendTo",
+   "r3": "0000000000000000",
+   "capture": {
+    "sent_cnt": "00000008"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_a"
+    },
+    {
+     "pointer": "tx_wsabuf",
+     "offset": 16
+    },
+    {
+     "value": 2
+    },
+    {
+     "pointer": "sent_cnt",
+     "offset": 32
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "dst_b2",
+     "offset": 40
+    },
+    {
+     "value": 16
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "wsa scatter gather udp",
+   "name": "wsasendto err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002733",
+   "args": []
+  },
+  {
+   "scenario": "wsa scatter gather udp",
+   "name": "settle wsa udp",
+   "export": "KeDelayExecutionThread",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "delay 10ms",
+     "offset": 128
+    }
+   ]
+  },
+  {
+   "scenario": "wsa scatter gather udp",
+   "name": "wsarecvfrom 2 bufs",
+   "export": "NetDll_WSARecvFrom",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "capture": {
+    "recv_cnt": "00000004",
+    "flags": "00008000",
+    "g1[:0x4]": "58424f58",
+    "g2[:0x4]": "cdcdcdcd",
+    "wfrom": "000234597f0000010000000000000000",
+    "wfromlen": "00000010"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_b"
+    },
+    {
+     "pointer": "rx_wsabuf",
+     "offset": 152
+    },
+    {
+     "value": 2
+    },
+    {
+     "pointer": "recv_cnt",
+     "offset": 88
+    },
+    {
+     "pointer": "flags",
+     "offset": 96
+    },
+    {
+     "pointer": "wfrom",
+     "offset": 104
+    },
+    {
+     "pointer": "wfromlen",
+     "offset": 120
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "wsa scatter gather udp",
+   "name": "wsarecvfrom err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002738",
+   "args": []
+  },
+  {
+   "scenario": "wsa scatter gather udp",
+   "name": "close udp_a",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_a"
+    }
+   ]
+  },
+  {
+   "scenario": "wsa scatter gather udp",
+   "name": "close udp_b",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_b"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "create srv",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 1
+    },
+    {
+     "value": 6
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "create cli",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 1
+    },
+    {
+     "value": 6
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "srv reuseaddr",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_srv"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4
+    },
+    {
+     "pointer": "one",
+     "offset": 0
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "srv fionbio",
+   "export": "NetDll_ioctlsocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_srv"
+    },
+    {
+     "value": 2147772030
+    },
+    {
+     "pointer": "one",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "cli fionbio",
+   "export": "NetDll_ioctlsocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_cli"
+    },
+    {
+     "value": 2147772030
+    },
+    {
+     "pointer": "one",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "srv bind",
+   "export": "NetDll_bind",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_srv"
+    },
+    {
+     "pointer": "srv_addr",
+     "offset": 8
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "srv listen",
+   "export": "NetDll_listen",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_srv"
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "cli connect",
+   "export": "NetDll_connect",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_cli"
+    },
+    {
+     "pointer": "dst_tcp",
+     "offset": 24
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "cli connect err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002733",
+   "args": []
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "settle tcp connect",
+   "export": "KeDelayExecutionThread",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "delay 20ms",
+     "offset": 40
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "srv select: fill fd",
+   "export": "RtlFillMemoryUlong",
+   "args": [
+    {
+     "pointer": "srv_rfds+0x4",
+     "offset": 52
+    },
+    {
+     "value": 4
+    },
+    {
+     "variable": "tcp_srv"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "srv select accept",
+   "export": "NetDll_select",
+   "r3": "0000000000000001",
+   "capture": {
+    "srv_rfds[:0x4]": "00000001"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "srv_rfds",
+     "offset": 48
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "tcp_tv",
+     "offset": 312
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "srv accept",
+   "export": "NetDll_accept",
+   "capture": {
+    "accept addr[:0x2]": "0002",
+    "accept addr+0x4": "7f0000010000000000000000",
+    "accept len": "00000010"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_srv"
+    },
+    {
+     "pointer": "accept addr",
+     "offset": 320
+    },
+    {
+     "pointer": "accept len",
+     "offset": 336
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "cli getpeername",
+   "export": "NetDll_getpeername",
+   "r3": "0000000000000000",
+   "capture": {
+    "peer_out": "0002345d7f0000010000000000000000",
+    "peer_len": "00000010"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_cli"
+    },
+    {
+     "pointer": "peer_out",
+     "offset": 344
+    },
+    {
+     "pointer": "peer_len",
+     "offset": 360
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "cli send 8B",
+   "export": "NetDll_send",
+   "r3": "0000000000000008",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_cli"
+    },
+    {
+     "pointer": "msg",
+     "offset": 368
+    },
+    {
+     "value": 8
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "settle tcp data",
+   "export": "KeDelayExecutionThread",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "delay 10ms",
+     "offset": 384
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "acc recv 8B",
+   "export": "NetDll_recv",
+   "r3": "0000000000000008",
+   "capture": {
+    "rbuf[:0xc]": "48454c4c4f333630cdcdcdcd"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_acc"
+    },
+    {
+     "pointer": "rbuf",
+     "offset": 392
+    },
+    {
+     "value": 16
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "cli shutdown send",
+   "export": "NetDll_shutdown",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_cli"
+    },
+    {
+     "value": 1
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "settle tcp fin",
+   "export": "KeDelayExecutionThread",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "delay 10ms",
+     "offset": 408
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "acc recv eof",
+   "export": "NetDll_recv",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_acc"
+    },
+    {
+     "pointer": "rbuf",
+     "offset": 392
+    },
+    {
+     "value": 16
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "close acc",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_acc"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "close cli",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_cli"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp loopback",
+   "name": "close srv",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp_srv"
+    }
+   ]
+  },
+  {
+   "scenario": "cleanup",
+   "name": "wsa cleanup",
+   "export": "NetDll_WSACleanup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    }
+   ]
+  },
+  {
+   "scenario": "cleanup",
+   "name": "xnet cleanup",
+   "export": "NetDll_XNetCleanup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    }
+   ]
+  }
+ ]
+}
