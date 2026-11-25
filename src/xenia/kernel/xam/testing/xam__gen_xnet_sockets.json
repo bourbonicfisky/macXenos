@@ -1,0 +1,1774 @@
+{
+ "corpus": "xnet_sockets",
+ "source": "Xbox 360 Trinity (Peer Pressure, Aurora), 2026-11-25, two identical runs",
+ "steps": [
+  {
+   "scenario": "startup",
+   "name": "xnet startup",
+   "export": "NetDll_XNetStartup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "params",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "startup",
+   "name": "wsa startup 2.2",
+   "export": "NetDll_WSAStartup",
+   "r3": "0000000000000000",
+   "capture": {
+    "wsadata[:0x4]": "02020202"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 514
+    },
+    {
+     "pointer": "wsadata",
+     "offset": 16
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "create udp socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_BROADCAST 1B=1",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 32
+    },
+    {
+     "pointer": "val1",
+     "offset": 8
+    },
+    {
+     "value": 1
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_BROADCAST 1B=1: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_BROADCAST 1B=1",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000001",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 32
+    },
+    {
+     "pointer": "out",
+     "offset": 16
+    },
+    {
+     "pointer": "optlen",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_BROADCAST 1B=1: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_BROADCAST 4B=0",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 32
+    },
+    {
+     "pointer": "val4",
+     "offset": 0
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_BROADCAST 4B=0: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_BROADCAST 4B=0",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 32
+    },
+    {
+     "pointer": "out",
+     "offset": 16
+    },
+    {
+     "pointer": "optlen",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_BROADCAST 4B=0: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_BROADCAST 4B=1",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 32
+    },
+    {
+     "pointer": "val4",
+     "offset": 0
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_BROADCAST 4B=1: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_BROADCAST 4B=1",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000001",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 32
+    },
+    {
+     "pointer": "out",
+     "offset": 16
+    },
+    {
+     "pointer": "optlen",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_BROADCAST 4B=1: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_BROADCAST len=0",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 32
+    },
+    {
+     "pointer": "val4",
+     "offset": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_BROADCAST len=0: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_REUSEADDR 1B=1",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4
+    },
+    {
+     "pointer": "val1",
+     "offset": 8
+    },
+    {
+     "value": 1
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_REUSEADDR 1B=1: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_REUSEADDR 1B=1",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000001",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4
+    },
+    {
+     "pointer": "out",
+     "offset": 16
+    },
+    {
+     "pointer": "optlen",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_REUSEADDR 1B=1: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_REUSEADDR 4B=1",
+   "export": "NetDll_setsockopt",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4
+    },
+    {
+     "pointer": "val4",
+     "offset": 0
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_REUSEADDR 4B=1: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002726",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_REUSEADDR 4B=1",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000001",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4
+    },
+    {
+     "pointer": "out",
+     "offset": 16
+    },
+    {
+     "pointer": "optlen",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_REUSEADDR 4B=1: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002726",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_SNDBUF 32K",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "val4",
+     "offset": 0
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_SNDBUF 32K: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002726",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_SNDBUF 32K",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00008000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 16
+    },
+    {
+     "pointer": "optlen",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_SNDBUF 32K: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002726",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_RCVBUF 32K",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "val4",
+     "offset": 0
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_RCVBUF 32K: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002726",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_RCVBUF 32K",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00008000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 16
+    },
+    {
+     "pointer": "optlen",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_RCVBUF 32K: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002726",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_RCVTIMEO 250ms",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4102
+    },
+    {
+     "pointer": "val4",
+     "offset": 0
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set SO_RCVTIMEO 250ms: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002726",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_RCVTIMEO 250ms",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "000000fa",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4102
+    },
+    {
+     "pointer": "out",
+     "offset": 16
+    },
+    {
+     "pointer": "optlen",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_RCVTIMEO 250ms: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002726",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_TYPE",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000002",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4104
+    },
+    {
+     "pointer": "out",
+     "offset": 16
+    },
+    {
+     "pointer": "optlen",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_TYPE: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002726",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_ERROR",
+   "export": "NetDll_getsockopt",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "capture": {
+    "out[:0x4]": "00000000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4103
+    },
+    {
+     "pointer": "out",
+     "offset": 16
+    },
+    {
+     "pointer": "optlen",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get SO_ERROR: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "000000000000273A",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set IP_TTL 4B=64",
+   "export": "NetDll_setsockopt",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 4
+    },
+    {
+     "pointer": "val4",
+     "offset": 0
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set IP_TTL 4B=64: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "000000000000273A",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get IP_TTL 4B=64",
+   "export": "NetDll_getsockopt",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "capture": {
+    "out[:0x4]": "00000000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 4
+    },
+    {
+     "pointer": "out",
+     "offset": 16
+    },
+    {
+     "pointer": "optlen",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get IP_TTL 4B=64: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "000000000000273A",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set IP_TOS 4B=0x10",
+   "export": "NetDll_setsockopt",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 3
+    },
+    {
+     "pointer": "val4",
+     "offset": 0
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set IP_TOS 4B=0x10: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "000000000000273A",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get IP_TOS 4B=0x10",
+   "export": "NetDll_getsockopt",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "capture": {
+    "out[:0x4]": "00000000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 3
+    },
+    {
+     "pointer": "out",
+     "offset": 16
+    },
+    {
+     "pointer": "optlen",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get IP_TOS 4B=0x10: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "000000000000273A",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set invalid socket",
+   "export": "NetDll_setsockopt",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 3735879681
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 32
+    },
+    {
+     "pointer": "val4",
+     "offset": 0
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set invalid socket: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002736",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "create tcp socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 1
+    },
+    {
+     "value": 6
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set TCP_NODELAY 1B=1",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp"
+    },
+    {
+     "value": 6
+    },
+    {
+     "value": 1
+    },
+    {
+     "pointer": "val1",
+     "offset": 8
+    },
+    {
+     "value": 1
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set TCP_NODELAY 1B=1: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002736",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set TCP_NODELAY 4B=1",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp"
+    },
+    {
+     "value": 6
+    },
+    {
+     "value": 1
+    },
+    {
+     "pointer": "val4",
+     "offset": 0
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "set TCP_NODELAY 4B=1: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002736",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get TCP_NODELAY",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000001",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp"
+    },
+    {
+     "value": 6
+    },
+    {
+     "value": 1
+    },
+    {
+     "pointer": "out",
+     "offset": 16
+    },
+    {
+     "pointer": "optlen",
+     "offset": 24
+    }
+   ]
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "get TCP_NODELAY: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002736",
+   "args": []
+  },
+  {
+   "scenario": "udp sockopts",
+   "name": "close tcp",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "tcp"
+    }
+   ]
+  },
+  {
+   "scenario": "bind getsockname ioctl",
+   "name": "bind udp 13398",
+   "export": "NetDll_bind",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "pointer": "bind addr",
+     "offset": 0
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "bind getsockname ioctl",
+   "name": "bind udp 13398: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002736",
+   "args": []
+  },
+  {
+   "scenario": "bind getsockname ioctl",
+   "name": "getsockname 13398",
+   "export": "NetDll_getsockname",
+   "r3": "0000000000000000",
+   "capture": {
+    "sockname": "00023456000000000000000000000000",
+    "sockname len": "00000010"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "pointer": "sockname",
+     "offset": 16
+    },
+    {
+     "pointer": "sockname len",
+     "offset": 32
+    }
+   ]
+  },
+  {
+   "scenario": "bind getsockname ioctl",
+   "name": "getsockname 13398: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002736",
+   "args": []
+  },
+  {
+   "scenario": "bind getsockname ioctl",
+   "name": "create priv udp",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "bind getsockname ioctl",
+   "name": "bind udp 1000",
+   "export": "NetDll_bind",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_priv"
+    },
+    {
+     "pointer": "priv addr",
+     "offset": 40
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "bind getsockname ioctl",
+   "name": "bind udp 1000: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002736",
+   "args": []
+  },
+  {
+   "scenario": "bind getsockname ioctl",
+   "name": "getsockname 1000",
+   "export": "NetDll_getsockname",
+   "r3": "0000000000000000",
+   "capture": {
+    "sockname": "000203e8000000000000000000000000",
+    "sockname len": "00000010"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_priv"
+    },
+    {
+     "pointer": "sockname",
+     "offset": 16
+    },
+    {
+     "pointer": "sockname len",
+     "offset": 32
+    }
+   ]
+  },
+  {
+   "scenario": "bind getsockname ioctl",
+   "name": "getsockname 1000: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002736",
+   "args": []
+  },
+  {
+   "scenario": "bind getsockname ioctl",
+   "name": "close priv udp",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp_priv"
+    }
+   ]
+  },
+  {
+   "scenario": "bind getsockname ioctl",
+   "name": "ioctl FIONBIO=1",
+   "export": "NetDll_ioctlsocket",
+   "r3": "0000000000000000",
+   "capture": {
+    "ioctl arg": "00000001"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 2147772030
+    },
+    {
+     "pointer": "ioctl arg",
+     "offset": 56
+    }
+   ]
+  },
+  {
+   "scenario": "bind getsockname ioctl",
+   "name": "ioctl FIONBIO=1: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002736",
+   "args": []
+  },
+  {
+   "scenario": "bind getsockname ioctl",
+   "name": "ioctl FIONREAD idle",
+   "export": "NetDll_ioctlsocket",
+   "r3": "0000000000000000",
+   "capture": {
+    "ioctl arg": "00000000"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 1074030207
+    },
+    {
+     "pointer": "ioctl arg",
+     "offset": 56
+    }
+   ]
+  },
+  {
+   "scenario": "bind getsockname ioctl",
+   "name": "ioctl FIONREAD idle: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002736",
+   "args": []
+  },
+  {
+   "scenario": "select",
+   "name": "nfds=0 r: fill fd",
+   "export": "RtlFillMemoryUlong",
+   "args": [
+    {
+     "pointer": "rfds+0x4",
+     "offset": 4
+    },
+    {
+     "value": 4
+    },
+    {
+     "variable": "udp"
+    }
+   ]
+  },
+  {
+   "scenario": "select",
+   "name": "nfds=0 w: fill fd",
+   "export": "RtlFillMemoryUlong",
+   "args": [
+    {
+     "pointer": "wfds+0x4",
+     "offset": 268
+    },
+    {
+     "value": 4
+    },
+    {
+     "variable": "udp"
+    }
+   ]
+  },
+  {
+   "scenario": "select",
+   "name": "nfds=0 e: fill fd",
+   "export": "RtlFillMemoryUlong",
+   "args": [
+    {
+     "pointer": "efds+0x4",
+     "offset": 532
+    },
+    {
+     "value": 4
+    },
+    {
+     "variable": "udp"
+    }
+   ]
+  },
+  {
+   "scenario": "select",
+   "name": "select nfds=0",
+   "export": "NetDll_select",
+   "r3": "0000000000000001",
+   "capture": {
+    "rfds[:0x4]": "00000000",
+    "wfds[:0x4]": "00000001",
+    "efds[:0x4]": "00000000"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "rfds",
+     "offset": 0
+    },
+    {
+     "pointer": "wfds",
+     "offset": 264
+    },
+    {
+     "pointer": "efds",
+     "offset": 528
+    },
+    {
+     "pointer": "tv0",
+     "offset": 792
+    }
+   ]
+  },
+  {
+   "scenario": "select",
+   "name": "nfds=4096 r: fill fd",
+   "export": "RtlFillMemoryUlong",
+   "args": [
+    {
+     "pointer": "rfds+0x4",
+     "offset": 4
+    },
+    {
+     "value": 4
+    },
+    {
+     "variable": "udp"
+    }
+   ]
+  },
+  {
+   "scenario": "select",
+   "name": "nfds=4096 w: fill fd",
+   "export": "RtlFillMemoryUlong",
+   "args": [
+    {
+     "pointer": "wfds+0x4",
+     "offset": 268
+    },
+    {
+     "value": 4
+    },
+    {
+     "variable": "udp"
+    }
+   ]
+  },
+  {
+   "scenario": "select",
+   "name": "nfds=4096 e: fill fd",
+   "export": "RtlFillMemoryUlong",
+   "args": [
+    {
+     "pointer": "efds+0x4",
+     "offset": 532
+    },
+    {
+     "value": 4
+    },
+    {
+     "variable": "udp"
+    }
+   ]
+  },
+  {
+   "scenario": "select",
+   "name": "select nfds=0x1000",
+   "export": "NetDll_select",
+   "r3": "0000000000000001",
+   "capture": {
+    "rfds[:0x4]": "00000000",
+    "wfds[:0x4]": "00000001",
+    "efds[:0x4]": "00000000"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 4096
+    },
+    {
+     "pointer": "rfds",
+     "offset": 0
+    },
+    {
+     "pointer": "wfds",
+     "offset": 264
+    },
+    {
+     "pointer": "efds",
+     "offset": 528
+    },
+    {
+     "pointer": "tv0",
+     "offset": 792
+    }
+   ]
+  },
+  {
+   "scenario": "select",
+   "name": "select invalid fd",
+   "export": "NetDll_select",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "capture": {
+    "rfds[:0x4]": "00000001"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 1
+    },
+    {
+     "pointer": "rfds",
+     "offset": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "tv0",
+     "offset": 792
+    }
+   ]
+  },
+  {
+   "scenario": "select",
+   "name": "select invalid fd: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002736",
+   "args": []
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "create wsa event",
+   "export": "NetDll_WSACreateEvent",
+   "args": []
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "event initially unsignaled",
+   "export": "NtWaitForSingleObjectEx",
+   "r3": "0000000000000102",
+   "args": [
+    {
+     "variable": "wsa_ev"
+    },
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "zero timeout",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "event select FD_READ|FD_WRITE",
+   "export": "NetDll_WSAEventSelect",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "variable": "wsa_ev"
+    },
+    {
+     "value": 3
+    }
+   ]
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "event select FD_READ|FD_WRITE: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "event after FD_WRITE select",
+   "export": "NtWaitForSingleObjectEx",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "variable": "wsa_ev"
+    },
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "zero timeout",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "reset wsa event",
+   "export": "NetDll_WSAResetEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "wsa_ev"
+    }
+   ]
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "event after reset",
+   "export": "NtWaitForSingleObjectEx",
+   "r3": "0000000000000102",
+   "args": [
+    {
+     "variable": "wsa_ev"
+    },
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "zero timeout",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "set wsa event",
+   "export": "NetDll_WSASetEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "wsa_ev"
+    }
+   ]
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "event after set",
+   "export": "NtWaitForSingleObjectEx",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "variable": "wsa_ev"
+    },
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "zero timeout",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "event select clear",
+   "export": "NetDll_WSAEventSelect",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "event select clear: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "event select invalid socket",
+   "export": "NetDll_WSAEventSelect",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 3735879681
+    },
+    {
+     "variable": "wsa_ev"
+    },
+    {
+     "value": 1
+    }
+   ]
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "event select invalid socket: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002736",
+   "args": []
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "event select invalid event",
+   "export": "NetDll_WSAEventSelect",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    },
+    {
+     "value": 3735879682
+    },
+    {
+     "value": 1
+    }
+   ]
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "event select invalid event: wsa err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "000000000000277B",
+   "args": []
+  },
+  {
+   "scenario": "wsa event select",
+   "name": "close wsa event",
+   "export": "NetDll_WSACloseEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "wsa_ev"
+    }
+   ]
+  },
+  {
+   "scenario": "cleanup",
+   "name": "close udp",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "udp"
+    }
+   ]
+  },
+  {
+   "scenario": "cleanup",
+   "name": "wsa cleanup",
+   "export": "NetDll_WSACleanup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    }
+   ]
+  },
+  {
+   "scenario": "cleanup",
+   "name": "xnet cleanup",
+   "export": "NetDll_XNetCleanup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    }
+   ]
+  }
+ ]
+}

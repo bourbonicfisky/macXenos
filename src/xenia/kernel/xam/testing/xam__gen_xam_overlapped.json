@@ -1,0 +1,569 @@
+{
+ "corpus": "xam_overlapped",
+ "source": "Xbox 360 Trinity (Peer Pressure, Aurora), 2026-11-25, two identical runs",
+ "steps": [
+  {
+   "scenario": "complete io request without event",
+   "name": "complete success",
+   "export": "XMsgCompleteIORequest",
+   "r3": "0000000000000000",
+   "capture": {
+    "overlapped": "00000000000012340000000000000000000000005566778800000000"
+   },
+   "args": [
+    {
+     "pointer": "overlapped",
+     "offset": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 4660
+    }
+   ]
+  },
+  {
+   "scenario": "complete io request without event",
+   "name": "get result wait=0",
+   "export": "XamGetOverlappedResult",
+   "r3": "0000000000000000",
+   "capture": {
+    "length": "00001234"
+   },
+   "args": [
+    {
+     "pointer": "overlapped",
+     "offset": 0
+    },
+    {
+     "pointer": "length",
+     "offset": 32
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "complete io request without event",
+   "name": "get result null length",
+   "export": "XamGetOverlappedResult",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "pointer": "overlapped",
+     "offset": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "complete io request without event",
+   "name": "complete error",
+   "export": "XMsgCompleteIORequest",
+   "r3": "0000000000000000",
+   "capture": {
+    "overlapped": "000000050000004200000000000000000000000013579bdf80070005"
+   },
+   "args": [
+    {
+     "pointer": "overlapped",
+     "offset": 0
+    },
+    {
+     "value": 5
+    },
+    {
+     "value": 2147942405
+    },
+    {
+     "value": 66
+    }
+   ]
+  },
+  {
+   "scenario": "complete io request without event",
+   "name": "get error result wait=0",
+   "export": "XamGetOverlappedResult",
+   "r3": "0000000000000005",
+   "capture": {
+    "length": "00000042"
+   },
+   "args": [
+    {
+     "pointer": "overlapped",
+     "offset": 0
+    },
+    {
+     "pointer": "length",
+     "offset": 32
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "complete io request with event",
+   "name": "create manual event",
+   "export": "NtCreateEvent",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "pointer": "event handle",
+     "offset": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "complete io request with event",
+   "name": "store event into overlapped",
+   "export": "RtlFillMemoryUlong",
+   "args": [
+    {
+     "pointer": "overlapped+0xc",
+     "offset": 20
+    },
+    {
+     "value": 4
+    },
+    {
+     "variable": "event"
+    }
+   ]
+  },
+  {
+   "scenario": "complete io request with event",
+   "name": "pending get result wait=0",
+   "export": "XamGetOverlappedResult",
+   "r3": "00000000000003E4",
+   "capture": {
+    "length": "cdcdcdcd"
+   },
+   "args": [
+    {
+     "pointer": "overlapped",
+     "offset": 8
+    },
+    {
+     "pointer": "length",
+     "offset": 40
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "complete io request with event",
+   "name": "event before complete",
+   "export": "NtWaitForSingleObjectEx",
+   "r3": "0000000000000102",
+   "args": [
+    {
+     "variable": "event"
+    },
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "zero timeout",
+     "offset": 48
+    }
+   ]
+  },
+  {
+   "scenario": "complete io request with event",
+   "name": "complete with event",
+   "export": "XMsgCompleteIORequest",
+   "r3": "0000000000000000",
+   "capture": {
+    "overlapped[:0xc]": "000000000000567800000000",
+    "overlapped+0x10": "000000006677889900000000"
+   },
+   "args": [
+    {
+     "pointer": "overlapped",
+     "offset": 8
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 22136
+    }
+   ]
+  },
+  {
+   "scenario": "complete io request with event",
+   "name": "event after complete",
+   "export": "NtWaitForSingleObjectEx",
+   "r3": "0000000000000102",
+   "args": [
+    {
+     "variable": "event"
+    },
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "zero timeout",
+     "offset": 48
+    }
+   ]
+  },
+  {
+   "scenario": "complete io request with event",
+   "name": "get result wait=1 after complete",
+   "export": "XamGetOverlappedResult",
+   "r3": "0000000000000000",
+   "capture": {
+    "length": "00005678"
+   },
+   "args": [
+    {
+     "pointer": "overlapped",
+     "offset": 8
+    },
+    {
+     "pointer": "length",
+     "offset": 40
+    },
+    {
+     "value": 1
+    }
+   ]
+  },
+  {
+   "scenario": "complete io request with event",
+   "name": "close event",
+   "export": "NtClose",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "variable": "event"
+    }
+   ]
+  },
+  {
+   "scenario": "complete io request with routine",
+   "name": "complete with routine",
+   "export": "XMsgCompleteIORequest",
+   "r3": "0000000000000000",
+   "capture": {
+    "overlapped[:0xc]": "000000000000009900000000",
+    "overlapped+0x14": "778899aa00000000",
+    "completion cb": "0000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "args": [
+    {
+     "pointer": "overlapped",
+     "offset": 32
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 153
+    }
+   ]
+  },
+  {
+   "scenario": "xam user read profile settings overlapped",
+   "name": "read profile settings context=0",
+   "export": "XamUserReadProfileSettings",
+   "r3": "00000000000003E5",
+   "completed": true,
+   "capture": {
+    "overlapped": "0000065b000000000000000000000000000000009abcdef080070490"
+   },
+   "args": [
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "xuids",
+     "offset": 0
+    },
+    {
+     "value": 1
+    },
+    {
+     "pointer": "setting ids",
+     "offset": 8
+    },
+    {
+     "pointer": "buffer size",
+     "offset": 16
+    },
+    {
+     "pointer": "buffer",
+     "offset": 24
+    },
+    {
+     "pointer": "overlapped",
+     "offset": 280
+    }
+   ]
+  },
+  {
+   "scenario": "xam user read profile settings overlapped",
+   "name": "read profile settings get result",
+   "export": "XamGetOverlappedResult",
+   "r3": "000000000000065B",
+   "capture": {
+    "length": "00000000"
+   },
+   "args": [
+    {
+     "pointer": "overlapped",
+     "offset": 280
+    },
+    {
+     "pointer": "length",
+     "offset": 312
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "xam user read profile settings overlapped",
+   "name": "read profile settings context=scratch",
+   "export": "XamUserReadProfileSettings",
+   "r3": "00000000000003E5",
+   "completed": true,
+   "capture": {
+    "overlapped": "0000065b000000000000000000000000000000000fedcba980070490"
+   },
+   "args": [
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "xuids",
+     "offset": 0
+    },
+    {
+     "value": 1
+    },
+    {
+     "pointer": "setting ids",
+     "offset": 8
+    },
+    {
+     "pointer": "buffer size",
+     "offset": 16
+    },
+    {
+     "pointer": "buffer",
+     "offset": 24
+    },
+    {
+     "pointer": "overlapped",
+     "offset": 280
+    }
+   ]
+  },
+  {
+   "scenario": "xam user read profile settings overlapped",
+   "name": "create event",
+   "export": "NtCreateEvent",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "pointer": "event handle",
+     "offset": 320
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "xam user read profile settings overlapped",
+   "name": "store event into overlapped",
+   "export": "RtlFillMemoryUlong",
+   "args": [
+    {
+     "pointer": "overlapped+0xc",
+     "offset": 292
+    },
+    {
+     "value": 4
+    },
+    {
+     "variable": "event2"
+    }
+   ]
+  },
+  {
+   "scenario": "xam user read profile settings overlapped",
+   "name": "read profile settings with event",
+   "export": "XamUserReadProfileSettings",
+   "r3": "00000000000003E5",
+   "completed": true,
+   "capture": {
+    "overlapped[:0xc]": "0000065b0000000000000000",
+    "overlapped+0x10": "000000000fedcba980070490"
+   },
+   "args": [
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "xuids",
+     "offset": 0
+    },
+    {
+     "value": 1
+    },
+    {
+     "pointer": "setting ids",
+     "offset": 8
+    },
+    {
+     "pointer": "buffer size",
+     "offset": 16
+    },
+    {
+     "pointer": "buffer",
+     "offset": 24
+    },
+    {
+     "pointer": "overlapped",
+     "offset": 280
+    }
+   ]
+  },
+  {
+   "scenario": "xam user read profile settings overlapped",
+   "name": "event signaled after xam call",
+   "export": "NtWaitForSingleObjectEx",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "variable": "event2"
+    },
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "zero timeout",
+     "offset": 328
+    }
+   ]
+  },
+  {
+   "scenario": "xam user read profile settings overlapped",
+   "name": "close event",
+   "export": "NtClose",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "variable": "event2"
+    }
+   ]
+  },
+  {
+   "scenario": "xam content close overlapped",
+   "name": "content close missing root overlapped",
+   "export": "XamContentClose",
+   "r3": "00000000000003E5",
+   "completed": true,
+   "capture": {
+    "overlapped": "0000065b000000000000000000000000000000005678beef80070002"
+   },
+   "args": [
+    {
+     "pointer": "root",
+     "offset": 0
+    },
+    {
+     "pointer": "overlapped",
+     "offset": 136
+    }
+   ]
+  },
+  {
+   "scenario": "xam content close overlapped",
+   "name": "content close get result",
+   "export": "XamGetOverlappedResult",
+   "r3": "000000000000065B",
+   "capture": {
+    "length": "00000000"
+   },
+   "args": [
+    {
+     "pointer": "overlapped",
+     "offset": 136
+    },
+    {
+     "pointer": "length",
+     "offset": 168
+    },
+    {
+     "value": 0
+    }
+   ]
+  }
+ ]
+}
