@@ -1,0 +1,1114 @@
+{
+ "corpus": "xnet_vdp_overlapped",
+ "source": "Xbox 360 Trinity (Peer Pressure, Aurora), 2026-11-25, two identical runs",
+ "steps": [
+  {
+   "scenario": "startup",
+   "name": "xnet startup",
+   "export": "NetDll_XNetStartup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "params",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "startup",
+   "name": "wsa startup",
+   "export": "NetDll_WSAStartup",
+   "r3": "0000000000000000",
+   "capture": {
+    "wsadata[:0x4]": "02020202"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 514
+    },
+    {
+     "pointer": "wsadata",
+     "offset": 16
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "create vdp_a",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 254
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "create vdp_a err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "create vdp_b",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 254
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "vdp SO_TYPE",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "so_type": "00000002",
+    "opt_len": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "vdp_a"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4104
+    },
+    {
+     "pointer": "so_type",
+     "offset": 0
+    },
+    {
+     "pointer": "opt_len",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "vdp_a fionbio",
+   "export": "NetDll_ioctlsocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "vdp_a"
+    },
+    {
+     "value": 2147772030
+    },
+    {
+     "pointer": "one",
+     "offset": 16
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "vdp_b fionbio",
+   "export": "NetDll_ioctlsocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "vdp_b"
+    },
+    {
+     "value": 2147772030
+    },
+    {
+     "pointer": "one",
+     "offset": 16
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "bind vdp_a",
+   "export": "NetDll_bind",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "vdp_a"
+    },
+    {
+     "pointer": "vdp_addr_a",
+     "offset": 24
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "bind vdp_b",
+   "export": "NetDll_bind",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "vdp_b"
+    },
+    {
+     "pointer": "vdp_addr_b",
+     "offset": 40
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "vdp sendto 10B",
+   "export": "NetDll_sendto",
+   "r3": "000000000000000A",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "vdp_a"
+    },
+    {
+     "pointer": "vdp_pkt",
+     "offset": 56
+    },
+    {
+     "value": 10
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "dst_vdp_b",
+     "offset": 72
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "vdp sendto err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "settle vdp 1",
+   "export": "KeDelayExecutionThread",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "delay 10ms",
+     "offset": 88
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "vdp fionread 10B",
+   "export": "NetDll_ioctlsocket",
+   "r3": "0000000000000000",
+   "capture": {
+    "vdp_avail": "0000000a"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "vdp_b"
+    },
+    {
+     "value": 1074030207
+    },
+    {
+     "pointer": "vdp_avail",
+     "offset": 96
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "vdp recvfrom 10B",
+   "export": "NetDll_recvfrom",
+   "r3": "000000000000000A",
+   "capture": {
+    "vdp_rx[:0xc]": "000447414d45564f4943cdcd",
+    "vdp_from": "000234627f0000010000000000000000",
+    "vdp_fromlen": "00000010"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "vdp_b"
+    },
+    {
+     "pointer": "vdp_rx",
+     "offset": 104
+    },
+    {
+     "value": 32
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "vdp_from",
+     "offset": 136
+    },
+    {
+     "pointer": "vdp_fromlen",
+     "offset": 152
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "vdp wsasendto 2 bufs",
+   "export": "NetDll_WSASendTo",
+   "r3": "0000000000000000",
+   "capture": {
+    "vdp_sent": "0000000a"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "vdp_a"
+    },
+    {
+     "pointer": "vdp_tx_bufs",
+     "offset": 176
+    },
+    {
+     "value": 2
+    },
+    {
+     "pointer": "vdp_sent",
+     "offset": 192
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "dst_vdp_b",
+     "offset": 72
+    },
+    {
+     "value": 16
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "vdp wsasendto err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "settle vdp 2",
+   "export": "KeDelayExecutionThread",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "delay 10ms",
+     "offset": 200
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "vdp wsarecvfrom 1 buf",
+   "export": "NetDll_WSARecvFrom",
+   "r3": "0000000000000000",
+   "capture": {
+    "vdp_rcnt": "0000000a",
+    "vdp_rflags": "00000000",
+    "vdp_vg[:0xc]": "00044441544156434521cdcd",
+    "vdp_from": "000234627f0000010000000000000000",
+    "vdp_fromlen": "00000010"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "vdp_b"
+    },
+    {
+     "pointer": "vdp_rx_buf1",
+     "offset": 224
+    },
+    {
+     "value": 1
+    },
+    {
+     "pointer": "vdp_rcnt",
+     "offset": 232
+    },
+    {
+     "pointer": "vdp_rflags",
+     "offset": 240
+    },
+    {
+     "pointer": "vdp_from",
+     "offset": 136
+    },
+    {
+     "pointer": "vdp_fromlen",
+     "offset": 152
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "vdp wsarecvfrom err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "close vdp_a",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "vdp_a"
+    }
+   ]
+  },
+  {
+   "scenario": "vdp sockets",
+   "name": "close vdp_b",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "vdp_b"
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "create ov_a",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "create ov_b",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "create ov_ev",
+   "export": "NetDll_WSACreateEvent",
+   "args": []
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "bind ov_a",
+   "export": "NetDll_bind",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "ov_a"
+    },
+    {
+     "pointer": "ov_addr_a",
+     "offset": 0
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "bind ov_b",
+   "export": "NetDll_bind",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "ov_b"
+    },
+    {
+     "pointer": "ov_addr_b",
+     "offset": 16
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "set ov.hEvent",
+   "export": "RtlFillMemoryUlong",
+   "args": [
+    {
+     "pointer": "wsa_ov+0x10",
+     "offset": 48
+    },
+    {
+     "value": 4
+    },
+    {
+     "variable": "ov_ev"
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "ov wsarecvfrom post",
+   "export": "NetDll_WSARecvFrom",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "ov_b"
+    },
+    {
+     "pointer": "ov_wsabuf",
+     "offset": 72
+    },
+    {
+     "value": 1
+    },
+    {
+     "pointer": "ov_cnt",
+     "offset": 80
+    },
+    {
+     "pointer": "ov_flags",
+     "offset": 88
+    },
+    {
+     "pointer": "ov_from",
+     "offset": 96
+    },
+    {
+     "pointer": "ov_fromlen",
+     "offset": 112
+    },
+    {
+     "pointer": "wsa_ov",
+     "offset": 32
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "ov wsarecvfrom post err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "00000000000003E5",
+   "args": []
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "ov getresult pending fWait=0",
+   "export": "NetDll_WSAGetOverlappedResult",
+   "r3": "0000000000000000",
+   "capture": {
+    "xfer": "cdcdcdcd",
+    "gflags": "cdcdcdcd"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "ov_b"
+    },
+    {
+     "pointer": "wsa_ov",
+     "offset": 32
+    },
+    {
+     "pointer": "xfer",
+     "offset": 120
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "gflags",
+     "offset": 128
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "ov getresult pending err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "00000000000003E4",
+   "args": []
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "ov wakeup sendto",
+   "export": "NetDll_sendto",
+   "r3": "0000000000000008",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "ov_a"
+    },
+    {
+     "pointer": "ov_tx",
+     "offset": 136
+    },
+    {
+     "value": 8
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "dst_ov_b",
+     "offset": 152
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "settle ov wakeup",
+   "export": "KeDelayExecutionThread",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "delay 15ms",
+     "offset": 168
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "ov event signaled",
+   "export": "NtWaitForSingleObjectEx",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "variable": "ov_ev"
+    },
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "zero_t",
+     "offset": 176
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "ov getresult completed fWait=1",
+   "export": "NetDll_WSAGetOverlappedResult",
+   "r3": "0000000000000001",
+   "capture": {
+    "xfer": "00000008",
+    "gflags": "00000000",
+    "ov_rx[:0x8]": "4f5645524c415021",
+    "ov_from": "000234647f0000010000000000000000",
+    "ov_fromlen": "00000010"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "ov_b"
+    },
+    {
+     "pointer": "wsa_ov",
+     "offset": 32
+    },
+    {
+     "pointer": "xfer",
+     "offset": 120
+    },
+    {
+     "value": 1
+    },
+    {
+     "pointer": "gflags",
+     "offset": 128
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "reset ov_ev",
+   "export": "NetDll_WSAResetEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "ov_ev"
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "ov wsarecvfrom post 2",
+   "export": "NetDll_WSARecvFrom",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "ov_b"
+    },
+    {
+     "pointer": "ov_wsabuf",
+     "offset": 72
+    },
+    {
+     "value": 1
+    },
+    {
+     "pointer": "ov_cnt",
+     "offset": 80
+    },
+    {
+     "pointer": "ov_flags",
+     "offset": 88
+    },
+    {
+     "pointer": "ov_from",
+     "offset": 96
+    },
+    {
+     "pointer": "ov_fromlen",
+     "offset": 112
+    },
+    {
+     "pointer": "wsa_ov",
+     "offset": 32
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "cancel overlapped io",
+   "export": "NetDll_WSACancelOverlappedIO",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "ov_b"
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "settle cancel",
+   "export": "KeDelayExecutionThread",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "delay 10ms",
+     "offset": 184
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "ov getresult after cancel",
+   "export": "NetDll_WSAGetOverlappedResult",
+   "r3": "0000000000000000",
+   "capture": {
+    "xfer": "cdcdcdcd"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "ov_b"
+    },
+    {
+     "pointer": "wsa_ov",
+     "offset": 32
+    },
+    {
+     "pointer": "xfer",
+     "offset": 120
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "gflags",
+     "offset": 128
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "ov getresult after cancel err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002777",
+   "args": []
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "close ov_ev",
+   "export": "NetDll_WSACloseEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "ov_ev"
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "close ov_a",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "ov_a"
+    }
+   ]
+  },
+  {
+   "scenario": "overlapped winsock",
+   "name": "close ov_b",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "ov_b"
+    }
+   ]
+  },
+  {
+   "scenario": "udp broadcast and lookups",
+   "name": "create bc",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "udp broadcast and lookups",
+   "name": "set SO_BROADCAST=1",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "bc"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 32
+    },
+    {
+     "pointer": "one",
+     "offset": 0
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "udp broadcast and lookups",
+   "name": "broadcast sendto 8B",
+   "export": "NetDll_sendto",
+   "r3": "0000000000000008",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "bc"
+    },
+    {
+     "pointer": "bmsg",
+     "offset": 8
+    },
+    {
+     "value": 8
+    },
+    {
+     "value": 0
+    },
+    {
+     "pointer": "bdst",
+     "offset": 24
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "udp broadcast and lookups",
+   "name": "broadcast sendto err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002777",
+   "args": []
+  },
+  {
+   "scenario": "udp broadcast and lookups",
+   "name": "close bc",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "bc"
+    }
+   ]
+  },
+  {
+   "scenario": "udp broadcast and lookups",
+   "name": "create qev",
+   "export": "NetDll_WSACreateEvent",
+   "args": []
+  },
+  {
+   "scenario": "udp broadcast and lookups",
+   "name": "qos service lookup",
+   "export": "NetDll_XNetQosServiceLookup",
+   "r3": "000000000000271D",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    },
+    {
+     "variable": "qev"
+    },
+    {
+     "pointer": "pqos",
+     "offset": 40
+    }
+   ]
+  },
+  {
+   "scenario": "udp broadcast and lookups",
+   "name": "qos release",
+   "export": "NetDll_XNetQosRelease",
+   "r3": "0000000000002726",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "qos_ptr"
+    }
+   ]
+  },
+  {
+   "scenario": "udp broadcast and lookups",
+   "name": "close qev",
+   "export": "NetDll_WSACloseEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "qev"
+    }
+   ]
+  },
+  {
+   "scenario": "cleanup",
+   "name": "wsa cleanup",
+   "export": "NetDll_WSACleanup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    }
+   ]
+  },
+  {
+   "scenario": "cleanup",
+   "name": "xnet cleanup",
+   "export": "NetDll_XNetCleanup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 0
+    }
+   ]
+  }
+ ]
+}
