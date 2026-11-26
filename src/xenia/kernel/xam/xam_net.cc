@@ -7,10 +7,17 @@
  ******************************************************************************
  */
 
+#include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <string>
+#include <thread>
 #include <vector>
 
 #include "xenia/base/cvar.h"
@@ -31,13 +38,20 @@
 // NOTE: must be included last as it expects windows.h to already be included.
 #define _WINSOCK_DEPRECATED_NO_WARNINGS  // inet_addr
 #include <winsock2.h>                    // NOLINT(build/include_order)
+#include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#if defined(__APPLE__) || defined(__FreeBSD__)
+#include <net/if_dl.h>
+#endif
 #include <netinet/in.h>
 #include <netinet/ip.h>
 #include <poll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <unistd.h>
 #include <climits>
 #endif
 
@@ -59,6 +73,21 @@ DEFINE_bool(xnet_console_link, true,
             "XNetGetTitleXnAddr on every tick. false restores the old "
             "static-address, no-link reports.",
             "Network");
+
+DEFINE_string(xnet_lan_ip, "",
+              "Override IPv4 address reported by XNetGetTitleXnAddr (empty = "
+              "auto-detect active LAN interface, fallback 127.0.0.1).",
+              "Network");
+
+DEFINE_string(xnet_mac_address, "",
+              "Override 6-byte MAC address (XX:XX:XX:XX:XX:XX) reported in "
+              "XNADDR.abEnet (empty = auto-detect active LAN interface MAC).",
+              "Network");
+
+DEFINE_uint32(xnet_qos_port, 3075,
+              "UDP port for macXenos LAN XNetQosListen / XNetQosLookup "
+              "discovery and RTT probing.",
+              "Network");
 
 namespace xe {
 namespace kernel {
@@ -290,13 +319,225 @@ struct XNetQosListenerEntry {
   bool enabled = false;
   std::vector<uint8_t> data;
   uint32_t bits_per_sec = 0;
+  uint32_t requests_received = 0;
+  uint32_t requests_answered = 0;
+  uint32_t data_bytes_sent = 0;
 };
+struct XNetQosLookupTask {
+  std::atomic<bool> cancel{false};
+  std::thread worker;
+};
+
 static std::mutex xnet_state_mutex;
 static std::map<std::array<uint8_t, 8>, std::array<uint8_t, 16>> xnet_keys;
 static std::map<uint32_t, XNetPeerEntry> xnet_peers;
 static std::map<std::array<uint8_t, 8>, XNetQosListenerEntry>
     xnet_qos_listeners;
+static std::map<uint32_t, std::unique_ptr<XNetQosLookupTask>>
+    xnet_qos_lookups;
 static uint32_t xnet_next_virtual_ip = 1;  // 0.0.0.1, 0.0.0.2, ...
+
+// Lightweight LAN QoS UDP protocol for macXenos <-> macXenos XNetQosListen /
+// XNetQosLookup exchange.
+constexpr uint8_t kQosMagic[4] = {'X', 'Q', 'O', 'S'};
+constexpr uint8_t kQosVersion = 1;
+constexpr uint8_t kQosTypeReq = 0;
+constexpr uint8_t kQosTypeRsp = 1;
+constexpr size_t kQosHeaderSize = 26;  // 4+1+1+2+4+8+6
+constexpr uint32_t kMaxQosDataBytes = 1024;
+
+static std::mutex xnet_qos_responder_mutex;
+static std::atomic<bool> xnet_qos_responder_stop{false};
+static std::thread xnet_qos_responder_thread;
+
+static void FillTitleXnAddrInternal(XNADDR* addr_ptr);
+
+static bool IsZeroMac(const uint8_t mac[6]) {
+  return (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0;
+}
+
+static void StopQosResponder() {
+  std::thread to_join;
+  {
+    std::lock_guard<std::mutex> lock(xnet_qos_responder_mutex);
+    xnet_qos_responder_stop.store(true);
+    if (xnet_qos_responder_thread.joinable()) {
+      to_join = std::move(xnet_qos_responder_thread);
+    }
+  }
+  if (to_join.joinable()) {
+    to_join.join();
+  }
+}
+
+static void EnsureQosResponderStarted() {
+  std::lock_guard<std::mutex> lock(xnet_qos_responder_mutex);
+  if (xnet_qos_responder_thread.joinable()) {
+    return;
+  }
+  xnet_qos_responder_stop.store(false);
+  const uint16_t qos_port = uint16_t(cvars::xnet_qos_port);
+  xnet_qos_responder_thread = std::thread([qos_port]() {
+#ifdef XE_PLATFORM_WIN32
+    SOCKET fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd == INVALID_SOCKET) return;
+#else
+    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd < 0) return;
+#endif
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one),
+               sizeof(one));
+#ifdef SO_REUSEPORT
+    setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, reinterpret_cast<const char*>(&one),
+               sizeof(one));
+#endif
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&one),
+               sizeof(one));
+
+    sockaddr_in bind_addr = {};
+#if XE_PLATFORM_MAC
+    bind_addr.sin_len = sizeof(sockaddr_in);
+#endif
+    bind_addr.sin_family = AF_INET;
+    bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    bind_addr.sin_port = htons(qos_port);
+    if (bind(fd, reinterpret_cast<sockaddr*>(&bind_addr), sizeof(bind_addr)) <
+        0) {
+      XELOGW("XNet QoS responder: bind UDP port {} failed", qos_port);
+#ifdef XE_PLATFORM_WIN32
+      closesocket(fd);
+#else
+      close(fd);
+#endif
+      return;
+    }
+
+    std::vector<uint8_t> buf(2048);
+    while (!xnet_qos_responder_stop.load()) {
+#ifndef XE_PLATFORM_WIN32
+      struct pollfd pfd = {};
+      pfd.fd = fd;
+      pfd.events = POLLIN;
+      if (poll(&pfd, 1, 20) <= 0) continue;
+#else
+      fd_set rfds;
+      FD_ZERO(&rfds);
+      FD_SET(fd, &rfds);
+      timeval tv = {0, 20000};
+      if (select(0, &rfds, nullptr, nullptr, &tv) <= 0) continue;
+#endif
+      sockaddr_in from = {};
+      socklen_t from_len = sizeof(from);
+      auto n = recvfrom(fd, reinterpret_cast<char*>(buf.data()),
+                        static_cast<int>(buf.size()), 0,
+                        reinterpret_cast<sockaddr*>(&from), &from_len);
+      if (n < static_cast<decltype(n)>(kQosHeaderSize)) continue;
+      if (std::memcmp(buf.data(), kQosMagic, 4) != 0) continue;
+      if (buf[4] != kQosVersion || buf[5] != kQosTypeReq) continue;
+
+      std::array<uint8_t, 8> kid{};
+      std::memcpy(kid.data(), buf.data() + 12, 8);
+      const uint8_t* target_mac = buf.data() + 20;
+
+      XNADDR own = {};
+      FillTitleXnAddrInternal(&own);
+      if (!IsZeroMac(target_mac) &&
+          std::memcmp(target_mac, own.abEnet, 6) != 0) {
+        continue;
+      }
+
+      std::vector<uint8_t> rsp;
+      {
+        std::lock_guard<std::mutex> g(xnet_state_mutex);
+        auto it = xnet_qos_listeners.find(kid);
+        if (it == xnet_qos_listeners.end() || !it->second.enabled) {
+          continue;
+        }
+        auto& entry = it->second;
+        entry.requests_received++;
+        entry.requests_answered++;
+        const uint16_t dlen =
+            uint16_t(std::min<size_t>(entry.data.size(), kMaxQosDataBytes));
+        entry.data_bytes_sent += dlen;
+
+        rsp.resize(kQosHeaderSize + dlen);
+        std::memcpy(rsp.data(), kQosMagic, 4);
+        rsp[4] = kQosVersion;
+        rsp[5] = kQosTypeRsp;
+        xe::store_and_swap<uint16_t>(rsp.data() + 6, dlen);
+        std::memcpy(rsp.data() + 8, buf.data() + 8, 4);  // echo seq
+        std::memcpy(rsp.data() + 12, kid.data(), 8);
+        std::memcpy(rsp.data() + 20, own.abEnet, 6);
+        if (dlen) {
+          std::memcpy(rsp.data() + kQosHeaderSize, entry.data.data(), dlen);
+        }
+      }
+      sendto(fd, reinterpret_cast<const char*>(rsp.data()),
+             static_cast<int>(rsp.size()), 0,
+             reinterpret_cast<sockaddr*>(&from), from_len);
+    }
+
+#ifdef XE_PLATFORM_WIN32
+    closesocket(fd);
+#else
+    close(fd);
+#endif
+  });
+}
+
+static void CancelAndJoinAllQosLookups() {
+  std::map<uint32_t, std::unique_ptr<XNetQosLookupTask>> tasks;
+  {
+    std::lock_guard<std::mutex> lock(xnet_state_mutex);
+    tasks.swap(xnet_qos_lookups);
+  }
+  for (auto& kv : tasks) {
+    if (kv.second) {
+      kv.second->cancel.store(true);
+      if (kv.second->worker.joinable()) {
+        kv.second->worker.join();
+      }
+    }
+  }
+}
+
+struct XNetAtExitGuard {
+  ~XNetAtExitGuard() {
+    CancelAndJoinAllQosLookups();
+    StopQosResponder();
+  }
+};
+static XNetAtExitGuard xnet_atexit_guard;
+
+bool XNetResolveVirtualToHostIP(uint32_t guest_ip_host_order,
+                                uint32_t* host_ip_host_order) {
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  auto it = xnet_peers.find(guest_ip_host_order);
+  if (it == xnet_peers.end()) {
+    return false;
+  }
+  const uint32_t peer_ip = ntohl(it->second.xnaddr.ina.s_addr);
+  if (host_ip_host_order) {
+    *host_ip_host_order = peer_ip ? peer_ip : INADDR_LOOPBACK;
+  }
+  return true;
+}
+
+bool XNetResolveHostToVirtualIP(uint32_t host_ip_host_order,
+                                uint32_t* guest_ip_host_order) {
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  for (const auto& kv : xnet_peers) {
+    const uint32_t peer_ip = ntohl(kv.second.xnaddr.ina.s_addr);
+    if (peer_ip != 0 && peer_ip == host_ip_host_order) {
+      if (guest_ip_host_order) {
+        *guest_ip_host_order = kv.first;
+      }
+      return true;
+    }
+  }
+  return false;
+}
 
 static std::array<uint8_t, 8> ReadXnkid(const void* ptr) {
   std::array<uint8_t, 8> id{};
@@ -307,6 +548,8 @@ static std::array<uint8_t, 8> ReadXnkid(const void* ptr) {
 }
 
 dword_result_t NetDll_XNetCleanup_entry(dword_t caller, lpvoid_t params) {
+  CancelAndJoinAllQosLookups();
+  StopQosResponder();
   std::lock_guard<std::mutex> lock(xnet_state_mutex);
   xnet_keys.clear();
   xnet_peers.clear();
@@ -754,25 +997,96 @@ struct XnAddrStatus {
   static constexpr uint32_t XNET_GET_XNADDR_TROUBLESHOOT = 0x00008000;
 };
 
+static bool ParseMacString(const std::string& str, uint8_t out[6]) {
+  unsigned int b[6] = {};
+  if (std::sscanf(str.c_str(), "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3],
+                  &b[4], &b[5]) != 6) {
+    return false;
+  }
+  for (int i = 0; i < 6; ++i) {
+    if (b[i] > 0xFF) return false;
+    out[i] = uint8_t(b[i]);
+  }
+  return true;
+}
+
+static void DetectLanIdentity(uint32_t* out_ip_net_order, uint8_t out_mac[6]) {
+  uint32_t ip_net = htonl(INADDR_LOOPBACK);
+  uint8_t mac[6] = {0x00, 0x50, 0xF2, 0xCC, 0xCC, 0xCC};
+
+#ifndef XE_PLATFORM_WIN32
+  struct ifaddrs* ifaddr = nullptr;
+  if (getifaddrs(&ifaddr) == 0 && ifaddr) {
+    std::string chosen_if;
+    int best_score = -1;
+    for (auto* ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
+      if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+      if (!(ifa->ifa_flags & IFF_UP) || !(ifa->ifa_flags & IFF_RUNNING)) {
+        continue;
+      }
+      if (ifa->ifa_flags & IFF_LOOPBACK) continue;
+      auto* sin = reinterpret_cast<sockaddr_in*>(ifa->ifa_addr);
+      const uint32_t host_ip = ntohl(sin->sin_addr.s_addr);
+      if ((host_ip >> 16) == 0xA9FEu) continue;  // skip 169.254.x.x link-local
+      std::string name = ifa->ifa_name ? ifa->ifa_name : "";
+      int score = 1;
+      if (name == "en0") {
+        score = 10;
+      } else if (name.rfind("en", 0) == 0 || name.rfind("eth", 0) == 0) {
+        score = 8;
+      } else if (name.rfind("utun", 0) == 0 || name.rfind("awdl", 0) == 0 ||
+                 name.rfind("llw", 0) == 0) {
+        score = 0;
+      }
+      if (score > best_score) {
+        best_score = score;
+        ip_net = sin->sin_addr.s_addr;
+        chosen_if = name;
+      }
+    }
+#if defined(__APPLE__) || defined(__FreeBSD__)
+    if (!chosen_if.empty()) {
+      for (auto* ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_LINK) continue;
+        if (!ifa->ifa_name || chosen_if != ifa->ifa_name) continue;
+        auto* sdl = reinterpret_cast<sockaddr_dl*>(ifa->ifa_addr);
+        if (sdl->sdl_alen == 6) {
+          std::memcpy(mac, LLADDR(sdl), 6);
+          break;
+        }
+      }
+    }
+#endif
+    freeifaddrs(ifaddr);
+  }
+#endif
+
+  if (!cvars::xnet_lan_ip.empty()) {
+    in_addr parsed = {};
+    if (inet_pton(AF_INET, cvars::xnet_lan_ip.c_str(), &parsed) == 1) {
+      ip_net = parsed.s_addr;
+    }
+  }
+  if (!cvars::xnet_mac_address.empty()) {
+    uint8_t parsed_mac[6] = {};
+    if (ParseMacString(cvars::xnet_mac_address, parsed_mac)) {
+      std::memcpy(mac, parsed_mac, 6);
+    }
+  }
+
+  *out_ip_net_order = ip_net;
+  std::memcpy(out_mac, mac, 6);
+}
+
 static void FillTitleXnAddrInternal(XNADDR* addr_ptr) {
-  // Just return a loopback address atm. (The console reports its LAN address;
-  // XNetXnAddrToInAddr of its own XNADDR gives 127.0.0.1 there too.)
-  addr_ptr->ina.s_addr = htonl(INADDR_LOOPBACK);
+  uint32_t ip_net = htonl(INADDR_LOOPBACK);
+  uint8_t mac[6] = {0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
+  DetectLanIdentity(&ip_net, mac);
+
+  addr_ptr->ina.s_addr = ip_net;
   addr_ptr->inaOnline.s_addr = 0;
   addr_ptr->wPortOnline = 0;
-
-  // TODO(gibbed): A proper mac address.
-  // RakNet's 360 version appears to depend on abEnet to create "random" 64-bit
-  // numbers. A zero value will cause RakPeer::Startup to fail. This causes
-  // 58411436 to crash on startup.
-  // The 360-specific code is scrubbed from the RakNet repo, but there's still
-  // traces of what it's doing which match the game code.
-  // https://github.com/facebookarchive/RakNet/blob/master/Source/RakPeer.cpp#L382
-  // https://github.com/facebookarchive/RakNet/blob/master/Source/RakPeer.cpp#L4527
-  // https://github.com/facebookarchive/RakNet/blob/master/Source/RakPeer.cpp#L4467
-  // "Mac address is a poor solution because you can't have multiple connections
-  // from the same system"
-  std::memset(addr_ptr->abEnet, 0xCC, 6);
+  std::memcpy(addr_ptr->abEnet, mac, 6);
 
   std::memset(addr_ptr->abOnline, 0, 20);
   if (cvars::xnet_console_link) {
@@ -852,9 +1166,10 @@ dword_result_t NetDll_XNetXnAddrToInAddr_entry(dword_t caller,
   FillTitleXnAddrInternal(&own);
   if (cvars::xnet_resolve_own_address &&
       !std::memcmp(xn_addr->abEnet, own.abEnet, sizeof(own.abEnet))) {
-    std::memcpy(in_addr, &own.ina, sizeof(own.ina));
+    // Retail Xbox 360 maps its own XNADDR to 127.0.0.1 regardless of its LAN IP.
+    xe::store_and_swap<uint32_t>(in_addr, INADDR_LOOPBACK);
     XELOGD("XNetXnAddrToInAddr: own address -> {:08X}",
-           uint32_t(ntohl(own.ina.s_addr)));
+           uint32_t(INADDR_LOOPBACK));
     return 0;
   }
 
@@ -889,7 +1204,7 @@ dword_result_t NetDll_XNetInAddrToXnAddr_entry(dword_t caller, dword_t in_addr,
   XNADDR own = {};
   FillTitleXnAddrInternal(&own);
   const uint32_t own_ip_be = ntohl(own.ina.s_addr);
-  if (uint32_t(in_addr) == own_ip_be) {
+  if (uint32_t(in_addr) == INADDR_LOOPBACK || uint32_t(in_addr) == own_ip_be) {
     if (xn_addr) {
       *xn_addr = own;
     }
@@ -1016,6 +1331,280 @@ dword_result_t NetDll_XNetDnsRelease_entry(dword_t caller,
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetDnsRelease, kNetworking, kStub);
 
+constexpr uint8_t kXNetXnQosInfoComplete = 0x01;
+constexpr uint8_t kXNetXnQosInfoTargetContacted = 0x02;
+constexpr uint8_t kXNetXnQosInfoTargetDisabled = 0x04;
+constexpr uint8_t kXNetXnQosInfoDataReceived = 0x08;
+
+dword_result_t NetDll_XNetQosLookup_entry(
+    dword_t caller, dword_t cxna, lpdword_t apxna, lpdword_t apxnkid,
+    lpdword_t apxnkey, dword_t cina, lpdword_t aina, lpdword_t adw_service_id,
+    dword_t num_probes, dword_t bits_per_sec, dword_t flags,
+    dword_t event_handle, lpdword_t pqos) {
+  if (!pqos || (cxna == 0 && cina == 0)) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  if (cxna > 0 && (!apxna || !apxnkid)) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+
+  const uint32_t total = uint32_t(cxna) + uint32_t(cina);
+  if (total > 64) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+
+  struct PeerTarget {
+    XNADDR xnaddr = {};
+    std::array<uint8_t, 8> xnkid = {};
+    bool valid = false;
+  };
+  std::vector<PeerTarget> targets(total);
+  for (uint32_t i = 0; i < cxna; ++i) {
+    const uint32_t xna_guest = uint32_t(apxna[i]);
+    const uint32_t kid_guest = uint32_t(apxnkid[i]);
+    if (!xna_guest || !kid_guest) continue;
+    std::memcpy(&targets[i].xnaddr, kernel_memory()->TranslateVirtual(xna_guest),
+                sizeof(XNADDR));
+    targets[i].xnkid = ReadXnkid(kernel_memory()->TranslateVirtual(kid_guest));
+    targets[i].valid = true;
+  }
+
+  // Allocate a single guest block holding XNQOS + XNQOSINFO[total] + per-peer
+  // QoS data buffers so XNetQosRelease frees everything cleanly.
+  const uint32_t header_size =
+      uint32_t(offsetof(XNQOS, info) + total * sizeof(XNQOSINFO));
+  const uint32_t alloc_size = header_size + total * kMaxQosDataBytes;
+  const uint32_t qos_guest = kernel_memory()->SystemHeapAlloc(alloc_size);
+  if (!qos_guest) {
+    return uint32_t(X_WSAError::X_WSASYSCALLFAILURE);
+  }
+  uint8_t* qos_host = kernel_memory()->TranslateVirtual(qos_guest);
+  std::memset(qos_host, 0, alloc_size);
+  auto* qos = reinterpret_cast<XNQOS*>(qos_host);
+  qos->count = total;
+  qos->count_pending = total;
+  *pqos = qos_guest;
+
+  auto task = std::make_unique<XNetQosLookupTask>();
+  auto* task_ptr = task.get();
+  KernelState* ks = kernel_state();
+  const uint32_t probes_to_send =
+      std::clamp<uint32_t>(num_probes ? uint32_t(num_probes) : 1u, 1u, 8u);
+  const uint16_t qos_port = uint16_t(cvars::xnet_qos_port);
+
+  task->worker = std::thread([task_ptr, ks, qos_guest, header_size, targets,
+                              total, probes_to_send, qos_port, event_handle]() {
+    XNADDR own = {};
+    FillTitleXnAddrInternal(&own);
+    const uint32_t own_ip_host = ntohl(own.ina.s_addr);
+
+    auto* qos_mem =
+        reinterpret_cast<XNQOS*>(ks->memory()->TranslateVirtual(qos_guest));
+
+#ifdef XE_PLATFORM_WIN32
+    SOCKET fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#else
+    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#endif
+    if (fd >= 0) {
+      int one = 1;
+      setsockopt(fd, SOL_SOCKET, SO_BROADCAST,
+                 reinterpret_cast<const char*>(&one), sizeof(one));
+    }
+
+    uint32_t seq_counter = 1;
+    std::vector<uint8_t> rx_buf(2048);
+
+    for (uint32_t i = 0; i < total; ++i) {
+      if (task_ptr->cancel.load()) break;
+      auto& info = qos_mem->info[i];
+      if (!targets[i].valid) {
+        info.flags = kXNetXnQosInfoComplete;
+        uint32_t pend = uint32_t(qos_mem->count_pending);
+        if (pend > 0) qos_mem->count_pending = pend - 1;
+        continue;
+      }
+
+      const auto& peer = targets[i];
+      const uint32_t peer_ip_host = ntohl(peer.xnaddr.ina.s_addr);
+      const uint32_t data_guest = qos_guest + header_size + i * kMaxQosDataBytes;
+      uint8_t* data_host = ks->memory()->TranslateVirtual(data_guest);
+
+      // Fast path: probing our own instance's registered QoS listener.
+      if (std::memcmp(peer.xnaddr.abEnet, own.abEnet, 6) == 0) {
+        std::lock_guard<std::mutex> g(xnet_state_mutex);
+        auto it = xnet_qos_listeners.find(peer.xnkid);
+        if (it != xnet_qos_listeners.end() && it->second.enabled) {
+          info.probes_xmit = uint16_t(probes_to_send);
+          info.probes_recv = uint16_t(probes_to_send);
+          info.rtt_min_in_msecs = 1;
+          info.rtt_med_in_msecs = 1;
+          info.up_bits_per_sec = 65536;
+          info.down_bits_per_sec = 65536;
+          uint8_t f = kXNetXnQosInfoComplete | kXNetXnQosInfoTargetContacted;
+          if (!it->second.data.empty()) {
+            const uint16_t dlen = uint16_t(
+                std::min<size_t>(it->second.data.size(), kMaxQosDataBytes));
+            std::memcpy(data_host, it->second.data.data(), dlen);
+            info.data_len = dlen;
+            info.data_ptr = data_guest;
+            f |= kXNetXnQosInfoDataReceived;
+          }
+          info.flags = f;
+        } else {
+          info.flags = kXNetXnQosInfoComplete | kXNetXnQosInfoTargetContacted |
+                       kXNetXnQosInfoTargetDisabled;
+        }
+        uint32_t pend = uint32_t(qos_mem->count_pending);
+        if (pend > 0) qos_mem->count_pending = pend - 1;
+        continue;
+      }
+
+      // Remote (or same-host second instance) UDP QoS probe.
+      uint16_t sent = 0;
+      uint16_t recvd = 0;
+      std::vector<uint16_t> rtts;
+      std::vector<uint8_t> qos_blob;
+
+      if (fd >= 0) {
+        sockaddr_in dst = {};
+#if XE_PLATFORM_MAC
+        dst.sin_len = sizeof(sockaddr_in);
+#endif
+        dst.sin_family = AF_INET;
+        // Same-machine peers share our LAN IP, so broadcast with target MAC
+        // so SO_REUSEPORT delivers the request to the peer instance.
+        const bool same_host =
+            (peer_ip_host == 0 || peer_ip_host == INADDR_LOOPBACK ||
+             peer_ip_host == own_ip_host);
+        dst.sin_addr.s_addr =
+            htonl(same_host ? INADDR_BROADCAST : peer_ip_host);
+        dst.sin_port = htons(qos_port);
+
+        for (uint32_t p = 0; p < probes_to_send && !task_ptr->cancel.load();
+             ++p) {
+          const uint32_t seq = seq_counter++;
+          uint8_t req[kQosHeaderSize] = {};
+          std::memcpy(req, kQosMagic, 4);
+          req[4] = kQosVersion;
+          req[5] = kQosTypeReq;
+          xe::store_and_swap<uint16_t>(req + 6, 0);
+          xe::store_and_swap<uint32_t>(req + 8, seq);
+          std::memcpy(req + 12, peer.xnkid.data(), 8);
+          std::memcpy(req + 20, peer.xnaddr.abEnet, 6);
+
+          const auto t0 = std::chrono::steady_clock::now();
+          auto sret = sendto(fd, reinterpret_cast<const char*>(req),
+                             sizeof(req), 0, reinterpret_cast<sockaddr*>(&dst),
+                             sizeof(dst));
+          if (sret < 0 && same_host) {
+            dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            sret = sendto(fd, reinterpret_cast<const char*>(req), sizeof(req),
+                          0, reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+          }
+          if (sret < 0) continue;
+          sent++;
+
+          // Wait up to 250ms for matching QoS response.
+          const auto deadline = t0 + std::chrono::milliseconds(250);
+          while (!task_ptr->cancel.load()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) break;
+            const int rem_ms = static_cast<int>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline -
+                                                                      now)
+                    .count());
+            const int wait_ms = std::clamp(rem_ms, 1, 20);
+#ifndef XE_PLATFORM_WIN32
+            struct pollfd pfd = {};
+            pfd.fd = fd;
+            pfd.events = POLLIN;
+            if (poll(&pfd, 1, wait_ms) <= 0) continue;
+#else
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            FD_SET(fd, &rfds);
+            timeval tv = {0, wait_ms * 1000};
+            if (select(0, &rfds, nullptr, nullptr, &tv) <= 0) continue;
+#endif
+            sockaddr_in from = {};
+            socklen_t from_len = sizeof(from);
+            auto rn = recvfrom(fd, reinterpret_cast<char*>(rx_buf.data()),
+                               static_cast<int>(rx_buf.size()), 0,
+                               reinterpret_cast<sockaddr*>(&from), &from_len);
+            if (rn < static_cast<decltype(rn)>(kQosHeaderSize)) continue;
+            if (std::memcmp(rx_buf.data(), kQosMagic, 4) != 0) continue;
+            if (rx_buf[4] != kQosVersion || rx_buf[5] != kQosTypeRsp) continue;
+            if (xe::load_and_swap<uint32_t>(rx_buf.data() + 8) != seq) continue;
+            if (std::memcmp(rx_buf.data() + 12, peer.xnkid.data(), 8) != 0) {
+              continue;
+            }
+            const uint16_t dlen =
+                xe::load_and_swap<uint16_t>(rx_buf.data() + 6);
+            if (kQosHeaderSize + dlen > static_cast<size_t>(rn)) continue;
+            const auto ms = static_cast<uint16_t>(
+                std::max<int64_t>(1, std::chrono::duration_cast<
+                                         std::chrono::milliseconds>(
+                                         std::chrono::steady_clock::now() - t0)
+                                         .count()));
+            rtts.push_back(ms);
+            recvd++;
+            if (dlen > 0) {
+              qos_blob.assign(rx_buf.data() + kQosHeaderSize,
+                              rx_buf.data() + kQosHeaderSize +
+                                  std::min<uint16_t>(dlen, kMaxQosDataBytes));
+            }
+            break;
+          }
+        }
+      }
+
+      info.probes_xmit = sent;
+      info.probes_recv = recvd;
+      if (recvd > 0) {
+        std::sort(rtts.begin(), rtts.end());
+        info.rtt_min_in_msecs = rtts.front();
+        info.rtt_med_in_msecs = rtts[rtts.size() / 2];
+        info.up_bits_per_sec = 65536;
+        info.down_bits_per_sec = 65536;
+        uint8_t f = kXNetXnQosInfoComplete | kXNetXnQosInfoTargetContacted;
+        if (!qos_blob.empty()) {
+          std::memcpy(data_host, qos_blob.data(), qos_blob.size());
+          info.data_len = uint16_t(qos_blob.size());
+          info.data_ptr = data_guest;
+          f |= kXNetXnQosInfoDataReceived;
+        }
+        info.flags = f;
+      } else {
+        info.flags = kXNetXnQosInfoComplete;
+      }
+
+      uint32_t pend = uint32_t(qos_mem->count_pending);
+      if (pend > 0) qos_mem->count_pending = pend - 1;
+    }
+
+    if (fd >= 0) {
+#ifdef XE_PLATFORM_WIN32
+      closesocket(fd);
+#else
+      close(fd);
+#endif
+    }
+
+    if (!task_ptr->cancel.load() && event_handle) {
+      auto ev = ks->object_table()->LookupObject<XEvent>(event_handle);
+      if (ev) ev->Set(0, false);
+    }
+  });
+
+  {
+    std::lock_guard<std::mutex> lock(xnet_state_mutex);
+    xnet_qos_lookups[qos_guest] = std::move(task);
+  }
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetQosLookup, kNetworking, kImplemented);
+
 dword_result_t NetDll_XNetQosServiceLookup_entry(dword_t caller, dword_t flags,
                                                  dword_t event_handle,
                                                  lpdword_t pqos) {
@@ -1029,6 +1618,21 @@ dword_result_t NetDll_XNetQosRelease_entry(dword_t caller,
   if (!qos) {
     return uint32_t(X_WSAError::X_WSAEINVAL);
   }
+  std::unique_ptr<XNetQosLookupTask> task;
+  {
+    std::lock_guard<std::mutex> lock(xnet_state_mutex);
+    auto it = xnet_qos_lookups.find(qos.guest_address());
+    if (it != xnet_qos_lookups.end()) {
+      task = std::move(it->second);
+      xnet_qos_lookups.erase(it);
+    }
+  }
+  if (task) {
+    task->cancel.store(true);
+    if (task->worker.joinable()) {
+      task->worker.join();
+    }
+  }
   kernel_memory()->SystemHeapFree(qos.guest_address());
   return 0;
 }
@@ -1040,27 +1644,36 @@ dword_result_t NetDll_XNetQosListen_entry(dword_t caller, lpvoid_t id,
   if (!id) {
     return uint32_t(X_WSAError::X_WSAEINVAL);
   }
-  std::lock_guard<std::mutex> lock(xnet_state_mutex);
-  auto kid = ReadXnkid(id);
-  if (!xnet_keys.contains(kid)) {
-    return uint32_t(X_WSAError::X_WSAEINVAL);
+  bool should_start_responder = false;
+  {
+    std::lock_guard<std::mutex> lock(xnet_state_mutex);
+    auto kid = ReadXnkid(id);
+    if (!xnet_keys.contains(kid)) {
+      return uint32_t(X_WSAError::X_WSAEINVAL);
+    }
+    constexpr uint32_t kEnable = 0x01;
+    constexpr uint32_t kDisable = 0x02;
+    constexpr uint32_t kSetData = 0x04;
+    constexpr uint32_t kSetBps = 0x08;
+    constexpr uint32_t kRelease = 0x10;
+    if (flags & kRelease) {
+      xnet_qos_listeners.erase(kid);
+      return 0;
+    }
+    auto& entry = xnet_qos_listeners[kid];
+    if (flags & kEnable) {
+      entry.enabled = true;
+      should_start_responder = true;
+    }
+    if (flags & kDisable) entry.enabled = false;
+    if ((flags & kSetData) && data && data_size) {
+      entry.data.assign(data.as<uint8_t*>(), data.as<uint8_t*>() + data_size);
+    }
+    if (flags & kSetBps) entry.bits_per_sec = bits_per_sec;
   }
-  constexpr uint32_t kEnable = 0x01;
-  constexpr uint32_t kDisable = 0x02;
-  constexpr uint32_t kSetData = 0x04;
-  constexpr uint32_t kSetBps = 0x08;
-  constexpr uint32_t kRelease = 0x10;
-  if (flags & kRelease) {
-    xnet_qos_listeners.erase(kid);
-    return 0;
+  if (should_start_responder) {
+    EnsureQosResponderStarted();
   }
-  auto& entry = xnet_qos_listeners[kid];
-  if (flags & kEnable) entry.enabled = true;
-  if (flags & kDisable) entry.enabled = false;
-  if ((flags & kSetData) && data && data_size) {
-    entry.data.assign(data.as<uint8_t*>(), data.as<uint8_t*>() + data_size);
-  }
-  if (flags & kSetBps) entry.bits_per_sec = bits_per_sec;
   return 0;
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetQosListen, kNetworking, kImplemented);
@@ -1076,10 +1689,15 @@ dword_result_t NetDll_XNetQosGetListenStats_entry(dword_t caller, lpvoid_t id,
   }
   std::lock_guard<std::mutex> lock(xnet_state_mutex);
   auto kid = ReadXnkid(id);
-  if (!xnet_qos_listeners.contains(kid)) {
+  auto it = xnet_qos_listeners.find(kid);
+  if (it == xnet_qos_listeners.end()) {
     return uint32_t(X_WSAError::X_WSAEINVAL);
   }
-  std::memset(stats_ptr.as<uint8_t*>() + 4, 0, 0x20);
+  uint8_t* out = stats_ptr.as<uint8_t*>();
+  std::memset(out + 4, 0, 0x20);
+  xe::store_and_swap<uint32_t>(out + 0x04, it->second.requests_received);
+  xe::store_and_swap<uint32_t>(out + 0x08, it->second.requests_answered);
+  xe::store_and_swap<uint32_t>(out + 0x0C, it->second.data_bytes_sent);
   return 0;
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetQosGetListenStats, kNetworking, kImplemented);

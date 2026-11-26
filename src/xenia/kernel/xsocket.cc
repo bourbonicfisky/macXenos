@@ -20,6 +20,7 @@
 #include "xenia/base/platform.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/xam_module.h"
+#include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xevent.h"
 
 #ifdef XE_PLATFORM_WIN32
@@ -59,16 +60,18 @@ bool IsRemappedHostPort(uint16_t host_port) {
 }
 
 // Guest destination port -> host port: a privileged port some local socket
-// was moved from, or any privileged port on a loopback or broadcast address
-// (another instance on this host made the same move).
-uint16_t HostDestinationPort(uint16_t guest_port, uint32_t guest_addr) {
+// was moved from, or any privileged port on a loopback, broadcast, or XNet
+// peer address (another macXenos instance made the same move).
+uint16_t HostDestinationPort(uint16_t guest_port, uint32_t guest_addr,
+                             bool resolved_xnet_peer) {
   if (!guest_port || guest_port >= 1024) {
     return guest_port;
   }
   const uint16_t shifted = uint16_t(guest_port + kPrivilegedPortShift);
   const bool loopback = (guest_addr >> 24) == 127;
   const bool broadcast = guest_addr == 0xFFFFFFFFu;
-  if (loopback || broadcast || IsRemappedHostPort(shifted)) {
+  if (loopback || broadcast || resolved_xnet_peer ||
+      IsRemappedHostPort(shifted)) {
     return shifted;
   }
   return guest_port;
@@ -78,7 +81,8 @@ uint16_t HostDestinationPort(uint16_t guest_port, uint32_t guest_addr) {
 uint16_t GuestPort(uint16_t host_port) {
   if (host_port > kPrivilegedPortShift &&
       host_port < kPrivilegedPortShift + 1024 &&
-      IsRemappedHostPort(host_port)) {
+      (host_port == uint16_t(1000 + kPrivilegedPortShift) ||
+       IsRemappedHostPort(host_port))) {
     return uint16_t(host_port - kPrivilegedPortShift);
   }
   return host_port;
@@ -92,14 +96,25 @@ void ToNativeAddress(const N_XSOCKADDR_IN& in, sockaddr_in* out) {
   out->sin_len = sizeof(sockaddr_in);
 #endif
   out->sin_family = AF_INET;
-  const uint32_t addr = uint32_t(in.sin_addr);
+  uint32_t addr = uint32_t(in.sin_addr);
+  uint32_t resolved = 0;
+  const bool is_xnet_peer = xam::XNetResolveVirtualToHostIP(addr, &resolved);
+  if (is_xnet_peer) {
+    addr = resolved;
+  }
   out->sin_addr.s_addr = htonl(addr);
-  out->sin_port = htons(HostDestinationPort(uint16_t(in.sin_port), addr));
+  out->sin_port =
+      htons(HostDestinationPort(uint16_t(in.sin_port), addr, is_xnet_peer));
 }
 
 void FromNativeAddress(const sockaddr_in& in, N_XSOCKADDR_IN* out) {
   out->sin_family = 2;  // AF_INET
-  out->sin_addr = ntohl(in.sin_addr.s_addr);
+  uint32_t addr = ntohl(in.sin_addr.s_addr);
+  uint32_t virt = 0;
+  if (xam::XNetResolveHostToVirtualIP(addr, &virt)) {
+    addr = virt;
+  }
+  out->sin_addr = addr;
   out->sin_port = GuestPort(ntohs(in.sin_port));
   std::memset(out->x_sin_zero, 0, sizeof(out->x_sin_zero));
 }
@@ -377,6 +392,16 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
     return X_STATUS_UNSUCCESSFUL;
   }
 
+  // On BSD/macOS, Winsock-style shared UDP binds (e.g. multiple instances on
+  // one machine sharing System Link broadcast port 1000/3074) require
+  // SO_REUSEPORT in addition to SO_REUSEADDR.
+#ifdef SO_REUSEPORT
+  if (level == 0xFFFF && optname == 0x0004 && type_ == SOCK_DGRAM) {
+    setsockopt(native_handle_, SOL_SOCKET, SO_REUSEPORT,
+               reinterpret_cast<const char*>(&int_val), sizeof(int_val));
+  }
+#endif
+
   // SO_BROADCAST
   if (level == 0xFFFF && optname == 0x0020) {
     broadcast_socket_ = (int_val != 0);
@@ -543,6 +568,17 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
            original_port, host_port);
   }
 
+  if (type_ == SOCK_DGRAM &&
+      (broadcast_socket_ || original_port == 1000 || original_port == 3074)) {
+    int one = 1;
+    setsockopt(native_handle_, SOL_SOCKET, SO_REUSEADDR,
+               reinterpret_cast<const char*>(&one), sizeof(one));
+#ifdef SO_REUSEPORT
+    setsockopt(native_handle_, SOL_SOCKET, SO_REUSEPORT,
+               reinterpret_cast<const char*>(&one), sizeof(one));
+#endif
+  }
+
   sockaddr_in native = {};
 #if XE_PLATFORM_MAC
   native.sin_len = sizeof(sockaddr_in);
@@ -684,8 +720,18 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
     ToNativeAddress(*to, &nto);
   }
 
-  return sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
-                to ? (sockaddr*)&nto : nullptr, to ? sizeof(nto) : 0);
+  int ret = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
+                   to ? (sockaddr*)&nto : nullptr, to ? sizeof(nto) : 0);
+#ifndef XE_PLATFORM_WIN32
+  if (ret < 0 && to && uint32_t(to->sin_addr) == 0xFFFFFFFFu &&
+      (errno == ENETUNREACH || errno == EHOSTUNREACH)) {
+    // Offline host fallback: deliver local broadcast to loopback.
+    nto.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ret = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
+                 (sockaddr*)&nto, sizeof(nto));
+  }
+#endif
+  return ret;
 }
 
 bool XSocket::QueuePacket(uint32_t src_ip, uint16_t src_port,

@@ -23,6 +23,14 @@ xe::cpu::Export* RegisterExport_xam(xe::cpu::Export* export_entry);
 // XNetGetTitleXnAddr returns) to `xnaddr`.
 void FillTitleXnAddr(void* xnaddr);
 
+// Translates a guest virtual peer IP (e.g. 0.0.0.1 assigned by
+// XNetXnAddrToInAddr) to the peer's host IPv4 address (host byte order),
+// and vice versa for incoming packets.
+bool XNetResolveVirtualToHostIP(uint32_t guest_ip_host_order,
+                                uint32_t* host_ip_host_order);
+bool XNetResolveHostToVirtualIP(uint32_t host_ip_host_order,
+                                uint32_t* guest_ip_host_order);
+
 // --log_input_census: logs each new (api, args, result, guest caller) tuple
 // once, and per-tuple call counts every 5 s.
 void InputCensusNote(const char* api, uint32_t a, uint32_t b, uint32_t c,
