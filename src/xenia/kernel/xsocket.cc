@@ -107,11 +107,12 @@ void ToNativeAddress(const N_XSOCKADDR_IN& in, sockaddr_in* out) {
       htons(HostDestinationPort(uint16_t(in.sin_port), addr, is_xnet_peer));
 }
 
-void FromNativeAddress(const sockaddr_in& in, N_XSOCKADDR_IN* out) {
+void FromNativeAddress(const sockaddr_in& in, N_XSOCKADDR_IN* out,
+                       bool allow_implicit_secure = false) {
   out->sin_family = 2;  // AF_INET
   uint32_t addr = ntohl(in.sin_addr.s_addr);
   uint32_t virt = 0;
-  if (xam::XNetResolveHostToVirtualIP(addr, &virt)) {
+  if (xam::XNetResolveHostToVirtualIP(addr, &virt, allow_implicit_secure)) {
     addr = virt;
   }
   out->sin_addr = addr;
@@ -165,6 +166,13 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
   if (native_handle_ == -1) {
     return X_STATUS_UNSUCCESSFUL;
   }
+
+#if defined(IP_RECVDSTADDR)
+  if (af == AF_INET && type == SOCK_DGRAM) {
+    int one = 1;
+    setsockopt(native_handle_, IPPROTO_IP, IP_RECVDSTADDR, &one, sizeof(one));
+  }
+#endif
 
   return X_STATUS_SUCCESS;
 }
@@ -684,10 +692,49 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
 
   sockaddr_in nfrom = {};
   socklen_t nfromlen = sizeof(sockaddr_in);
-  int ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len,
-                     flags, (sockaddr*)&nfrom, &nfromlen);
+  bool is_broadcast_dst = false;
+  int ret = -1;
+#if defined(IP_RECVDSTADDR)
+  if (type_ == SOCK_DGRAM && from) {
+    struct iovec iov = {};
+    iov.iov_base = buf;
+    iov.iov_len = buf_len;
+    alignas(struct cmsghdr) uint8_t cbuf[CMSG_SPACE(sizeof(struct in_addr))] =
+        {};
+    struct msghdr msg = {};
+    msg.msg_name = &nfrom;
+    msg.msg_namelen = nfromlen;
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = cbuf;
+    msg.msg_controllen = sizeof(cbuf);
+    ret = static_cast<int>(recvmsg(native_handle_, &msg, flags));
+    nfromlen = msg.msg_namelen;
+    if (ret >= 0) {
+      for (struct cmsghdr* cm = CMSG_FIRSTHDR(&msg); cm != nullptr;
+           cm = CMSG_NXTHDR(&msg, cm)) {
+        if (cm->cmsg_level == IPPROTO_IP && cm->cmsg_type == IP_RECVDSTADDR &&
+            cm->cmsg_len >= CMSG_LEN(sizeof(struct in_addr))) {
+          struct in_addr dst = {};
+          std::memcpy(&dst, CMSG_DATA(cm), sizeof(dst));
+          const uint32_t dst_host = ntohl(dst.s_addr);
+          is_broadcast_dst = (dst_host == 0xFFFFFFFFu) ||
+                             ((dst_host & 0xFFu) == 0xFFu) ||
+                             ((dst_host >> 28) == 0xEu);
+          break;
+        }
+      }
+    }
+  } else {
+    ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
+                   (sockaddr*)&nfrom, &nfromlen);
+  }
+#else
+  ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
+                 (sockaddr*)&nfrom, &nfromlen);
+#endif
   if (from && ret >= 0) {
-    FromNativeAddress(nfrom, from);
+    FromNativeAddress(nfrom, from, secure_ && !is_broadcast_dst);
   }
 
   if (from_len) {

@@ -29,7 +29,8 @@ void FillTitleXnAddr(void* xnaddr);
 bool XNetResolveVirtualToHostIP(uint32_t guest_ip_host_order,
                                 uint32_t* host_ip_host_order);
 bool XNetResolveHostToVirtualIP(uint32_t host_ip_host_order,
-                                uint32_t* guest_ip_host_order);
+                                uint32_t* guest_ip_host_order,
+                                bool allow_implicit_secure = false);
 
 // --log_input_census: logs each new (api, args, result, guest caller) tuple
 // once, and per-tuple call counts every 5 s.

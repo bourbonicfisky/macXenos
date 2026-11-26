@@ -331,6 +331,7 @@ struct XNetQosLookupTask {
 static std::mutex xnet_state_mutex;
 static std::map<std::array<uint8_t, 8>, std::array<uint8_t, 16>> xnet_keys;
 static std::map<uint32_t, XNetPeerEntry> xnet_peers;
+static std::map<uint32_t, uint32_t> xnet_learned_hosts;
 static std::map<std::array<uint8_t, 8>, XNetQosListenerEntry>
     xnet_qos_listeners;
 static std::map<uint32_t, std::unique_ptr<XNetQosLookupTask>>
@@ -510,33 +511,74 @@ struct XNetAtExitGuard {
 };
 static XNetAtExitGuard xnet_atexit_guard;
 
+static uint32_t DeterministicVirtualIP(uint32_t host_ip_host_order) {
+  // Xbox 360 secure IN_ADDRs have top octet 0x00 (0.x.y.z). Deriving
+  // 0.<b2>.<b3>.<b4> from the remote LAN IPv4 address ensures inbound unicast
+  // packets on a secure socket yield the exact same virtual IN_ADDR that
+  // XNetXnAddrToInAddr() subsequently assigns.
+  const uint32_t v = host_ip_host_order & 0x00FFFFFFu;
+  return v ? v : 1u;
+}
+
 bool XNetResolveVirtualToHostIP(uint32_t guest_ip_host_order,
                                 uint32_t* host_ip_host_order) {
   std::lock_guard<std::mutex> lock(xnet_state_mutex);
   auto it = xnet_peers.find(guest_ip_host_order);
-  if (it == xnet_peers.end()) {
-    return false;
+  if (it != xnet_peers.end()) {
+    const uint32_t peer_ip = ntohl(it->second.xnaddr.ina.s_addr);
+    if (host_ip_host_order) {
+      *host_ip_host_order = peer_ip ? peer_ip : INADDR_LOOPBACK;
+    }
+    return true;
   }
-  const uint32_t peer_ip = ntohl(it->second.xnaddr.ina.s_addr);
-  if (host_ip_host_order) {
-    *host_ip_host_order = peer_ip ? peer_ip : INADDR_LOOPBACK;
+  auto lit = xnet_learned_hosts.find(guest_ip_host_order);
+  if (lit != xnet_learned_hosts.end()) {
+    if (host_ip_host_order) {
+      *host_ip_host_order = lit->second;
+    }
+    return true;
   }
-  return true;
+  return false;
 }
 
 bool XNetResolveHostToVirtualIP(uint32_t host_ip_host_order,
-                                uint32_t* guest_ip_host_order) {
-  std::lock_guard<std::mutex> lock(xnet_state_mutex);
-  for (const auto& kv : xnet_peers) {
-    const uint32_t peer_ip = ntohl(kv.second.xnaddr.ina.s_addr);
-    if (peer_ip != 0 && peer_ip == host_ip_host_order) {
-      if (guest_ip_host_order) {
-        *guest_ip_host_order = kv.first;
+                                uint32_t* guest_ip_host_order,
+                                bool allow_implicit_secure) {
+  {
+    std::lock_guard<std::mutex> lock(xnet_state_mutex);
+    for (const auto& kv : xnet_peers) {
+      const uint32_t peer_ip = ntohl(kv.second.xnaddr.ina.s_addr);
+      if (peer_ip != 0 && peer_ip == host_ip_host_order) {
+        if (guest_ip_host_order) {
+          *guest_ip_host_order = kv.first;
+        }
+        return true;
       }
-      return true;
+    }
+    if (!allow_implicit_secure || xnet_keys.empty() ||
+        host_ip_host_order == 0 || (host_ip_host_order >> 24) == 127 ||
+        host_ip_host_order == 0xFFFFFFFFu) {
+      return false;
     }
   }
-  return false;
+
+  XNADDR own = {};
+  FillTitleXnAddrInternal(&own);
+  const uint32_t own_ip = ntohl(own.ina.s_addr);
+  if (host_ip_host_order == own_ip) {
+    return false;
+  }
+
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  if (xnet_keys.empty()) {
+    return false;
+  }
+  const uint32_t v_ip = DeterministicVirtualIP(host_ip_host_order);
+  xnet_learned_hosts[v_ip] = host_ip_host_order;
+  if (guest_ip_host_order) {
+    *guest_ip_host_order = v_ip;
+  }
+  return true;
 }
 
 static std::array<uint8_t, 8> ReadXnkid(const void* ptr) {
@@ -553,6 +595,7 @@ dword_result_t NetDll_XNetCleanup_entry(dword_t caller, lpvoid_t params) {
   std::lock_guard<std::mutex> lock(xnet_state_mutex);
   xnet_keys.clear();
   xnet_peers.clear();
+  xnet_learned_hosts.clear();
   xnet_qos_listeners.clear();
   xnet_next_virtual_ip = 1;
   return 0;
@@ -1015,6 +1058,34 @@ static void DetectLanIdentity(uint32_t* out_ip_net_order, uint8_t out_mac[6]) {
   uint8_t mac[6] = {0x00, 0x50, 0xF2, 0xCC, 0xCC, 0xCC};
 
 #ifndef XE_PLATFORM_WIN32
+  // Prefer the kernel's actual default-route outbound IPv4 address so our
+  // advertised XNADDR.ina matches the source IP stamped on outbound LAN
+  // broadcasts and unicast packets on multi-homed hosts.
+  uint32_t route_ip_net = 0;
+  {
+    int probe = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (probe >= 0) {
+      sockaddr_in dst = {};
+#if XE_PLATFORM_MAC
+      dst.sin_len = sizeof(sockaddr_in);
+#endif
+      dst.sin_family = AF_INET;
+      dst.sin_port = htons(53);
+      dst.sin_addr.s_addr = htonl(0x08080808u);  // 8.8.8.8 (no packets sent)
+      if (connect(probe, reinterpret_cast<sockaddr*>(&dst), sizeof(dst)) == 0) {
+        sockaddr_in local = {};
+        socklen_t local_len = sizeof(local);
+        if (getsockname(probe, reinterpret_cast<sockaddr*>(&local),
+                        &local_len) == 0 &&
+            local.sin_addr.s_addr != 0 &&
+            ntohl(local.sin_addr.s_addr) != INADDR_LOOPBACK) {
+          route_ip_net = local.sin_addr.s_addr;
+        }
+      }
+      close(probe);
+    }
+  }
+
   struct ifaddrs* ifaddr = nullptr;
   if (getifaddrs(&ifaddr) == 0 && ifaddr) {
     std::string chosen_if;
@@ -1030,7 +1101,9 @@ static void DetectLanIdentity(uint32_t* out_ip_net_order, uint8_t out_mac[6]) {
       if ((host_ip >> 16) == 0xA9FEu) continue;  // skip 169.254.x.x link-local
       std::string name = ifa->ifa_name ? ifa->ifa_name : "";
       int score = 1;
-      if (name == "en0") {
+      if (route_ip_net && sin->sin_addr.s_addr == route_ip_net) {
+        score = 100;
+      } else if (name == "en0") {
         score = 10;
       } else if (name.rfind("en", 0) == 0 || name.rfind("eth", 0) == 0) {
         score = 8;
@@ -1051,7 +1124,16 @@ static void DetectLanIdentity(uint32_t* out_ip_net_order, uint8_t out_mac[6]) {
         if (!ifa->ifa_name || chosen_if != ifa->ifa_name) continue;
         auto* sdl = reinterpret_cast<sockaddr_dl*>(ifa->ifa_addr);
         if (sdl->sdl_alen == 6) {
-          std::memcpy(mac, LLADDR(sdl), 6);
+          const uint8_t* raw_mac = reinterpret_cast<const uint8_t*>(LLADDR(sdl));
+          // Modern macOS redacts unentitled AF_LINK MACs to 02:00:00:00:00:00.
+          // Ignore all-zero or redacted placeholder MACs so every Mac on a LAN
+          // gets a unique abEnet instead of colliding with peers.
+          const bool redacted_or_zero =
+              (raw_mac[1] | raw_mac[2] | raw_mac[3] | raw_mac[4] |
+               raw_mac[5]) == 0;
+          if (!redacted_or_zero) {
+            std::memcpy(mac, raw_mac, 6);
+          }
           break;
         }
       }
@@ -1060,6 +1142,20 @@ static void DetectLanIdentity(uint32_t* out_ip_net_order, uint8_t out_mac[6]) {
     freeifaddrs(ifaddr);
   }
 #endif
+
+  // If no real hardware MAC was available (or macOS redacted it), derive a
+  // deterministic, unique locally-administered unicast MAC from the LAN IPv4
+  // address (02:58:AA:BB:CC:DD) so distinct Macs never collide in XNADDR.abEnet.
+  if (mac[0] == 0x00 && mac[1] == 0x50 && mac[2] == 0xF2 && mac[3] == 0xCC &&
+      mac[4] == 0xCC && mac[5] == 0xCC) {
+    const uint32_t h = ntohl(ip_net);
+    mac[0] = 0x02;
+    mac[1] = 0x58;  // 'X'
+    mac[2] = uint8_t((h >> 24) & 0xFF);
+    mac[3] = uint8_t((h >> 16) & 0xFF);
+    mac[4] = uint8_t((h >> 8) & 0xFF);
+    mac[5] = uint8_t(h & 0xFF);
+  }
 
   if (!cvars::xnet_lan_ip.empty()) {
     in_addr parsed = {};
@@ -1082,6 +1178,14 @@ static void FillTitleXnAddrInternal(XNADDR* addr_ptr) {
   uint32_t ip_net = htonl(INADDR_LOOPBACK);
   uint8_t mac[6] = {0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
   DetectLanIdentity(&ip_net, mac);
+
+  static std::atomic<bool> logged_once{false};
+  if (!logged_once.exchange(true)) {
+    const uint32_t h = ntohl(ip_net);
+    XELOGI("XNet identity: IP={}.{}.{}.{} MAC={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+           (h >> 24) & 0xFF, (h >> 16) & 0xFF, (h >> 8) & 0xFF, h & 0xFF,
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  }
 
   addr_ptr->ina.s_addr = ip_net;
   addr_ptr->inaOnline.s_addr = 0;
@@ -1164,12 +1268,16 @@ dword_result_t NetDll_XNetXnAddrToInAddr_entry(dword_t caller,
   }
   XNADDR own = {};
   FillTitleXnAddrInternal(&own);
+  const uint32_t req_ip = ntohl(xn_addr->ina.s_addr);
+  const uint32_t own_ip = ntohl(own.ina.s_addr);
   if (cvars::xnet_resolve_own_address &&
-      !std::memcmp(xn_addr->abEnet, own.abEnet, sizeof(own.abEnet))) {
+      !std::memcmp(xn_addr->abEnet, own.abEnet, sizeof(own.abEnet)) &&
+      (req_ip == own_ip || req_ip == INADDR_LOOPBACK || req_ip == 0)) {
     // Retail Xbox 360 maps its own XNADDR to 127.0.0.1 regardless of its LAN IP.
     xe::store_and_swap<uint32_t>(in_addr, INADDR_LOOPBACK);
-    XELOGD("XNetXnAddrToInAddr: own address -> {:08X}",
-           uint32_t(INADDR_LOOPBACK));
+    XELOGD("XNetXnAddrToInAddr: own ({}.{}.{}.{}) -> 127.0.0.1",
+           (req_ip >> 24) & 0xFF, (req_ip >> 16) & 0xFF, (req_ip >> 8) & 0xFF,
+           req_ip & 0xFF);
     return 0;
   }
 
@@ -1186,13 +1294,34 @@ dword_result_t NetDll_XNetXnAddrToInAddr_entry(dword_t caller,
       return 0;
     }
   }
-  uint32_t v_ip = xnet_next_virtual_ip++;
+  // Assign a deterministic 0.x.y.z virtual IN_ADDR for remote LAN peers so it
+  // matches inbound secure unicast packets mapped before XNetXnAddrToInAddr
+  // runs (and stays in Xbox 360's 0.0.0.0/8 secure IN_ADDR space). Fall back
+  // to sequential 0.0.0.x for same-host multi-instance peers or collisions.
+  uint32_t mapped_ip = 0;
+  if (req_ip != 0 && req_ip != INADDR_LOOPBACK && req_ip != own_ip) {
+    const uint32_t candidate = DeterministicVirtualIP(req_ip);
+    if (!xnet_peers.contains(candidate)) {
+      mapped_ip = candidate;
+    }
+  }
+  if (mapped_ip == 0) {
+    while (xnet_peers.contains(xnet_next_virtual_ip)) {
+      ++xnet_next_virtual_ip;
+    }
+    mapped_ip = xnet_next_virtual_ip++;
+  }
   XNetPeerEntry entry;
   entry.xnaddr = *xn_addr;
   entry.xnkid = kid;
   entry.connect_status = 0;  // XNET_CONNECT_STATUS_IDLE
-  xnet_peers[v_ip] = entry;
-  xe::store_and_swap<uint32_t>(in_addr, v_ip);
+  xnet_peers[mapped_ip] = entry;
+  xe::store_and_swap<uint32_t>(in_addr, mapped_ip);
+  XELOGD("XNetXnAddrToInAddr: peer {}.{}.{}.{} MAC={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} -> in_addr {:08X}",
+         (req_ip >> 24) & 0xFF, (req_ip >> 16) & 0xFF, (req_ip >> 8) & 0xFF,
+         req_ip & 0xFF, xn_addr->abEnet[0], xn_addr->abEnet[1],
+         xn_addr->abEnet[2], xn_addr->abEnet[3], xn_addr->abEnet[4],
+         xn_addr->abEnet[5], mapped_ip);
   return 0;
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetXnAddrToInAddr, kNetworking, kImplemented);
@@ -1289,7 +1418,30 @@ dword_result_t NetDll_XNetGetEthernetLinkStatus_entry(dword_t caller) {
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetGetEthernetLinkStatus, kNetworking, kStub);
 
-// Mapped peers report IDLE (0); own or unknown addresses report LOST (3).
+// Mapped peers report IDLE (0) until XNetConnect transitions them to
+// CONNECTED (2); own or unknown addresses report LOST (3).
+dword_result_t NetDll_XNetConnect_entry(dword_t caller, dword_t in_addr) {
+  if (uint32_t(in_addr) == INADDR_LOOPBACK) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  auto it = xnet_peers.find(uint32_t(in_addr));
+  if (it == xnet_peers.end()) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  it->second.connect_status = 2;  // XNET_CONNECT_STATUS_CONNECTED
+  XELOGD("XNetConnect: peer {:08X} -> CONNECTED", uint32_t(in_addr));
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetConnect, kNetworking, kImplemented);
+
+dword_result_t NetDll_XNetServerToInAddr_entry(dword_t caller, dword_t ina,
+                                               dword_t service_id,
+                                               lpvoid_t pina) {
+  return uint32_t(X_WSAError::X_WSAEINVAL);
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetServerToInAddr, kNetworking, kStub);
+
 dword_result_t NetDll_XNetGetConnectStatus_entry(dword_t caller,
                                                  dword_t in_addr) {
   std::lock_guard<std::mutex> lock(xnet_state_mutex);
@@ -1349,6 +1501,9 @@ dword_result_t NetDll_XNetQosLookup_entry(
   }
 
   const uint32_t total = uint32_t(cxna) + uint32_t(cina);
+  XELOGD("XNetQosLookup: cxna={} cina={} probes={} flags={:08X} event={:08X}",
+         uint32_t(cxna), uint32_t(cina), uint32_t(num_probes), uint32_t(flags),
+         uint32_t(event_handle));
   if (total > 64) {
     return uint32_t(X_WSAError::X_WSAEINVAL);
   }
