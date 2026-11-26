@@ -13,12 +13,14 @@
 #include <cstring>
 #include <mutex>
 #include <set>
+#include <vector>
 
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/xam_module.h"
+#include "xenia/kernel/xevent.h"
 
 #ifdef XE_PLATFORM_WIN32
 // clang-format off
@@ -31,6 +33,7 @@
 #include <netinet/in.h>
 #include <netinet/ip.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -152,13 +155,23 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
 }
 
 X_STATUS XSocket::Close() {
+  CancelOverlappedIO();
+  {
+    std::unique_lock<std::mutex> lock(ov_mutex_);
+    JoinOverlappedThreadLocked(lock);
+  }
+  if (native_handle_ == uint64_t(-1)) {
+    return X_STATUS_SUCCESS;
+  }
 #if XE_PLATFORM_WIN32
   int ret = closesocket(native_handle_);
 #else
   int ret = close(native_handle_);
 #endif
+  native_handle_ = uint64_t(-1);
 
   if (ret != 0) {
+    last_wsa_error_ = GetLastWSAError();
     return X_STATUS_UNSUCCESSFUL;
   }
 
@@ -167,47 +180,139 @@ X_STATUS XSocket::Close() {
 
 X_STATUS XSocket::GetOption(uint32_t level, uint32_t optname, void* optval_ptr,
                             uint32_t* optlen) {
-  int ret =
-      getsockopt(native_handle_, level, optname, static_cast<char*>(optval_ptr),
-                 reinterpret_cast<socklen_t*>(optlen));
-  if (ret < 0) {
-    // TODO: WSAGetLastError()
+  last_wsa_error_ = 0;
+  if (!optval_ptr || !optlen) {
+    last_wsa_error_ = uint32_t(X_WSAError::X_WSAEFAULT);
     return X_STATUS_UNSUCCESSFUL;
   }
+
+  const bool is_sol_socket = (level == 0xFFFF);
+  const bool is_tcp = (level == 0x6);
+  const bool is_bool_opt =
+      (is_sol_socket && (optname == 0x0004 || optname == 0x0020)) ||
+      (is_tcp && optname == 0x0001);
+  const bool is_int_opt =
+      is_sol_socket && (optname == 0x1001 || optname == 0x1002);
+  const bool is_timeo_opt =
+      is_sol_socket && (optname == 0x1005 || optname == 0x1006);
+  const bool is_type_opt = is_sol_socket && optname == 0x1008;
+  const bool is_linger_opt = is_sol_socket && optname == 0x0080;
+
+  if (!is_bool_opt && !is_int_opt && !is_timeo_opt && !is_type_opt &&
+      !is_linger_opt) {
+    // Xbox 360 rejects SO_ERROR (0x1007), IP_TTL, IP_TOS and unknown options
+    // with WSAENOPROTOOPT (0x273A) and zeroes a 4-byte output buffer.
+    if (*optlen >= 4) {
+      std::memset(optval_ptr, 0, 4);
+    }
+    last_wsa_error_ = uint32_t(X_WSAError::X_WSAENOPROTOOPT);
+    return X_STATUS_UNSUCCESSFUL;
+  }
+
+  if (*optlen < 4) {
+    last_wsa_error_ = uint32_t(X_WSAError::X_WSAEFAULT);
+    return X_STATUS_UNSUCCESSFUL;
+  }
+
+  if (is_type_opt) {
+    xe::store_and_swap<uint32_t>(optval_ptr, static_cast<uint32_t>(type_));
+    *optlen = 4;
+    return X_STATUS_SUCCESS;
+  }
+
+  int native_level = supported_levels.at(level);
+  int native_optname = is_sol_socket ? supported_socket_options.at(optname)
+                                     : supported_tcp_options.at(optname);
+
+  if (is_bool_opt || is_int_opt) {
+    int host_val = 0;
+    socklen_t host_len = sizeof(host_val);
+    if (getsockopt(native_handle_, native_level, native_optname,
+                   reinterpret_cast<char*>(&host_val), &host_len) < 0) {
+      last_wsa_error_ = GetLastWSAError();
+      return X_STATUS_UNSUCCESSFUL;
+    }
+    uint32_t guest_val =
+        is_bool_opt ? (host_val ? 1u : 0u) : static_cast<uint32_t>(host_val);
+    xe::store_and_swap<uint32_t>(optval_ptr, guest_val);
+    *optlen = 4;
+    return X_STATUS_SUCCESS;
+  }
+
+  if (is_timeo_opt) {
+#ifdef XE_PLATFORM_WIN32
+    int host_val = 0;
+    socklen_t host_len = sizeof(host_val);
+    if (getsockopt(native_handle_, native_level, native_optname,
+                   reinterpret_cast<char*>(&host_val), &host_len) < 0) {
+      last_wsa_error_ = GetLastWSAError();
+      return X_STATUS_UNSUCCESSFUL;
+    }
+    xe::store_and_swap<uint32_t>(optval_ptr, static_cast<uint32_t>(host_val));
+#else
+    struct timeval tv = {};
+    socklen_t tv_len = sizeof(tv);
+    if (getsockopt(native_handle_, native_level, native_optname,
+                   reinterpret_cast<char*>(&tv), &tv_len) < 0) {
+      last_wsa_error_ = GetLastWSAError();
+      return X_STATUS_UNSUCCESSFUL;
+    }
+    uint32_t ms = static_cast<uint32_t>(tv.tv_sec * 1000 + tv.tv_usec / 1000);
+    xe::store_and_swap<uint32_t>(optval_ptr, ms);
+#endif
+    *optlen = 4;
+    return X_STATUS_SUCCESS;
+  }
+
+  // SO_LINGER
+  struct linger host_linger = {};
+  socklen_t linger_len = sizeof(host_linger);
+  if (getsockopt(native_handle_, native_level, native_optname,
+                 reinterpret_cast<char*>(&host_linger), &linger_len) < 0) {
+    last_wsa_error_ = GetLastWSAError();
+    return X_STATUS_UNSUCCESSFUL;
+  }
+  auto* raw = static_cast<uint8_t*>(optval_ptr);
+  xe::store_and_swap<uint16_t>(raw, static_cast<uint16_t>(host_linger.l_onoff));
+  xe::store_and_swap<uint16_t>(raw + 2,
+                               static_cast<uint16_t>(host_linger.l_linger));
+  *optlen = 4;
   return X_STATUS_SUCCESS;
 }
+
 X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
                             uint32_t optlen) {
+  last_wsa_error_ = 0;
   if (level == 0xFFFF && (optname == 0x5801 || optname == 0x5802)) {
     // Disable socket encryption
     secure_ = false;
     return X_STATUS_SUCCESS;
   }
 
-  int native_level = level;
-
-  assert_false(!supported_levels.contains(level));
-
-  if (supported_levels.contains(level)) {
-    native_level = supported_levels.at(level);
+  if (!supported_levels.contains(level)) {
+    last_wsa_error_ = uint32_t(X_WSAError::X_WSAENOPROTOOPT);
+    return X_STATUS_UNSUCCESSFUL;
   }
+  int native_level = supported_levels.at(level);
 
   int native_optname = optname;
-
   if (level == 0xFFFF) {
-    assert_false(!supported_socket_options.contains(optname));
-
-    if (supported_socket_options.contains(optname)) {
-      native_optname = supported_socket_options.at(optname);
+    if (!supported_socket_options.contains(optname)) {
+      last_wsa_error_ = uint32_t(X_WSAError::X_WSAENOPROTOOPT);
+      return X_STATUS_UNSUCCESSFUL;
     }
+    native_optname = supported_socket_options.at(optname);
+  } else if (level == 0x6) {
+    if (!supported_tcp_options.contains(optname)) {
+      last_wsa_error_ = uint32_t(X_WSAError::X_WSAENOPROTOOPT);
+      return X_STATUS_UNSUCCESSFUL;
+    }
+    native_optname = supported_tcp_options.at(optname);
   }
 
-  if (level == IPPROTO_TCP) {
-    assert_false(!supported_tcp_options.contains(optname));
-
-    if (supported_tcp_options.contains(optname)) {
-      native_optname = supported_tcp_options.at(optname);
-    }
+  // On Xbox 360, SO_BROADCAST with optlen == 0 succeeds as a no-op.
+  if (level == 0xFFFF && optname == 0x0020 && optlen == 0) {
+    return X_STATUS_SUCCESS;
   }
 
   // Translate guest option payloads (big-endian and Winsock/Xbox 360 widths)
@@ -226,7 +331,7 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
   if (optval_ptr) {
     const bool is_bool_opt =
         (level == 0xFFFF && (optname == 0x0004 || optname == 0x0020)) ||
-        (level == IPPROTO_TCP && optname == 0x0001);
+        (level == 0x6 && optname == 0x0001);
     const bool is_int_opt =
         level == 0xFFFF && (optname == 0x1001 || optname == 0x1002);
     const bool is_timeo_opt =
@@ -267,8 +372,8 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
   int ret = setsockopt(native_handle_, native_level, native_optname,
                        static_cast<const char*>(native_optval), native_optlen);
   if (ret < 0) {
-    // TODO: WSAGetLastError()
-    XELOGE("XSocket::SetOption: failed with error {:08X}", GetLastWSAError());
+    last_wsa_error_ = GetLastWSAError();
+    XELOGE("XSocket::SetOption: failed with error {:08X}", last_wsa_error_);
     return X_STATUS_UNSUCCESSFUL;
   }
 
@@ -281,10 +386,11 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
 }
 
 X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
+  last_wsa_error_ = 0;
 #ifdef XE_PLATFORM_WIN32
   int ret = ioctlsocket(native_handle_, cmd, (u_long*)arg_ptr);
   if (ret < 0) {
-    // TODO: Get last error
+    last_wsa_error_ = GetLastWSAError();
     return X_STATUS_UNSUCCESSFUL;
   }
   return X_STATUS_SUCCESS;
@@ -305,9 +411,32 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
   // The guest argument is a big-endian u_long; the host ioctl reads and
   // writes a native int, so swap on both sides (FIONBIO in, FIONREAD out).
   uint32_t value = xe::load_and_swap<uint32_t>(arg_ptr);
+  if (cmd == 0x4004667F /* FIONREAD */ && type_ == SOCK_DGRAM) {
+    // On macOS/BSD, FIONREAD on a SOCK_DGRAM socket includes the 16-byte
+    // kernel sockaddr header in the queued byte count (e.g. 24 instead of 8).
+    // Xbox 360 and Winsock report the exact datagram payload size. Peek the
+    // next queued datagram without consuming it.
+    std::vector<uint8_t> peek_buf(65536);
+    ssize_t peeked = recv(native_handle_, peek_buf.data(), peek_buf.size(),
+                          MSG_PEEK | MSG_DONTWAIT);
+    if (peeked < 0) {
+      if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        value = 0;
+      } else {
+        last_wsa_error_ = GetLastWSAError();
+        return X_STATUS_UNSUCCESSFUL;
+      }
+    } else {
+      value = static_cast<uint32_t>(peeked);
+    }
+    xe::store_and_swap<uint32_t>(arg_ptr, value);
+    return X_STATUS_SUCCESS;
+  }
+
   int ret = ioctl(native_handle_, native_cmd, &value);
 
   if (ret < 0) {
+    last_wsa_error_ = GetLastWSAError();
     return X_STATUS_UNSUCCESSFUL;
   }
 
@@ -317,6 +446,7 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
 }
 
 X_STATUS XSocket::EventSelect(uint32_t event_handle, uint32_t network_events) {
+  last_wsa_error_ = 0;
   // Per Winsock WSAEventSelect semantics, associating (or clearing) an event
   // mask automatically places the socket into non-blocking mode.
   uint32_t nonblocking_be = xe::byte_swap<uint32_t>(1);
@@ -328,10 +458,43 @@ X_STATUS XSocket::EventSelect(uint32_t event_handle, uint32_t network_events) {
   }
   event_select_handle_ = network_events ? event_handle : X_INVALID_HANDLE_VALUE;
   event_select_mask_ = network_events;
+
+  // Xbox 360 signals the event immediately when requested events (such as
+  // FD_WRITE on a writable UDP socket or FD_READ when data is queued) are
+  // already ready at the time WSAEventSelect is called.
+  if (network_events && kernel_state_) {
+    constexpr uint32_t kFdRead = 0x01;
+    constexpr uint32_t kFdWrite = 0x02;
+    bool ready = false;
+#ifndef XE_PLATFORM_WIN32
+    struct pollfd pfd = {};
+    pfd.fd = static_cast<int>(native_handle_);
+    if (network_events & kFdRead) pfd.events |= POLLIN;
+    if (network_events & kFdWrite) pfd.events |= POLLOUT;
+    if (pfd.events && poll(&pfd, 1, 0) > 0) {
+      if (((network_events & kFdRead) && (pfd.revents & POLLIN)) ||
+          ((network_events & kFdWrite) && (pfd.revents & POLLOUT))) {
+        ready = true;
+      }
+    }
+#else
+    if ((network_events & kFdWrite) && type_ == SOCK_DGRAM) {
+      ready = true;
+    }
+#endif
+    if (ready) {
+      auto ev = kernel_state_->object_table()->LookupObject<XEvent>(
+          event_handle);
+      if (ev) {
+        ev->Set(0, false);
+      }
+    }
+  }
   return X_STATUS_SUCCESS;
 }
 
 X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
+  last_wsa_error_ = 0;
   int ret;
   if (name->address_family == 2 && name_len >= 8) {
     // AF_INET: sa_data holds the big-endian port then the address.
@@ -350,6 +513,17 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
     ret = connect(native_handle_, (sockaddr*)name, name_len);
   }
   if (ret < 0) {
+#ifndef XE_PLATFORM_WIN32
+    // POSIX non-blocking connect() reports EINPROGRESS, whereas Xbox 360 and
+    // Winsock always report WSAEWOULDBLOCK (0x2733).
+    if (errno == EINPROGRESS) {
+      last_wsa_error_ = uint32_t(X_WSAError::X_WSAEWOULDBLOCK);
+    } else {
+      last_wsa_error_ = GetLastWSAError();
+    }
+#else
+    last_wsa_error_ = GetLastWSAError();
+#endif
     return X_STATUS_UNSUCCESSFUL;
   }
 
@@ -531,10 +705,12 @@ bool XSocket::QueuePacket(uint32_t src_ip, uint16_t src_port,
 }
 
 X_STATUS XSocket::GetSockName(uint8_t* buf, int* buf_len) {
+  last_wsa_error_ = 0;
   sockaddr_storage ss = {};
   socklen_t len = sizeof(ss);
   int ret = getsockname(native_handle_, (sockaddr*)&ss, &len);
   if (ret < 0) {
+    last_wsa_error_ = GetLastWSAError();
     return X_STATUS_UNSUCCESSFUL;
   }
 
@@ -554,6 +730,233 @@ X_STATUS XSocket::GetSockName(uint8_t* buf, int* buf_len) {
   const int copy = std::min<int>(*buf_len, int(len));
   std::memcpy(buf, &ss, copy);
   *buf_len = copy;
+  return X_STATUS_SUCCESS;
+}
+
+X_STATUS XSocket::GetPeerName(uint8_t* buf, int* buf_len) {
+  last_wsa_error_ = 0;
+  sockaddr_storage ss = {};
+  socklen_t len = sizeof(ss);
+  int ret = getpeername(native_handle_, (sockaddr*)&ss, &len);
+  if (ret < 0) {
+    last_wsa_error_ = GetLastWSAError();
+    return X_STATUS_UNSUCCESSFUL;
+  }
+
+  if (ss.ss_family == AF_INET && *buf_len >= int(sizeof(XSOCKADDR_IN))) {
+    N_XSOCKADDR_IN in;
+    FromNativeAddress(*reinterpret_cast<sockaddr_in*>(&ss), &in);
+    XSOCKADDR_IN guest = {};
+    guest.sin_family = in.sin_family;
+    guest.sin_port = uint16_t(in.sin_port);
+    guest.sin_addr = uint32_t(in.sin_addr);
+    std::memcpy(buf, &guest, sizeof(guest));
+    *buf_len = sizeof(guest);
+    return X_STATUS_SUCCESS;
+  }
+
+  const int copy = std::min<int>(*buf_len, int(len));
+  std::memcpy(buf, &ss, copy);
+  *buf_len = copy;
+  return X_STATUS_SUCCESS;
+}
+
+void XSocket::JoinOverlappedThreadLocked(std::unique_lock<std::mutex>& lock) {
+  if (!ov_thread_.joinable()) {
+    return;
+  }
+  std::thread t = std::move(ov_thread_);
+  lock.unlock();
+  if (t.joinable()) {
+    t.join();
+  }
+  lock.lock();
+}
+
+X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
+                                          uint32_t event_handle,
+                                          uint32_t buf_guest_addr,
+                                          uint32_t buf_len,
+                                          uint32_t from_guest_addr,
+                                          uint32_t fromlen_guest_addr) {
+  last_wsa_error_ = 0;
+  std::unique_lock<std::mutex> lock(ov_mutex_);
+  if (ov_recv_.active && !ov_recv_.completed) {
+    ov_recv_.cancel_requested = true;
+    ov_cv_.notify_all();
+  }
+  JoinOverlappedThreadLocked(lock);
+
+  ov_recv_ = OverlappedRecvState{};
+  ov_recv_.ov_guest_addr = ov_guest_addr;
+  ov_recv_.event_handle = event_handle;
+  ov_recv_.buf_guest_addr = buf_guest_addr;
+  ov_recv_.buf_len = buf_len;
+  ov_recv_.from_guest_addr = from_guest_addr;
+  ov_recv_.fromlen_guest_addr = fromlen_guest_addr;
+  ov_recv_.active = true;
+  ov_recv_.completed = false;
+  ov_recv_.cancel_requested = false;
+
+  const uint64_t fd = native_handle_;
+  KernelState* ks = kernel_state_;
+  ov_thread_ = std::thread([this, fd, ks]() {
+    std::vector<uint8_t> tmp(65536);
+    while (true) {
+      {
+        std::lock_guard<std::mutex> g(ov_mutex_);
+        if (ov_recv_.cancel_requested) {
+          ov_recv_.wsa_error = uint32_t(X_WSAError::X_WSAECANCELLED);
+          ov_recv_.completed = true;
+          if (ks && ov_recv_.event_handle) {
+            auto ev = ks->object_table()->LookupObject<XEvent>(
+                ov_recv_.event_handle);
+            if (ev) ev->Set(0, false);
+          }
+          ov_cv_.notify_all();
+          return;
+        }
+      }
+#ifndef XE_PLATFORM_WIN32
+      struct pollfd pfd = {};
+      pfd.fd = static_cast<int>(fd);
+      pfd.events = POLLIN;
+      int pr = poll(&pfd, 1, 2);
+      if (pr <= 0) {
+        continue;
+      }
+      if (pfd.revents & (POLLNVAL | POLLERR)) {
+        std::lock_guard<std::mutex> g(ov_mutex_);
+        ov_recv_.wsa_error = uint32_t(X_WSAError::X_WSAECANCELLED);
+        ov_recv_.completed = true;
+        ov_cv_.notify_all();
+        return;
+      }
+#endif
+      sockaddr_in nfrom = {};
+      socklen_t nfromlen = sizeof(nfrom);
+#ifndef XE_PLATFORM_WIN32
+      ssize_t n = recvfrom(static_cast<int>(fd), tmp.data(), tmp.size(),
+                           MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&nfrom),
+                           &nfromlen);
+      if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        continue;
+      }
+#else
+      fd_set rfds;
+      FD_ZERO(&rfds);
+      FD_SET(static_cast<SOCKET>(fd), &rfds);
+      timeval tv = {0, 2000};
+      int pr = select(0, &rfds, nullptr, nullptr, &tv);
+      if (pr <= 0) {
+        continue;
+      }
+      int n = recvfrom(fd, reinterpret_cast<char*>(tmp.data()),
+                       static_cast<int>(tmp.size()), 0,
+                       reinterpret_cast<sockaddr*>(&nfrom), &nfromlen);
+#endif
+      std::lock_guard<std::mutex> g(ov_mutex_);
+      if (ov_recv_.cancel_requested) {
+        ov_recv_.wsa_error = uint32_t(X_WSAError::X_WSAECANCELLED);
+        ov_recv_.completed = true;
+        if (ks && ov_recv_.event_handle) {
+          auto ev =
+              ks->object_table()->LookupObject<XEvent>(ov_recv_.event_handle);
+          if (ev) ev->Set(0, false);
+        }
+        ov_cv_.notify_all();
+        return;
+      }
+      if (n < 0) {
+        ov_recv_.wsa_error = GetLastWSAError();
+      } else {
+        const uint32_t received = static_cast<uint32_t>(n);
+        const uint32_t copy_len = std::min(received, ov_recv_.buf_len);
+        if (ks && ov_recv_.buf_guest_addr && copy_len) {
+          std::memcpy(ks->memory()->TranslateVirtual(ov_recv_.buf_guest_addr),
+                      tmp.data(), copy_len);
+        }
+        if (ks && ov_recv_.from_guest_addr) {
+          N_XSOCKADDR_IN in;
+          FromNativeAddress(nfrom, &in);
+          XSOCKADDR_IN guest = {};
+          guest.sin_family = in.sin_family;
+          guest.sin_port = uint16_t(in.sin_port);
+          guest.sin_addr = uint32_t(in.sin_addr);
+          std::memcpy(ks->memory()->TranslateVirtual(ov_recv_.from_guest_addr),
+                      &guest, sizeof(guest));
+        }
+        if (ks && ov_recv_.fromlen_guest_addr) {
+          xe::store_and_swap<uint32_t>(
+              ks->memory()->TranslateVirtual(ov_recv_.fromlen_guest_addr),
+              uint32_t(sizeof(XSOCKADDR_IN)));
+        }
+        ov_recv_.bytes_transferred = copy_len;
+        if (received > ov_recv_.buf_len) {
+          ov_recv_.flags = 0x8000u;  // MSG_PARTIAL
+          ov_recv_.wsa_error = uint32_t(X_WSAError::X_WSAEMSGSIZE);
+        } else {
+          ov_recv_.flags = 0;
+          ov_recv_.wsa_error = 0;
+        }
+      }
+      ov_recv_.completed = true;
+      if (ks && ov_recv_.event_handle) {
+        auto ev =
+            ks->object_table()->LookupObject<XEvent>(ov_recv_.event_handle);
+        if (ev) ev->Set(0, false);
+      }
+      ov_cv_.notify_all();
+      return;
+    }
+  });
+
+  last_wsa_error_ = uint32_t(X_WSAError::X_WSA_IO_PENDING);
+  return X_STATUS_PENDING;
+}
+
+bool XSocket::GetOverlappedResult(uint32_t ov_guest_addr,
+                                  uint32_t* bytes_transferred, bool wait,
+                                  uint32_t* flags, uint32_t* out_wsa_error) {
+  std::unique_lock<std::mutex> lock(ov_mutex_);
+  if (!ov_recv_.active || ov_recv_.ov_guest_addr != ov_guest_addr) {
+    if (out_wsa_error) *out_wsa_error = uint32_t(X_WSAError::X_WSAEINVAL);
+    return false;
+  }
+  if (!ov_recv_.completed) {
+    if (!wait) {
+      if (out_wsa_error) {
+        *out_wsa_error = uint32_t(X_WSAError::X_WSA_IO_INCOMPLETE);
+      }
+      return false;
+    }
+    ov_cv_.wait(lock, [this]() { return ov_recv_.completed; });
+  }
+  const uint32_t err = ov_recv_.wsa_error;
+  const uint32_t xfer = ov_recv_.bytes_transferred;
+  const uint32_t flg = ov_recv_.flags;
+  JoinOverlappedThreadLocked(lock);
+  if (err != 0) {
+    if (err == uint32_t(X_WSAError::X_WSAEMSGSIZE)) {
+      if (bytes_transferred) *bytes_transferred = xfer;
+      if (flags) *flags = flg;
+    }
+    if (out_wsa_error) *out_wsa_error = err;
+    return false;
+  }
+  if (bytes_transferred) *bytes_transferred = xfer;
+  if (flags) *flags = flg;
+  if (out_wsa_error) *out_wsa_error = 0;
+  return true;
+}
+
+X_STATUS XSocket::CancelOverlappedIO() {
+  std::unique_lock<std::mutex> lock(ov_mutex_);
+  if (ov_recv_.active && !ov_recv_.completed) {
+    ov_recv_.cancel_requested = true;
+    ov_cv_.notify_all();
+  }
+  JoinOverlappedThreadLocked(lock);
   return X_STATUS_SUCCESS;
 }
 

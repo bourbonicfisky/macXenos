@@ -7,6 +7,8 @@
  ******************************************************************************
  */
 
+#include <chrono>
+
 #include "xenia/kernel/xsocket.h"
 
 #include "third_party/catch/include/catch.hpp"
@@ -14,6 +16,7 @@
 
 namespace {
 constexpr auto kGuestAfInet = xe::kernel::XSocket::AddressFamily::AF_INET;
+constexpr auto kGuestSockStream = xe::kernel::XSocket::Type::SOCK_STREAM;
 constexpr auto kGuestSockDgram = xe::kernel::XSocket::Type::SOCK_DGRAM;
 }  // namespace
 
@@ -30,6 +33,7 @@ namespace test {
 namespace {
 
 constexpr uint32_t kGuestSolSocket = 0xFFFF;
+constexpr uint32_t kGuestIpprotoIp = 0x0000;
 constexpr uint32_t kGuestSoReuseAddr = 0x0004;
 constexpr uint32_t kGuestSoBroadcast = 0x0020;
 constexpr uint32_t kGuestSoLinger = 0x0080;
@@ -37,6 +41,13 @@ constexpr uint32_t kGuestSoSndBuf = 0x1001;
 constexpr uint32_t kGuestSoRcvBuf = 0x1002;
 constexpr uint32_t kGuestSoSndTimeo = 0x1005;
 constexpr uint32_t kGuestSoRcvTimeo = 0x1006;
+constexpr uint32_t kGuestSoError = 0x1007;
+constexpr uint32_t kGuestSoType = 0x1008;
+constexpr uint32_t kGuestIpTos = 0x0003;
+constexpr uint32_t kGuestIpTtl = 0x0004;
+constexpr uint32_t kGuestFionbio = 0x8004667Eu;
+constexpr uint32_t kGuestFionread = 0x4004667Fu;
+constexpr uint32_t kLoopbackBe = 0x7F000001u;
 
 }  // namespace
 
@@ -127,6 +138,261 @@ TEST_CASE("XSocket::EventSelect switches socket to non-blocking mode",
 
   // Clearing events (mask == 0) must also succeed.
   REQUIRE(sock->EventSelect(X_INVALID_HANDLE_VALUE, 0) == X_STATUS_SUCCESS);
+}
+
+TEST_CASE("XSocket::GetOption matches Xbox 360 byte order and error rules",
+          "[kernel][xsocket]") {
+  auto sock = make_object<XSocket>(nullptr);
+  REQUIRE(sock->Initialize(kGuestAfInet, kGuestSockDgram,
+                           XSocket::Protocol::XE_IPPROTO_UDP) ==
+          X_STATUS_SUCCESS);
+
+  SECTION("Boolean options normalize to big-endian 0 or 1") {
+    uint8_t on = 1;
+    REQUIRE(sock->SetOption(kGuestSolSocket, kGuestSoBroadcast, &on,
+                            sizeof(on)) == X_STATUS_SUCCESS);
+    uint32_t out_be = 0xCDCDCDCDu;
+    uint32_t out_len = sizeof(out_be);
+    REQUIRE(sock->GetOption(kGuestSolSocket, kGuestSoBroadcast, &out_be,
+                            &out_len) == X_STATUS_SUCCESS);
+    CHECK(out_len == 4);
+    CHECK(xe::byte_swap<uint32_t>(out_be) == 1u);
+
+    uint32_t off_be = 0;
+    REQUIRE(sock->SetOption(kGuestSolSocket, kGuestSoBroadcast, &off_be,
+                            sizeof(off_be)) == X_STATUS_SUCCESS);
+    out_len = sizeof(out_be);
+    REQUIRE(sock->GetOption(kGuestSolSocket, kGuestSoBroadcast, &out_be,
+                            &out_len) == X_STATUS_SUCCESS);
+    CHECK(xe::byte_swap<uint32_t>(out_be) == 0u);
+
+    // Zero-length SO_BROADCAST is accepted as a no-op on Xbox 360.
+    REQUIRE(sock->SetOption(kGuestSolSocket, kGuestSoBroadcast, &off_be, 0) ==
+            X_STATUS_SUCCESS);
+  }
+
+  SECTION("SO_RCVTIMEO roundtrips big-endian milliseconds") {
+    uint32_t ms_be = xe::byte_swap<uint32_t>(250);
+    REQUIRE(sock->SetOption(kGuestSolSocket, kGuestSoRcvTimeo, &ms_be,
+                            sizeof(ms_be)) == X_STATUS_SUCCESS);
+    uint32_t out_be = 0;
+    uint32_t out_len = sizeof(out_be);
+    REQUIRE(sock->GetOption(kGuestSolSocket, kGuestSoRcvTimeo, &out_be,
+                            &out_len) == X_STATUS_SUCCESS);
+    CHECK(out_len == 4);
+    CHECK(xe::byte_swap<uint32_t>(out_be) == 250u);
+  }
+
+  SECTION("SO_TYPE returns big-endian guest socket type") {
+    uint32_t out_be = 0;
+    uint32_t out_len = sizeof(out_be);
+    REQUIRE(sock->GetOption(kGuestSolSocket, kGuestSoType, &out_be, &out_len) ==
+            X_STATUS_SUCCESS);
+    CHECK(out_len == 4);
+    CHECK(xe::byte_swap<uint32_t>(out_be) == uint32_t(kGuestSockDgram));
+  }
+
+  SECTION("Unsupported options fail with WSAENOPROTOOPT and zero 4B output") {
+    uint32_t out_be = 0xCDCDCDCDu;
+    uint32_t out_len = sizeof(out_be);
+    CHECK(sock->GetOption(kGuestSolSocket, kGuestSoError, &out_be, &out_len) !=
+          X_STATUS_SUCCESS);
+    CHECK(sock->last_wsa_error() == uint32_t(X_WSAError::X_WSAENOPROTOOPT));
+    CHECK(out_be == 0u);
+
+    uint32_t ttl_be = xe::byte_swap<uint32_t>(64);
+    CHECK(sock->SetOption(kGuestIpprotoIp, kGuestIpTtl, &ttl_be,
+                          sizeof(ttl_be)) != X_STATUS_SUCCESS);
+    CHECK(sock->last_wsa_error() == uint32_t(X_WSAError::X_WSAENOPROTOOPT));
+
+    out_be = 0xCDCDCDCDu;
+    out_len = sizeof(out_be);
+    CHECK(sock->GetOption(kGuestIpprotoIp, kGuestIpTos, &out_be, &out_len) !=
+          X_STATUS_SUCCESS);
+    CHECK(sock->last_wsa_error() == uint32_t(X_WSAError::X_WSAENOPROTOOPT));
+    CHECK(out_be == 0u);
+  }
+}
+
+TEST_CASE("XSocket::IOControl(FIONREAD) reports exact UDP datagram payload size",
+          "[kernel][xsocket]") {
+  auto rx = make_object<XSocket>(nullptr);
+  auto tx = make_object<XSocket>(nullptr);
+  REQUIRE(rx->Initialize(kGuestAfInet, kGuestSockDgram,
+                         XSocket::Protocol::XE_IPPROTO_UDP) ==
+          X_STATUS_SUCCESS);
+  REQUIRE(tx->Initialize(kGuestAfInet, kGuestSockDgram,
+                         XSocket::Protocol::XE_IPPROTO_UDP) ==
+          X_STATUS_SUCCESS);
+
+  N_XSOCKADDR_IN bind_addr = {};
+  bind_addr.sin_family = uint16_t(kGuestAfInet);
+  bind_addr.sin_port = uint16_t(0);
+  bind_addr.sin_addr = kLoopbackBe;
+  REQUIRE(rx->Bind(&bind_addr, sizeof(bind_addr)) == X_STATUS_SUCCESS);
+
+  XSOCKADDR_IN bound_guest = {};
+  int bound_len = sizeof(bound_guest);
+  REQUIRE(rx->GetSockName(reinterpret_cast<uint8_t*>(&bound_guest),
+                          &bound_len) == X_STATUS_SUCCESS);
+  const uint16_t rx_port = uint16_t(bound_guest.sin_port);
+  REQUIRE(rx_port != 0);
+
+  // Empty UDP socket reports 0 bytes available.
+  uint32_t avail_be = 0xFFFFFFFFu;
+  REQUIRE(rx->IOControl(kGuestFionread,
+                        reinterpret_cast<uint8_t*>(&avail_be)) ==
+          X_STATUS_SUCCESS);
+  CHECK(xe::byte_swap<uint32_t>(avail_be) == 0u);
+
+  // Sending an 11-byte datagram must report exactly 11 (not 11 + sockaddr hdr).
+  uint8_t payload[11] = {'h', 'e', 'l', 'l', 'o', '_',
+                         'x', 'n', 'e', 't', '!'};
+  N_XSOCKADDR_IN dst = {};
+  dst.sin_family = uint16_t(kGuestAfInet);
+  dst.sin_port = rx_port;
+  dst.sin_addr = kLoopbackBe;
+  REQUIRE(tx->SendTo(payload, sizeof(payload), 0, &dst, sizeof(dst)) ==
+          int(sizeof(payload)));
+
+  // Wait briefly for loopback delivery.
+  for (int i = 0; i < 50; ++i) {
+    REQUIRE(rx->IOControl(kGuestFionread,
+                          reinterpret_cast<uint8_t*>(&avail_be)) ==
+            X_STATUS_SUCCESS);
+    if (xe::byte_swap<uint32_t>(avail_be) != 0u) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(xe::byte_swap<uint32_t>(avail_be) == sizeof(payload));
+}
+
+TEST_CASE("XSocket TCP loopback Connect, Accept, and GetPeerName",
+          "[kernel][xsocket]") {
+  auto srv = make_object<XSocket>(nullptr);
+  auto cli = make_object<XSocket>(nullptr);
+  REQUIRE(srv->Initialize(kGuestAfInet, kGuestSockStream,
+                          XSocket::Protocol::XE_IPPROTO_TCP) ==
+          X_STATUS_SUCCESS);
+  REQUIRE(cli->Initialize(kGuestAfInet, kGuestSockStream,
+                          XSocket::Protocol::XE_IPPROTO_TCP) ==
+          X_STATUS_SUCCESS);
+
+  uint32_t one_be = xe::byte_swap<uint32_t>(1);
+  REQUIRE(srv->IOControl(kGuestFionbio, reinterpret_cast<uint8_t*>(&one_be)) ==
+          X_STATUS_SUCCESS);
+  REQUIRE(cli->IOControl(kGuestFionbio, reinterpret_cast<uint8_t*>(&one_be)) ==
+          X_STATUS_SUCCESS);
+
+  N_XSOCKADDR_IN bind_addr = {};
+  bind_addr.sin_family = uint16_t(kGuestAfInet);
+  bind_addr.sin_port = uint16_t(0);
+  bind_addr.sin_addr = kLoopbackBe;
+  REQUIRE(srv->Bind(&bind_addr, sizeof(bind_addr)) == X_STATUS_SUCCESS);
+  REQUIRE(srv->Listen(4) == X_STATUS_SUCCESS);
+
+  XSOCKADDR_IN srv_guest = {};
+  int srv_len = sizeof(srv_guest);
+  REQUIRE(srv->GetSockName(reinterpret_cast<uint8_t*>(&srv_guest), &srv_len) ==
+          X_STATUS_SUCCESS);
+  const uint16_t srv_port = uint16_t(srv_guest.sin_port);
+  REQUIRE(srv_port != 0);
+
+  N_XSOCKADDR dst = {};
+  dst.address_family = uint16_t(kGuestAfInet);
+  dst.sa_data[0] = char(srv_port >> 8);
+  dst.sa_data[1] = char(srv_port & 0xFF);
+  dst.sa_data[2] = char(0x7F);
+  dst.sa_data[3] = 0;
+  dst.sa_data[4] = 0;
+  dst.sa_data[5] = 1;
+  X_STATUS conn_status = cli->Connect(&dst, sizeof(dst));
+  if (XFAILED(conn_status)) {
+    // Non-blocking connect must translate POSIX EINPROGRESS to WSAEWOULDBLOCK.
+    CHECK(cli->last_wsa_error() == uint32_t(X_WSAError::X_WSAEWOULDBLOCK));
+  }
+
+  object_ref<XSocket> acc;
+  N_XSOCKADDR acc_addr = {};
+  int acc_len = sizeof(acc_addr);
+  for (int i = 0; i < 100 && !acc; ++i) {
+    acc = srv->Accept(&acc_addr, &acc_len);
+    if (!acc) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  REQUIRE(acc != nullptr);
+
+  XSOCKADDR_IN cli_peer = {};
+  int cli_peer_len = sizeof(cli_peer);
+  REQUIRE(cli->GetPeerName(reinterpret_cast<uint8_t*>(&cli_peer),
+                           &cli_peer_len) == X_STATUS_SUCCESS);
+  CHECK(cli_peer_len == int(sizeof(XSOCKADDR_IN)));
+  CHECK(uint16_t(cli_peer.sin_family) == uint16_t(kGuestAfInet));
+  CHECK(uint16_t(cli_peer.sin_port) == srv_port);
+  CHECK(uint32_t(cli_peer.sin_addr) == kLoopbackBe);
+
+  XSOCKADDR_IN acc_peer = {};
+  int acc_peer_len = sizeof(acc_peer);
+  REQUIRE(acc->GetPeerName(reinterpret_cast<uint8_t*>(&acc_peer),
+                           &acc_peer_len) == X_STATUS_SUCCESS);
+  CHECK(uint16_t(acc_peer.sin_family) == uint16_t(kGuestAfInet));
+  CHECK(uint32_t(acc_peer.sin_addr) == kLoopbackBe);
+  CHECK(uint16_t(acc_peer.sin_port) != 0);
+}
+
+TEST_CASE("XSocket overlapped recvfrom completes on arrival and cancels cleanly",
+          "[kernel][xsocket]") {
+  auto rx = make_object<XSocket>(nullptr);
+  auto tx = make_object<XSocket>(nullptr);
+  REQUIRE(rx->Initialize(kGuestAfInet, kGuestSockDgram,
+                         XSocket::Protocol::XE_IPPROTO_UDP) ==
+          X_STATUS_SUCCESS);
+  REQUIRE(tx->Initialize(kGuestAfInet, kGuestSockDgram,
+                         XSocket::Protocol::XE_IPPROTO_UDP) ==
+          X_STATUS_SUCCESS);
+
+  N_XSOCKADDR_IN bind_addr = {};
+  bind_addr.sin_family = uint16_t(kGuestAfInet);
+  bind_addr.sin_port = uint16_t(0);
+  bind_addr.sin_addr = kLoopbackBe;
+  REQUIRE(rx->Bind(&bind_addr, sizeof(bind_addr)) == X_STATUS_SUCCESS);
+
+  XSOCKADDR_IN rx_guest = {};
+  int rx_len = sizeof(rx_guest);
+  REQUIRE(rx->GetSockName(reinterpret_cast<uint8_t*>(&rx_guest), &rx_len) ==
+          X_STATUS_SUCCESS);
+  const uint16_t rx_port = uint16_t(rx_guest.sin_port);
+  REQUIRE(rx_port != 0);
+
+  constexpr uint32_t kFakeOv = 0x82001000u;
+  REQUIRE(rx->StartOverlappedRecvFrom(kFakeOv, 0, 0, 64, 0, 0) ==
+          X_STATUS_PENDING);
+  CHECK(rx->last_wsa_error() == uint32_t(X_WSAError::X_WSA_IO_PENDING));
+
+  uint32_t xfer = 0xDEADu;
+  uint32_t flags = 0xDEADu;
+  uint32_t err = 0;
+  CHECK_FALSE(rx->GetOverlappedResult(kFakeOv, &xfer, false, &flags, &err));
+  CHECK(err == uint32_t(X_WSAError::X_WSA_IO_INCOMPLETE));
+
+  uint8_t msg[9] = {'O', 'V', '_', 'P', 'A', 'Y', 'L', 'O', 'D'};
+  N_XSOCKADDR_IN dst = {};
+  dst.sin_family = uint16_t(kGuestAfInet);
+  dst.sin_port = rx_port;
+  dst.sin_addr = kLoopbackBe;
+  REQUIRE(tx->SendTo(msg, sizeof(msg), 0, &dst, sizeof(dst)) ==
+          int(sizeof(msg)));
+
+  REQUIRE(rx->GetOverlappedResult(kFakeOv, &xfer, true, &flags, &err));
+  CHECK(err == 0u);
+  CHECK(xfer == sizeof(msg));
+  CHECK(flags == 0u);
+
+  // Starting a second overlapped recv with no sender and canceling it must
+  // report WSAECANCELLED (0x2777).
+  REQUIRE(rx->StartOverlappedRecvFrom(kFakeOv, 0, 0, 64, 0, 0) ==
+          X_STATUS_PENDING);
+  REQUIRE(rx->CancelOverlappedIO() == X_STATUS_SUCCESS);
+  CHECK_FALSE(rx->GetOverlappedResult(kFakeOv, &xfer, false, &flags, &err));
+  CHECK(err == uint32_t(X_WSAError::X_WSAECANCELLED));
 }
 
 }  // namespace test

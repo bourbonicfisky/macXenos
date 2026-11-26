@@ -10,8 +10,13 @@
 #ifndef XENIA_KERNEL_XSOCKET_H_
 #define XENIA_KERNEL_XSOCKET_H_
 
+#include <atomic>
+#include <condition_variable>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <queue>
+#include <thread>
 
 #include "xenia/base/byte_order.h"
 #include "xenia/kernel/xobject.h"
@@ -20,10 +25,19 @@ namespace xe {
 namespace kernel {
 enum class X_WSAError : uint32_t {
   X_WSA_INVALID_PARAMETER = 0x0057,
+  X_WSA_IO_INCOMPLETE = 0x03E4,
+  X_WSA_IO_PENDING = 0x03E5,
+  X_WSAEACCES = 0x271D,
   X_WSAEFAULT = 0x271E,
   X_WSAEINVAL = 0x2726,
+  X_WSAEWOULDBLOCK = 0x2733,
+  X_WSAEINPROGRESS = 0x2734,
+  X_WSAEALREADY = 0x2735,
   X_WSAENOTSOCK = 0x2736,
   X_WSAEMSGSIZE = 0x2738,
+  X_WSAENOPROTOOPT = 0x273A,
+  X_WSAECANCELLED = 0x2777,
+  X_WSASYSCALLFAILURE = 0x277B,
 };
 
 struct XSOCKADDR {
@@ -119,6 +133,7 @@ class XSocket : public XObject {
   X_STATUS Bind(N_XSOCKADDR_IN* name, int name_len);
   X_STATUS Listen(int backlog);
   X_STATUS GetSockName(uint8_t* buf, int* buf_len);
+  X_STATUS GetPeerName(uint8_t* buf, int* buf_len);
   object_ref<XSocket> Accept(N_XSOCKADDR* name, int* name_len);
   int Shutdown(int how);
 
@@ -130,6 +145,17 @@ class XSocket : public XObject {
   int SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADDR_IN* to,
              uint32_t to_len);
 
+  // Overlapped UDP/VDP WSARecvFrom support (matches Xbox 360 hardware).
+  X_STATUS StartOverlappedRecvFrom(uint32_t ov_guest_addr,
+                                   uint32_t event_handle,
+                                   uint32_t buf_guest_addr, uint32_t buf_len,
+                                   uint32_t from_guest_addr,
+                                   uint32_t fromlen_guest_addr);
+  bool GetOverlappedResult(uint32_t ov_guest_addr, uint32_t* bytes_transferred,
+                           bool wait, uint32_t* flags, uint32_t* out_wsa_error);
+  X_STATUS CancelOverlappedIO();
+
+  uint32_t last_wsa_error() const { return last_wsa_error_; }
   static uint32_t GetLastWSAError();
 
   struct packet {
@@ -158,8 +184,29 @@ class XSocket : public XObject {
   uint16_t bound_port_ = 0;
 
   bool broadcast_socket_ = false;
+  uint32_t last_wsa_error_ = 0;
   uint32_t event_select_handle_ = X_INVALID_HANDLE_VALUE;
   uint32_t event_select_mask_ = 0;
+
+  struct OverlappedRecvState {
+    uint32_t ov_guest_addr = 0;
+    uint32_t event_handle = 0;
+    uint32_t buf_guest_addr = 0;
+    uint32_t buf_len = 0;
+    uint32_t from_guest_addr = 0;
+    uint32_t fromlen_guest_addr = 0;
+    uint32_t bytes_transferred = 0;
+    uint32_t flags = 0;
+    uint32_t wsa_error = 0;
+    bool active = false;
+    bool completed = false;
+    bool cancel_requested = false;
+  };
+  std::mutex ov_mutex_;
+  std::condition_variable ov_cv_;
+  OverlappedRecvState ov_recv_;
+  std::thread ov_thread_;
+  void JoinOverlappedThreadLocked(std::unique_lock<std::mutex>& lock);
 
   std::unique_ptr<xe::threading::Event> event_;
   std::mutex incoming_packet_mutex_;

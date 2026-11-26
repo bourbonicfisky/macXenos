@@ -7,6 +7,12 @@
  ******************************************************************************
  */
 
+#include <array>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <vector>
+
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/kernel/kernel_state.h"
@@ -273,26 +279,64 @@ dword_result_t NetDll_XNetStartupEx_entry(dword_t caller,
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetStartupEx, kNetworking, kImplemented);
 
+// XNet in-memory session/key/peer/QoS state (matches Xbox 360 control-plane
+// semantics for System Link and LAN sessions; cleared on XNetCleanup).
+struct XNetPeerEntry {
+  XNADDR xnaddr = {};
+  std::array<uint8_t, 8> xnkid = {};
+  uint32_t connect_status = 0;  // XNET_CONNECT_STATUS_IDLE
+};
+struct XNetQosListenerEntry {
+  bool enabled = false;
+  std::vector<uint8_t> data;
+  uint32_t bits_per_sec = 0;
+};
+static std::mutex xnet_state_mutex;
+static std::map<std::array<uint8_t, 8>, std::array<uint8_t, 16>> xnet_keys;
+static std::map<uint32_t, XNetPeerEntry> xnet_peers;
+static std::map<std::array<uint8_t, 8>, XNetQosListenerEntry>
+    xnet_qos_listeners;
+static uint32_t xnet_next_virtual_ip = 1;  // 0.0.0.1, 0.0.0.2, ...
+
+static std::array<uint8_t, 8> ReadXnkid(const void* ptr) {
+  std::array<uint8_t, 8> id{};
+  if (ptr) {
+    std::memcpy(id.data(), ptr, 8);
+  }
+  return id;
+}
+
 dword_result_t NetDll_XNetCleanup_entry(dword_t caller, lpvoid_t params) {
-  auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
-  // auto xnet = xam->xnet();
-  // xam->set_xnet(nullptr);
-
-  // TODO: Shut down and delete.
-  // delete xnet;
-
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  xnet_keys.clear();
+  xnet_peers.clear();
+  xnet_qos_listeners.clear();
+  xnet_next_virtual_ip = 1;
   return 0;
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetCleanup, kNetworking, kImplemented);
 
-// The title ID of the logged-on title (Edge's implementation). Left
-// undefined here until 2026-09-19: the ARM64 backend returns 0 for an
-// undefined extern (x64 fatal-errors), and Gears of War 3 (4D5308AB) calls it
-// while bringing up its online subsystem before starting a campaign.
+// Offline Xbox 360 returns 0 for XNetLogonGetTitleID (0x80151802 for NAT/state).
 dword_result_t XNetLogonGetTitleID_entry(dword_t caller, lpvoid_t params) {
-  return kernel_state()->title_id();
+  return 0;
 }
 DECLARE_XAM_EXPORT1(XNetLogonGetTitleID, kNetworking, kImplemented);
+
+dword_result_t XNetLogonGetNatType_entry() { return 0x80151802; }
+DECLARE_XAM_EXPORT1(XNetLogonGetNatType, kNetworking, kStub);
+
+dword_result_t XNetLogonGetState_entry() { return 0x80151802; }
+DECLARE_XAM_EXPORT1(XNetLogonGetState, kNetworking, kStub);
+
+void XNetLogonGetExtendedStatus_entry(lpdword_t status_ptr, lpdword_t hr_ptr) {
+  if (status_ptr) {
+    *status_ptr = 0;
+  }
+  if (hr_ptr) {
+    *hr_ptr = 0;
+  }
+}
+DECLARE_XAM_EXPORT1(XNetLogonGetExtendedStatus, kNetworking, kImplemented);
 
 // Not logged on to Live: the console zeroes the ID and returns
 // 0x80151802 (tools/xamgen/corpus/xnet.py).
@@ -408,24 +452,133 @@ dword_result_t NetDll_WSAGetLastError_entry() {
 DECLARE_XAM_EXPORT1(NetDll_WSAGetLastError, kNetworking, kImplemented);
 
 dword_result_t NetDll_WSARecvFrom_entry(
-    dword_t caller, dword_t socket, pointer_t<XWSABUF> buffers_ptr,
+    dword_t caller, dword_t socket_handle, pointer_t<XWSABUF> buffers_ptr,
     dword_t buffer_count, lpdword_t num_bytes_recv, lpdword_t flags_ptr,
-    pointer_t<XSOCKADDR_IN> from_addr, pointer_t<XWSAOVERLAPPED> overlapped_ptr,
-    lpvoid_t completion_routine_ptr) {
-  if (overlapped_ptr) {
-    // auto evt = kernel_state()->object_table()->LookupObject<XEvent>(
-    //    overlapped_ptr->event_handle);
-
-    // if (evt) {
-    //  //evt->Set(0, false);
-    //}
+    pointer_t<XSOCKADDR_IN> from_addr, lpdword_t from_len_ptr,
+    pointer_t<XWSAOVERLAPPED> overlapped_ptr, lpvoid_t completion_routine_ptr) {
+  auto socket =
+      kernel_state()->object_table()->LookupObject<XSocket>(socket_handle);
+  if (!socket) {
+    XThread::SetLastError(uint32_t(X_WSAError::X_WSAENOTSOCK));
+    return -1;
+  }
+  if (!buffers_ptr || buffer_count == 0) {
+    XThread::SetLastError(uint32_t(X_WSAError::X_WSAEINVAL));
+    return -1;
   }
 
-  // we're not going to be receiving packets any time soon
-  // return error so we don't wait on that - Cancerous
-  return -1;
+  const uint32_t buf0_len = buffers_ptr[0].len;
+  const uint32_t buf0_addr = buffers_ptr[0].buf_ptr;
+  const uint32_t flags_in = flags_ptr ? uint32_t(*flags_ptr) : 0u;
+
+  if (overlapped_ptr) {
+    const uint32_t ev_handle = overlapped_ptr->event_handle;
+    X_STATUS status = socket->StartOverlappedRecvFrom(
+        overlapped_ptr.guest_address(), ev_handle, buf0_addr, buf0_len,
+        from_addr ? from_addr.guest_address() : 0u,
+        from_len_ptr ? from_len_ptr.guest_address() : 0u);
+    if (status == X_STATUS_PENDING) {
+      XThread::SetLastError(uint32_t(X_WSAError::X_WSA_IO_PENDING));
+      return -1;
+    }
+    XThread::SetLastError(socket->last_wsa_error());
+    return -1;
+  }
+
+  // Synchronous UDP/VDP WSARecvFrom: Xbox 360 fills buffers[0]; if the
+  // datagram exceeds buffers[0].len (even when buffer_count > 1), it copies
+  // buffers[0].len bytes, sets flags |= 0x8000 (MSG_PARTIAL), populates from
+  // and *num_bytes_recv, and fails with WSAEMSGSIZE (0x2738).
+  std::vector<uint8_t> tmp(65536);
+  N_XSOCKADDR_IN nfrom = {};
+  uint32_t nfrom_len = sizeof(N_XSOCKADDR_IN);
+  int ret = socket->RecvFrom(tmp.data(), uint32_t(tmp.size()), flags_in,
+                             from_addr ? &nfrom : nullptr,
+                             from_len_ptr ? &nfrom_len : nullptr);
+  if (ret < 0) {
+    XThread::SetLastError(XSocket::GetLastWSAError());
+    return -1;
+  }
+
+  const uint32_t received = static_cast<uint32_t>(ret);
+  const uint32_t copy_len = std::min(received, buf0_len);
+  if (copy_len && buf0_addr) {
+    std::memcpy(kernel_memory()->TranslateVirtual(buf0_addr), tmp.data(),
+                copy_len);
+  }
+  if (from_addr) {
+    from_addr->sin_family = nfrom.sin_family;
+    from_addr->sin_port = uint16_t(nfrom.sin_port);
+    from_addr->sin_addr = uint32_t(nfrom.sin_addr);
+    std::memset(from_addr->x_sin_zero, 0, sizeof(from_addr->x_sin_zero));
+  }
+  if (from_len_ptr) {
+    *from_len_ptr = sizeof(XSOCKADDR_IN);
+  }
+  if (num_bytes_recv) {
+    *num_bytes_recv = copy_len;
+  }
+  if (received > buf0_len) {
+    if (flags_ptr) {
+      *flags_ptr = flags_in | 0x8000u;  // MSG_PARTIAL
+    }
+    XThread::SetLastError(uint32_t(X_WSAError::X_WSAEMSGSIZE));
+    return -1;
+  }
+  if (flags_ptr) {
+    *flags_ptr = 0;
+  }
+  return 0;
 }
-DECLARE_XAM_EXPORT2(NetDll_WSARecvFrom, kNetworking, kStub, kHighFrequency);
+DECLARE_XAM_EXPORT2(NetDll_WSARecvFrom, kNetworking, kImplemented,
+                    kHighFrequency);
+
+dword_result_t NetDll_WSAGetOverlappedResult_entry(
+    dword_t caller, dword_t socket_handle,
+    pointer_t<XWSAOVERLAPPED> overlapped_ptr, lpdword_t transfer_ptr,
+    dword_t wait, lpdword_t flags_ptr) {
+  auto socket =
+      kernel_state()->object_table()->LookupObject<XSocket>(socket_handle);
+  if (!socket) {
+    XThread::SetLastError(uint32_t(X_WSAError::X_WSAENOTSOCK));
+    return 0;
+  }
+  if (!overlapped_ptr) {
+    XThread::SetLastError(uint32_t(X_WSAError::X_WSAEINVAL));
+    return 0;
+  }
+  uint32_t bytes_transferred = 0;
+  uint32_t flags = 0;
+  uint32_t wsa_error = 0;
+  bool ok = socket->GetOverlappedResult(
+      overlapped_ptr.guest_address(), &bytes_transferred, wait != 0, &flags,
+      &wsa_error);
+  if (!ok) {
+    XThread::SetLastError(wsa_error);
+    return 0;
+  }
+  if (transfer_ptr) {
+    *transfer_ptr = bytes_transferred;
+  }
+  if (flags_ptr) {
+    *flags_ptr = flags;
+  }
+  return 1;
+}
+DECLARE_XAM_EXPORT1(NetDll_WSAGetOverlappedResult, kNetworking, kImplemented);
+
+dword_result_t NetDll_WSACancelOverlappedIO_entry(dword_t caller,
+                                                  dword_t socket_handle) {
+  auto socket =
+      kernel_state()->object_table()->LookupObject<XSocket>(socket_handle);
+  if (!socket) {
+    XThread::SetLastError(uint32_t(X_WSAError::X_WSAENOTSOCK));
+    return -1;
+  }
+  socket->CancelOverlappedIO();
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_WSACancelOverlappedIO, kNetworking, kImplemented);
 
 // If the socket is a VDP socket, buffer 0 is the game data length, and buffer 1
 // is the unencrypted game data.
@@ -434,9 +587,6 @@ dword_result_t NetDll_WSASendTo_entry(
     dword_t num_buffers, lpdword_t num_bytes_sent, dword_t flags,
     pointer_t<XSOCKADDR_IN> to_ptr, dword_t to_len,
     pointer_t<XWSAOVERLAPPED> overlapped, lpvoid_t completion_routine) {
-  assert(!overlapped);
-  assert(!completion_routine);
-
   auto socket =
       kernel_state()->object_table()->LookupObject<XSocket>(socket_handle);
   if (!socket) {
@@ -444,8 +594,7 @@ dword_result_t NetDll_WSASendTo_entry(
     return -1;
   }
 
-  // Our sockets implementation doesn't support multiple buffers, so we need
-  // to combine the buffers the game has given us!
+  // Combine scatter buffers into one datagram payload.
   std::vector<uint8_t> combined_buffer_mem;
   uint32_t combined_buffer_size = 0;
   uint32_t combined_buffer_offset = 0;
@@ -461,11 +610,22 @@ dword_result_t NetDll_WSASendTo_entry(
   }
 
   N_XSOCKADDR_IN native_to(to_ptr);
-  socket->SendTo(combined_buffer_mem.data(), combined_buffer_size, flags,
-                 &native_to, to_len);
-
-  // TODO: Instantly complete overlapped
-
+  int ret = socket->SendTo(combined_buffer_mem.data(), combined_buffer_size,
+                           flags, &native_to, to_len);
+  if (ret < 0) {
+    XThread::SetLastError(XSocket::GetLastWSAError());
+    return -1;
+  }
+  if (num_bytes_sent) {
+    *num_bytes_sent = static_cast<uint32_t>(ret);
+  }
+  if (overlapped && overlapped->event_handle) {
+    auto ev = kernel_state()->object_table()->LookupObject<XEvent>(
+        overlapped->event_handle);
+    if (ev) {
+      ev->Set(0, false);
+    }
+  }
   return 0;
 }
 DECLARE_XAM_EXPORT1(NetDll_WSASendTo, kNetworking, kImplemented);
@@ -555,19 +715,21 @@ dword_result_t NetDll_WSAEventSelect_entry(dword_t caller,
   if (network_events) {
     auto ev = kernel_state()->object_table()->LookupObject<XEvent>(event_handle);
     if (!ev) {
-      XThread::SetLastError(uint32_t(X_WSAError::X_WSAEINVAL));
+      XThread::SetLastError(uint32_t(X_WSAError::X_WSASYSCALLFAILURE));
       return -1;
     }
   }
 
   X_STATUS status = socket->EventSelect(event_handle, network_events);
   if (XFAILED(status)) {
-    XThread::SetLastError(socket->GetLastWSAError());
+    XThread::SetLastError(socket->last_wsa_error() ? socket->last_wsa_error()
+                                                   : XSocket::GetLastWSAError());
     return -1;
   }
+  XThread::SetLastError(0);
   return 0;
 }
-DECLARE_XAM_EXPORT1(NetDll_WSAEventSelect, kNetworking, kStub);
+DECLARE_XAM_EXPORT1(NetDll_WSAEventSelect, kNetworking, kImplemented);
 
 struct XnAddrStatus {
   // Address acquisition is not yet complete
@@ -648,10 +810,21 @@ DECLARE_XAM_EXPORT1(NetDll_XNetGetDebugXnAddr, kNetworking, kStub);
 dword_result_t NetDll_XNetXnAddrToMachineId_entry(dword_t caller,
                                                   pointer_t<XNADDR> addr_ptr,
                                                   lpdword_t id_ptr) {
-  // Tell the caller we're not signed in to live (non-zero ret)
-  return 1;
+  return uint32_t(X_WSAError::X_WSAEINVAL);
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetXnAddrToMachineId, kNetworking, kStub);
+
+dword_result_t NetDll_XNetGetXnAddrPlatform_entry(dword_t caller,
+                                                  pointer_t<XNADDR> addr_ptr,
+                                                  lpdword_t platform_ptr) {
+  if (!addr_ptr || !platform_ptr) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  // Xbox 360 sets abOnline[16] = 1 (platform 1 = XBOX360, else 0 = XBOX1).
+  *platform_ptr = (addr_ptr->abOnline[16] == 1) ? 1u : 0u;
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetGetXnAddrPlatform, kNetworking, kImplemented);
 
 dword_result_t NetDll_XNetInAddrToString_entry(dword_t caller, dword_t in_addr,
                                                lpstring_t string_out,
@@ -668,43 +841,119 @@ dword_result_t NetDll_XNetInAddrToString_entry(dword_t caller, dword_t in_addr,
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetInAddrToString, kNetworking, kImplemented);
 
-// This converts a XNet address to an IN_ADDR. The IN_ADDR is used for
-// subsequent socket calls (like a handle to a XNet address)
+// Converts an XNADDR to an IN_ADDR for subsequent socket calls.
 dword_result_t NetDll_XNetXnAddrToInAddr_entry(dword_t caller,
                                                pointer_t<XNADDR> xn_addr,
                                                lpvoid_t xid, lpvoid_t in_addr) {
-  if (cvars::xnet_resolve_own_address && xn_addr && in_addr) {
-    // The console's own address (the host of a session it created) resolves
-    // to the address it reports for itself; there is no other peer to reach.
-    XNADDR own = {};
-    FillTitleXnAddrInternal(&own);
-    if (!std::memcmp(xn_addr->abEnet, own.abEnet, sizeof(own.abEnet))) {
-      std::memcpy(in_addr, &own.ina, sizeof(own.ina));
-      XELOGD("XNetXnAddrToInAddr: own address -> {:08X}",
-             uint32_t(ntohl(own.ina.s_addr)));
+  if (!xn_addr || !xid || !in_addr) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  XNADDR own = {};
+  FillTitleXnAddrInternal(&own);
+  if (cvars::xnet_resolve_own_address &&
+      !std::memcmp(xn_addr->abEnet, own.abEnet, sizeof(own.abEnet))) {
+    std::memcpy(in_addr, &own.ina, sizeof(own.ina));
+    XELOGD("XNetXnAddrToInAddr: own address -> {:08X}",
+           uint32_t(ntohl(own.ina.s_addr)));
+    return 0;
+  }
+
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  auto kid = ReadXnkid(xid);
+  if (!xnet_keys.contains(kid)) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  // Reuse existing mapping if same MAC + XNKID already mapped.
+  for (const auto& kv : xnet_peers) {
+    if (kv.second.xnkid == kid &&
+        std::memcmp(kv.second.xnaddr.abEnet, xn_addr->abEnet, 6) == 0) {
+      xe::store_and_swap<uint32_t>(in_addr, kv.first);
       return 0;
     }
   }
-  return 1;
+  uint32_t v_ip = xnet_next_virtual_ip++;
+  XNetPeerEntry entry;
+  entry.xnaddr = *xn_addr;
+  entry.xnkid = kid;
+  entry.connect_status = 0;  // XNET_CONNECT_STATUS_IDLE
+  xnet_peers[v_ip] = entry;
+  xe::store_and_swap<uint32_t>(in_addr, v_ip);
+  return 0;
 }
-DECLARE_XAM_EXPORT1(NetDll_XNetXnAddrToInAddr, kNetworking, kStub);
+DECLARE_XAM_EXPORT1(NetDll_XNetXnAddrToInAddr, kNetworking, kImplemented);
 
-// Does the reverse of the above.
-// FIXME: Arguments may not be correct.
-dword_result_t NetDll_XNetInAddrToXnAddr_entry(dword_t caller, lpvoid_t in_addr,
+// Reverse mapping: in_addr is passed BY VALUE in r4 (confirmed on Xbox 360).
+dword_result_t NetDll_XNetInAddrToXnAddr_entry(dword_t caller, dword_t in_addr,
                                                pointer_t<XNADDR> xn_addr,
                                                lpvoid_t xid) {
-  return 1;
+  XNADDR own = {};
+  FillTitleXnAddrInternal(&own);
+  const uint32_t own_ip_be = ntohl(own.ina.s_addr);
+  if (uint32_t(in_addr) == own_ip_be) {
+    if (xn_addr) {
+      *xn_addr = own;
+    }
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  auto it = xnet_peers.find(uint32_t(in_addr));
+  if (it == xnet_peers.end()) {
+    if (xn_addr) {
+      std::memset(xn_addr, 0, sizeof(XNADDR));
+    }
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  if (xn_addr) {
+    *xn_addr = it->second.xnaddr;
+  }
+  if (xid) {
+    std::memcpy(xid, it->second.xnkid.data(), 8);
+  }
+  return 0;
 }
-DECLARE_XAM_EXPORT1(NetDll_XNetInAddrToXnAddr, kNetworking, kStub);
+DECLARE_XAM_EXPORT1(NetDll_XNetInAddrToXnAddr, kNetworking, kImplemented);
 
-// https://www.google.com/patents/WO2008112448A1?cl=en
+dword_result_t NetDll_XNetUnregisterInAddr_entry(dword_t caller,
+                                                 dword_t in_addr) {
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  auto it = xnet_peers.find(uint32_t(in_addr));
+  if (it == xnet_peers.end()) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  xnet_peers.erase(it);
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetUnregisterInAddr, kNetworking, kImplemented);
+
+dword_result_t NetDll_XNetGetSystemLinkPort_entry(dword_t caller,
+                                                  lpword_t port_ptr) {
+  // Xbox 360 returns WSAEACCES (0x271D) for XNCALLER_TITLE (1).
+  if (caller == 1) {
+    return uint32_t(X_WSAError::X_WSAEACCES);
+  }
+  if (port_ptr) {
+    *port_ptr = 3074;
+  }
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetGetSystemLinkPort, kNetworking, kStub);
+
 // Reserves a port for use by system link
 dword_result_t NetDll_XNetSetSystemLinkPort_entry(dword_t caller,
                                                   dword_t port) {
-  return 1;
+  if (caller == 1) {
+    return uint32_t(X_WSAError::X_WSAEACCES);
+  }
+  return 0;
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetSetSystemLinkPort, kNetworking, kStub);
+
+dword_result_t NetDll_XNetGetBroadcastVersionStatus_entry(dword_t caller,
+                                                          dword_t reset) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetGetBroadcastVersionStatus, kNetworking,
+                    kImplemented);
 
 // https://github.com/ILOVEPIE/Cxbx-Reloaded/blob/master/src/CxbxKrnl/EmuXOnline.h#L39
 struct XEthernetStatus {
@@ -725,13 +974,17 @@ dword_result_t NetDll_XNetGetEthernetLinkStatus_entry(dword_t caller) {
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetGetEthernetLinkStatus, kNetworking, kStub);
 
-// XNET_CONNECT_STATUS_LOST: what the console gives for its own address and
-// for an address it has no connection to.
+// Mapped peers report IDLE (0); own or unknown addresses report LOST (3).
 dword_result_t NetDll_XNetGetConnectStatus_entry(dword_t caller,
                                                  dword_t in_addr) {
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  auto it = xnet_peers.find(uint32_t(in_addr));
+  if (it != xnet_peers.end()) {
+    return it->second.connect_status;
+  }
   return 3;
 }
-DECLARE_XAM_EXPORT1(NetDll_XNetGetConnectStatus, kNetworking, kStub);
+DECLARE_XAM_EXPORT1(NetDll_XNetGetConnectStatus, kNetworking, kImplemented);
 
 dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
                                           dword_t event_handle,
@@ -766,41 +1019,70 @@ DECLARE_XAM_EXPORT1(NetDll_XNetDnsRelease, kNetworking, kStub);
 dword_result_t NetDll_XNetQosServiceLookup_entry(dword_t caller, dword_t flags,
                                                  dword_t event_handle,
                                                  lpdword_t pqos) {
-  // Set pqos as some games will try accessing it despite non-successful result
-  if (pqos) {
-    auto qos_guest = kernel_memory()->SystemHeapAlloc(sizeof(XNQOS));
-    auto qos = kernel_memory()->TranslateVirtual<XNQOS*>(qos_guest);
-    qos->count = qos->count_pending = 0;
-    *pqos = qos_guest;
-  }
-  if (event_handle) {
-    auto ev =
-        kernel_state()->object_table()->LookupObject<XEvent>(event_handle);
-    assert_not_null(ev);
-    ev->Set(0, false);
-  }
-  return 0;
+  // Offline Xbox 360 returns WSAEACCES (0x271D).
+  return uint32_t(X_WSAError::X_WSAEACCES);
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetQosServiceLookup, kNetworking, kStub);
 
 dword_result_t NetDll_XNetQosRelease_entry(dword_t caller,
                                            pointer_t<XNQOS> qos) {
   if (!qos) {
-    return X_STATUS_INVALID_PARAMETER;
+    return uint32_t(X_WSAError::X_WSAEINVAL);
   }
   kernel_memory()->SystemHeapFree(qos.guest_address());
   return 0;
 }
-DECLARE_XAM_EXPORT1(NetDll_XNetQosRelease, kNetworking, kStub);
+DECLARE_XAM_EXPORT1(NetDll_XNetQosRelease, kNetworking, kImplemented);
 
 dword_result_t NetDll_XNetQosListen_entry(dword_t caller, lpvoid_t id,
                                           lpvoid_t data, dword_t data_size,
-                                          dword_t r7, dword_t flags) {
-  // Nothing probes this console, so listening (or releasing) always works.
-  return cvars::xnet_resolve_own_address ? X_ERROR_SUCCESS
-                                         : X_ERROR_FUNCTION_FAILED;
+                                          dword_t bits_per_sec, dword_t flags) {
+  if (!id) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  auto kid = ReadXnkid(id);
+  if (!xnet_keys.contains(kid)) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  constexpr uint32_t kEnable = 0x01;
+  constexpr uint32_t kDisable = 0x02;
+  constexpr uint32_t kSetData = 0x04;
+  constexpr uint32_t kSetBps = 0x08;
+  constexpr uint32_t kRelease = 0x10;
+  if (flags & kRelease) {
+    xnet_qos_listeners.erase(kid);
+    return 0;
+  }
+  auto& entry = xnet_qos_listeners[kid];
+  if (flags & kEnable) entry.enabled = true;
+  if (flags & kDisable) entry.enabled = false;
+  if ((flags & kSetData) && data && data_size) {
+    entry.data.assign(data.as<uint8_t*>(), data.as<uint8_t*>() + data_size);
+  }
+  if (flags & kSetBps) entry.bits_per_sec = bits_per_sec;
+  return 0;
 }
-DECLARE_XAM_EXPORT1(NetDll_XNetQosListen, kNetworking, kStub);
+DECLARE_XAM_EXPORT1(NetDll_XNetQosListen, kNetworking, kImplemented);
+
+dword_result_t NetDll_XNetQosGetListenStats_entry(dword_t caller, lpvoid_t id,
+                                                  lpvoid_t stats_ptr) {
+  if (!id || !stats_ptr) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  const uint32_t sz = xe::load_and_swap<uint32_t>(stats_ptr);
+  if (sz < 0x24) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  auto kid = ReadXnkid(id);
+  if (!xnet_qos_listeners.contains(kid)) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  std::memset(stats_ptr.as<uint8_t*>() + 4, 0, 0x20);
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetQosGetListenStats, kNetworking, kImplemented);
 
 dword_result_t NetDll_inet_addr_entry(lpstring_t addr_ptr) {
   if (!addr_ptr) {
@@ -958,7 +1240,8 @@ dword_result_t NetDll_setsockopt_entry(dword_t caller, dword_t socket_handle,
 
   X_STATUS status = socket->SetOption(level, optname, optval_ptr, optlen);
   if (XFAILED(status)) {
-    XThread::SetLastError(socket->GetLastWSAError());
+    XThread::SetLastError(socket->last_wsa_error() ? socket->last_wsa_error()
+                                                   : XSocket::GetLastWSAError());
     return -1;
   }
   return 0;
@@ -974,10 +1257,20 @@ dword_result_t NetDll_getsockopt_entry(dword_t caller, dword_t socket_handle,
     XThread::SetLastError(uint32_t(X_WSAError::X_WSAENOTSOCK));
     return -1;
   }
+  if (!optlen) {
+    XThread::SetLastError(uint32_t(X_WSAError::X_WSAEFAULT));
+    return -1;
+  }
 
   uint32_t native_len = *optlen;
   X_STATUS status = socket->GetOption(level, optname, optval_ptr, &native_len);
-  return XSUCCEEDED(status) ? 0 : -1;
+  *optlen = native_len;
+  if (XFAILED(status)) {
+    XThread::SetLastError(socket->last_wsa_error() ? socket->last_wsa_error()
+                                                   : XSocket::GetLastWSAError());
+    return -1;
+  }
+  return 0;
 }
 DECLARE_XAM_EXPORT1(NetDll_getsockopt, kNetworking, kImplemented);
 
@@ -1038,7 +1331,8 @@ dword_result_t NetDll_connect_entry(dword_t caller, dword_t socket_handle,
   N_XSOCKADDR native_name(name);
   X_STATUS status = socket->Connect(&native_name, namelen);
   if (XFAILED(status)) {
-    XThread::SetLastError(socket->GetLastWSAError());
+    XThread::SetLastError(socket->last_wsa_error() ? socket->last_wsa_error()
+                                                   : XSocket::GetLastWSAError());
     return -1;
   }
 
@@ -1480,25 +1774,87 @@ dword_result_t NetDll_getsockname_entry(dword_t caller, dword_t socket_handle,
 }
 DECLARE_XAM_EXPORT1(NetDll_getsockname, kNetworking, kImplemented);
 
-dword_result_t NetDll_XNetCreateKey_entry(dword_t caller, lpdword_t key_id,
-                                          lpdword_t exchange_key) {
-  kernel_memory()->Fill(key_id.guest_address(), 8, 0xBE);
-  kernel_memory()->Fill(exchange_key.guest_address(), 16, 0xBE);
-  return 0;
-}
-DECLARE_XAM_EXPORT1(NetDll_XNetCreateKey, kNetworking, kStub);
+dword_result_t NetDll_getpeername_entry(dword_t caller, dword_t socket_handle,
+                                        lpvoid_t buf_ptr, lpdword_t len_ptr) {
+  auto socket =
+      kernel_state()->object_table()->LookupObject<XSocket>(socket_handle);
+  if (!socket) {
+    XThread::SetLastError(uint32_t(X_WSAError::X_WSAENOTSOCK));
+    return -1;
+  }
+  if (!buf_ptr || !len_ptr) {
+    XThread::SetLastError(uint32_t(X_WSAError::X_WSAEFAULT));
+    return -1;
+  }
 
-dword_result_t NetDll_XNetRegisterKey_entry(dword_t caller, lpdword_t key_id,
-                                            lpdword_t exchange_key) {
+  int buffer_len = *len_ptr;
+  X_STATUS status = socket->GetPeerName(buf_ptr, &buffer_len);
+  if (XFAILED(status)) {
+    XThread::SetLastError(socket->last_wsa_error() ? socket->last_wsa_error()
+                                                   : XSocket::GetLastWSAError());
+    return -1;
+  }
+  *len_ptr = buffer_len;
   return 0;
 }
-DECLARE_XAM_EXPORT1(NetDll_XNetRegisterKey, kNetworking, kStub);
+DECLARE_XAM_EXPORT1(NetDll_getpeername, kNetworking, kImplemented);
+
+dword_result_t NetDll_XNetCreateKey_entry(dword_t caller, lpvoid_t key_id,
+                                          lpvoid_t exchange_key) {
+  if (!key_id || !exchange_key) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  std::random_device rnd;
+  std::mt19937_64 gen(rnd());
+  std::uniform_int_distribution<int> dist(0, 255);
+  auto* kid = key_id.as<uint8_t*>();
+  auto* key = exchange_key.as<uint8_t*>();
+  for (int i = 0; i < 8; ++i) kid[i] = static_cast<uint8_t>(dist(gen));
+  kid[0] = static_cast<uint8_t>((kid[0] & 0x0F) | 0xE0);  // System Link flag
+  for (int i = 0; i < 16; ++i) key[i] = static_cast<uint8_t>(dist(gen));
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetCreateKey, kNetworking, kImplemented);
+
+dword_result_t NetDll_XNetRegisterKey_entry(dword_t caller, lpvoid_t key_id,
+                                            lpvoid_t exchange_key) {
+  if (!key_id || !exchange_key) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  auto kid = ReadXnkid(key_id);
+  if (xnet_keys.contains(kid)) {
+    return uint32_t(X_WSAError::X_WSAEALREADY);
+  }
+  std::array<uint8_t, 16> key{};
+  std::memcpy(key.data(), exchange_key, 16);
+  xnet_keys[kid] = key;
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetRegisterKey, kNetworking, kImplemented);
+
+dword_result_t NetDll_XNetReplaceKey_entry(dword_t caller, lpvoid_t key_id_old,
+                                           lpvoid_t key_id_new) {
+  return uint32_t(X_WSAError::X_WSAEINVAL);
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetReplaceKey, kNetworking, kStub);
 
 dword_result_t NetDll_XNetUnregisterKey_entry(dword_t caller,
-                                              lpdword_t key_id) {
+                                              lpvoid_t key_id) {
+  if (!key_id) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  auto kid = ReadXnkid(key_id);
+  auto it = xnet_keys.find(kid);
+  if (it == xnet_keys.end()) {
+    return uint32_t(X_WSAError::X_WSAEINVAL);
+  }
+  xnet_keys.erase(it);
+  xnet_qos_listeners.erase(kid);
   return 0;
 }
-DECLARE_XAM_EXPORT1(NetDll_XNetUnregisterKey, kNetworking, kStub);
+DECLARE_XAM_EXPORT1(NetDll_XNetUnregisterKey, kNetworking, kImplemented);
 
 }  // namespace xam
 }  // namespace kernel
