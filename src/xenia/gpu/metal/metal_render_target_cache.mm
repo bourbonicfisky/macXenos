@@ -8686,6 +8686,43 @@ void* MetalRenderTargetCache::GetResolveSnapshot(uint32_t dest_base) const {
   return it != resolve_snapshots_.end() ? it->second.texture : nullptr;
 }
 
+void* MetalRenderTargetCache::FindContainingDepthTileSnapshot(
+    uint32_t dest_base, uint32_t pitch, uint32_t width, uint32_t height,
+    uint32_t* x_out, uint32_t* y_out) const {
+  if (!pitch || (pitch & 31)) {
+    return nullptr;
+  }
+  const uint32_t tiles_per_row = pitch >> 5;
+  for (const auto& pair : resolve_snapshots_) {
+    const Snapshot& snap = pair.second;
+    if ((pair.first & kAssemblySnapshotKeyFlag) || !(pair.first & 1) ||
+        !snap.texture ||
+        snap.pixel_format != uint64_t(MTLPixelFormatR32Float) ||
+        snap.width != pitch) {
+      continue;
+    }
+    const uint32_t snap_base = uint32_t(pair.first >> 1);
+    if (dest_base <= snap_base) {
+      continue;
+    }
+    // 32x32 tiles of 4-byte texels: 4 KB each, row-major by tile row.
+    const uint32_t delta = dest_base - snap_base;
+    if (delta & 4095) {
+      continue;
+    }
+    const uint32_t tile = delta >> 12;
+    const uint32_t x = (tile % tiles_per_row) << 5;
+    const uint32_t y = (tile / tiles_per_row) << 5;
+    if (x + width > snap.width || y + height > snap.height) {
+      continue;
+    }
+    *x_out = x;
+    *y_out = y;
+    return snap.texture;
+  }
+  return nullptr;
+}
+
 void* MetalRenderTargetCache::FindContainingSnapshot(
     uint32_t dest_base, uint64_t pixel_format, uint32_t* y_offset_out) const {
   static const bool s_match_format = ParseMetalEnvironmentFlag(

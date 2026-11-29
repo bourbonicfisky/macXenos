@@ -17511,12 +17511,53 @@ bool MetalCommandProcessor::IssueCopy() {
                 : 0,
             strip_y_offset);
       }
+      // A piece narrower than its buffer (2026-11-29, Call of Duty: Modern
+      // Warfare 2, GitHub #28). The sun shadow map is one 1024x2048 depth
+      // texture, two 1024x1024 cascades stacked, fetched from the first
+      // cascade's base. The second cascade is resolved with a rectangle
+      // trimmed to what it covers: 976, 984 or 1024 wide at x = 0, or 968
+      // wide at x = 32 (base + one 32x32 tile), and so on, with the guest
+      // destination pitch still 1024. Only a full-width piece joined the
+      // parent. Once one had (typically the first time the camera turns), the
+      // parent grew to 2048 rows and served the fetch from then on, but every
+      // later narrower piece became a snapshot of its own: the far cascade
+      // stayed frozen at that frame, its shadows oversized and misplaced and
+      // sliding as the player moves. A piece whose guest rows match the
+      // parent's (destination pitch == parent width, no sub-tile x offset)
+      // joins at the 32x32-tile position its base encodes, when it fits.
+      // The parent still grows only from a full-width strip; until one comes
+      // the fetch is a composite of two snapshots and reads memory. The right
+      // column of a column-split buffer (Viva Pinata's water depth, Red Dead
+      // Redemption's shadow atlas) now joins here, at the x the column join
+      // gives it. XE_METAL_DEPTH_NARROW_STRIP=0 restores the equal-width rule.
+      static const bool s_depth_narrow_strip = metal::ParseMetalEnvironmentFlag(
+          std::getenv("XE_METAL_DEPTH_NARROW_STRIP"), true);
+      const auto& piece_dest = resolve_info.copy_dest_coordinate_info;
+      const uint32_t piece_dest_pitch =
+          uint32_t(piece_dest.pitch_aligned_div_32) << 5;
+      const bool narrow_piece =
+          s_depth_narrow_strip && rw < piece_dest_pitch &&
+          !piece_dest.offset_x_div_8 &&
+          !resolve_info.copy_dest_info.copy_dest_array &&
+          !resolve_info.copy_dest_info.copy_dest_slice;
+      uint32_t narrow_join_x = 0;
+      if (narrow_piece) {
+        // FindContainingSnapshot's linear row count assumed x = 0; find the
+        // parent again by tile position.
+        uint32_t tile_x = 0, tile_y = 0;
+        parent_snap = render_target_cache_->FindContainingDepthTileSnapshot(
+            resolve_info.copy_dest_base, piece_dest_pitch, rw,
+            rh + (uint32_t(piece_dest.offset_y_div_8) << 3), &tile_x, &tile_y);
+        strip_y_offset = tile_y;
+        narrow_join_x = tile_x;
+      }
       // The strip's rows start at its destination offset below the adjusted
       // base, as for colour.
       if (parent_snap &&
           !ApplyStripJoinDestOffset(resolve_info, strip_y_offset)) {
         parent_snap = nullptr;
         strip_y_offset = 0;
+        narrow_join_x = 0;
       }
       // Address containment alone doesn't prove that this resolve is a
       // vertical strip of the earlier snapshot. Tiled column resolves may
@@ -17526,12 +17567,27 @@ bool MetalCommandProcessor::IssueCopy() {
       // and fit used by the color path.
       if (parent_snap) {
         id<MTLTexture> parent_tex = (__bridge id<MTLTexture>)parent_snap;
-        if (parent_tex.pixelFormat != MTLPixelFormatR32Float ||
-            rw != uint32_t(parent_tex.width) / draw_resolution_scale_x_ ||
+        const uint32_t parent_w =
+            uint32_t(parent_tex.width) / draw_resolution_scale_x_;
+        const bool width_fits =
+            narrow_piece ? (piece_dest_pitch == parent_w &&
+                            narrow_join_x + rw <= parent_w)
+                         : rw == parent_w;
+        if (parent_tex.pixelFormat != MTLPixelFormatR32Float || !width_fits ||
             strip_y_offset + rh >
                 uint32_t(parent_tex.height) / draw_resolution_scale_y_) {
           parent_snap = nullptr;
           strip_y_offset = 0;
+          narrow_join_x = 0;
+        } else if (narrow_piece) {
+          static uint32_t s_narrow_join_logs = 0;
+          if (s_narrow_join_logs++ < 8 || s_resolve_log_d) {
+            XELOGI(
+                "MetalResolve: depth piece {:08X} {}x{} (pitch {}) joins the "
+                "{}-wide parent at ({}, {})",
+                resolve_info.copy_dest_base, rw, rh, piece_dest_pitch,
+                parent_w, narrow_join_x, strip_y_offset);
+          }
         }
       }
       if (!parent_snap) {
@@ -17540,7 +17596,7 @@ bool MetalCommandProcessor::IssueCopy() {
       }
       void* snap = parent_snap;
       bool is_new_snapshot = false;
-      uint32_t strip_x_offset = 0;
+      uint32_t strip_x_offset = narrow_join_x;
       // Column-strip depth destination (2026-10-03, Viva Pinata title
       // screen): the guest resolves a 1280-pitch scene depth as two 640x720
       // columns, the second at the tiled address of x = 640, and samples the
