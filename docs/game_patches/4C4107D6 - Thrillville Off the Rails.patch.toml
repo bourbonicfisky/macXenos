@@ -1,0 +1,52 @@
+# macXenos built-in game patch: Thrillville: Off the Rails (4C4107D6).
+# The game streams its data (the XCTD-compressed .zap overlays) through its
+# own stream manager. A request is started by 8223F2A8, which asserts that the
+# stream has a queued request ([stream+0xF0] != 0, 8223F2BC) and unlinks the
+# head of the queue (82248D00, which asserts on an empty queue), then
+# decrements [stream+0xF0]. Two threads start requests without a common lock:
+#   - the main thread, in the queue function 822413B8: it links the request,
+#     increments [stream+0xF0] (82241520) and, when the stream is idle, starts
+#     it at once (82241550 or 82241600). It holds only the stream's own lock
+#     ([stream+0x28]).
+#   - the stream I/O worker (entry 82241FC8, threads F8000018/F8000028): after
+#     each read it runs the manager update 82241CF8, which for every idle
+#     stream with [stream+0xF0] != 0 starts the next request (822400C8 ->
+#     822400D8). It holds only the manager's global lock (object at
+#     [82B1ADEC]).
+# When both see the same queued request, both call 8223F2A8. The loser finds
+# the count already 0 or the queue empty and calls DbgBreakPoint (lr 8223F2C8
+# or 8223F404, return chain 822400DC 82241F24 82242124 on the worker, or
+# 82241554 on the main thread), which ends the process before the first
+# frame. A guest probe ring caught both threads in 8223F2A8 for the same
+# stream about 40 ns apart.
+# On the console the main thread creates both workers without a processor
+# (ExCreateThread flags 0), so they run on the main thread's hardware thread
+# and the two paths almost never overlap. The emulator runs them on separate
+# host cores.
+# The game already has a mode for this: while the main thread pumps the
+# manager itself (82244160 and 82244E88 set [82B1AD78]), the worker skips its
+# update (822420F8). The patch makes the worker always skip it, so only the
+# threads that call the update directly (the main thread's frame and wait
+# loops) start requests:
+#   82242100 nop  (was beq cr6,0x82242114, the branch to the worker's update)
+# M4 mini, 11-29: without the patch 34 of 38 boots stopped there (1.0.2, 1.1
+# and the 1.2 build; Metal and Vulkan; also with the XCTD answer off), and
+# 11-26 with xma_frame_trim off; with it 0 of 15 (8 of 8 interleaved boots
+# ran on, 3 of 3 route boots reached the first park). Evidence:
+# xenia-mac-evidence/fixes-1.2-20261128/thrillville/ (disassembly, probe ring,
+# break logs, A/B results).
+# A file with this name in the storage root's patches/ folder replaces this one
+# (set is_enabled = false there to turn it off).
+title_name = "Thrillville: Off the Rails"
+title_id = "4C4107D6"
+hash = "4CB19CE7180DCC33"
+
+[[patch]]
+    name = "Fix stream request start race (no picture, debug break at boot)"
+    desc = "The stream I/O worker and the main thread can both start the same queued stream request; the loser hits the game's assert. Leave request starts to the main thread, as the game already does while the main thread waits on a stream."
+    author = "macXenos"
+    is_enabled = true
+
+    [[patch.be32]]
+        address = 0x82242100
+        value = 0x60000000
