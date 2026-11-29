@@ -126,14 +126,32 @@ class XmaContextNew : public XmaContext {
   std::array<uint8_t, kBytesPerPacketData * 2> input_buffer_;
   // first byte contains bit offset information
   std::array<uint8_t, 1 + 4096> xma_frame_;
-  std::array<uint8_t, kBytesPerFrameChannel * 2> raw_frame_;
+  // A decoded frame (4 subframes, two blocks each in stereo) and the silence
+  // that may follow a sound's last one.
+  static constexpr uint32_t kRawFrameBlocks = 16;
+  std::array<uint8_t, kRawFrameBlocks * kOutputBytesPerBlock> raw_frame_;
+  // Blocks in raw_frame_ for the current frame.
+  uint8_t frame_total_blocks_ = 0;
 
   // Output blocks held back per decoded frame. Only the old reading of DWORD1
   // bits 24-26 (--xma_decode_subframe=false) reserves any.
   static uint32_t OutputHeadroom(const XMA_CONTEXT_DATA& data);
 
   // Drops the subframes the decoded frame's header trims (--xma_frame_trim).
-  void ApplyFrameTrim(const XMA_CONTEXT_DATA* data, bool loop_start_frame);
+  // more_follows: decoding goes straight on to another frame after this one.
+  void ApplyFrameTrim(const XMA_CONTEXT_DATA* data, bool loop_start_frame,
+                      bool loop_end_frame, bool more_follows);
+  // Whether another frame follows the one just decoded without the guest
+  // queueing more input: in this packet, a later packet of this buffer, or
+  // the other buffer.
+  bool MoreFramesFollow(const XMA_CONTEXT_DATA* data,
+                        const uint8_t* input_buffer,
+                        const kPacketInfo& packet_info,
+                        uint32_t next_packet_index,
+                        uint32_t packet_count) const;
+  // Blocks the trims have left out since the sound's last frame
+  // (--xma_frame_trim_keep_counts); they follow it as silence.
+  uint32_t trim_deficit_blocks_ = 0;
   // The trim fields the previous frame reported, to tell FFmpeg's leftovers.
   uint32_t prev_trim_start_ = 0;
   uint32_t prev_trim_end_ = 0;

@@ -48,6 +48,18 @@ DEFINE_bool(
     "at each pass (OutRun Online Arcade's engine clicked, GitHub issue 25).",
     "APU");
 
+DEFINE_bool(
+    xma_frame_trim_keep_counts, true,
+    "With xma_frame_trim, hand the title as many output blocks per sound as "
+    "the console does (whole frames): the blocks the trims leave out come "
+    "back as silence after the sound's last frame, which is not trimmed. "
+    "Trims also skip contexts whose output ring can't hold two decode passes "
+    "and ignore a trim field FFmpeg carries over a context clear. Titles "
+    "count the blocks: Crash: Mind over Mutant held its logos for 100 s "
+    "waiting for 4 more, The Darkness stayed on a white screen. False trims "
+    "as 1.1 did.",
+    "APU");
+
 // Credits for most of this code goes to:
 // https://github.com/koolkdev/libertyv/blob/master/libav_wrapper/xma2dec.c
 
@@ -287,8 +299,14 @@ void XmaContextNew::ClearLocked(XMA_CONTEXT_DATA* data) {
   current_frame_remaining_subframes_ = 0;
   loop_frame_output_limit_ = 0;
   loop_start_skip_pending_ = false;
-  prev_trim_start_ = 0;
-  prev_trim_end_ = 0;
+  // A clear doesn't reset the FFmpeg context, which carries a trim field
+  // over to the next sound's first frame, so the values it last reported
+  // still tell a leftover.
+  if (!cvars::xma_frame_trim_keep_counts) {
+    prev_trim_start_ = 0;
+    prev_trim_end_ = 0;
+  }
+  trim_deficit_blocks_ = 0;
 }
 
 void XmaContextNew::Disable() { set_is_enabled(false); }
@@ -330,8 +348,7 @@ void XmaContextNew::Consume(RingBuffer* XE_RESTRICT output_rb,
   // Total subframes for this frame minus remaining gives how many have already
   // been consumed.  If that reaches the limit, discard the rest.
   if (loop_frame_output_limit_ > 0) {
-    const uint8_t total_subframes =
-        (kBytesPerFrameChannel / kOutputBytesPerBlock) << data->is_stereo;
+    const uint8_t total_subframes = frame_total_blocks_;
     const uint8_t consumed =
         total_subframes - current_frame_remaining_subframes_;
     if (consumed >= loop_frame_output_limit_) {
@@ -358,8 +375,7 @@ void XmaContextNew::Consume(RingBuffer* XE_RESTRICT output_rb,
 
   // Clamp to loop end limit if active.
   if (loop_frame_output_limit_ > 0) {
-    const uint8_t total_subframes =
-        (kBytesPerFrameChannel / kOutputBytesPerBlock) << data->is_stereo;
+    const uint8_t total_subframes = frame_total_blocks_;
     const uint8_t consumed =
         total_subframes - current_frame_remaining_subframes_;
     const int8_t remaining_until_limit =
@@ -370,8 +386,7 @@ void XmaContextNew::Consume(RingBuffer* XE_RESTRICT output_rb,
   }
 
   const int8_t raw_frame_read_offset =
-      ((kBytesPerFrameChannel / kOutputBytesPerBlock) << data->is_stereo) -
-      current_frame_remaining_subframes_;
+      frame_total_blocks_ - current_frame_remaining_subframes_;
 
   output_rb->Write(
       raw_frame_.data() + (kOutputBytesPerBlock * raw_frame_read_offset),
@@ -604,12 +619,18 @@ void XmaContextNew::Decode(XMA_CONTEXT_DATA* data) {
 
   raw_frame_.fill(0);
 
-  PrepareDecoder(data->sample_rate, bool(data->is_stereo));
+  if (PrepareDecoder(data->sample_rate, bool(data->is_stereo)) > 0 &&
+      cvars::xma_frame_trim_keep_counts) {
+    // A new codec context starts with no trim fields to carry over.
+    prev_trim_start_ = 0;
+    prev_trim_end_ = 0;
+  }
   PreparePacket(packet_info.current_frame_size_, padding_start);
   if (DecodePacket(av_context_, av_packet_, av_frame_)) {
     ConvertFrame(reinterpret_cast<const uint8_t**>(&av_frame_->data),
                  bool(data->is_stereo), raw_frame_.data());
     current_frame_remaining_subframes_ = 4 << data->is_stereo;
+    frame_total_blocks_ = current_frame_remaining_subframes_;
 
     // Loop end: limit output to subframes 0..loop_subframe_end.
     if (is_loop_end_frame) {
@@ -639,7 +660,24 @@ void XmaContextNew::Decode(XMA_CONTEXT_DATA* data) {
     }
 
     if (cvars::xma_frame_trim) {
-      ApplyFrameTrim(data, loop_start_frame);
+      // A loop end frame jumps back to the loop start.
+      const bool more_follows =
+          is_loop_end_frame ||
+          MoreFramesFollow(data, current_input_buffer, packet_info,
+                           next_packet_index, current_input_packet_count);
+      ApplyFrameTrim(data, loop_start_frame, is_loop_end_frame, more_follows);
+      if (cvars::xma_frame_trim_keep_counts && !more_follows &&
+          trim_deficit_blocks_) {
+        // The sound's last frame: the blocks the trims left out follow it
+        // as silence, so the title gets the console's count.
+        const uint32_t pad = std::min(trim_deficit_blocks_,
+                                      kRawFrameBlocks - frame_total_blocks_);
+        XELOGAPU("XmaContext {}: {} blocks of silence after the last frame",
+                 id(), pad);
+        frame_total_blocks_ += uint8_t(pad);
+        current_frame_remaining_subframes_ += uint8_t(pad);
+        trim_deficit_blocks_ -= pad;
+      }
     }
 
     // DWORD1 bits 24-26 name the subframe of this frame to start from: the
@@ -716,8 +754,28 @@ void XmaContextNew::Decode(XMA_CONTEXT_DATA* data) {
 
 //  Frame & Packet searching methods
 
+bool XmaContextNew::MoreFramesFollow(const XMA_CONTEXT_DATA* data,
+                                     const uint8_t* input_buffer,
+                                     const kPacketInfo& packet_info,
+                                     uint32_t next_packet_index,
+                                     uint32_t packet_count) const {
+  if (!packet_info.isLastFrameInPacket() ||
+      data->IsInputBufferValid(data->current_buffer ^ 1)) {
+    return true;
+  }
+  // A frame starts in a later packet of this buffer (the packet a split frame
+  // ends in counts only the frames that start after it).
+  for (uint32_t i = next_packet_index; i < packet_count; ++i) {
+    if (xma::GetPacketFrameCount(input_buffer + i * kBytesPerPacket)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void XmaContextNew::ApplyFrameTrim(const XMA_CONTEXT_DATA* data,
-                                   bool loop_start_frame) {
+                                   bool loop_start_frame, bool loop_end_frame,
+                                   bool more_follows) {
   // The frame header's trim fields: the encoder delay before a sound's first
   // sample (512 on every first frame seen) and the padding after its last. The
   // xmaframes decoder reports them as skip-samples side data. FFmpeg keeps a
@@ -745,6 +803,34 @@ void XmaContextNew::ApplyFrameTrim(const XMA_CONTEXT_DATA* data,
   prev_trim_start_ = reported_start;
   prev_trim_end_ = reported_end;
 
+  if (cvars::xma_frame_trim_keep_counts) {
+    // The console writes every subframe of every frame, and titles count
+    // them: Crash: Mind over Mutant plays its boot sounds one after another
+    // and starts the next only when the last has handed over all its
+    // blocks, and held its logos for 100 s when a trim left it 4 short. So
+    // the blocks trimmed here are owed (trim_deficit_blocks_) and come back
+    // as silence after the sound's last frame, whose own padding is left in
+    // place (dropping it would only add to the silence). A loop end frame
+    // ends where the loop says.
+    if (!more_follows || loop_end_frame) {
+      trim_end = 0;
+    }
+    // A trimmed frame also writes fewer blocks than the title's ring and
+    // reads are sized for. A pass needs subframe_decode_count free blocks
+    // (plus headroom) and a title that reads its ring in halves waits for
+    // half of it, so in a ring under two passes a short frame can leave it
+    // below its half with no room for the next pass: The Darkness's mono
+    // contexts (8-block ring, subframe_decode_count 8) wrote 1 block, the
+    // game waited for 4 and the decoder for 8 free, and the opening stayed
+    // white. OutRun's rings hold three passes.
+    const uint32_t pass_blocks =
+        std::max(uint32_t(1), uint32_t(data->subframe_decode_count)) +
+        OutputHeadroom(*data);
+    if (2 * pass_blocks > data->output_buffer_block_count) {
+      return;
+    }
+  }
+
   // Where the sound sits in this decoder's output: its first sample comes
   // one subframe before trim_start (sample 384 of the first frame for the
   // usual 512, on every OutRun sound measured) and its last trim_end before
@@ -767,6 +853,7 @@ void XmaContextNew::ApplyFrameTrim(const XMA_CONTEXT_DATA* data,
   if (!lead && !tail) {
     return;
   }
+  trim_deficit_blocks_ += (lead + tail) << data->is_stereo;
   XELOGAPU("XmaContext {}: Frame trim {} {}: {} leading, {} trailing subframes",
            id(), trim_start, trim_end, lead, tail);
   if (tail) {
