@@ -10272,6 +10272,134 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     }
   }
 
+  // Guest index buffers the CPU reads. Unless the GPU index swap route is on
+  // (discrete GPUs by default), every guest-DMA index buffer is byte-swapped
+  // into the upload arena on THIS thread, from guest RAM through the physical
+  // alias, which no lazy-publication read watch covers. The vertex request
+  // above serves a pending memexport or GPU-resident resolve under the index
+  // range by GPU command order only, so those indices came from whatever RAM
+  // held before the producer's bytes were published. Traveller's Tales' LEGO
+  // engine moves its vertex and index buffers around its pool with
+  // vertex-shader memexport every frame (LEGO Pirates of the Caribbean's
+  // menu ship, LEGO Marvel Super Heroes' characters and trucks): the draws
+  // that use a buffer moved this frame read the pre-move bytes as indices and
+  // scattered their triangles for a frame or several. Wait for and publish
+  // the producers under the index range instead, as the tessellation route
+  // already does for its CPU-read stream. XE_METAL_INDEX_RAM_PUBLISH=0 is the
+  // rollback; XE_METAL_INDEX_STALE_LOG=1 names every draw it applies to.
+  if (index_buffer_info && index_buffer_info->guest_base && index_count &&
+      (!pending_writebacks_.empty() || !pending_memexports_.empty())) {
+    static const bool s_index_ram_publish = metal::ParseMetalEnvironmentFlag(
+        std::getenv("XE_METAL_INDEX_RAM_PUBLISH"), true);
+    static const bool s_index_stale_log =
+        std::getenv("XE_METAL_INDEX_STALE_LOG") != nullptr;
+    // The same selection as the GPU index swap route below (unset: discrete
+    // GPUs only; "0": none; anything else: every GPU).
+    static const char* s_gpu_index_swap_env =
+        std::getenv("XE_METAL_GPU_INDEX_SWAP");
+    const bool cpu_reads_indices =
+        s_gpu_index_swap_env ? std::strcmp(s_gpu_index_swap_env, "0") == 0
+                             : !discrete_mirror_;
+    if (cpu_reads_indices && (s_index_ram_publish || s_index_stale_log)) {
+      const uint32_t index_bytes =
+          index_count *
+          (index_buffer_info->format == xenos::IndexFormat::kInt32 ? 4u : 2u);
+      auto index_range = metal::GuestRange::FromBounds(
+          index_buffer_info->guest_base,
+          uint64_t(index_buffer_info->guest_base) + index_bytes);
+      if (index_range) {
+        metal::GuestRangeSet index_ranges;
+        index_ranges.Add(*index_range);
+        metal::ConsumerRequest index_request =
+            metal::ConsumerRequest::Uniform(index_ranges);
+        index_request.access = metal::ConsumerAccess::kGuestRam;
+        metal::ConsumerDecision index_decision =
+            QueryPendingProducerDependencies(metal::ConsumerKind::kVertex,
+                                             index_request);
+        if (!index_decision.selected.empty()) {
+          if (s_index_stale_log) {
+            // `differ`: index bytes where RAM (what the CPU swap reads) and
+            // the shared buffer disagree right now; producers that have not
+            // run yet are not in the buffer either.
+            uint32_t differ = 0;
+            {
+              id<MTLBuffer> buffer =
+                  (__bridge id<MTLBuffer>)shared_memory_->GetCpuBuffer();
+              const uint8_t* contents =
+                  buffer ? static_cast<const uint8_t*>(buffer.contents)
+                         : nullptr;
+              const uint8_t* ram = memory_->TranslatePhysical<const uint8_t*>(
+                  index_buffer_info->guest_base);
+              if (contents && ram) {
+                for (uint32_t i = 0; i < index_bytes; ++i) {
+                  differ +=
+                      ram[i] != contents[index_buffer_info->guest_base + i] ? 1
+                                                                            : 0;
+                }
+              }
+            }
+            static std::atomic<uint64_t> s_index_events{0};
+            const uint64_t n = ++s_index_events;
+            if (n <= 3000 || (n & 1023) == 0) {
+              const metal::PendingProducer& p = index_decision.selected.back();
+              XELOGW(
+                  "MetalIndexRamPublish #{} swap#{} draw={} index={:08X}+{:X} "
+                  "producers={} newest={} {:08X}+{:X} sub={} encoding={} "
+                  "completed={} owned={} differ={} publish={}",
+                  n, swap_count_, trace_draw_index_,
+                  index_buffer_info->guest_base, index_bytes,
+                  index_decision.selected.size(),
+                  p.state == metal::TransitState::kPendingMemexport ? "export"
+                                                                    : "resolve",
+                  p.range.start(), p.range.length(), p.submission,
+                  CurrentEncodingSubmission(),
+                  completed_submission_.load(std::memory_order_acquire),
+                  lazy_publication_.OwnsAny(index_buffer_info->guest_base,
+                                            index_bytes)
+                      ? 1
+                      : 0,
+                  differ, s_index_ram_publish ? 1 : 0);
+            }
+          }
+          if (s_index_ram_publish) {
+            ProducerDependencyOutcome index_outcome =
+                ResolvePendingProducerDependencies(index_decision);
+            if (!index_outcome.complete) {
+              XELOGE(
+                  "MetalCommandProcessor: index dependency convergence "
+                  "retired {} of {} selected producers; skipping draw",
+                  index_outcome.drain.drained_records,
+                  index_decision.selected.size());
+              RecordDrawSkip(MetalDrawSkipReason::kResourceFailure,
+                             "index-dependency-drain");
+              return true;
+            }
+            if (s_index_stale_log) {
+              // The validation detector: after publication nothing under the
+              // index range may still be GPU-only.
+              index_decision = QueryPendingProducerDependencies(
+                  metal::ConsumerKind::kVertex, index_request);
+              const bool owned = lazy_publication_.OwnsAny(
+                  index_buffer_info->guest_base, index_bytes);
+              if (!index_decision.selected.empty() || owned) {
+                static std::atomic<uint64_t> s_residual{0};
+                const uint64_t r = ++s_residual;
+                if (r <= 1000 || (r & 1023) == 0) {
+                  XELOGW(
+                      "MetalIndexRamPublish RESIDUAL #{} swap#{} draw={} "
+                      "index={:08X}+{:X} still_selected={} owned={}",
+                      r, swap_count_, trace_draw_index_,
+                      index_buffer_info->guest_base, index_bytes,
+                      index_decision.selected.size(), owned ? 1 : 0);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   // VB sentinel probe (XE_METAL_VB_SENTINEL=<draw>): overwrite the draw's
   // vertex floats with per-dword sentinels z = (w+1)*8 + 0.5 so a consumer
   // like frc(z*c254) encodes WHICH dword the translated vfetch actually
