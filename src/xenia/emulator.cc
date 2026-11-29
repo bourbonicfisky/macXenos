@@ -2086,7 +2086,6 @@ std::string Emulator::FindLaunchModule() {
     std::string symbolic_link_path;
     if (kernel_state_->file_system()->FindSymbolicLink(kDefaultGameSymbolicLink,
                                                        symbolic_link_path)) {
-      std::filesystem::path file_path = symbolic_link_path;
       // Remove previous symbolic links.
       // Some titles can provide root within specific directory.
       kernel_state_->file_system()->UnregisterSymbolicLink(
@@ -2094,15 +2093,27 @@ std::string Emulator::FindLaunchModule() {
       kernel_state_->file_system()->UnregisterSymbolicLink(
           kDefaultGameSymbolicLink);
 
-      file_path /= std::filesystem::path(xam->loader_data().launch_path);
+      // Guest paths, so split on the guest separator. std::filesystem::path
+      // only splits on '\' on Windows: on macOS "HMSA\default.xex" was one
+      // file name, so GAME: and D: stayed at the disc root instead of the
+      // launched module's folder. Hitman HD Trilogy's launcher relaunches
+      // into HMSA\default.xex / HMC\default.xex, which then found none of
+      // their files (game:\main.ini) and sat on a black screen.
+      const std::string module_path =
+          xe::utf8::fix_guest_path_separators(xe::utf8::join_guest_paths(
+              symbolic_link_path, xam->loader_data().launch_path));
+      const std::string module_dir =
+          xe::utf8::find_base_guest_path(module_path);
 
       kernel_state_->file_system()->RegisterSymbolicLink(
-          kDefaultPartitionSymbolicLink,
-          xe::path_to_utf8(file_path.parent_path()));
+          kDefaultPartitionSymbolicLink, module_dir);
       kernel_state_->file_system()->RegisterSymbolicLink(
-          kDefaultGameSymbolicLink, xe::path_to_utf8(file_path.parent_path()));
+          kDefaultGameSymbolicLink, module_dir);
+      XELOGI("Launch module {}: {} and {} => {}", module_path,
+             kDefaultGameSymbolicLink, kDefaultPartitionSymbolicLink,
+             module_dir);
 
-      return xe::path_to_utf8(file_path);
+      return module_path;
     }
   }
 
