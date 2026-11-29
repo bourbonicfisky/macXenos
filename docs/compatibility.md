@@ -211,11 +211,11 @@ smoother.
 | Gears of War 2 | Campaign, Act I | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>d</sup> |  |
 | Gears of War 3 | Campaign prologue | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>d</sup> |  |
 | Gears of War: Judgment | Survival, Estate | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>d</sup> |  |
-| Generator Rex: Agent of Providence | Opening skydive, the pause menu over Rex in free fall | – | – | 60 <sup>a</sup> | – |  |
+| Generator Rex: Agent of Providence | Opening skydive, the pause menu over Rex in free fall | – | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Ghost Recon Advanced Warfighter | Training mission, first street | 60 <sup>b</sup> | – | 60 <sup>a</sup> | 60 <sup>d</sup> | Not measured on the M4 Pro and M1 Max: their tests don't reach this scene |
 | The Godfather | The Little Italy alley tutorial | 25 <sup>a</sup> | 30 <sup>a</sup> | 25 <sup>a</sup> | 30 <sup>a</sup> |  |
 | The Godfather II | Havana rooftop party | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
-| Golden Axe: Beast Rider | The first tutorial card over the opening level | – | – | 60 <sup>a</sup> | – |  |
+| Golden Axe: Beast Rider | The first tutorial card over the opening level | – | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | GoldenEye 007: Reloaded | First mission | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Grand Slam Tennis 2 | Centre Court, waiting to serve | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | Can stop on the "Loading..." controls screen (2 of 4 tests) |
 | Grand Theft Auto IV | Opening drive | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> | Now holds the console's 60 refresh rate (54-55 in October) |
@@ -242,16 +242,16 @@ smoother.
 | Happy Feet Two | Level 1, the first dialogue over the live level | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Harry Potter and the Deathly Hallows – Part 1 | In the motorbike sidecar above the clouds | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Harry Potter and the Deathly Hallows – Part 2 | The Gringotts caverns ledge | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
-| Harry Potter and the Half-Blood Prince | The first broom flight around the Burrow | – | – | 30 <sup>a</sup> | – |  |
+| Harry Potter and the Half-Blood Prince | The first broom flight around the Burrow | – | – | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Harry Potter and the Order of the Phoenix | Opening tutorial | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Hasbro Family Game Night | Battleship, "Press A to fire!" over the board | 30 <sup>a</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | The other board games show as trials or locked when run from the disc; Battleship's trial plays |
 | Hellboy: The Science of Evil | The dark forest, "Follow the Ravens" | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | The History Channel: Battle for the Pacific | The Wake Island trench | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
-| History Civil War: Secret Missions | Mission 1 on Easy, first control in the barn under fire | – | – | 30 <sup>a</sup> | – |  |
-| History Legends of War: Patton | Boot Camp, the first tutorial card over the battlefield | – | – | 30 <sup>a</sup> | – |  |
+| History Civil War: Secret Missions | Mission 1 on Easy, first control in the barn under fire | – | – | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
+| History Legends of War: Patton | Boot Camp, the first tutorial card over the battlefield | – | – | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Hitman: Absolution | Prologue, the grounds of Diana's estate | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Hitman: Blood Money | Training mission, the pier | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
-| Homefront | The opening apartment at first control | – | – | 60 <sup>a</sup> | – |  |
+| Homefront | The opening apartment at first control | – | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Hot Wheels: Beat That! | Quick race on the bedroom track, the idle car on the start line | 30 <sup>a</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Hot Wheels: World's Best Driver | First event, the buggy idling on the desert lot | – | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Hunted: The Demon's Forge | The opening cave, Caddoc with a torch | – | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
@@ -261,11 +261,11 @@ smoother.
 | IHF Handball Challenge 14 | Friendly match, Barcelona v Montpellier, CPU vs CPU | – | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | IL-2 Sturmovik: Birds of Prey | Flight tutorial, the Spitfire over the Channel | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | The Incredible Hulk | First story scene | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | The Hulk isn't visible and doesn't respond in this scene; may be by design |
-| Indianapolis 500 Evolution | Quick Race at Indianapolis 1961, the car on track while the field races | – | – | 60 <sup>a</sup> | – |  |
-| Infernal: Hell's Vengeance | New game, the first tutorial card over the club corridor | – | – | – | 60 <sup>a</sup> |  |
+| Indianapolis 500 Evolution | Quick Race at Indianapolis 1961, the car on track while the field races | – | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
+| Infernal: Hell's Vengeance | New game, the first tutorial card over the club corridor | – | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Infinite Undiscovery | Opening scene in the dungeon | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
-| Injustice: Gods Among Us | Tutorial in the Batcave, Batman v Superman, the first lesson | – | – | – | 60 <sup>a</sup> |  |
-| International Cricket 2010 | 20 Overs, England v Australia at Lord's, CPU vs CPU | – | – | – | 30 <sup>a</sup> |  |
+| Injustice: Gods Among Us | Tutorial in the Batcave, Batman v Superman, the first lesson | – | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
+| International Cricket 2010 | 20 Overs, England v Australia at Lord's, CPU vs CPU | – | – | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Iron Man | First mission, Escape | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> |  |
 | JASF: Jane's Advanced Strike Fighters | Campaign mission 1, the jet on the runway | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> |  |
 | Juiced 2: Hot Import Nights | Career start, the driver intro before the first challenge | 109 <sup>a</sup> | 136 <sup>a</sup> | 82 <sup>b</sup> | 139 <sup>a</sup> | Doesn't cap its own frame rate (see below) |
