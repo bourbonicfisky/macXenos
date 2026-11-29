@@ -1,0 +1,50 @@
+# macXenos built-in game patch: Captain America: Super Soldier (53450858).
+# The game reads its packed data (DIR.BIN, DATA.0-2, XCTD-compressed) through
+# its own asynchronous file layer: the main thread queues each read to an I/O
+# worker thread (entry 824B2730, read handler 824B1EB8) and polls the
+# OVERLAPPED with GetOverlappedResult(..., bWait = FALSE) (8249EF68, called in
+# a loop from 822B4EE8). The worker completes a read by storing the status
+# (OVERLAPPED.Internal, 824B2504) and only then the byte count
+# (OVERLAPPED.InternalHigh, 824B250C). GetOverlappedResult returns as soon as
+# Internal is no longer STATUS_PENDING and reads InternalHigh, so a poll that
+# lands between the two stores gets 0 bytes. The caller adds that to its file
+# offset, so the next read of DIR.BIN (the 0x564-byte tail after the first
+# 0x4800) re-reads offset 0, the directory is wrong, and "materials/
+# material_new" is missing (null object called, "Code fetch fault at
+# 00000000", lr 82323E7C) or loads as garbage (a read at guest 0x70000000 in
+# 822B6398, a write in 822B64D0, or a main thread stuck in the allocator with
+# no frame ever presented). On the console the window is two stores; here the
+# main thread polls every ~50 ns on another host core and hits it in about one
+# boot in four on the M4 mini.
+# The patch stores the byte count first, then a barrier, then the status, so
+# the count is in place before the status says the read is done:
+#   824B2504 stw r25,4(r11)  (was stw r14,0(r11))
+#   824B2508 lwsync          (was lwz r11,0x1C(r31), a reload of the same
+#                            OVERLAPPED pointer r11 already holds)
+#   824B250C stw r14,0(r11)  (was stw r25,4(r11))
+# The game config (docs/game_configs/53450858.config.toml) compiles
+# GetOverlappedResult (8249EF68) with ordered loads, so the poll's load of the
+# byte count cannot be satisfied before its load of the status on the ARM host.
+# Evidence: xenia-mac-evidence/fixes-1.2-20261128/capamerica/ (probes of the
+# reads, GetOverlappedResult and the worker's stores; dumps of the directory).
+# A file with this name in the storage root's patches/ folder replaces this one
+# (set is_enabled = false there to turn it off).
+title_name = "Captain America: Super Soldier"
+title_id = "53450858"
+hash = "69D45DA1331C907F"
+
+[[patch]]
+    name = "Fix read completion order (boot crash or no picture)"
+    desc = "The I/O worker stores a read's status before its byte count, and the polling main thread can take the byte count as 0. Store the byte count first."
+    author = "macXenos"
+    is_enabled = true
+
+    [[patch.be32]]
+        address = 0x824B2504
+        value = 0x932B0004
+    [[patch.be32]]
+        address = 0x824B2508
+        value = 0x7C2004AC
+    [[patch.be32]]
+        address = 0x824B250C
+        value = 0x91CB0000

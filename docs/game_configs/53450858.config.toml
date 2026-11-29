@@ -1,0 +1,9 @@
+# macXenos built-in per-title config: Captain America: Super Soldier (53450858).
+# Goes with the built-in game patch "53450858 - Captain America Super
+# Soldier.patch.toml", which makes the game's I/O worker store a read's byte
+# count, then a barrier, then its status. The main thread polls the read with
+# GetOverlappedResult (8249EF68): status first, then the byte count. Ordered
+# loads there keep the byte-count load after the status load on the ARM host,
+# so a poll that sees the read done also sees its count.
+[CPU]
+jit_ordered_load_functions = "8249EF68"
