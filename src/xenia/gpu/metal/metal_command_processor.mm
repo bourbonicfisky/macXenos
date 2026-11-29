@@ -12637,15 +12637,26 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       const char* v = std::getenv("XE_METAL_RASTER_EXPORT_BARRIER");
       return !(v && v[0] == '0' && !v[1]);
     }();
+    // The vertex-only export route (memexport_draw) shares one scratch
+    // encoder across consecutive export draws, so it races the same way:
+    // Battlefield 3 moves meshes with chained copies (copy into a staging
+    // range, copy the staging range out), and without a barrier the copy out
+    // read the staging bytes of the PREVIOUS chunk, leaving vertex data where
+    // index buffers belong (spiked polygons after a checkpoint reload).
+    // XE_METAL_VS_EXPORT_BARRIER=0 restores routed-only barriers.
+    static const bool s_vs_export_barrier = metal::ParseMetalEnvironmentFlag(
+        std::getenv("XE_METAL_VS_EXPORT_BARRIER"), true);
+    const bool export_producer =
+        memexport_raster_routed || (s_vs_export_barrier && memexport_draw);
     const uintptr_t encoder_id = uintptr_t((__bridge void*)encoder);
     const bool encoder_has_raster_export =
         raster_export_encoder_ != 0 && raster_export_encoder_ == encoder_id;
     if (s_raster_export_barrier && encoder_has_raster_export &&
-        (memexport_raster_routed || ordered_against_memexport)) {
+        (export_producer || ordered_against_memexport)) {
       es.BufferBarrier(MTLRenderStageVertex,
                        MTLRenderStageVertex | MTLRenderStageFragment);
     }
-    if (memexport_raster_routed) {
+    if (export_producer) {
       raster_export_encoder_ = encoder_id;
     }
   }
