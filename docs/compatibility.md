@@ -2,7 +2,7 @@
 
 > **2x and 3x:** every game in this list should work at 2x and 3x resolution. To see how demanding each game is on each Mac at those scales, see the [2x and 3x benchmarks](scaling.md).
 
-These are the games macXenos is tested with regularly: 352 of them, plus the
+These are the games macXenos is tested with regularly: 356 of them, plus the
 56 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
@@ -261,7 +261,11 @@ smoother.
 | IHF Handball Challenge 14 | Friendly match, Barcelona v Montpellier, CPU vs CPU | – | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | IL-2 Sturmovik: Birds of Prey | Flight tutorial, the Spitfire over the Channel | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | The Incredible Hulk | First story scene | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | The Hulk isn't visible and doesn't respond in this scene; may be by design |
+| Indianapolis 500 Evolution | Quick Race at Indianapolis 1961, the car on track while the field races | – | – | 60 <sup>a</sup> | – |  |
+| Infernal: Hell's Vengeance | New game, the first tutorial card over the club corridor | – | – | – | 60 <sup>a</sup> |  |
 | Infinite Undiscovery | Opening scene in the dungeon | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
+| Injustice: Gods Among Us | Tutorial in the Batcave, Batman v Superman, the first lesson | – | – | – | 60 <sup>a</sup> |  |
+| International Cricket 2010 | 20 Overs, England v Australia at Lord's, CPU vs CPU | – | – | – | 30 <sup>a</sup> |  |
 | Iron Man | First mission, Escape | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> |  |
 | JASF: Jane's Advanced Strike Fighters | Campaign mission 1, the jet on the runway | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> |  |
 | Juiced 2: Hot Import Nights | Career start, the driver intro before the first challenge | 109 <sup>a</sup> | 136 <sup>a</sup> | 82 <sup>b</sup> | 139 <sup>a</sup> | Doesn't cap its own frame rate (see below) |
@@ -497,8 +501,8 @@ as open problems; once one works it moves into the tables above.
 These games can't be played with a controller, so they aren't tested.
 Kinect: ABC Wipeout 3, Wipeout 2, Adidas miCoach, Body and Brain Connection,
 Carnival Games: Monkey See, Monkey Do, Crossboard 7, Fable: The Journey, The
-Gunstringer, Hole in the Wall: Deluxe Edition, Hulk Hogan's Main Event, NBA
-Baller Beats, Power Rangers Super Samurai and Intel
+Gunstringer, Hole in the Wall: Deluxe Edition, Hulk Hogan's Main Event, Ice
+Age: Continental Drift – Arctic Games, NBA Baller Beats, Power Rangers Super Samurai and Intel
 Discovered (Xbox Live Arcade). Each one stops at its Kinect setup or "Kinect
 Tuner" screen, or says a Kinect sensor is required. Skylanders: Trap Team
 needs its Portal of Power and Tony Hawk: Ride its skateboard controller.
