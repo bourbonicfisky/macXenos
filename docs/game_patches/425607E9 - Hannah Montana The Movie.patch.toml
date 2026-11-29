@@ -27,7 +27,11 @@
 # still owns it), so the main thread always sees the new index:
 #   8215A808 sync / stw r25,-0x7DF8(r21) / lwz r3,-0x76F8(r27) /
 #   bl 0x82214EC0 (ReleaseMutex)      (8215A818 sync unchanged)
-# Evidence: xenia-mac-evidence/fixes-1.2-20261128/raster-corruption/.
+# M4 mini, 11-29, 175 s route boots: unpatched with the exports routed (the
+# 425607E9 game config) 5 of 71 boots failed this way, unrouted 0 of 47; with
+# the 1 ms delay in the window 5 of 5 failed unrouted, and 0 of 5 with this
+# patch's order plus the same delay after the release; patched and routed
+# 0 of 40. Evidence: xenia-mac-evidence/fixes-1.2-20261128/raster-corruption/.
 # A file with this name in the storage root's patches/ folder replaces this one
 # (set is_enabled = false there to turn it off).
 title_name = "Hannah Montana: The Movie"
