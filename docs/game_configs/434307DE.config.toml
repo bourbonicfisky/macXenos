@@ -1,0 +1,7 @@
+# macXenos built-in per-title config: Lost Planet: Colonies (434307DE).
+# Lossless render-target compression (on by default since 1.1) costs this
+# title about 13% where it runs above 30 fps and the GPU is the limit:
+# M1 Max 39.2 fps with it on vs 44.4 with it off, same scene, three runs
+# each. Performance only; the picture is identical either way.
+[GPU]
+metal_rt_compressible = false
