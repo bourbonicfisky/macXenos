@@ -471,6 +471,13 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // 720 rows for 1280-wide scenes.
   void NoteSnapshotStripContinuation(uint32_t dest_base, uint32_t width,
                                      uint32_t height, uint64_t pixel_format);
+  // The R32F (depth) snapshot, `pitch` texels wide, that holds a
+  // width x height piece whose base is a 32x32 tile of that 32bpp surface:
+  // returns it and the tile's texel position, or nullptr.
+  void* FindContainingDepthTileSnapshot(uint32_t dest_base, uint32_t pitch,
+                                        uint32_t width, uint32_t height,
+                                        uint32_t* x_out,
+                                        uint32_t* y_out) const;
 
   // Frees textures retired mid-frame (a snapshot that had to grow). They cannot
   // be released at retire time because draws already encoded into the open frame
