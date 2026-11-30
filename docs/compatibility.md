@@ -375,7 +375,7 @@ smoother.
 | Star Trek | First corridor as Kirk | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Star Trek: Legacy | Skirmish battle | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Stranglehold | Hong Kong marketplace | 30 <sup>b</sup> | 31 <sup>a</sup> | 32 <sup>a</sup> | 29 <sup>a</sup> | Runs a little above its 30 limit, not yet explained |
-| Surf's Up | Championship, the first surf run | 30 <sup>e</sup> | 30 <sup>e</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | In 1.1, Create Game can stop on the menu background; the test continues without saving |
+| Surf's Up | Championship, the first surf run | 30 <sup>e</sup> | 30 <sup>e</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | In 1.0.2 and 1.1, Create Game stops on the menu background (fixed for 1.2); the test continues without saving |
 | Tales of Vesperia | Zaphias, the Lower Quarter | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Tekken Tag Tournament 2 | Practice mode | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | VS screens show one name over all four portraits. Can stop during a load (rare) |
 | Test Drive Unlimited | O'ahu, the first rental car | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
