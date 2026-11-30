@@ -1,0 +1,30 @@
+# macXenos built-in per-title config: Grand Slam Tennis 2 (45410891).
+# The title could stop presenting on the "LOADING..." serve-controls card
+# before a Play Now match (M1 Max, 11-26: 2 of 4 sweep runs; M4 Pro, 11-29,
+# 1.2, --headless=true: 3 of 5). The GPU waits for an asynchronous resources
+# block (D3D SignalAsyncResources; WAIT_REG_MEM on 14D95EA0 >= 4,
+# SCRATCH_REG2 = 08000004) that a job thread never signals, because it sits in
+# RtlEnterCriticalSection on a free critical section (LockCount -1, no owner).
+# Two job functions keep a function-static critical section that they set up
+# on first use without a lock: they set the guard bit, then zero and
+# initialize the section (82A48148 -> 82DD70A8, 82B708A0 -> 82DDF3A0;
+# 82375398 has the same pattern). When Job Thread 2 and Job Thread 3 run
+# their first jobs together, one of them can see the guard already set, lock
+# the still-zeroed section and wait, and the other's initialization then
+# wipes that waiter's count (guest probes on the initializer 825B9CB0: each
+# section initialized once, by the other job thread, just before the hang).
+# The window is the first call: the JIT compiles each function (and the
+# section initializer 825B9CB0) when it is first called, which stretches the
+# few instructions between setting the guard and finishing the initialization
+# to a millisecond while the other job thread runs on. Compiling the title's
+# functions when the module loads closes it. Compiling only the three
+# functions was not enough (1 hang in 6, the initializer still compiled on
+# first call); with the initializer and lock wrapper too, 0 in 5; early
+# precompilation of the whole module, 0 in 5; this file (both), 0 in 6, each
+# run on Centre Court ~75 s later (M4 Pro, 11-29, headless). The precompile
+# pass takes 2.4 s at launch. The list keeps the known functions compiled even
+# if that pass misses them.
+# (xenia-mac-evidence/fixes-1.2-20261128/ea-sports/.)
+[CPU]
+enable_early_precompilation = true
+jit_precompile_functions = "82375398,82A48148,82B708A0,825B9CB0"
