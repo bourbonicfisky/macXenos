@@ -2,7 +2,7 @@
 
 > **2x and 3x:** every game in this list should work at 2x and 3x resolution. To see how demanding each game is on each Mac at those scales, see the [2x and 3x benchmarks](scaling.md).
 
-These are the games macXenos is tested with regularly: 356 of them, plus the
+These are the games macXenos is tested with regularly: 360 of them, plus the
 56 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
@@ -18,6 +18,7 @@ build it was measured with:
 
 | Key | Build | Tested |
 | --- | --- | --- |
+| **f** | macXenos 1.2 development build (release/1.2 0ace2a73d) | November 29, 2026 |
 | **a** | macXenos 1.1 (build 202611252154) | November 25, 2026 |
 | **b** | macXenos 1.1-rc2 (build 202611250825) | November 25, 2026 |
 | **c** | macXenos 1.1 development builds | November 21–24, 2026 |
@@ -178,12 +179,13 @@ smoother.
 | F1 2011 | Time Trial, Melbourne | 30 <sup>b</sup> | – | 30 <sup>d</sup> | 30 <sup>a</sup> |  |
 | Fable II | Childhood, Bowerstone at night | 30 <sup>a</sup> | 30 <sup>b</sup> | 28 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Fable III | New game, the Prince's bedroom | 30 <sup>c</sup> | 30 <sup>c</sup> | 30 <sup>c</sup> | 30 <sup>a</sup> | Fixed in 1.2: in 1.1 and earlier it could stop on a black screen loading after character select |
+| Family Games (demo disc) | The Kung Fu Panda demo, Po on the walkway above the river at first control | 60 <sup>f</sup> | – | – | – | Fixed in 1.2: in 1.1 no demo started from the menu. The Kung Fu Panda demo crashed once during its opening (1 of 7 tests) |
 | Fallout: New Vegas | Doc Mitchell's house | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Far Cry 2 | Opening taxi ride | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Far Cry 3 | Opening (the cage) | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | At 2x internal resolution a magenta band can smear down from the top of the picture |
 | Far Cry 4 | Opening, dinner with Pagan Min | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> |  |
 | FIFA 06: Road to FIFA World Cup | Friendly, England v Germany | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
-| FIFA 07 | The practice arena | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | Loading a match can crash (the game runs out of memory), so the test stays in the practice arena |
+| FIFA 07 | The practice arena | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | Fixed in 1.2: in 1.1 loading a match could crash (the game ran out of memory). A second test plays a Kick-Off match, Arsenal v Tottenham: 60 <sup>f</sup> on the M4 mini, with goal replays at about 35 |
 | FIFA 09 | Exhibition, Arsenal v Tottenham | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | FIFA 10 | Exhibition, Arsenal v Tottenham | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | FIFA 14 | Kick Off match, CPU vs CPU | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
@@ -216,6 +218,7 @@ smoother.
 | The Godfather | The Little Italy alley tutorial | 25 <sup>a</sup> | 30 <sup>a</sup> | 25 <sup>a</sup> | 30 <sup>a</sup> |  |
 | The Godfather II | Havana rooftop party | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Golden Axe: Beast Rider | The first tutorial card over the opening level | – | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
+| The Golden Compass | New game, Iorek's first fight tutorial on the ice | 30 <sup>f</sup> | – | – | – | Fixed in 1.2: in 1.1 it usually froze on its first loading screen |
 | GoldenEye 007: Reloaded | First mission | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Grand Slam Tennis 2 | Centre Court, waiting to serve | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | Can stop on the "Loading..." controls screen (2 of 4 tests) |
 | Grand Theft Auto IV | Opening drive | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> | Now holds the console's 60 refresh rate (54-55 in October) |
@@ -251,6 +254,7 @@ smoother.
 | History Legends of War: Patton | Boot Camp, the first tutorial card over the battlefield | – | – | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Hitman: Absolution | Prologue, the grounds of Diana's estate | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Hitman: Blood Money | Training mission, the pier | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
+| Hitman HD Trilogy (Disc 1) | Hitman 2, the first mission, first control in the garden shed | 30 <sup>f</sup> | – | – | – | Fixed in 1.2: in 1.1 picking Hitman 2 or Hitman: Contracts left a black screen |
 | Homefront | The opening apartment at first control | – | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Hot Wheels: Beat That! | Quick race on the bedroom track, the idle car on the start line | 30 <sup>a</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Hot Wheels: World's Best Driver | First event, the buggy idling on the desert lot | – | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
@@ -380,6 +384,7 @@ smoother.
 | Tekken Tag Tournament 2 | Practice mode | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | VS screens show one name over all four portraits. Can stop during a load (rare) |
 | Test Drive Unlimited | O'ahu, the first rental car | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Tetris Evolution | Marathon game | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
+| Thrillville: Off the Rails | New game, the first park | 60 <sup>f</sup> | – | – | – | Fixed in 1.2: in 1.1 it usually closed before showing a picture |
 | Tiger Woods PGA Tour 06 | Play Now, the 1st tee | 53 <sup>a</sup> | 52 <sup>a</sup> | 54 <sup>b</sup> | 50 <sup>a</sup> |  |
 | Tiger Woods PGA Tour 08 | Play Now, the 1st tee | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Tiger Woods PGA Tour 13 | Augusta, the 1st tee | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
@@ -486,15 +491,11 @@ as open problems; once one works it moves into the tables above.
 
 | Game | What happens |
 | --- | --- |
-| Thrillville: Off the Rails | Never shows a picture: the screen stays black from start-up |
-| The Golden Compass | Freezes on its first loading screen, about 25 seconds after start-up |
 | Madden NFL 06 | Stays on its loading screen and never responds to the controller |
 | Supreme Commander 2 | The main menu appears but doesn't respond to the controller |
 | Qubed | The game-select menu works, but picking Lumines Live or Rez HD leaves a black screen (the separate Xbox Live Arcade release of Rez HD works; see above) |
-| Family Games (demo disc) | In 1.1 the menu works, but no demo starts: Continue on the age-rating screen does nothing. Fixed for 1.2 |
 | Blazing Birds (Xbox Live Arcade) | Never shows a picture. It is built on Microsoft's XNA framework, which macXenos doesn't support yet |
 | Darts VS Zombies (Xbox Live Arcade) | Stays on its Loading screen |
-| Hitman HD Trilogy (Disc 1) | The menu works, but picking Hitman 2 or Hitman: Contracts leaves a black screen that ignores the controller |
 
 ## Games that need hardware macXenos doesn't have
 
