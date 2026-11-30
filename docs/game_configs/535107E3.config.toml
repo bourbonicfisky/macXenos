@@ -1,0 +1,12 @@
+# macXenos built-in per-title config: Supreme Commander 2 (535107E3).
+# The title asks for a storage device with XamShowDeviceSelectorUI from a
+# short-lived picker thread that reads the overlapped result once, right after
+# the call (82A474D4: IO_PENDING sets a pending byte, then InternalLow is
+# checked once; nothing polls it again). With the deferred completion (the
+# default since 1.2, as in xenia-canary) the request is still pending at that
+# one check and "You have not selected a storage device" comes back forever.
+# Picking the device before the call returns (54ae36e5c) lets the prompt go.
+# Surf's Up needs the opposite timing, hence a per-title switch.
+# (xenia-mac-evidence route-defects-1112/supcom2, fixes-1.2-20261128/device-selector)
+[UI]
+device_selector_complete_immediately = true
