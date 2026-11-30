@@ -29,9 +29,29 @@ namespace xe {
 namespace kernel {
 namespace xboxkrnl {
 
-void DbgBreakPoint_entry() {
-  // With no debugger attached the trap ends the process; leave a line.
-  XELOGE("DbgBreakPoint called by the guest");
+void DbgBreakPoint_entry(const ppc_context_t& ctx) {
+  // With no debugger attached the trap ends the process; leave a line that
+  // names the caller. A game's assert usually calls this right after the
+  // failed check, so lr and the return chain find the check.
+  auto* memory = kernel_memory();
+  std::string chain;
+  uint32_t sp = uint32_t(ctx->r[1]);
+  for (int i = 0; i < 12 && sp && memory->LookupHeap(sp); ++i) {
+    const uint32_t next =
+        xe::load_and_swap<uint32_t>(memory->TranslateVirtual(sp));
+    if (!next || next <= sp || next - sp > 0x100000 ||
+        !memory->LookupHeap(next - 8)) {
+      break;
+    }
+    chain += fmt::format(" {:08X}", xe::load_and_swap<uint32_t>(
+                                        memory->TranslateVirtual(next - 8)));
+    sp = next;
+  }
+  XELOGE(
+      "DbgBreakPoint called by the guest: lr {:08X} r1 {:08X} r3 {:08X} "
+      "r30 {:08X} r31 {:08X}, return chain:{}",
+      uint32_t(ctx->lr), uint32_t(ctx->r[1]), uint32_t(ctx->r[3]),
+      uint32_t(ctx->r[30]), uint32_t(ctx->r[31]), chain);
   xe::FlushLog();
   xe::debugging::Break();
 }
