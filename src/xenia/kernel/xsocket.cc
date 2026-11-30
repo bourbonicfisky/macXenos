@@ -12,7 +12,7 @@
 #include <algorithm>
 #include <cstring>
 #include <mutex>
-#include <set>
+#include <map>
 #include <vector>
 
 #include "xenia/base/logging.h"
@@ -52,11 +52,23 @@ namespace {
 // recvfrom/getsockname/accept. These are the host ports Bind produced.
 constexpr uint16_t kPrivilegedPortShift = 10000;
 std::mutex remapped_ports_mutex;
-std::set<uint16_t> remapped_ports;
+// Host port -> the guest port a local socket asked for, for every bind Bind
+// moved (and, with --xnet_local_instance, every bind).
+std::map<uint16_t, uint16_t> remapped_ports;
 
 bool IsRemappedHostPort(uint16_t host_port) {
   std::lock_guard<std::mutex> lock(remapped_ports_mutex);
   return remapped_ports.count(host_port) != 0;
+}
+
+bool LookupRemappedHostPort(uint16_t host_port, uint16_t* guest_port) {
+  std::lock_guard<std::mutex> lock(remapped_ports_mutex);
+  auto it = remapped_ports.find(host_port);
+  if (it == remapped_ports.end()) {
+    return false;
+  }
+  *guest_port = it->second;
+  return true;
 }
 
 // Guest destination port -> host port: a privileged port some local socket
@@ -77,13 +89,22 @@ uint16_t HostDestinationPort(uint16_t guest_port, uint32_t guest_addr,
   return guest_port;
 }
 
+// A host port moved up by a same-Mac copy's offset, or 0 when it would not
+// fit.
+uint16_t AddLocalOffset(uint16_t host_port, uint32_t instance) {
+  const uint32_t port =
+      uint32_t(host_port) + xam::XNetLocalPortOffset(instance);
+  return port <= 0xFFFFu ? uint16_t(port) : 0;
+}
+
 // Host port seen in a peer or local address -> the port the guest asked for.
 uint16_t GuestPort(uint16_t host_port) {
-  if (host_port > kPrivilegedPortShift &&
-      host_port < kPrivilegedPortShift + 1024 &&
-      (host_port == uint16_t(1000 + kPrivilegedPortShift) ||
-       IsRemappedHostPort(host_port))) {
-    return uint16_t(host_port - kPrivilegedPortShift);
+  uint16_t guest_port = 0;
+  if (LookupRemappedHostPort(host_port, &guest_port)) {
+    return guest_port;
+  }
+  if (host_port == uint16_t(1000 + kPrivilegedPortShift)) {
+    return 1000;
   }
   return host_port;
 }
@@ -97,6 +118,14 @@ void ToNativeAddress(const N_XSOCKADDR_IN& in, sockaddr_in* out) {
 #endif
   out->sin_family = AF_INET;
   uint32_t addr = uint32_t(in.sin_addr);
+  if (const uint32_t instance = xam::XNetLocalInstanceFromGuestAddr(addr)) {
+    // Another copy on this Mac: loopback, at that copy's ports.
+    out->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    out->sin_port = htons(AddLocalOffset(
+        HostDestinationPort(uint16_t(in.sin_port), INADDR_LOOPBACK, true),
+        instance));
+    return;
+  }
   uint32_t resolved = 0;
   const bool is_xnet_peer = xam::XNetResolveVirtualToHostIP(addr, &resolved);
   if (is_xnet_peer) {
@@ -107,17 +136,58 @@ void ToNativeAddress(const N_XSOCKADDR_IN& in, sockaddr_in* out) {
       htons(HostDestinationPort(uint16_t(in.sin_port), addr, is_xnet_peer));
 }
 
+// With --xnet_local_instance, a packet from this Mac comes from one of the
+// copies: the one whose offset puts its source port on a port this copy bound
+// too (each copy runs the same game, so binds the same ports). Returns that
+// copy (0 if none) and the guest port.
+uint32_t LocalInstanceFromHostPort(uint16_t host_port, uint16_t* guest_port) {
+  const uint32_t own = xam::XNetLocalInstance();
+  if (!own) {
+    return 0;
+  }
+  for (uint32_t instance = 1; instance <= xam::kXNetLocalInstanceMax;
+       ++instance) {
+    const int32_t candidate = int32_t(host_port) -
+                              xam::XNetLocalPortOffset(instance) +
+                              xam::XNetLocalPortOffset(own);
+    if (candidate > 0 && candidate <= 0xFFFF &&
+        LookupRemappedHostPort(uint16_t(candidate), guest_port)) {
+      return instance;
+    }
+  }
+  return 0;
+}
+
 void FromNativeAddress(const sockaddr_in& in, N_XSOCKADDR_IN* out,
                        bool allow_implicit_secure = false) {
   out->sin_family = 2;  // AF_INET
   uint32_t addr = ntohl(in.sin_addr.s_addr);
+  std::memset(out->x_sin_zero, 0, sizeof(out->x_sin_zero));
+  uint16_t local_guest_port = 0;
+  if (xam::XNetLocalInstance() && xam::XNetIsLocalHostAddr(addr)) {
+    if (const uint32_t instance =
+            LocalInstanceFromHostPort(ntohs(in.sin_port), &local_guest_port)) {
+      if (instance != xam::XNetLocalInstance()) {
+        // Another copy on this Mac: the secure address once the title talks
+        // securely (as XNetXnAddrToInAddr gives for its XNADDR), else its
+        // alias.
+        const uint32_t secure = xam::kXNetLocalSecureBase | instance;
+        addr = (allow_implicit_secure && xam::XNetHasKeys()) ||
+                       xam::XNetResolveVirtualToHostIP(secure, nullptr)
+                   ? secure
+                   : xam::kXNetLocalAliasBase | instance;
+      }
+      out->sin_addr = addr;
+      out->sin_port = local_guest_port;
+      return;
+    }
+  }
   uint32_t virt = 0;
   if (xam::XNetResolveHostToVirtualIP(addr, &virt, allow_implicit_secure)) {
     addr = virt;
   }
   out->sin_addr = addr;
   out->sin_port = GuestPort(ntohs(in.sin_port));
-  std::memset(out->x_sin_zero, 0, sizeof(out->x_sin_zero));
 }
 
 }  // namespace
@@ -575,6 +645,16 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
     XELOGW("XSocket::Bind: port {} requires privileges, remapping to port {}",
            original_port, host_port);
   }
+  const uint32_t local_instance = xam::XNetLocalInstance();
+  if (original_port && local_instance) {
+    // Same-Mac copy N: its own ports, (N-1) * 100 up.
+    const uint16_t offset_port = AddLocalOffset(host_port, local_instance);
+    if (offset_port && offset_port != host_port) {
+      XELOGI("XSocket::Bind: same-Mac copy {}: port {} on host port {}",
+             local_instance, original_port, offset_port);
+      host_port = offset_port;
+    }
+  }
 
   if (type_ == SOCK_DGRAM &&
       (broadcast_socket_ || original_port == 1000 || original_port == 3074)) {
@@ -600,9 +680,9 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
     return X_STATUS_UNSUCCESSFUL;
   }
 
-  if (host_port != original_port) {
+  if (host_port != original_port || (original_port && local_instance)) {
     std::lock_guard<std::mutex> lock(remapped_ports_mutex);
-    remapped_ports.insert(host_port);
+    remapped_ports[host_port] = original_port;
   }
   bound_ = true;
   bound_port_ = host_port;
@@ -765,6 +845,41 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
   sockaddr_in nto;
   if (to) {
     ToNativeAddress(*to, &nto);
+  }
+
+  if (to && uint32_t(to->sin_addr) == 0xFFFFFFFFu && xam::XNetLocalInstance()) {
+    // Same-Mac copies listen at their own offsets: a broadcast goes to each.
+    const uint16_t base_port = ntohs(nto.sin_port);
+    int best = -1;
+    int first_errno = 0;
+    for (uint32_t instance = 1; instance <= xam::kXNetLocalInstanceMax;
+         ++instance) {
+      const uint16_t port = AddLocalOffset(base_port, instance);
+      if (!port) {
+        continue;
+      }
+      sockaddr_in copy_to = nto;
+      copy_to.sin_port = htons(port);
+      int r = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len,
+                     flags, (sockaddr*)&copy_to, sizeof(copy_to));
+#ifndef XE_PLATFORM_WIN32
+      if (r < 0 && (errno == ENETUNREACH || errno == EHOSTUNREACH)) {
+        copy_to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        r = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len,
+                   flags, (sockaddr*)&copy_to, sizeof(copy_to));
+      }
+      if (r < 0 && !first_errno) {
+        first_errno = errno;
+      }
+#endif
+      best = std::max(best, r);
+    }
+#ifndef XE_PLATFORM_WIN32
+    if (best < 0 && first_errno) {
+      errno = first_errno;
+    }
+#endif
+    return best;
   }
 
   int ret = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,

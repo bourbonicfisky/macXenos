@@ -13,6 +13,9 @@
 
 #include "third_party/catch/include/catch.hpp"
 #include "xenia/base/byte_order.h"
+#include "xenia/base/cvar.h"
+
+DECLARE_uint32(xnet_local_instance);
 
 namespace {
 constexpr auto kGuestAfInet = xe::kernel::XSocket::AddressFamily::AF_INET;
@@ -21,9 +24,12 @@ constexpr auto kGuestSockDgram = xe::kernel::XSocket::Type::SOCK_DGRAM;
 }  // namespace
 
 #ifndef XE_PLATFORM_WIN32
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <unistd.h>
 #endif
 
 namespace xe {
@@ -394,6 +400,80 @@ TEST_CASE("XSocket overlapped recvfrom completes on arrival and cancels cleanly"
   CHECK_FALSE(rx->GetOverlappedResult(kFakeOv, &xfer, false, &flags, &err));
   CHECK(err == uint32_t(X_WSAError::X_WSAECANCELLED));
 }
+
+#ifndef XE_PLATFORM_WIN32
+TEST_CASE("XSocket same-Mac copies bind their own ports and name each other",
+          "[kernel][xsocket]") {
+  // This process plays copy 2; a plain socket on copy 1's port stands in for
+  // the other copy.
+  struct InstanceGuard {
+    uint32_t saved = cvars::xnet_local_instance;
+    ~InstanceGuard() { cvars::xnet_local_instance = saved; }
+  } guard;
+  cvars::xnet_local_instance = 2;
+  constexpr uint16_t kGuestPort = 1017;   // privileged: moved up by 10000
+  constexpr uint16_t kCopy1Port = 11017;  // copy 1: the usual host port
+  constexpr uint16_t kCopy2Port = 11117;  // copy 2: 100 above
+  constexpr uint32_t kCopy1Alias = 0x7F005801u;  // 127.0.88.1
+
+  auto sock = make_object<XSocket>(nullptr);
+  REQUIRE(sock->Initialize(kGuestAfInet, kGuestSockDgram,
+                           XSocket::Protocol::XE_IPPROTO_UDP) ==
+          X_STATUS_SUCCESS);
+  N_XSOCKADDR_IN bind_addr = {};
+  bind_addr.sin_family = uint16_t(kGuestAfInet);
+  bind_addr.sin_port = kGuestPort;
+  bind_addr.sin_addr = 0u;
+  REQUIRE(sock->Bind(&bind_addr, sizeof(bind_addr)) == X_STATUS_SUCCESS);
+  CHECK(sock->bound_port() == kCopy2Port);
+  XSOCKADDR_IN name = {};
+  int name_len = sizeof(name);
+  REQUIRE(sock->GetSockName(reinterpret_cast<uint8_t*>(&name), &name_len) ==
+          X_STATUS_SUCCESS);
+  CHECK(uint16_t(name.sin_port) == kGuestPort);
+
+  const int peer = socket(AF_INET, SOCK_DGRAM, 0);
+  REQUIRE(peer >= 0);
+  sockaddr_in peer_addr = {};
+#if XE_PLATFORM_MAC
+  peer_addr.sin_len = sizeof(peer_addr);
+#endif
+  peer_addr.sin_family = AF_INET;
+  peer_addr.sin_port = htons(kCopy1Port);
+  peer_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  REQUIRE(bind(peer, reinterpret_cast<sockaddr*>(&peer_addr),
+               sizeof(peer_addr)) == 0);
+  timeval tv = {1, 0};
+  setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+  // Copy 2 -> copy 1's alias lands on copy 1's port, from copy 2's.
+  N_XSOCKADDR_IN to = {};
+  to.sin_family = uint16_t(kGuestAfInet);
+  to.sin_port = kGuestPort;
+  to.sin_addr = kCopy1Alias;
+  uint8_t out[3] = {'o', 'n', 'e'};
+  REQUIRE(sock->SendTo(out, sizeof(out), 0, &to, sizeof(to)) == 3);
+  char in[16] = {};
+  sockaddr_in from = {};
+  socklen_t from_len = sizeof(from);
+  REQUIRE(recvfrom(peer, in, sizeof(in), 0, reinterpret_cast<sockaddr*>(&from),
+                   &from_len) == 3);
+  CHECK(ntohs(from.sin_port) == kCopy2Port);
+
+  // Copy 1 -> copy 2: the guest sees copy 1's alias and the guest port.
+  sockaddr_in dst = peer_addr;
+  dst.sin_port = htons(kCopy2Port);
+  REQUIRE(sendto(peer, "two", 3, 0, reinterpret_cast<sockaddr*>(&dst),
+                 sizeof(dst)) == 3);
+  uint8_t rx[16] = {};
+  N_XSOCKADDR_IN rx_from = {};
+  uint32_t rx_from_len = sizeof(rx_from);
+  REQUIRE(sock->RecvFrom(rx, sizeof(rx), 0, &rx_from, &rx_from_len) == 3);
+  CHECK(uint32_t(rx_from.sin_addr) == kCopy1Alias);
+  CHECK(uint16_t(rx_from.sin_port) == kGuestPort);
+  close(peer);
+}
+#endif
 
 }  // namespace test
 }  // namespace kernel
