@@ -1,0 +1,55 @@
+# macXenos built-in game patch: Kung Fu Panda demo (4156881B, on the Family
+# Games demo disc 584B883A).
+# The engine renders each frame on a job-queue worker ("JQ Worker 0 (CPU 5)",
+# job 826F9D00) while the thread that builds frames (the main thread, or the
+# loading-screen thread it starts) builds the next one into the other of two
+# arenas. Before submitting a frame, the builder waits for the previous
+# render job (826FD808): it loops until the job group's running count
+# (+0x1C) plus its queued count (+0x18) is 0, reading running first. A worker
+# that takes the job increments running, then decrements queued. When the
+# take lands between the builder's two loads, the builder reads running 0
+# (before) and queued 0 (after), and goes on while the render job runs: it
+# re-initializes the arena that job is drawing (view list head 0) and the job
+# calls through a null pointer ("Code fetch fault at 00000000", lr 821E8194,
+# chain 826F85F4 826F9DEC 826FD430). The builder spins on this check (its
+# NtYieldExecution does not hand the hardware thread to another thread as on
+# the console), so here the window is hit now and then: 1 of 7 runs crashed
+# on the M4 mini, and about one run in seven shows a false wait on the M4 Pro.
+# With a 50 us spin between the two loads and a 300 us spin in the render job
+# before it reads the list head (diagnostic), 5 of 10 unpatched runs crashed
+# and every run had false waits; patched, 0 of 10 crashed and none of 16,626
+# waits was false.
+# The patch reads queued first, then running, at both checks:
+#   826FD854 lwz r10,0(r31)  (was lwz r11,0(r30))
+#   826FD858 lwz r11,0(r30)  (was lwz r10,0(r31))
+#   826FD87C lwz r10,0(r31)  (was lwz r11,0(r30))
+#   826FD880 lwz r11,0(r30)  (was lwz r10,0(r31))
+# The game config (docs/game_configs/4156881B.config.toml) compiles 826FD808
+# with ordered loads, so the running load cannot be satisfied before the
+# queued load on the ARM host. Queued 0 then means the worker's running
+# increment is visible too, and the sum is 0 only after the job has ended.
+# Evidence: xenia-mac-evidence/fixes-1.2-20261128/jobq-nullfetch/.
+# A file with this name in the storage root's patches/ folder replaces this one
+# (set is_enabled = false there to turn it off).
+title_name = "Kung Fu Panda (demo)"
+title_id = "4156881B"
+hash = "AF3F4302DBD5ED3C"
+
+[[patch]]
+    name = "Fix render job wait (crash in the intro)"
+    desc = "The wait for the previous render job reads the running count before the queued count and can miss a job a worker is taking. Read queued first."
+    author = "macXenos"
+    is_enabled = true
+
+    [[patch.be32]]
+        address = 0x826FD854
+        value = 0x815F0000
+    [[patch.be32]]
+        address = 0x826FD858
+        value = 0x817E0000
+    [[patch.be32]]
+        address = 0x826FD87C
+        value = 0x815F0000
+    [[patch.be32]]
+        address = 0x826FD880
+        value = 0x817E0000

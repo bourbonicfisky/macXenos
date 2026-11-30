@@ -1,0 +1,8 @@
+# macXenos built-in per-title config: Kung Fu Panda demo (4156881B, on the
+# Family Games demo disc 584B883A).
+# Goes with the built-in game patch "4156881B - Kung Fu Panda Demo.patch.toml",
+# which makes the wait for the previous render job (826FD808) read the job
+# group's queued count before its running count. Ordered loads there keep the
+# running load after the queued load on the ARM host.
+[CPU]
+jit_ordered_load_functions = "826FD808"
