@@ -1,0 +1,9 @@
+# macXenos built-in per-title config: LEGO Batman 2: DC Super Heroes (57520817).
+# Traveller's Tales LEGO engine: vertex shaders export to memory with a render
+# target bound (MetalMemexportUnrouted class=rasterizing-vertex, 17 reports
+# per boot). With that export class off (the Metal default) the logos, menus, cutscenes and gameplay are flat polygon shards and texture noise from the first logo on
+# (the GitHub #20 class). Routed, the route renders clean to first control
+# at the same frame rate (M4 Pro, test/lego-library-1.2, 2026-11-30;
+# xenia-mac-evidence fixes-1.2-20261128/lego-library).
+[GPU]
+metal_memexport_raster = true
