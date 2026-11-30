@@ -1,0 +1,12 @@
+# macXenos built-in per-title config: Hannah Montana: The Movie (425607E9).
+# The title skins its characters and stage meshes on the GPU every frame:
+# point-list draws whose vertex shader (CA96BDC3126B2906) also rasterizes
+# export the skinned positions and normals to memory (MetalMemexportUnrouted
+# class=rasterizing-vertex), and the scene draws then fetch them as vertex
+# data. With that export class off (the Metal default) those buffers keep
+# stale bytes and every 3D scene draws as huge stretched flat polygons with
+# blocky noise. Routed, the exported positions match a CPU evaluation of the
+# skinning shader (2214 of 2214 vertices) and the scene renders correctly.
+# (xenia-mac-evidence/fixes-1.2-20261128/hannahm, M4 mini, 2026-11-29)
+[GPU]
+metal_memexport_raster = true

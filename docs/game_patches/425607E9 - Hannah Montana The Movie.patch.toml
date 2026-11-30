@@ -1,0 +1,58 @@
+# macXenos built-in game patch: Hannah Montana: The Movie (425607E9).
+# The game records its frame into one of three D3D command buffers per kind
+# (arrays 826014C8 and 826014D4) and a render thread ('ngRender Thread',
+# per-frame function 8215A660) runs them. The shared frame index [82608208]
+# and the mutex [82588908] (a mutant) hand a slot over:
+#   - main thread (82159DF8): takes the mutex, reads the index, records slot
+#     (index + 1) % 3 (BeginCommandBuffer 821B9770 at 82159F54 and 8215A138
+#     clears the command buffer's segment list [cb+0x74]), releases the mutex.
+#   - render thread: computes next = (index + 1) % 3, takes the mutex, frees
+#     the slot's deferred deletions, RELEASES the mutex (8215A80C), and only
+#     then stores index = next (8215A814) and runs that slot
+#     (RunCommandBuffer 821BA0F0 at 8215A86C and 8215A908).
+# A main thread that takes the mutex between the release and the store reads
+# the old index and records the slot the render thread is about to run:
+# BeginCommandBuffer empties or replaces its segment list while
+# RunCommandBuffer walks it. Seen as a render-thread crash at 821BA5B4 with
+# r28 = [cb+0x74] = 0 (the segment loop runs off to 70000000), or as
+# INDIRECT_BUFFER packets built from freed segment nodes, so the command
+# processor executes garbage or text ("INDIRECT RINGBUFFER: Failed",
+# addresses such as 1F6D6F72) and hangs, or a jump to 0BADF00D. The window
+# is two instructions on the console; the emulator's kernel-call return path
+# after NtReleaseMutant is far longer, which widens it. Not the GPU: the
+# first boot that crashed this way did so before any rasterizing memexport
+# ran, and a ~1 ms delay put between the release and the store makes boots
+# fail within a minute with the exports off.
+# The patch stores the index before releasing the mutex (the render thread
+# still owns it), so the main thread always sees the new index:
+#   8215A808 sync / stw r25,-0x7DF8(r21) / lwz r3,-0x76F8(r27) /
+#   bl 0x82214EC0 (ReleaseMutex)      (8215A818 sync unchanged)
+# M4 mini, 11-29, 175 s route boots: unpatched with the exports routed (the
+# 425607E9 game config) 5 of 71 boots failed this way, unrouted 0 of 47; with
+# the 1 ms delay in the window 5 of 5 failed unrouted, and 0 of 5 with this
+# patch's order plus the same delay after the release; patched and routed
+# 0 of 40. Evidence: xenia-mac-evidence/fixes-1.2-20261128/raster-corruption/.
+# A file with this name in the storage root's patches/ folder replaces this one
+# (set is_enabled = false there to turn it off).
+title_name = "Hannah Montana: The Movie"
+title_id = "425607E9"
+hash = "371106A6C97474BD"
+
+[[patch]]
+    name = "Fix render frame index race (command-buffer corruption, crash or hang)"
+    desc = "The render thread releases the frame mutex before it stores the new frame index, so the main thread can record into the command buffer the render thread is running. Store the index first."
+    author = "macXenos"
+    is_enabled = true
+
+    [[patch.be32]]
+        address = 0x8215A808
+        value = 0x7C0004AC
+    [[patch.be32]]
+        address = 0x8215A80C
+        value = 0x93358208
+    [[patch.be32]]
+        address = 0x8215A810
+        value = 0x807B8908
+    [[patch.be32]]
+        address = 0x8215A814
+        value = 0x480BA6AD
