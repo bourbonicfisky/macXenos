@@ -10091,14 +10091,24 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   const bool suppress_consumer_range =
       use_tessellation_emulation &&
       MemexportRasterFault() != MetalMemexportRasterFault::kNone;
-  if (index_buffer_info && index_buffer_info->guest_base && index_count &&
-      !suppress_consumer_range) {
+  // The guest index interval, computed once: the vertex request below and the
+  // CPU index-read publish after it use the same bytes.
+  std::optional<metal::GuestRange> index_dependency_range;
+  if (index_buffer_info && index_buffer_info->guest_base && index_count) {
     uint32_t index_size_bytes =
         index_buffer_info->format == xenos::IndexFormat::kInt32 ? 4 : 2;
-    vertex_dependency_ranges.Add(metal::GuestRange::FromBounds(
+    index_dependency_range = metal::GuestRange::FromBounds(
         index_buffer_info->guest_base,
         uint64_t(index_buffer_info->guest_base) +
-            uint64_t(index_count) * index_size_bytes));
+            uint64_t(index_count) * index_size_bytes);
+  }
+  // True only once the vertex query below has run with the index interval in
+  // its request and selected no producer overlapping it (see the CPU
+  // index-read publish).
+  bool index_range_clear_of_producers = false;
+  uint64_t index_clear_authority_sequence = 0;
+  if (index_dependency_range && !suppress_consumer_range) {
+    vertex_dependency_ranges.Add(*index_dependency_range);
   }
   // extend-metal-rasterizing-memexport-producers task 2.4: same-frame consumer
   // ordering for the ONE consumer shape the existing vfetch/index request set
@@ -10236,6 +10246,21 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         QueryPendingProducerDependencies(metal::ConsumerKind::kVertex,
                                          vertex_request);
     note_memexport_ordering(authority_decision);
+    // Selection is by range overlap alone (plus the closure over older
+    // records that overlap a selected one); the request's access mode only
+    // changes the action. So when the index interval is in this request and
+    // no selected record overlaps it, no pending record overlaps it at all,
+    // and the CPU index-read publish below has nothing to find.
+    if (index_dependency_range && !suppress_consumer_range) {
+      index_range_clear_of_producers = true;
+      for (const metal::PendingProducer& p : authority_decision.selected) {
+        if (p.range.Overlaps(*index_dependency_range)) {
+          index_range_clear_of_producers = false;
+          break;
+        }
+      }
+      index_clear_authority_sequence = memory_authority_sequence_;
+    }
     // Consumer-attribution diagnostic (XE_METAL_MEMEXPORT_LOG=1, default off,
     // log only): names the CONSUMING draw for every exported range this
     // vertex/index read depends on -- the evidence task 1.1 needs to decide
@@ -10287,12 +10312,28 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   // the producers under the index range instead, as the tessellation route
   // already does for its CPU-read stream. XE_METAL_INDEX_RAM_PUBLISH=0 is the
   // rollback; XE_METAL_INDEX_STALE_LOG=1 names every draw it applies to.
-  if (index_buffer_info && index_buffer_info->guest_base && index_count &&
+  //
+  // Gate (XE_METAL_INDEX_PUBLISH_GATE=0 rollback): when the vertex query above
+  // ran with the index interval in its request, found no record overlapping
+  // it, and no producer has been registered since, this query cannot select
+  // anything, so it is skipped. Burnout Paradise keeps ~19 lazily published
+  // memexport records pending all the time; running this query for each of
+  // its ~7,700 indexed draws a frame cost 13% fps on an M1 Max for a publish
+  // that never fires there. Every other case (the vertex query skipped, the
+  // fault injection that leaves the index interval out of it, a record under
+  // the interval) takes the full query. XE_METAL_INDEX_GATE_VERIFY=1 runs the
+  // query anyway and logs GATE-MISS if the gate would have skipped a draw
+  // that has a producer under its indices.
+  if (index_dependency_range &&
       (!pending_writebacks_.empty() || !pending_memexports_.empty())) {
     static const bool s_index_ram_publish = metal::ParseMetalEnvironmentFlag(
         std::getenv("XE_METAL_INDEX_RAM_PUBLISH"), true);
     static const bool s_index_stale_log =
         std::getenv("XE_METAL_INDEX_STALE_LOG") != nullptr;
+    static const bool s_index_publish_gate = metal::ParseMetalEnvironmentFlag(
+        std::getenv("XE_METAL_INDEX_PUBLISH_GATE"), true);
+    static const bool s_index_gate_verify =
+        std::getenv("XE_METAL_INDEX_GATE_VERIFY") != nullptr;
     // The same selection as the GPU index swap route below (unset: discrete
     // GPUs only; "0": none; anything else: every GPU).
     static const char* s_gpu_index_swap_env =
@@ -10300,22 +10341,37 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     const bool cpu_reads_indices =
         s_gpu_index_swap_env ? std::strcmp(s_gpu_index_swap_env, "0") == 0
                              : !discrete_mirror_;
-    if (cpu_reads_indices && (s_index_ram_publish || s_index_stale_log)) {
-      const uint32_t index_bytes =
-          index_count *
-          (index_buffer_info->format == xenos::IndexFormat::kInt32 ? 4u : 2u);
-      auto index_range = metal::GuestRange::FromBounds(
-          index_buffer_info->guest_base,
-          uint64_t(index_buffer_info->guest_base) + index_bytes);
-      if (index_range) {
-        metal::GuestRangeSet index_ranges;
-        index_ranges.Add(*index_range);
-        metal::ConsumerRequest index_request =
-            metal::ConsumerRequest::Uniform(index_ranges);
+    const bool gate_clear =
+        s_index_publish_gate && index_range_clear_of_producers &&
+        index_clear_authority_sequence == memory_authority_sequence_;
+    if (cpu_reads_indices && (s_index_ram_publish || s_index_stale_log) &&
+        (!gate_clear || s_index_gate_verify)) {
+      const metal::GuestRange& index_range = *index_dependency_range;
+      const uint32_t index_bytes = uint32_t(index_range.length());
+      {
+        // Persistent scratch, like vertex_request_scratch_: no per-draw
+        // range-vector allocation.
+        metal::ConsumerRequest& index_request = index_request_scratch_;
+        index_request.resolve_ranges.Clear();
+        index_request.resolve_ranges.Add(index_range);
+        index_request.memexport_ranges.Clear();
+        index_request.memexport_ranges.Add(index_range);
         index_request.access = metal::ConsumerAccess::kGuestRam;
+        index_request.order_memexport_producers = false;
         metal::ConsumerDecision index_decision =
             QueryPendingProducerDependencies(metal::ConsumerKind::kVertex,
                                              index_request);
+        if (gate_clear && !index_decision.selected.empty()) {
+          static std::atomic<uint64_t> s_gate_misses{0};
+          const uint64_t m = ++s_gate_misses;
+          if (m <= 1000 || (m & 1023) == 0) {
+            XELOGE(
+                "MetalIndexRamPublish GATE-MISS #{} swap#{} draw={} "
+                "index={:08X}+{:X} selected={}",
+                m, swap_count_, trace_draw_index_, index_range.start(),
+                index_bytes, index_decision.selected.size());
+          }
+        }
         if (!index_decision.selected.empty()) {
           if (s_index_stale_log) {
             // `differ`: index bytes where RAM (what the CPU swap reads) and
