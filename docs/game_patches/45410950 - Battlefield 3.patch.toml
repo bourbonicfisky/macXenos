@@ -1,0 +1,85 @@
+# macXenos built-in game patch: Battlefield 3 (Disc 2, Single-Player Campaign) (45410950).
+# Fixes an intermittent guest crash at a checkpoint reload: "Code fetch fault at
+# 00000000: lr 83A86930" on a JobManager thread, then "Emulator paused after the
+# guest crash"; the player sees a freeze on the last frame.
+#
+# The engine's job queue (BF.Main.dll, queue object FFC49088, 8-byte slots at
+# FFC4D200) stores {job pointer, mask byte, priority byte, sequence half} per
+# slot; a worker pops a slot only if the mask byte has one of its bits
+# (JobManager1-5 masks 03, 05, 09, 11, 21: bit 0 = any worker, bit 5 =
+# JobManager5 only). The pop (8346CB20) reads the slot, then, BEFORE its
+# compare-and-swap that claims the slot, copies the slot's mask byte into the
+# job object (8346CB98 stb r10,0x53(r30)). When the CAS loses (another worker
+# took the job first), that store still lands in a job the worker does not own.
+# If the worker is held between its slot read and that store long enough for
+# the winner to run the job, free it and for the job pool to hand the object
+# out again (job init 8346C8C8 writes the new mask at +0x53, the push 8346E3B0
+# copies +0x53 into the queue slot), the new job is queued with the old job's
+# mask. A job meant for JobManager5 only (mask 20, e.g. 82FE4FB8, queued with
+# the mask in [83FF9080]) then runs on JobManager1-4, which have no per-thread
+# scratch allocator (TLS slot 17, [840F84F8]; JobManager5 sets it once at
+# start, 83A7E5B0), and the allocator's slow path (83A868E8, called from
+# 83B3EF78) calls through a null pointer read from guest address 0.
+# On the console the window is a few instructions and the crash is not known;
+# here workers often reach the store with a slot copy that no longer matches
+# the job (within 1 us of the slot read, so not plain preemption; why is open,
+# see the evidence folder). Storing only after the claim is correct either way.
+# Evidence (M1 Max, 11-29): KeTlsGetValue(17) never returns 0 in normal play
+# (38 reloads at 1x) and returns 0 on the crashing JobManager thread. In two
+# lldb dumps the crashed job (func 82FE4FB8, priority FF) has mask byte 01
+# while a word watch over the whole 384 KB pool saw no GPU write to its slot.
+# A guest probe before the store counts 100-400 stores per run into jobs whose
+# state no longer matches the worker's slot copy (dozens into 82FE4FB8 jobs,
+# most writing 01, the mask a released gate's slot keeps), and with the store
+# moved after the claim none of those copies is ever claimed (0 of 192). The
+# word watch also caught a frame's gate job (mask 00, priority 00) queued with
+# mask 3B and priority 00: only its +0x53 byte overwritten.
+# Rate at 2x draw scale (the death/reload route of the bf3-spikes lane): before,
+# 7 of 8 runs crashed (2 of 2 clean builds), about 1 reload in 5; after,
+# 0 crashes in 73 reloads (53 over 4 clean runs, 20 over 3 probe runs). 1x is
+# rarer (0 in 38 reloads here; the bf3-spikes lane saw 8 of ~60 runs, 1x and 2x).
+# The patch moves the store after a successful CAS (the claimed slot's mask
+# byte is still in the worker's stack copy at 0x54(r1)):
+#   8346CB98 nop                (was stb r10,0x53(r30))
+#   8346CBE0 bne cr6,0x8346CC18 (CAS lost: rescan, as before)
+#   8346CBE4 lwsync             (as on the original success path)
+#   8346CBE8 lbz r10,0x54(r1)
+#   8346CBEC stb r10,0x53(r30)
+#   8346CBF0 b 0x8346CC40       (the original success path)
+# 8346CBF4-8346CC14 (the compiler's redundant success flag) become unreachable.
+# Evidence: xenia-mac-evidence/fixes-1.2-20261128/bf3-reload-crash/.
+# A file with this name in the storage root's patches/ folder replaces this one
+# (set is_enabled = false there to turn it off).
+title_name = "Battlefield 3"
+title_id = "45410950"
+hash = "0CCFC5453F640FCC"
+
+[[patch]]
+    name = "Fix job queue pop writing a job it did not claim (crash at checkpoint reload)"
+    desc = "The job queue pop copies the slot's mask into the job before the compare-and-swap that claims it; a worker that loses the race can write a stale mask into a recycled job, which then runs on the wrong worker and calls through a null pointer. Store the mask only after the claim succeeds."
+    author = "macXenos"
+    is_enabled = true
+
+    [[patch.be32]]
+        address = 0x8346CB98
+        value = 0x60000000
+
+    [[patch.be32]]
+        address = 0x8346CBE0
+        value = 0x409A0038
+
+    [[patch.be32]]
+        address = 0x8346CBE4
+        value = 0x7C2004AC
+
+    [[patch.be32]]
+        address = 0x8346CBE8
+        value = 0x89410054
+
+    [[patch.be32]]
+        address = 0x8346CBEC
+        value = 0x995E0053
+
+    [[patch.be32]]
+        address = 0x8346CBF0
+        value = 0x48000050
