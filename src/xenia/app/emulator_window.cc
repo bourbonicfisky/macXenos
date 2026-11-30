@@ -745,7 +745,8 @@ bool EmulatorWindow::Initialize() {
   // is parked and dies with the title.
   emulator_->set_on_launch_new_title(
       [this](const std::string& host_path, const std::string& launch_module,
-             uint32_t launch_flags, const std::vector<uint8_t>& launch_data) {
+             uint32_t launch_flags, const std::vector<uint8_t>& launch_data,
+             const std::string& launch_package) {
         // A title that re-requests itself every boot would spawn forever;
         // after a few hops fall back to the "restart Xenia" message.
         constexpr int kMaxTitleRelaunchHops = 4;
@@ -770,6 +771,9 @@ bool EmulatorWindow::Initialize() {
         extra_args.push_back("--log_append=true");
         if (!launch_module.empty()) {
           extra_args.push_back("--relaunch_module=" + launch_module);
+        }
+        if (!launch_package.empty()) {
+          extra_args.push_back("--relaunch_package=" + launch_package);
         }
         if (launch_flags) {
           extra_args.push_back(fmt::format("--launch_flags={}", launch_flags));

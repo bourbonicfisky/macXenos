@@ -22,6 +22,7 @@
 #include "xenia/kernel/xfile.h"
 #include "xenia/kernel/xobject.h"
 #include "xenia/vfs/devices/host_path_device.h"
+#include "xenia/vfs/devices/host_path_entry.h"
 #include "xenia/vfs/devices/xcontent_container_device.h"
 
 DECLARE_int32(license_mask);
@@ -653,6 +654,49 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name,
       {string_key_insensitive::create(root_name), package.release()});
 
   return X_ERROR_SUCCESS;
+}
+
+X_RESULT ContentManager::OpenContentFile(const std::string_view root_name,
+                                         vfs::Entry* package_entry,
+                                         uint32_t& content_license) {
+  auto global_lock = global_critical_region_.Acquire();
+
+  if (open_packages_.count(string_key_insensitive(root_name))) {
+    return X_ERROR_ALREADY_EXISTS;
+  }
+
+  // A package file on the host mounts from its host path; one inside another
+  // device (a demo package on a disc) reads through that device.
+  std::unique_ptr<ContentPackage> package;
+  if (auto host_entry = dynamic_cast<vfs::HostPathEntry*>(package_entry)) {
+    package = std::make_unique<ContentPackage>(
+        kernel_state_, root_name, XCONTENT_AGGREGATE_DATA(),
+        host_entry->host_path());
+  } else {
+    package = std::make_unique<ContentPackage>(
+        kernel_state_, root_name, XCONTENT_AGGREGATE_DATA(), package_entry);
+  }
+  if (!package->is_mounted()) {
+    return X_ERROR_FUNCTION_FAILED;
+  }
+  package->set_source_file(package_entry);
+  content_license = package->GetPackageLicense();
+  if (static_cast<uint32_t>(cvars::license_mask) > 0) {
+    content_license |= cvars::license_mask;
+  }
+  XELOGI("Content: {} is opened from file {}", root_name,
+         package_entry->absolute_path());
+
+  open_packages_.insert(
+      {string_key_insensitive::create(root_name), package.release()});
+  return X_ERROR_SUCCESS;
+}
+
+vfs::Entry* ContentManager::FindOpenedContentFile(
+    const std::string_view root_name) {
+  auto global_lock = global_critical_region_.Acquire();
+  auto it = open_packages_.find(string_key_insensitive(root_name));
+  return it == open_packages_.end() ? nullptr : it->second->source_file();
 }
 
 X_RESULT ContentManager::CloseContent(const std::string_view root_name) {
