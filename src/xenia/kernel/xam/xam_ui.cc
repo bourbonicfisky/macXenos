@@ -44,14 +44,21 @@ DEFINE_bool(storage_selection_dialog, false,
             "Show storage device selection dialog when the game requests it.",
             "UI");
 
-DEFINE_bool(device_selector_complete_immediately, true,
+DEFINE_bool(device_selector_complete_immediately, false,
             "When no storage device dialog is shown (headless, or "
-            "storage_selection_dialog off), complete XamShowDeviceSelectorUI "
-            "before it returns, the way a console with one storage device "
-            "does. Titles that check the request once, right after the call "
-            "(Supreme Commander 2), otherwise see it still pending and never "
-            "get a device. false restores the deferred completion.",
+            "storage_selection_dialog off), pick the device and complete "
+            "XamShowDeviceSelectorUI before the call returns. Off (default) "
+            "completes the request a moment later, as xenia-canary does: "
+            "titles that mark the request pending only when the call returns "
+            "with the device still unset (Surf's Up) never move on if it is "
+            "already chosen. A few titles read the result once, right after "
+            "the call (Supreme Commander 2), and turn this on in their "
+            "built-in game config.",
             "UI");
+// 2026-11-30: default on -> off (deferred completion, as in 1.0 and
+// xenia-canary). Surf's Up's Create Game hung on the immediate answer;
+// Supreme Commander 2 keeps it through game_configs/535107E3.config.toml.
+UPDATE_from_bool(device_selector_complete_immediately, 2026, 11, 30, 4, true);
 
 DEFINE_transient_string(headless_keyboard_text, "",
               "With headless, the text the on-screen keyboard returns when the "
@@ -667,12 +674,13 @@ dword_result_t XamShowDeviceSelectorUI_entry(
   if (cvars::headless || !cvars::storage_selection_dialog) {
     // Default to the first storage device (HDD) if headless.
     if (cvars::device_selector_complete_immediately) {
-      // No UI is shown, so nothing is left to wait for: XAM picks the device
-      // and completes the request before returning, as it does on a console
-      // with a single storage device. Supreme Commander 2 calls this from a
-      // short-lived thread that reads the overlapped result once, right
-      // after the call; a deferred completion leaves its picker "pending"
-      // forever and the "select a storage device" prompt loops.
+      // Opt-in (game config): pick the device and complete the request
+      // before returning. Supreme Commander 2 calls this from a short-lived
+      // thread that reads the overlapped result once, right after the call;
+      // a deferred completion leaves its picker "pending" forever and the
+      // "select a storage device" prompt loops. Off by default because other
+      // titles (Surf's Up) only poll a request that came back IO_PENDING with
+      // the device id still unset.
       X_RESULT result = X_ERROR_CANCELLED;
       if (!devices.empty()) {
         *device_id_ptr = static_cast<uint32_t>(devices.front()->device_id);
@@ -694,6 +702,11 @@ dword_result_t XamShowDeviceSelectorUI_entry(
       }).detach();
       return X_ERROR_IO_PENDING;
     }
+    XELOGI(
+        "XamShowDeviceSelectorUI: no dialog; content_type={:08X} "
+        "flags={:08X} -> device {:08X}, completed later",
+        uint32_t(content_type), uint32_t(content_flags),
+        devices.empty() ? 0u : uint32_t(devices.front()->device_id));
     return xeXamDispatchHeadless(
         [device_id_ptr, devices]() -> X_RESULT {
           if (devices.empty()) {

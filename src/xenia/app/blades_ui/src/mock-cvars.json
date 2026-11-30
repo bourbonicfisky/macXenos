@@ -3360,9 +3360,9 @@
 "name": "device_selector_complete_immediately",
 "category": "UI",
 "type": "bool",
-"value": true,
-"defaultValue": true,
-"description": "When no storage device dialog is shown (headless, or storage_selection_dialog off), complete XamShowDeviceSelectorUI before it returns, the way a console with one storage device does. Titles that check the request once, right after the call (Supreme Commander 2), otherwise see it still pending and never get a device. false restores the deferred completion.",
+"value": false,
+"defaultValue": false,
+"description": "When no storage device dialog is shown (headless, or storage_selection_dialog off), pick the device and complete XamShowDeviceSelectorUI before the call returns. Off (default) completes the request a moment later, as xenia-canary does: titles that mark the request pending only when the call returns with the device still unset (Surf's Up) never move on if it is already chosen. A few titles read the result once, right after the call (Supreme Commander 2), and turn this on in their built-in game config.",
 "changed": false
 },
 "allow_avatar_initialization": {
