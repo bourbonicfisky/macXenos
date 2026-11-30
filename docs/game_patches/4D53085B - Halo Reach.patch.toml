@@ -1,0 +1,58 @@
+# macXenos built-in game patch: Halo: Reach (4D53085B).
+# Starting the solo campaign (title -> SELECT DIFFICULTY -> Normal) could
+# stop on a black screen at 13 draws/frame forever (14 of 15 boots on the
+# M5 Max Mac Studio; reproduced on the M1 Max with --time_scalar=0.5).
+# Two per-frame actors fight over the screen-transition effect whose state
+# lives at 8319AC10 (+0x4AAD active, +0x4AAC stop requested, +0x4AD8 a
+# 3-second countdown):
+# - The lobby's "ready to start" gate (82239540, called from the lobby state
+#   update at 8227CF2C) waits for the effect to be inactive. Finding it
+#   active and not already stopping, it calls 82248EB8, which with time left
+#   on the countdown stops the effect at once (822486F8 clears +0x4AAD), and
+#   then returns 0 anyway, so the lobby checks again next frame.
+# - The loading-screen controller (820BB038, per frame) restarts the effect
+#   (82239388 -> 82248788) whenever it finds it inactive while the loading
+#   screen is up, and the effect update (822491B8) marks it active again.
+# If the controller starts before the lobby first reaches the gate, each
+# frame the gate stops the effect, the controller restarts it and the gate
+# finds it active again: the lobby never requests the map change (lobby state
+# stays (1,2); main_game_change 8244A400 is never called). Which comes first
+# depends on host speed: it hangs on the M5 Max at 1x and on the M1 Max with
+# the guest clock halved, and passes on the M1 Max at 1x, where the lobby
+# reaches the gate while the menu's fade-out is still running and passes
+# once it ends. Probes (--guest_probe_pcs) show the hang cycle 82239540 ->
+# 82248EB8 -> 822486F8 -> 82239388 -> 82248788 -> 822491B8 every frame.
+# The patch makes the gate return 1 when its stop left the effect inactive,
+# instead of 0 (which only delayed the same answer by a frame):
+#   lis r11,0x831A / lbz r11,-0x943(r11) (+0x4AAD) / cmplwi cr6,r11,0 /
+#   beq cr6,8223961C (return 1) / b 82239604 (return 0)
+# Before (M1 Max, --time_scalar=0.5, no instrumentation): 11 of 11 boots
+# black (one held 10 minutes). After: the campaign opening plays (3082-3278
+# draws/frame). At 1x on the M1 Max both pass. The M5 Max has not been
+# re-run with the patch yet.
+# Evidence: xenia-mac-evidence/fixes-1.2-20261128/reach-m1/.
+title_name = "Halo: Reach"
+title_id = "4D53085B"
+hash = "17887E84979FCCC7"
+
+[[patch]]
+    name = "Fix campaign start black screen (transition effect livelock)"
+    desc = "The lobby's start gate (82239540) stops the screen-transition effect and then reports it still active, and the loading-screen controller restarts it before the next check, so the campaign never starts on fast hosts. Report it inactive when the stop took effect."
+    author = "macXenos"
+    is_enabled = true
+
+    [[patch.be32]]
+        address = 0x822395EC
+        value = 0x3D60831A
+    [[patch.be32]]
+        address = 0x822395F0
+        value = 0x896BF6BD
+    [[patch.be32]]
+        address = 0x822395F4
+        value = 0x2B0B0000
+    [[patch.be32]]
+        address = 0x822395F8
+        value = 0x419A0024
+    [[patch.be32]]
+        address = 0x822395FC
+        value = 0x48000008
