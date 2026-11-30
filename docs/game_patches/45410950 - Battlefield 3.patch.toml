@@ -83,3 +83,107 @@ hash = "0CCFC5453F640FCC"
     [[patch.be32]]
         address = 0x8346CBF0
         value = 0x48000050
+
+# Second fix: a freeze with the CP in "WAIT_REG_MEM stuck" on 1F9BA0xx (the
+# command-buffer token array), mostly at a loading screen or right after a
+# checkpoint reload (GitHub #23 "cannot progress"). BF3 records each frame's
+# commands into one of two D3D command buffers (A/B, chosen by a frame
+# parity bit): the render code calls Begin(buffer) (82FD6618), pushes a
+# record job that a GPU write releases (8346ED68/83D2C8A8), and calls
+# Run(buffer) (82FD6CF0), which puts a WAIT_REG_MEM on the buffer's token and
+# the buffer itself in the ring and sets the buffer's "run" flag (0x20 at
+# +0x68). The record job ends with End(buffer) (82FD7398), which sets
+# "ended" (0x40) and releases the token only if the old flags were exactly
+# "run". Begin clears the flags (stw 0 to +0x68) BEFORE it waits for the
+# buffer's last fence. When the render path changes thread (main thread on
+# loading screens, a JobManager job in play), two consecutive frames can use
+# the same buffer; if the second frame's Begin runs before the first frame's
+# record job has ended, it wipes the "run" flag, End then does not release
+# the token, the CP waits forever and Begin waits forever for the fence
+# behind that wait. Probe ring (M1 Max 11-29, XE_METAL_WAIT_COMMIT_US=20000
+# amplifier, stall at 108 s): Run(B) slot 1E fence 1E11 at 96298 ms, then
+# JobManager3 Begin(B) waiting for 1E11 at 96350, then the record job's
+# End(B) at 96388 with no release. On the console the record job runs within
+# microseconds of its GPU write; here the write reaches RAM through lazy
+# memexport publication (a commit, GPU completion and a CPU read fault:
+# 5-30 ms per frame), so the second Begin can overtake it.
+# The patch clears the flags after the fence wait instead of before it (the
+# device lookup is rewritten in two fewer instructions to make room):
+#   82FD6630 nop                    (was stw r30,0x68(r3))
+#   82FD664C beq cr6,0x82FD6684     (no fence: go clear the flags)
+#   82FD6658 lis r11,-0x7D28 / lwz r3,0x800(r11) / bne cr6,+8 /
+#            lwz r3,0x804(r11) / lwz r4,8(r31) / lwz r3,0(r3) /
+#            cmplwi cr6,r4,0 / beq cr6,0x82FD6684 / li r6,0 / li r5,0x14 /
+#            bl 0x82FCBE68 (BlockOnFence, as before)
+#   82FD6684 stw r30,0x68(r31)      (clear the flags after the wait)
+#   82FD6688 nop
+# With strict A/B alternation the fence has already passed and nothing
+# changes; when a buffer is reused back to back, Begin now waits for the
+# previous record job to end and release the token.
+# Evidence: xenia-mac-evidence/fixes-1.2-20261128/bf3-waitreg/.
+
+[[patch]]
+    name = "Fix freeze when a command buffer is reused in consecutive frames (WAIT_REG_MEM stuck)"
+    desc = "D3D's command buffer Begin cleared the buffer's run/ended flags before waiting for its previous use, so a record job still finishing the previous frame skipped its token release and the GPU waited forever. Clear the flags after the wait."
+    author = "macXenos"
+    is_enabled = true
+
+    [[patch.be32]]
+        address = 0x82FD6630
+        value = 0x60000000
+
+    [[patch.be32]]
+        address = 0x82FD664C
+        value = 0x419A0038
+
+    [[patch.be32]]
+        address = 0x82FD6658
+        value = 0x3D6082D8
+
+    [[patch.be32]]
+        address = 0x82FD665C
+        value = 0x806B0800
+
+    [[patch.be32]]
+        address = 0x82FD6660
+        value = 0x409A0008
+
+    [[patch.be32]]
+        address = 0x82FD6664
+        value = 0x806B0804
+
+    [[patch.be32]]
+        address = 0x82FD6668
+        value = 0x809F0008
+
+    [[patch.be32]]
+        address = 0x82FD666C
+        value = 0x80630000
+
+    [[patch.be32]]
+        address = 0x82FD6670
+        value = 0x2B040000
+
+    [[patch.be32]]
+        address = 0x82FD6674
+        value = 0x419A0010
+
+    [[patch.be32]]
+        address = 0x82FD6678
+        value = 0x38C00000
+
+    [[patch.be32]]
+        address = 0x82FD667C
+        value = 0x38A00014
+
+    [[patch.be32]]
+        address = 0x82FD6680
+        value = 0x4BFF57E9
+
+    [[patch.be32]]
+        address = 0x82FD6684
+        value = 0x93DF0068
+
+    [[patch.be32]]
+        address = 0x82FD6688
+        value = 0x60000000
