@@ -62,6 +62,14 @@ DEFINE_bool(
     "XE_METAL_MARK_DRAW_ROWS=0/1 overrides this setting.",
     "GPU");
 DEFINE_bool(
+    metal_rt_compressible, true,
+    "Create single-sample colour render targets without shader-write access "
+    "so Apple GPUs keep them losslessly compressed. Performance only (Crysis "
+    "2 +20% at 2x on an M4); a few titles run faster with it off on some "
+    "Macs (Lost Planet: Colonies +13% on an M1 Max), which their built-in "
+    "game configs set. XE_METAL_RT_COMPRESSIBLE=0/1 overrides this setting.",
+    "GPU");
+DEFINE_bool(
     metal_resolve_span_coalesce, true,
     "Synchronize a full-width resolve's EDRAM rows as one span instead of row "
     "by row. Performance only (Just Cause 2 +25% on an M4 once the other "
@@ -781,19 +789,20 @@ uint32_t MetalRenderTargetCache::GetFullRenderTargetTextureHeight(
 }
 
 namespace {
-// XE_METAL_RT_COMPRESSIBLE (default on; set =0 to roll back): single-sample
-// colour render targets of formats with no raw uint view are created without
-// ShaderWrite, which keeps Apple GPUs' lossless framebuffer compression. Their
-// compute writers then take render-pass paths: the canonical materialize
-// (EncodeCanonicalColorFragmentMaterialize) and the attachment clear (which
-// already checks the usage).
+// metal_rt_compressible (default on; XE_METAL_RT_COMPRESSIBLE=0/1 overrides):
+// single-sample colour render targets of formats with no raw uint view are
+// created without ShaderWrite, which keeps Apple GPUs' lossless framebuffer
+// compression. Their compute writers then take render-pass paths: the
+// canonical materialize (EncodeCanonicalColorFragmentMaterialize) and the
+// attachment clear (which already checks the usage). Read per creation, not
+// cached, so a title's game config (loaded at launch, before its first render
+// target) applies; every later path checks the texture's own usage, so the
+// choice only has to hold per texture.
 bool RenderTargetCompressible(bool is_depth, bool single_sample,
                               xenos::ColorRenderTargetFormat color_format,
                               bool sample_edram_enabled) {
-  static const bool enabled = [] {
-    const char* v = std::getenv("XE_METAL_RT_COMPRESSIBLE");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
+  const bool enabled = MetalSwitchEnabled(
+      cvars::metal_rt_compressible, std::getenv("XE_METAL_RT_COMPRESSIBLE"));
   return enabled && sample_edram_enabled && !is_depth && single_sample &&
          !IsCanonicalColorRawViewFormat(color_format);
 }
