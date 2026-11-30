@@ -1,0 +1,61 @@
+# macXenos built-in game patch: Fable III (4D5308D6).
+# Black screen that never continues after the Prince/Princess choice (the
+# load into the opening movie): 9 of 11 boots on the M5 Max, 3 of 4 on the M4
+# mini, also on 1.0.x. Not a GPU wait: the 3D Engine thread is blocked forever
+# in RtlEnterCriticalSection on guest address 0x4CC, and the game thread waits
+# for that thread's "camera finished" event.
+#
+# The game's camera (the loading view, 0x280-byte object with its world index
+# at +0) can be given a timed release: 823079C8 sets a deadline at +0xC0
+# (now + a duration; 822F9B18 passes 3.1 s, 822F9C78 the time left of a
+# minimum display time). When the game thread releases the camera
+# explicitly (82307B18 -> 823020D0 sets +0x19C) while that deadline is
+# still pending, the 3D Engine's camera update
+# (823022D0) tears the camera down, posts the destruction of its world
+# (823024A8 -> 8318F510) and sets the world index to -1, but then returns
+# early at 823024D8 because the deadline has not passed, without signalling
+# the camera's event (+0xD4) or moving the scene to the default world. The
+# next frame renders the camera again: it takes the scene's current world
+# back (82302650 -> 8219AC10), which is the world it just destroyed (the
+# destruction ran from the 3D Engine's command ring in between, 82C4F358, so
+# the world table slot is NULL), and 82302EB8 -> 821F17B0 -> 82258F00 calls a
+# method on that NULL world: RtlEnterCriticalSection(NULL + 0x4CC) on zeroed
+# memory waits forever. Every hanging boot probed (7 of 7) released the
+# camera 1.6 s after its deadline was set, before the deadline; the clean
+# camera switch before it (the menu's camera) had no deadline pending and
+# finished in the same update. The release waits for the load, so the faster
+# the load, the likelier the hang (M5 Max 9 of 11, M4 mini 3 of 4 and 4 of 6,
+# the M1 Max passed its 2 route runs); a console reading the disc presumably
+# always lets the timer fire first (823025E8 then finishes the camera).
+#
+# The patch removes that early return (bne at 823024D8): once the camera's
+# world has been torn down, the camera finishes in the same update, as it
+# already does when no deadline is pending (the path every clean camera
+# switch takes): the scene moves to the default world, +0x19D marks it done
+# and the event wakes the game thread, which deletes it. The only visible
+# change is that a loading view released early stops at the release instead
+# of being held, without a world, until its timer.
+#
+# Mac Studio (M5 Max), route to the first bedroom (Life in the Castle):
+# 10 of 10 boots reach it with the patch (release/1.2 build, 30 fps,
+# ~2.1k draws/frame); 14 of 15 boots of shipped 1.1 hung at swap 1800 the
+# same evening.
+#
+# Evidence: xenia-mac-evidence/fixes-1.2-20261128/fable3-load/ (lldb dumps of
+# the hung process, guest probes of the create/destroy/render sequence in
+# hanging and passing boots, REPORT.md). A file with this name in the storage
+# root's patches/ folder replaces this one (set is_enabled = false there to
+# turn it off).
+title_name = "Fable III"
+title_id = "4D5308D6"
+hash = "15A2B07FFF0A2754"
+
+[[patch]]
+    name = "Finish a camera released before its timer (hang loading after the Prince choice)"
+    desc = "The camera update (823022D0) destroys a released camera's world, then returns early at 823024D8 while a timed release is still pending; the next frame renders the camera with the destroyed world and the 3D Engine deadlocks. Finish the camera right after its world is torn down."
+    author = "macXenos"
+    is_enabled = true
+
+    [[patch.be32]]
+        address = 0x823024D8
+        value = 0x60000000
