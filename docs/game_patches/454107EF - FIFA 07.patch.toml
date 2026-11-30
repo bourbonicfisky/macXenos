@@ -1,0 +1,54 @@
+# macXenos built-in game patch: FIFA 07 (454107EF, Europe disc).
+# Loading a Kick-Off match ran the guest out of physical memory: the loader
+# thread's MmAllocatePhysicalMemoryEx for a 192 KB texture failed with 12-29
+# of 131072 pages free and the game called DbgBreakPoint, ending the process
+# (M4 Pro, 11-29: 10 of 17 unpatched match loads on 1.1 and 1.2; M1 Max
+# 11-26: 2 of 3). Not the emulator's own memory: every page belonged to the
+# game (XE_PHYS_CENSUS ledger, guest return chains).
+#
+# The game's DDS texture jobs (vtable 820989EC, execute 825B67B0) share a
+# texture through a registry entry: a job binds the entry by name
+# (823C2018, lookup-or-create, on thread F8000130), and when it runs (loader
+# thread F800007C) it creates the texture only if the entry has none
+# (823C1058), stores it there (823C1078), then unbinds (825B6940 -> handle
+# vfunc +0x48 -> 823C0E90). The last unbind destroys the entry (823C2668),
+# but not the texture: the job keeps it until the job itself unloads
+# (825B6340, which unbinds too if still bound). So a texture is shared only
+# among jobs that bind before the first of them has run.
+# A match load runs about 105 jobs for charactercmn\env_1/envd_1/envs_1.dds
+# (3 volume textures, 1.1 MB a set). Guest probes on 825B67E8 (create),
+# 825B68F8 (cache hit) and 825B68F0 (store): a passing load created the set
+# 1 to 27 times (27 creates + 78 hits in one), a failing one 58 times by the
+# time memory ran out. Which one depends on thread timing. On the console the
+# binder (F8000130) shares the main thread's hardware thread (both set to
+# affinity 0x2; the loader has 0x10), so its binds most likely come in
+# bursts there (not checked on hardware); here every guest thread has its
+# own host thread and a job often runs before the next one binds. The game
+# sizes its last heap as all free memory but 14 MB, so 13 or more extra
+# sets end the match load. (Raising that 14 MB reserve to 64 MB was not
+# enough: 4 of 12 such loads still failed, after 54-58 sets.)
+# The patch removes the unbind after a job runs, so every job keeps its
+# binding until it unloads (where 825B6340 unbinds it): the entry, and its
+# texture, live while any job that uses it is loaded, and later jobs find it:
+#   825B6940 nop  (was bctrl, the unbind through the handle's vfunc +0x48)
+# Cost: an entry's file data (freed when the entry is destroyed) now stays
+# until its last job unloads.
+# M4 Pro, 11-29, with the patch: the set was created once per load (2 of 2
+# census loads) and 0 of 9 match loads failed; unpatched arms of the same
+# builds (--apply_patches=false), interleaved: 4 of 4 failed.
+# Evidence: xenia-mac-evidence/fixes-1.2-20261128/ea-sports/.
+# A file with this name in the storage root's patches/ folder replaces this one
+# (set is_enabled = false there to turn it off).
+title_name = "FIFA 07"
+title_id = "454107EF"
+hash = "3A5C330033DD1954"
+
+[[patch]]
+    name = "Keep DDS texture jobs bound to their shared texture (match load out of memory)"
+    desc = "A shared texture's registry entry is destroyed as soon as the jobs bound to it have run, so jobs that bind later create the texture again; the match load re-created 1.1 MB of character environment maps up to 58 times and ran out of memory. Jobs now stay bound until they unload."
+    author = "macXenos"
+    is_enabled = true
+
+    [[patch.be32]]
+        address = 0x825B6940
+        value = 0x60000000
