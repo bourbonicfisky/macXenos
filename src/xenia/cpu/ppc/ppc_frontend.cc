@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -148,6 +149,47 @@ static bool GuestProbeIsRare(uint32_t pc) {
 void GuestProbe(PPCContext* ppc_context, void* arg0, void* arg1) {
   if (g_guest_probes_frozen.load(std::memory_order_relaxed)) {
     return;
+  }
+  // XE_GUEST_PROBE_LOG_PCS (diagnostic): hits at these addresses (which must
+  // also be in --guest_probe_pcs) are logged at once, with r3/r4/r11/r30/r31
+  // and the guest return chain, so they interleave with other log lines.
+  static const std::vector<uint32_t> s_log_pcs = [] {
+    std::vector<uint32_t> list;
+    const char* value = std::getenv("XE_GUEST_PROBE_LOG_PCS");
+    while (value && *value) {
+      char* end = nullptr;
+      list.push_back(uint32_t(std::strtoul(value, &end, 16)));
+      if (!end || end == value) {
+        break;
+      }
+      value = *end == ',' ? end + 1 : end;
+    }
+    return list;
+  }();
+  if (!s_log_pcs.empty() &&
+      std::find(s_log_pcs.begin(), s_log_pcs.end(),
+                uint32_t(ppc_context->scratch)) != s_log_pcs.end()) {
+    std::string chain;
+    uint32_t sp = uint32_t(ppc_context->r[1]);
+    for (int i = 0; i < 10; ++i) {
+      if (sp < 0x40000000u || sp >= 0x80000000u || (sp & 3)) {
+        break;
+      }
+      const uint32_t back = xe::load_and_swap<uint32_t>(
+          ppc_context->TranslateVirtual(sp));
+      if (back <= sp || (back & 3)) {
+        break;
+      }
+      chain += fmt::format(" {:08X}", xe::load_and_swap<uint32_t>(
+                                          ppc_context->TranslateVirtual(back - 8)));
+      sp = back;
+    }
+    XELOGI("GuestProbeLog pc={:08X} t={:X} lr={:08X} r3={:08X} r4={:08X} "
+           "r11={:08X} r30={:08X} r31={:08X} chain{}",
+           uint32_t(ppc_context->scratch), ppc_context->thread_id,
+           uint32_t(ppc_context->lr), uint32_t(ppc_context->r[3]),
+           uint32_t(ppc_context->r[4]), uint32_t(ppc_context->r[11]),
+           uint32_t(ppc_context->r[30]), uint32_t(ppc_context->r[31]), chain);
   }
   const bool rare = GuestProbeIsRare(uint32_t(ppc_context->scratch));
   if (!rare && !GuestProbeR31InRange(uint32_t(ppc_context->r[31]))) {

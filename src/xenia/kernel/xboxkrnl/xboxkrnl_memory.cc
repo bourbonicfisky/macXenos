@@ -10,12 +10,20 @@
 #include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/cpu/ppc/ppc_context.h"
+#include "xenia/cpu/thread_state.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
@@ -442,6 +450,190 @@ dword_result_t NtFreeEncryptedMemory_entry(dword_t region_type,
 }
 DECLARE_XBOXKRNL_EXPORT1(NtFreeEncryptedMemory, kMemory, kImplemented);
 
+// DIAGNOSTIC (XE_PHYS_CENSUS=1, default off): ledger of guest physical
+// allocations made through MmAllocatePhysicalMemory(Ex) and MmFreePhysicalMemory,
+// keyed by base address, with the guest return chain, so a physical-memory
+// exhaustion can be attributed to its owners. Logs each allocation and free
+// ("PhysL"), a summary every 10 s, the owners by return address and the heap
+// maps when an allocation fails, and MmQueryStatistics answers with the
+// virtual heaps' use. XE_PHYS_CENSUS_STR=<return address>:<frame offset>
+// also logs the C string at that offset of the frame holding that return
+// address (an asset name passed down the allocating call chain).
+namespace {
+bool PhysCensusEnabled() {
+  static const bool enabled = [] {
+    const char* value = std::getenv("XE_PHYS_CENSUS");
+    return value && value[0] == '1';
+  }();
+  return enabled;
+}
+struct PhysLedgerEntry {
+  uint32_t size;
+  uint32_t protect;
+  uint32_t stack[10];
+  uint64_t seq;
+};
+std::mutex phys_ledger_mutex;
+std::unordered_map<uint32_t, PhysLedgerEntry> phys_ledger;
+uint64_t phys_ledger_seq = 0;
+uint64_t phys_ledger_allocs = 0, phys_ledger_frees = 0;
+std::chrono::steady_clock::time_point phys_ledger_last_report;
+
+void CaptureGuestStack(uint32_t out[10]) {
+  std::fill(out, out + 10, 0u);
+  auto* ts = cpu::ThreadState::Get();
+  if (!ts || !ts->context()) {
+    return;
+  }
+  auto* ctx = ts->context();
+  out[0] = uint32_t(ctx->lr);
+  uint32_t sp = uint32_t(ctx->r[1]);
+  auto* memory = kernel_memory();
+  for (int i = 1; i < 10; ++i) {
+    if (sp < 0x40000000u || sp >= 0x80000000u || (sp & 3)) break;
+    uint32_t back = xe::load_and_swap<uint32_t>(memory->TranslateVirtual(sp));
+    if (!back || back <= sp || (back & 3)) break;
+    out[i] = xe::load_and_swap<uint32_t>(memory->TranslateVirtual(back - 8));
+    // XE_PHYS_CENSUS_STR=<return address hex>:<frame offset hex> names the
+    // allocation with the C string at that offset in the frame that holds
+    // the return address.
+    static const std::pair<uint32_t, uint32_t> str_probe = [] {
+      const char* value = std::getenv("XE_PHYS_CENSUS_STR");
+      uint32_t ra = 0, off = 0;
+      if (value) {
+        std::sscanf(value, "%x:%x", &ra, &off);
+      }
+      return std::make_pair(ra, off);
+    }();
+    if (str_probe.first && out[i] == str_probe.first) {
+      const char* str =
+          memory->TranslateVirtual<const char*>(back + str_probe.second);
+      XELOGI("PhysL name {:.96s}", std::string(str, strnlen(str, 96)));
+    }
+    sp = back;
+  }
+}
+
+void PhysLedgerReportLocked(const char* why, size_t top) {
+  auto* memory = kernel_memory();
+  BaseHeap* parent = memory->GetPhysicalHeap();
+  BaseHeap* sub[3] = {memory->LookupHeapByType(true, 0x1000),
+                      memory->LookupHeapByType(true, 0x10000),
+                      memory->LookupHeapByType(true, 0x1000000)};
+  uint64_t ledger_bytes = 0;
+  struct Agg {
+    uint64_t bytes = 0;
+    uint32_t count = 0;
+    uint32_t protect = 0;
+    uint32_t min_size = 0xFFFFFFFFu, max_size = 0;
+  };
+  std::unordered_map<uint64_t, Agg> by_stack;
+  std::unordered_map<uint64_t, uint32_t> stack_lr1;
+  for (const auto& [addr, e] : phys_ledger) {
+    ledger_bytes += e.size;
+    uint64_t key = (uint64_t(e.stack[0]) << 32) | e.stack[1];
+    auto& a = by_stack[key];
+    a.bytes += e.size;
+    a.count++;
+    a.protect = e.protect;
+    a.min_size = std::min(a.min_size, e.size);
+    a.max_size = std::max(a.max_size, e.size);
+    stack_lr1[key] = e.stack[2];
+  }
+  XELOGI(
+      "PhysCensus {}: parent used {} / {} pages ({} MB); E0 used {}x4K, A0 "
+      "used {}x64K, C0 used {}x16M; ledger live {} allocs {} MB; allocs {} "
+      "frees {}",
+      why, parent->total_page_count() - parent->unreserved_page_count(),
+      parent->total_page_count(),
+      ((parent->total_page_count() - parent->unreserved_page_count()) *
+       uint64_t(4096)) >> 20,
+      sub[0]->total_page_count() - sub[0]->unreserved_page_count(),
+      sub[1]->total_page_count() - sub[1]->unreserved_page_count(),
+      sub[2]->total_page_count() - sub[2]->unreserved_page_count(),
+      phys_ledger.size(), ledger_bytes >> 20, phys_ledger_allocs,
+      phys_ledger_frees);
+  std::vector<std::pair<uint64_t, Agg>> sorted(by_stack.begin(),
+                                               by_stack.end());
+  std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
+    return a.second.bytes > b.second.bytes;
+  });
+  for (size_t i = 0; i < sorted.size() && i < top; ++i) {
+    const auto& [key, a] = sorted[i];
+    XELOGI(
+        "PhysCensus   owner lr={:08X} lr1={:08X} lr2={:08X}: {} allocs {} KB "
+        "(size {:X}-{:X}, protect {:08X})",
+        uint32_t(key >> 32), uint32_t(key), stack_lr1[key], a.count,
+        a.bytes >> 10, a.min_size, a.max_size, a.protect);
+  }
+}
+
+void PhysLedgerMaybeReportLocked() {
+  auto now = std::chrono::steady_clock::now();
+  if (now - phys_ledger_last_report > std::chrono::seconds(10)) {
+    phys_ledger_last_report = now;
+    PhysLedgerReportLocked("periodic", 12);
+  }
+}
+
+void PhysLedgerRecordAlloc(uint32_t address, uint32_t size, uint32_t protect,
+                           uint32_t alignment) {
+  if (!PhysCensusEnabled()) {
+    return;
+  }
+  PhysLedgerEntry e = {};
+  e.size = size;
+  e.protect = protect;
+  CaptureGuestStack(e.stack);
+  std::lock_guard<std::mutex> lock(phys_ledger_mutex);
+  e.seq = ++phys_ledger_seq;
+  ++phys_ledger_allocs;
+  phys_ledger[address] = e;
+  XELOGI("PhysL + {:08X} {:X} prot={:08X} align={:X} lr={:08X} {:08X} {:08X} "
+         "{:08X} {:08X} {:08X} {:08X} {:08X} {:08X} {:08X}",
+         address, size, protect, alignment, e.stack[0], e.stack[1], e.stack[2],
+         e.stack[3], e.stack[4], e.stack[5], e.stack[6], e.stack[7],
+         e.stack[8], e.stack[9]);
+  PhysLedgerMaybeReportLocked();
+}
+
+void PhysLedgerRecordFree(uint32_t address, bool released) {
+  if (!PhysCensusEnabled()) {
+    return;
+  }
+  uint32_t stack[10];
+  CaptureGuestStack(stack);
+  std::lock_guard<std::mutex> lock(phys_ledger_mutex);
+  ++phys_ledger_frees;
+  auto it = phys_ledger.find(address);
+  uint32_t size = it != phys_ledger.end() ? it->second.size : 0;
+  XELOGI("PhysL - {:08X} {:X} {} lr={:08X} {:08X} {:08X} {:08X} {:08X} {:08X}",
+         address, size,
+         released ? (it != phys_ledger.end() ? "ok" : "ok-unledgered")
+                  : "RELEASE-FAILED",
+         stack[0], stack[1], stack[2], stack[3], stack[4], stack[5]);
+  if (it != phys_ledger.end() && released) {
+    phys_ledger.erase(it);
+  }
+  PhysLedgerMaybeReportLocked();
+}
+
+void PhysLedgerReportFailure() {
+  if (!PhysCensusEnabled()) {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(phys_ledger_mutex);
+    PhysLedgerReportLocked("ALLOCATION FAILURE", 60);
+  }
+  auto* memory = kernel_memory();
+  memory->LookupHeapByType(true, 0x1000)->DumpMap();
+  memory->LookupHeapByType(true, 0x10000)->DumpMap();
+  memory->LookupHeapByType(true, 0x1000000)->DumpMap();
+  memory->GetPhysicalHeap()->DumpMap();
+}
+}  // namespace
+
 uint32_t xeMmAllocatePhysicalMemoryEx(uint32_t flags, uint32_t region_size,
                                       uint32_t protect_bits,
                                       uint32_t min_addr_range,
@@ -524,10 +716,13 @@ uint32_t xeMmAllocatePhysicalMemoryEx(uint32_t flags, uint32_t region_size,
         base_address, adjusted_size, flags, protect_bits, min_addr_range,
         max_addr_range, alignment, page_size, heap_base, heap_size,
         heap_min_addr, heap_max_addr);
+    PhysLedgerReportFailure();
     return 0;
   }
   XELOGD("MmAllocatePhysicalMemoryEx = {:08X} Size: {:08X}", base_address,
          adjusted_size);
+  PhysLedgerRecordAlloc(base_address, adjusted_size, protect_bits,
+                        adjusted_alignment);
 
   return base_address;
 }
@@ -555,7 +750,8 @@ void MmFreePhysicalMemory_entry(dword_t type, dword_t base_address) {
   assert_true((base_address & 0x1F) == 0);
 
   auto heap = kernel_state()->memory()->LookupHeap(base_address);
-  heap->Release(base_address);
+  bool released = heap->Release(base_address);
+  PhysLedgerRecordFree(base_address, released);
 }
 DECLARE_XBOXKRNL_EXPORT1(MmFreePhysicalMemory, kMemory, kImplemented);
 
@@ -647,9 +843,12 @@ dword_result_t xeMmQueryStatistics(
       physical_heaps, std::size(physical_heaps), reserved_pages,
       unreserved_pages, used_pages, reserved_pages_bytes);
 
-  assert_true(used_pages < stats_ptr->total_physical_pages);
+  // Clamp: a nearly full physical heap must report 0, not wrap around.
+  const uint32_t unavailable_pages = stats_ptr->kernel_pages + used_pages;
   stats_ptr->title.available_pages =
-      stats_ptr->total_physical_pages - stats_ptr->kernel_pages - used_pages;
+      unavailable_pages < stats_ptr->total_physical_pages
+          ? stats_ptr->total_physical_pages - unavailable_pages
+          : 0;
   stats_ptr->title.total_virtual_memory_bytes = 0x2FFE0000;
   stats_ptr->title.reserved_virtual_memory_bytes = reserved_pages_bytes;
   stats_ptr->title.physical_pages = 0x00001000;  // TODO(gibbed): FIXME
@@ -674,6 +873,32 @@ dword_result_t xeMmQueryStatistics(
   stats_ptr->system.cache_pages = 0x00000000;
 
   stats_ptr->highest_physical_page = 0x0001FFFF;
+
+  if (PhysCensusEnabled()) {
+    static uint32_t query_count = 0;
+    ++query_count;
+    if (query_count <= 40 || !(query_count % 500)) {
+      uint32_t stack[10];
+      CaptureGuestStack(stack);
+      auto* memory = kernel_memory();
+      auto used_mb = [](const BaseHeap* heap) {
+        return uint32_t(((heap->total_page_count() -
+                          heap->unreserved_page_count()) *
+                         uint64_t(heap->page_size())) >>
+                        20);
+      };
+      XELOGI(
+          "PhysCensus MmQueryStatistics #{}: available {} pages, used {} "
+          "pages, virtual used MB v00={} v40={} v80={} v90={}, lr={:08X} "
+          "{:08X} {:08X}",
+          query_count, uint32_t(stats_ptr->title.available_pages), used_pages,
+          used_mb(memory->LookupHeap(0x00010000)),
+          used_mb(memory->LookupHeap(0x40000000)),
+          used_mb(memory->LookupHeap(0x80000000)),
+          used_mb(memory->LookupHeap(0x90000000)), stack[0], stack[1],
+          stack[2]);
+    }
+  }
 
   return X_STATUS_SUCCESS;
 }
