@@ -1,0 +1,17 @@
+# macXenos built-in per-title config: The Golden Compass (534507ED).
+# The game's CRI middleware starts its worker threads (825B4E48, 825B4EE8)
+# and only then creates the critical section they share (8292A970, pointer
+# at 8292A990). Each worker's first step takes and drops that lock through
+# wrappers that skip a NULL pointer ("CRICRS_Enter : NULL pointer is
+# passed"), so a worker that takes it while the pointer is still NULL and
+# drops it after the main thread has created it releases a lock it never
+# held. On hardware the take and the drop are a few dozen instructions
+# apart; under the JIT the first pass also compiles the code on that path,
+# which widens the gap to where the main thread's create lands in it. Two
+# workers did so, the lock count ended two short, and the main thread and
+# the worker that wakes the CRI server thread then waited forever in
+# RtlEnterCriticalSection on a free lock: frames stopped on the first
+# LOADING screen about 25 s after start-up (most boots). Compiling the
+# workers' first pass when the title loads closes the gap.
+[CPU]
+jit_precompile_functions = "825B4E48,825B4EE8,825B4DE0,825B4D78,825BD8C8,825B7500,825BD698,821D83A8,822A07B8,825BD908"
