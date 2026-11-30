@@ -1,0 +1,14 @@
+# macXenos built-in per-title config: Halo Wars (4D530808).
+# When a mission loads, the title builds per-chunk terrain data grids with
+# 160 point-list draws whose vertex shaders export to memory while a render
+# target is bound (MetalMemexportUnrouted class=rasterizing-vertex, 16
+# reports): 32x32, 64x64 and 128x128 points, 8 or 16 bytes each. Every
+# gameplay frame about 30 terrain draws sample those ranges as textures in
+# the pixel shader. With that export class off (the Metal default) the
+# ranges are never written, so in mission 1 the terrain shades black (units,
+# rocks and HUD render); routed, the snowy terrain renders at the same 30 fps,
+# draw count and GPU time, 0 faults. The minimap disc is dark either way.
+# (Mac Studio M5 Max, release/1.2 f82bd07cd, 1x, 3 runs per arm, 2026-11-29;
+# xenia-mac-evidence fixes-1.2-20261128/halowars)
+[GPU]
+metal_memexport_raster = true

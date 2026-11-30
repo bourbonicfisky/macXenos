@@ -235,7 +235,7 @@ smoother.
 | Halo 3: ODST | Campaign, Prepare to Drop | 30 <sup>a</sup> | 29 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>d</sup> |  |
 | Halo 4 | Main menu | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>d</sup> |  |
 | Halo 4 (campaign) | Mission Dawn, the cryo bay | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | Cortana's face is black in the opening cutscene |
-| Halo Wars | Campaign mission 1, first control | – | – | 30 <sup>a</sup> | 30 <sup>a</sup> | The terrain and minimap draw black (a fix is being tested) |
+| Halo Wars | Campaign mission 1, first control | – | – | 30 <sup>a</sup> | 30 <sup>a</sup> | The minimap stays dark at the start of the first mission |
 | Halo: Reach | Campaign, Winter Contingency | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>d</sup> |  |
 | Handball 16 | Local match, PSG v Kiel | 115 <sup>a</sup> | – | 75 <sup>a</sup> | 112 <sup>a</sup> | Doesn't cap its own frame rate (see below) |
 | Hannah Montana: The Movie | Story mode, the "try again?" prompt over the 3D stage | 30 <sup>a</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | 3D scenes draw as stretched flat polygons with blocky texture noise (open) |
