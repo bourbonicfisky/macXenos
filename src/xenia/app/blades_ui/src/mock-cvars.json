@@ -1601,6 +1601,15 @@
 "description": "Draw point sprites by expanding each point into two triangles in the vertex shader instead of through the Metal object+mesh geometry pipelines. On the M1 Max with macOS 27 the mesh pipelines made the GPU abort command buffers (\"Insufficient Memory\") and cost Banjo-Kazooie a third of its frame rate. Turn off only to troubleshoot a rendering problem. XE_METAL_POINT_VS=0/1 overrides this setting.",
 "changed": false
 },
+"metal_geometry_payload_guard": {
+"name": "metal_geometry_payload_guard",
+"category": "GPU",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "On Apple GPUs older than Apple9 (M1, M2), give the Metal object+mesh geometry emulation (rectangle lists) fewer primitives per object threadgroup when their vertices would fill the 16 KB payload to the top. A full payload drew 2006 FIFA World Cup's crowd as long green and black streaks on an M1 Max. Turn off only to troubleshoot a rendering problem. XE_METAL_GEO_PAYLOAD_GUARD=0/1 overrides this setting.",
+"changed": false
+},
 "metal_msaa_clear_fold": {
 "name": "metal_msaa_clear_fold",
 "category": "GPU",
