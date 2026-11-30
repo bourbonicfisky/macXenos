@@ -491,7 +491,7 @@ as open problems; once one works it moves into the tables above.
 | Madden NFL 06 | Stays on its loading screen and never responds to the controller |
 | Supreme Commander 2 | The main menu appears but doesn't respond to the controller |
 | Qubed | The game-select menu works, but picking Lumines Live or Rez HD leaves a black screen (the separate Xbox Live Arcade release of Rez HD works; see above) |
-| Family Games (demo disc) | The menu works, but no demo starts: Continue on the age-rating screen does nothing |
+| Family Games (demo disc) | In 1.1 the menu works, but no demo starts: Continue on the age-rating screen does nothing. Fixed for 1.2 |
 | Blazing Birds (Xbox Live Arcade) | Never shows a picture. It is built on Microsoft's XNA framework, which macXenos doesn't support yet |
 | Darts VS Zombies (Xbox Live Arcade) | Stays on its Loading screen |
 | Hitman HD Trilogy (Disc 1) | The menu works, but picking Hitman 2 or Hitman: Contracts leaves a black screen that ignores the controller |

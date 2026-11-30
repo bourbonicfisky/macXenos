@@ -84,6 +84,11 @@
 
 DECLARE_bool(debug);
 
+namespace {
+// When this process started, for the title relaunch loop guard.
+const auto kProcessStartTime = std::chrono::steady_clock::now();
+}  // namespace
+
 DECLARE_string(hid);
 
 DECLARE_bool(guide_button);
@@ -745,12 +750,22 @@ bool EmulatorWindow::Initialize() {
   // is parked and dies with the title.
   emulator_->set_on_launch_new_title(
       [this](const std::string& host_path, const std::string& launch_module,
-             uint32_t launch_flags, const std::vector<uint8_t>& launch_data) {
+             uint32_t launch_flags, const std::vector<uint8_t>& launch_data,
+             const std::string& launch_package) {
         // A title that re-requests itself every boot would spawn forever;
-        // after a few hops fall back to the "restart Xenia" message.
+        // after a few hops fall back to the "restart Xenia" message. Only
+        // relaunches asked for soon after start-up count: a process that ran
+        // for a minute first is a real hand-off and starts a new count (the
+        // Family Games kiosk and its demos launch each other each time a
+        // demo starts or ends).
         constexpr int kMaxTitleRelaunchHops = 4;
+        constexpr auto kRelaunchLoopWindow = std::chrono::seconds(60);
         const char* hops_str = std::getenv("XENIA_TITLE_RELAUNCH_HOPS");
         int hops = hops_str ? std::atoi(hops_str) : 0;
+        if (std::chrono::steady_clock::now() - kProcessStartTime >
+            kRelaunchLoopWindow) {
+          hops = 0;
+        }
         if (hops >= kMaxTitleRelaunchHops) {
           XELOGE(
               "Title relaunch: {} hops already; not spawning again for '{}'",
@@ -770,6 +785,9 @@ bool EmulatorWindow::Initialize() {
         extra_args.push_back("--log_append=true");
         if (!launch_module.empty()) {
           extra_args.push_back("--relaunch_module=" + launch_module);
+        }
+        if (!launch_package.empty()) {
+          extra_args.push_back("--relaunch_package=" + launch_package);
         }
         if (launch_flags) {
           extra_args.push_back(fmt::format("--launch_flags={}", launch_flags));

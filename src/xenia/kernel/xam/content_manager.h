@@ -221,6 +221,10 @@ class ContentPackage {
   // Ends in a separator, so it prefixes only this package's entries.
   const std::string& device_path() const { return device_path_; }
 
+  // The file a package opened with XamContentOpenFile was mounted from.
+  vfs::Entry* source_file() const { return source_file_; }
+  void set_source_file(vfs::Entry* entry) { source_file_ = entry; }
+
  private:
   KernelState* kernel_state_;
   std::string root_name_;
@@ -228,6 +232,7 @@ class ContentPackage {
   XCONTENT_AGGREGATE_DATA content_data_;
   uint32_t license_;
   bool mounted_ = false;
+  vfs::Entry* source_file_ = nullptr;
 };
 
 class ContentManager {
@@ -266,6 +271,13 @@ class ContentManager {
                        uint32_t& content_license,
                        const uint32_t disc_number = -1);
   X_RESULT CloseContent(const std::string_view root_name);
+  // Mounts the package stored in the file at |package_entry| under
+  // root_name (XamContentOpenFile).
+  X_RESULT OpenContentFile(const std::string_view root_name,
+                           vfs::Entry* package_entry,
+                           uint32_t& content_license);
+  // The package file a root opened with OpenContentFile reads from, or null.
+  vfs::Entry* FindOpenedContentFile(const std::string_view root_name);
   X_RESULT GetContentThumbnail(const uint64_t xuid,
                                const XCONTENT_AGGREGATE_DATA& data,
                                std::vector<uint8_t>* buffer);

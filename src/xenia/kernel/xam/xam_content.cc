@@ -29,6 +29,12 @@
 #include "xenia/xbox.h"
 #include "xenia/emulator.h"
 
+DEFINE_bool(content_open_file, true,
+            "XamContentOpenFile mounts the content package stored in a file "
+            "(the Family Games demo disc opens its demos this way). Off "
+            "restores the old stub, which reports every file as missing.",
+            "Content");
+
 DEFINE_bool(swap_disc_restore_launch_disc, true,
             "When a title swaps back to the disc it was launched from, point "
             "game: and d: back at that disc (they stay on the other disc "
@@ -483,14 +489,53 @@ dword_result_t XamContentCreateInternal_entry(
 }
 DECLARE_XAM_EXPORT1(XamContentCreateInternal, kContent, kImplemented);
 
+// Mounts the content package stored in the file at |path| under root_name.
+// The Family Games demo disc's kiosk (584B883A) opens each demo's package on
+// the disc this way before it launches the demo. |unknown| is a value, not an
+// output (xenia-edge 1a2b16544, 3a8182046); callers pass 0.
 dword_result_t XamContentOpenFile_entry(
     dword_t user_index, lpstring_t root_name, lpstring_t path, dword_t flags,
-    lpdword_t disposition_ptr, lpdword_t license_mask_ptr,
+    dword_t unknown, lpdword_t license_mask_ptr,
     pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  // TODO(gibbed): arguments assumed based on XamContentCreate.
-  return X_ERROR_FILE_NOT_FOUND;
+  if (!cvars::content_open_file) {
+    return X_ERROR_FILE_NOT_FOUND;
+  }
+  if (!root_name || root_name.value().empty() || !path) {
+    return X_ERROR_INVALID_NAME;
+  }
+  if (license_mask_ptr) {
+    *license_mask_ptr = 0;
+  }
+  auto run = [root_name = root_name.value(), path = path.value(),
+              license_mask_ptr, overlapped = bool(overlapped_ptr)](
+                 uint32_t& extended_error, uint32_t& length) -> X_RESULT {
+    X_RESULT result = X_ERROR_FILE_NOT_FOUND;
+    uint32_t content_license = 0;
+    vfs::Entry* entry = kernel_state()->file_system()->ResolvePath(path);
+    if (entry && !(entry->attributes() & vfs::kFileAttributeDirectory)) {
+      result = kernel_state()->content_manager()->OpenContentFile(
+          root_name, entry, content_license);
+    }
+    XELOGI("XamContentOpenFile: '{}' as {}: -> {:08X}", path, root_name,
+           result);
+    if (license_mask_ptr && XSUCCEEDED(result)) {
+      *license_mask_ptr = content_license;
+    }
+    extended_error = X_HRESULT_FROM_WIN32(result);
+    length = 0;
+    if (result && overlapped) {
+      result = X_ERROR_FUNCTION_FAILED;
+    }
+    return result;
+  };
+  if (!overlapped_ptr) {
+    uint32_t extended_error, length;
+    return run(extended_error, length);
+  }
+  kernel_state()->CompleteOverlappedDeferredEx(run, overlapped_ptr);
+  return X_ERROR_IO_PENDING;
 }
-DECLARE_XAM_EXPORT1(XamContentOpenFile, kContent, kStub);
+DECLARE_XAM_EXPORT1(XamContentOpenFile, kContent, kSketchy);
 
 dword_result_t XamContentFlush_entry(lpstring_t root_name,
                                      pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
@@ -898,7 +943,7 @@ dword_result_t xeXamContentLaunchImage(dword_t user_index,
            xe::path_to_utf8(host_path), launch_module);
     std::thread([launch_new_title, host = xe::path_to_utf8(host_path),
                  launch_module, flags = uint32_t(flag)]() {
-      launch_new_title(host, launch_module, flags, {});
+      launch_new_title(host, launch_module, flags, {}, {});
     }).detach();
     // The handler terminates the title, this thread included.
     auto* current_thread = XThread::GetCurrentThread();

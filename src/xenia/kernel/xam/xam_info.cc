@@ -35,6 +35,7 @@
 #include "xenia/ui/imgui_drawer.h"
 #include "xenia/ui/window.h"
 #include "xenia/ui/windowed_app_context.h"
+#include "xenia/vfs/devices/host_path_entry.h"
 #include "xenia/xbox.h"
 
 #include "third_party/fmt/include/fmt/format.h"
@@ -52,6 +53,8 @@ DEFINE_int32(avpack, 8,
              " 7 = TV PAL-60\n"
              " 8 = HDMI (default)",
              "Video");
+DECLARE_bool(content_open_file);
+
 DEFINE_bool(staging_mode, 0,
             "Enables preview mode in dashboards to render debug information.",
             "Kernel");
@@ -355,16 +358,49 @@ void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
       };
       remove_prefix(fmt::format("{}\\", kDefaultGameSymbolicLink));
       remove_prefix(fmt::format("{}\\", kDefaultPartitionSymbolicLink));
-      if (host_path.extension() == ".xex") {
+      // The optical drive: a Family Games demo returns to the kiosk with
+      // cdrom0:\default.xex from the launch data the kiosk gave it.
+      remove_prefix("cdrom0:\\");
+      // A module in a package the title opened from a file with
+      // XamContentOpenFile boots from that package: the Family Games demo
+      // disc's kiosk (584B883A) opens a demo's package on the disc as
+      // kioskdemo: and launches kioskdemo:\default.xex. The new process
+      // mounts a package on the disc from the disc (xenia-edge f0d1be636)
+      // and one on the host from its host path.
+      std::string launch_package;
+      const size_t root_end = launch_module.find(':');
+      if (cvars::content_open_file && root_end != std::string::npos) {
+        vfs::Entry* package =
+            kernel_state()->content_manager()->FindOpenedContentFile(
+                launch_module.substr(0, root_end));
+        if (package) {
+          std::string module = launch_module.substr(root_end + 1);
+          while (!module.empty() && (module[0] == '\\' || module[0] == '/')) {
+            module.erase(0, 1);
+          }
+          if (auto host_entry = dynamic_cast<vfs::HostPathEntry*>(package)) {
+            host_path = host_entry->host_path();
+            launch_module = module;
+          } else if (package->device()->mount_path() ==
+                     "\\Device\\Cdrom0") {
+            launch_package = package->path();
+            launch_module = module;
+          } else {
+            XELOGW("XamLoaderLaunchTitle: can't relaunch from package {}",
+                   package->absolute_path());
+          }
+        }
+      }
+      if (launch_package.empty() && host_path.extension() == ".xex") {
         host_path.remove_filename();
         host_path = host_path / launch_module;
         launch_module.clear();
       }
       XELOGI(
           "XamLoaderLaunchTitle: relaunching host '{}' module '{}' flags={:#x} "
-          "data={} bytes",
+          "data={} bytes package='{}'",
           xe::path_to_utf8(host_path), launch_module, loader_data.launch_flags,
-          loader_data.launch_data.size());
+          loader_data.launch_data.size(), launch_package);
       // Why the title relaunches is often only in its own state (Modern
       // Warfare 2 keeps an error string in the main thread's r31 buffer).
       kernel_state()->emulator()->LogGuestThreadStates("XamLoaderLaunchTitle");
@@ -372,8 +408,8 @@ void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
       // included), so it must run on a host thread while this thread parks.
       std::thread([launch_new_title, host = xe::path_to_utf8(host_path),
                    launch_module, flags = loader_data.launch_flags,
-                   data = loader_data.launch_data]() {
-        launch_new_title(host, launch_module, flags, data);
+                   data = loader_data.launch_data, launch_package]() {
+        launch_new_title(host, launch_module, flags, data, launch_package);
       }).detach();
       auto* current_thread = XThread::GetCurrentThread();
       while (true) {

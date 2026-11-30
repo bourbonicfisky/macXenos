@@ -244,6 +244,11 @@ class Emulator {
   // Launches a game from an STFS container file.
   X_STATUS LaunchStfsContainer(const std::filesystem::path& path);
 
+  // Launches a game from the STFS package at |package_path| inside the disc
+  // image at |path|, which is already mounted at \Device\Cdrom0.
+  X_STATUS LaunchDiscPackage(const std::filesystem::path& path,
+                             std::string_view package_path);
+
   X_STATUS LaunchDefaultModule(const std::filesystem::path& path);
 
   enum class InstallState : uint8_t {
@@ -336,11 +341,13 @@ class Emulator {
   // (XamLoaderLaunchTitle). The host app decides how: on macOS it spawns a
   // fresh process with the loader data on its command line. Parameters: host
   // path of the media to boot, guest launch module (empty = default), launch
-  // flags, launch data bytes. Called from a non-guest thread; returns only on
-  // failure (a successful relaunch ends this process).
-  using LaunchNewTitleCallback =
-      std::function<void(const std::string&, const std::string&, uint32_t,
-                         const std::vector<uint8_t>&)>;
+  // flags, launch data bytes, and the path of a content package inside the
+  // host disc image to boot the module from (empty = none). Called from a
+  // non-guest thread; returns only on failure (a successful relaunch ends
+  // this process).
+  using LaunchNewTitleCallback = std::function<void(
+      const std::string&, const std::string&, uint32_t,
+      const std::vector<uint8_t>&, const std::string&)>;
   const LaunchNewTitleCallback& on_launch_new_title() const {
     return on_launch_new_title_;
   }

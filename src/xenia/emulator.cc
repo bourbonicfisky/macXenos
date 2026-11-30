@@ -90,6 +90,14 @@ DECLARE_bool(honor_package_licenses);
 
 DEFINE_bool(mount_cache, true, "Enable cache mount", "Storage");
 
+// Set by a title-to-title relaunch (XamLoaderLaunchTitle of a module in a
+// package the title opened from its disc with XamContentOpenFile). Internal;
+// not persisted.
+DEFINE_transient_string(relaunch_package, "",
+                        "Path inside the disc image of the content package "
+                        "to boot the relaunch module from.",
+                        "General");
+
 DEFINE_transient_path(
     disc_swap_path, "",
     "Diagnostic: answer XamSwapDisc's disc picker with this image instead of "
@@ -626,11 +634,23 @@ X_STATUS Emulator::LaunchPath(const std::filesystem::path& path) {
     } break;
     case FileSignatureType::XISO: {
       mount_result = MountPath(path, "\\Device\\Cdrom0");
-      return mount_result ? mount_result : LaunchDiscImage(path);
+      if (mount_result) {
+        return mount_result;
+      }
+      if (!cvars::relaunch_package.empty()) {
+        return LaunchDiscPackage(path, cvars::relaunch_package);
+      }
+      return LaunchDiscImage(path);
     } break;
     case FileSignatureType::ZAR: {
       mount_result = MountPath(path, "\\Device\\Cdrom0");
-      return mount_result ? mount_result : LaunchDiscArchive(path);
+      if (mount_result) {
+        return mount_result;
+      }
+      if (!cvars::relaunch_package.empty()) {
+        return LaunchDiscPackage(path, cvars::relaunch_package);
+      }
+      return LaunchDiscArchive(path);
     } break;
     case FileSignatureType::EXE:
     case FileSignatureType::Unknown:
@@ -716,6 +736,44 @@ X_STATUS Emulator::LaunchStfsContainer(const std::filesystem::path& path) {
   }
   kernel_state_->deployment_type_ = XDeploymentType::kDownload;
   return result;
+}
+
+X_STATUS Emulator::LaunchDiscPackage(const std::filesystem::path& path,
+                                     std::string_view package_path) {
+  // The way xenia-edge f0d1be636 boots a package inside a disc image: mount
+  // the package from the disc and point game: and d: at it, so nothing has to
+  // be copied out first.
+  constexpr std::string_view kPackageMountPath = "\\Device\\Package_0";
+  vfs::Entry* entry = file_system_->ResolvePath(
+      fmt::format("\\Device\\Cdrom0\\{}", package_path));
+  if (!entry) {
+    XELOGE("LaunchDiscPackage: {} is not on the disc", package_path);
+    return X_STATUS_NO_SUCH_FILE;
+  }
+  auto device = vfs::XContentContainerDevice::CreateContentDevice(
+      kPackageMountPath, entry);
+  if (!device || !device->Initialize()) {
+    XELOGE("LaunchDiscPackage: cannot mount {}", package_path);
+    return X_STATUS_NO_SUCH_FILE;
+  }
+  if (cvars::honor_package_licenses) {
+    kernel_state_->title_license_mask_ =
+        device->GetContainerHeader()
+            ->content_header.unrestricted_license_bits();
+    XELOGI("Title package license mask: {:08X}",
+           kernel_state_->title_license_mask_);
+  }
+  if (!file_system_->RegisterDevice(std::move(device))) {
+    return X_STATUS_NO_SUCH_FILE;
+  }
+  file_system_->UnregisterSymbolicLink(kDefaultPartitionSymbolicLink);
+  file_system_->UnregisterSymbolicLink(kDefaultGameSymbolicLink);
+  file_system_->RegisterSymbolicLink(kDefaultGameSymbolicLink,
+                                     kPackageMountPath);
+  file_system_->RegisterSymbolicLink(kDefaultPartitionSymbolicLink,
+                                     kPackageMountPath);
+  XELOGI("LaunchDiscPackage: booting from {}", entry->absolute_path());
+  return LaunchStfsContainer(path);
 }
 
 X_STATUS Emulator::LaunchDefaultModule(const std::filesystem::path& path) {
