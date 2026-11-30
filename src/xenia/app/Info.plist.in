@@ -47,6 +47,11 @@
 			<string>ExtendedGamepad</string>
 		</dict>
 	</array>
+	<!-- System Link: games find each other with UDP broadcasts on the local
+	     network, which macOS gates behind the Local Network permission.
+	     Without this string the prompt has no explanation. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>macXenos uses your local network for System Link, so games can find and join each other on Macs and other devices on your network.</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.games</string>
 </dict>
