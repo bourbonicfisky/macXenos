@@ -843,9 +843,12 @@ dword_result_t xeMmQueryStatistics(
       physical_heaps, std::size(physical_heaps), reserved_pages,
       unreserved_pages, used_pages, reserved_pages_bytes);
 
-  assert_true(used_pages < stats_ptr->total_physical_pages);
+  // Clamp: a nearly full physical heap must report 0, not wrap around.
+  const uint32_t unavailable_pages = stats_ptr->kernel_pages + used_pages;
   stats_ptr->title.available_pages =
-      stats_ptr->total_physical_pages - stats_ptr->kernel_pages - used_pages;
+      unavailable_pages < stats_ptr->total_physical_pages
+          ? stats_ptr->total_physical_pages - unavailable_pages
+          : 0;
   stats_ptr->title.total_virtual_memory_bytes = 0x2FFE0000;
   stats_ptr->title.reserved_virtual_memory_bytes = reserved_pages_bytes;
   stats_ptr->title.physical_pages = 0x00001000;  // TODO(gibbed): FIXME
