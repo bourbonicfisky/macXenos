@@ -180,6 +180,10 @@ class XSocket : public XObject {
   Protocol proto_;      // Protocol (TCP/UDP/etc)
   bool secure_ = true;  // Secure socket (encryption enabled)
 
+  // --xnet_local_instance: bind to a port from this copy's ephemeral range.
+  bool BindLocalEphemeral(uint32_t guest_addr_host_order);
+  void EnsureLocalEphemeralBound();
+
   bool bound_ = false;  // Explicitly bound to an IP address?
   uint16_t bound_port_ = 0;
 

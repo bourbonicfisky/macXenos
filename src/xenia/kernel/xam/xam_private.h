@@ -41,6 +41,11 @@ constexpr uint32_t kXNetLocalInstanceMax = 4;
 constexpr uint16_t kXNetLocalPortStride = 100;
 constexpr uint32_t kXNetLocalAliasBase = 0x7F005800u;   // 127.0.88.0
 constexpr uint32_t kXNetLocalSecureBase = 0x00FF5800u;  // 0.255.88.0
+// A socket the title binds to port 0 (or uses unbound) gets a port from its
+// copy's own range, [base + (N-1) * span, base + N * span), so a peer can
+// tell which copy a random-port packet came from (--xnet_local_ephemeral_ports).
+constexpr uint16_t kXNetLocalEphemeralBase = 49152;
+constexpr uint16_t kXNetLocalEphemeralSpan = 256;
 // This copy's number (1..kXNetLocalInstanceMax), or 0 when the mode is off.
 uint32_t XNetLocalInstance();
 // Port offset of copy `instance` (0 for copy 1 and when the mode is off).

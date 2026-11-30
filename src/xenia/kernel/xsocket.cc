@@ -12,9 +12,11 @@
 #include <algorithm>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <map>
 #include <vector>
 
+#include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
@@ -40,10 +42,47 @@
 #include <unistd.h>
 #endif
 
+DEFINE_bool(xnet_trace_packets, false,
+            "Log every datagram a title sends or receives: guest and host "
+            "address and port, length, result. For diagnosing System Link.",
+            "Network");
+
+DEFINE_bool(xnet_local_ephemeral_ports, true,
+            "With --xnet_local_instance: a socket the game binds to port 0, "
+            "or sends or connects from unbound, gets a port from this copy's "
+            "own range, so the other copy knows which copy it came from; and "
+            "a reply from a port this copy sent to names the copy it sent to. "
+            "false: the OS picks the port and such packets show this Mac's "
+            "own address.",
+            "Network");
+
 namespace xe {
 namespace kernel {
 
 namespace {
+
+void TracePacket(const char* what, uint64_t fd, const N_XSOCKADDR_IN* guest,
+                 const sockaddr_in& host, uint32_t len, int ret,
+                 const uint8_t* data = nullptr) {
+  if (!cvars::xnet_trace_packets) {
+    return;
+  }
+  std::string hex;
+  if (data && ret > 0) {
+    static const char digits[] = "0123456789ABCDEF";
+    for (int i = 0; i < std::min(ret, 128); ++i) {
+      hex += digits[data[i] >> 4];
+      hex += digits[data[i] & 0xF];
+    }
+  }
+  const uint32_t g = guest ? uint32_t(guest->sin_addr) : 0;
+  const uint16_t gp = guest ? uint16_t(guest->sin_port) : 0;
+  const uint32_t h = ntohl(host.sin_addr.s_addr);
+  XELOGI("XNetTrace {} fd={} guest={}.{}.{}.{}:{} host={}.{}.{}.{}:{} len={} ret={} {}",
+         what, fd, g >> 24, (g >> 16) & 0xFF, (g >> 8) & 0xFF, g & 0xFF, gp,
+         h >> 24, (h >> 16) & 0xFF, (h >> 8) & 0xFF, h & 0xFF,
+         ntohs(host.sin_port), len, ret, hex);
+}
 
 // Ports below 1024 need privileges on some hosts, so Bind moves them up by
 // kPrivilegedPortShift. The guest must not see the move: a title that binds
@@ -97,6 +136,42 @@ uint16_t AddLocalOffset(uint16_t host_port, uint32_t instance) {
   return port <= 0xFFFFu ? uint16_t(port) : 0;
 }
 
+// Host port -> (copy, guest port) for every same-Mac copy port this copy has
+// sent to, so a reply from that port names the copy and port the title sent
+// to, also when this copy never bound that guest port itself (a client on a
+// random port talking to the host's well-known port).
+std::mutex local_peer_ports_mutex;
+std::map<uint16_t, std::pair<uint32_t, uint16_t>> local_peer_ports;
+
+void NoteLocalPeerPort(uint16_t host_port, uint32_t instance,
+                       uint16_t guest_port) {
+  std::lock_guard<std::mutex> lock(local_peer_ports_mutex);
+  local_peer_ports[host_port] = {instance, guest_port};
+}
+
+uint32_t LookupLocalPeerPort(uint16_t host_port, uint16_t* guest_port) {
+  std::lock_guard<std::mutex> lock(local_peer_ports_mutex);
+  auto it = local_peer_ports.find(host_port);
+  if (it == local_peer_ports.end()) {
+    return 0;
+  }
+  *guest_port = it->second.second;
+  return it->second.first;
+}
+
+// The copy whose ephemeral range holds host_port, else 0.
+uint32_t LocalInstanceFromEphemeralPort(uint16_t host_port) {
+  if (!xam::XNetLocalInstance() || !cvars::xnet_local_ephemeral_ports ||
+      host_port < xam::kXNetLocalEphemeralBase) {
+    return 0;
+  }
+  const uint32_t instance =
+      uint32_t(host_port - xam::kXNetLocalEphemeralBase) /
+          xam::kXNetLocalEphemeralSpan +
+      1;
+  return instance <= xam::kXNetLocalInstanceMax ? instance : 0;
+}
+
 // Host port seen in a peer or local address -> the port the guest asked for.
 uint16_t GuestPort(uint16_t host_port) {
   uint16_t guest_port = 0;
@@ -119,11 +194,20 @@ void ToNativeAddress(const N_XSOCKADDR_IN& in, sockaddr_in* out) {
   out->sin_family = AF_INET;
   uint32_t addr = uint32_t(in.sin_addr);
   if (const uint32_t instance = xam::XNetLocalInstanceFromGuestAddr(addr)) {
-    // Another copy on this Mac: loopback, at that copy's ports.
+    // Another copy on this Mac: loopback, at that copy's ports (a port from
+    // a copy's ephemeral range is already its host port).
     out->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    out->sin_port = htons(AddLocalOffset(
-        HostDestinationPort(uint16_t(in.sin_port), INADDR_LOOPBACK, true),
-        instance));
+    const uint16_t guest_port = uint16_t(in.sin_port);
+    const uint16_t host_port =
+        LocalInstanceFromEphemeralPort(guest_port)
+            ? guest_port
+            : AddLocalOffset(
+                  HostDestinationPort(guest_port, INADDR_LOOPBACK, true),
+                  instance);
+    out->sin_port = htons(host_port);
+    if (cvars::xnet_local_ephemeral_ports && host_port) {
+      NoteLocalPeerPort(host_port, instance, guest_port);
+    }
     return;
   }
   uint32_t resolved = 0;
@@ -165,8 +249,17 @@ void FromNativeAddress(const sockaddr_in& in, N_XSOCKADDR_IN* out,
   std::memset(out->x_sin_zero, 0, sizeof(out->x_sin_zero));
   uint16_t local_guest_port = 0;
   if (xam::XNetLocalInstance() && xam::XNetIsLocalHostAddr(addr)) {
-    if (const uint32_t instance =
-            LocalInstanceFromHostPort(ntohs(in.sin_port), &local_guest_port)) {
+    uint32_t instance = LocalInstanceFromEphemeralPort(ntohs(in.sin_port));
+    if (instance) {
+      local_guest_port = ntohs(in.sin_port);
+    } else {
+      instance =
+          LocalInstanceFromHostPort(ntohs(in.sin_port), &local_guest_port);
+    }
+    if (!instance && cvars::xnet_local_ephemeral_ports) {
+      instance = LookupLocalPeerPort(ntohs(in.sin_port), &local_guest_port);
+    }
+    if (instance) {
       if (instance != xam::XNetLocalInstance()) {
         // Another copy on this Mac: the secure address once the title talks
         // securely (as XNetXnAddrToInAddr gives for its XNADDR), else its
@@ -598,6 +691,7 @@ X_STATUS XSocket::EventSelect(uint32_t event_handle, uint32_t network_events) {
 
 X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
   last_wsa_error_ = 0;
+  EnsureLocalEphemeralBound();
   int ret;
   if (name->address_family == 2 && name_len >= 8) {
     // AF_INET: sa_data holds the big-endian port then the address.
@@ -667,6 +761,12 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
 #endif
   }
 
+  if (!original_port && local_instance && cvars::xnet_local_ephemeral_ports) {
+    return BindLocalEphemeral(uint32_t(name->sin_addr))
+               ? X_STATUS_SUCCESS
+               : X_STATUS_UNSUCCESSFUL;
+  }
+
   sockaddr_in native = {};
 #if XE_PLATFORM_MAC
   native.sin_len = sizeof(sockaddr_in);
@@ -688,6 +788,45 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
   bound_port_ = host_port;
 
   return X_STATUS_SUCCESS;
+}
+
+bool XSocket::BindLocalEphemeral(uint32_t guest_addr) {
+  const uint32_t instance = xam::XNetLocalInstance();
+  const uint16_t first = uint16_t(xam::kXNetLocalEphemeralBase +
+                                  (instance - 1) *
+                                      xam::kXNetLocalEphemeralSpan);
+  for (uint16_t i = 0; i < xam::kXNetLocalEphemeralSpan; ++i) {
+    const uint16_t port = uint16_t(first + i);
+    sockaddr_in native = {};
+#if XE_PLATFORM_MAC
+    native.sin_len = sizeof(sockaddr_in);
+#endif
+    native.sin_family = AF_INET;
+    native.sin_addr.s_addr = htonl(guest_addr);
+    native.sin_port = htons(port);
+    if (bind(native_handle_, (sockaddr*)&native, sizeof(native)) == 0) {
+      XELOGI("XSocket::Bind: same-Mac copy {}: port 0 on host port {}",
+             instance, port);
+      std::lock_guard<std::mutex> lock(remapped_ports_mutex);
+      remapped_ports[port] = port;
+      bound_ = true;
+      bound_port_ = port;
+      return true;
+    }
+#ifndef XE_PLATFORM_WIN32
+    if (errno != EADDRINUSE) {
+      return false;
+    }
+#endif
+  }
+  return false;
+}
+
+void XSocket::EnsureLocalEphemeralBound() {
+  if (!bound_ && xam::XNetLocalInstance() &&
+      cvars::xnet_local_ephemeral_ports) {
+    BindLocalEphemeral(INADDR_ANY);
+  }
 }
 
 X_STATUS XSocket::Listen(int backlog) {
@@ -815,6 +954,7 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
 #endif
   if (from && ret >= 0) {
     FromNativeAddress(nfrom, from, secure_ && !is_broadcast_dst);
+    TracePacket("recv", native_handle_, from, nfrom, buf_len, ret, buf);
   }
 
   if (from_len) {
@@ -842,6 +982,7 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
   }
   */
 
+  EnsureLocalEphemeralBound();
   sockaddr_in nto;
   if (to) {
     ToNativeAddress(*to, &nto);
@@ -862,6 +1003,7 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
       copy_to.sin_port = htons(port);
       int r = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len,
                      flags, (sockaddr*)&copy_to, sizeof(copy_to));
+      TracePacket("send-bcast", native_handle_, to, copy_to, buf_len, r, buf);
 #ifndef XE_PLATFORM_WIN32
       if (r < 0 && (errno == ENETUNREACH || errno == EHOSTUNREACH)) {
         copy_to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -884,6 +1026,9 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
 
   int ret = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
                    to ? (sockaddr*)&nto : nullptr, to ? sizeof(nto) : 0);
+  if (to) {
+    TracePacket("send", native_handle_, to, nto, buf_len, ret, buf);
+  }
 #ifndef XE_PLATFORM_WIN32
   if (ret < 0 && to && uint32_t(to->sin_addr) == 0xFFFFFFFFu &&
       (errno == ENETUNREACH || errno == EHOSTUNREACH)) {
@@ -1087,6 +1232,8 @@ X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
         if (ks && ov_recv_.from_guest_addr) {
           N_XSOCKADDR_IN in;
           FromNativeAddress(nfrom, &in);
+          TracePacket("recv-ov", fd, &in, nfrom, ov_recv_.buf_len,
+                      int(received), tmp.data());
           XSOCKADDR_IN guest = {};
           guest.sin_family = in.sin_family;
           guest.sin_port = uint16_t(in.sin_port);

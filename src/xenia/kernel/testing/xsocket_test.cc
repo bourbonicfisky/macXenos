@@ -14,6 +14,7 @@
 #include "third_party/catch/include/catch.hpp"
 #include "xenia/base/byte_order.h"
 #include "xenia/base/cvar.h"
+#include "xenia/kernel/xam/xam_private.h"
 
 DECLARE_uint32(xnet_local_instance);
 
@@ -472,6 +473,104 @@ TEST_CASE("XSocket same-Mac copies bind their own ports and name each other",
   CHECK(uint32_t(rx_from.sin_addr) == kCopy1Alias);
   CHECK(uint16_t(rx_from.sin_port) == kGuestPort);
   close(peer);
+}
+
+TEST_CASE("XSocket same-Mac copies tell each other's random ports apart",
+          "[kernel][xsocket]") {
+  // Gears of War's client binds its VDP socket to port 0. This process plays
+  // copy 2; a plain socket in copy 1's ephemeral range stands in for copy 1.
+  struct InstanceGuard {
+    uint32_t saved = cvars::xnet_local_instance;
+    ~InstanceGuard() { cvars::xnet_local_instance = saved; }
+  } guard;
+  cvars::xnet_local_instance = 2;
+  constexpr uint32_t kCopy1Alias = 0x7F005801u;  // 127.0.88.1
+  const uint16_t copy2_first =
+      xam::kXNetLocalEphemeralBase + xam::kXNetLocalEphemeralSpan;
+
+  auto sock = make_object<XSocket>(nullptr);
+  REQUIRE(sock->Initialize(kGuestAfInet, kGuestSockDgram,
+                           XSocket::Protocol::XE_IPPROTO_UDP) ==
+          X_STATUS_SUCCESS);
+  N_XSOCKADDR_IN bind_addr = {};
+  bind_addr.sin_family = uint16_t(kGuestAfInet);
+  bind_addr.sin_port = uint16_t(0);
+  bind_addr.sin_addr = 0u;
+  REQUIRE(sock->Bind(&bind_addr, sizeof(bind_addr)) == X_STATUS_SUCCESS);
+  const uint16_t own_port = sock->bound_port();
+  CHECK(own_port >= copy2_first);
+  CHECK(own_port < copy2_first + xam::kXNetLocalEphemeralSpan);
+
+  const int peer = socket(AF_INET, SOCK_DGRAM, 0);
+  REQUIRE(peer >= 0);
+  sockaddr_in peer_addr = {};
+#if XE_PLATFORM_MAC
+  peer_addr.sin_len = sizeof(peer_addr);
+#endif
+  peer_addr.sin_family = AF_INET;
+  peer_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  uint16_t peer_port = 0;
+  for (uint16_t i = 0; i < xam::kXNetLocalEphemeralSpan && !peer_port; ++i) {
+    peer_addr.sin_port = htons(uint16_t(xam::kXNetLocalEphemeralBase + i));
+    if (bind(peer, reinterpret_cast<sockaddr*>(&peer_addr),
+             sizeof(peer_addr)) == 0) {
+      peer_port = uint16_t(xam::kXNetLocalEphemeralBase + i);
+    }
+  }
+  REQUIRE(peer_port != 0);
+  timeval tv = {1, 0};
+  setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+  // Copy 1's random port -> copy 2: the guest sees copy 1, at that port.
+  sockaddr_in dst = peer_addr;
+  dst.sin_port = htons(own_port);
+  REQUIRE(sendto(peer, "one", 3, 0, reinterpret_cast<sockaddr*>(&dst),
+                 sizeof(dst)) == 3);
+  uint8_t rx[16] = {};
+  N_XSOCKADDR_IN rx_from = {};
+  uint32_t rx_from_len = sizeof(rx_from);
+  REQUIRE(sock->RecvFrom(rx, sizeof(rx), 0, &rx_from, &rx_from_len) == 3);
+  CHECK(uint32_t(rx_from.sin_addr) == kCopy1Alias);
+  CHECK(uint16_t(rx_from.sin_port) == peer_port);
+
+  // The reply to that address and port reaches copy 1's socket unchanged.
+  uint8_t out[3] = {'t', 'w', 'o'};
+  REQUIRE(sock->SendTo(out, sizeof(out), 0, &rx_from, sizeof(rx_from)) == 3);
+  char in[16] = {};
+  sockaddr_in from = {};
+  socklen_t from_len = sizeof(from);
+  REQUIRE(recvfrom(peer, in, sizeof(in), 0, reinterpret_cast<sockaddr*>(&from),
+                   &from_len) == 3);
+  CHECK(ntohs(from.sin_port) == own_port);
+  close(peer);
+
+  // From the random port to copy 1's well-known port (guest 1017, host
+  // 11017): the reply from that port names copy 1 and guest port 1017,
+  // although this copy never bound 1017 itself.
+  const int host = socket(AF_INET, SOCK_DGRAM, 0);
+  REQUIRE(host >= 0);
+  sockaddr_in host_addr = peer_addr;
+  host_addr.sin_port = htons(11017);
+  REQUIRE(bind(host, reinterpret_cast<sockaddr*>(&host_addr),
+               sizeof(host_addr)) == 0);
+  setsockopt(host, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  N_XSOCKADDR_IN to = {};
+  to.sin_family = uint16_t(kGuestAfInet);
+  to.sin_port = uint16_t(1017);
+  to.sin_addr = kCopy1Alias;
+  REQUIRE(sock->SendTo(out, sizeof(out), 0, &to, sizeof(to)) == 3);
+  from_len = sizeof(from);
+  REQUIRE(recvfrom(host, in, sizeof(in), 0, reinterpret_cast<sockaddr*>(&from),
+                   &from_len) == 3);
+  CHECK(ntohs(from.sin_port) == own_port);
+  REQUIRE(sendto(host, "ack", 3, 0, reinterpret_cast<sockaddr*>(&from),
+                 sizeof(from)) == 3);
+  std::memset(&rx_from, 0, sizeof(rx_from));
+  rx_from_len = sizeof(rx_from);
+  REQUIRE(sock->RecvFrom(rx, sizeof(rx), 0, &rx_from, &rx_from_len) == 3);
+  CHECK(uint32_t(rx_from.sin_addr) == kCopy1Alias);
+  CHECK(uint16_t(rx_from.sin_port) == 1017);
+  close(host);
 }
 #endif
 
