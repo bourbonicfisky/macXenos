@@ -1368,6 +1368,7 @@ class MetalCommandProcessor : public CommandProcessor {
   // Per-draw consumer requests, kept across draws so their range vectors
   // keep their capacity (IssueDraw).
   metal::ConsumerRequest vertex_request_scratch_;
+  metal::ConsumerRequest index_request_scratch_;
   metal::ConsumerRequest texture_request_scratch_;
   // Texture-dependency memo (XE_METAL_TEX_DEP_MEMO): draws whose shader pair
   // and bound fetch words were already found to have NO dependency on any
