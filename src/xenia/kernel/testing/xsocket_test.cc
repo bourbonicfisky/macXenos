@@ -471,6 +471,22 @@ TEST_CASE("XSocket overlapped recvfroms posted together complete in order",
   CHECK(err == uint32_t(X_WSAError::X_WSAEINVAL));
 }
 
+TEST_CASE("XSocket VDP to a plain LAN address drops the length prefix",
+          "[kernel][xsocket]") {
+  // Call of Duty 4's "infoResponse": length 0x0143, then the game data.
+  uint8_t info[0x145] = {0x01, 0x43, 0xFF, 0xFF, 0xFF, 0xFF};
+  CHECK(XSocket::VdpGoesPlain(0xC0A80069u, info, sizeof(info)));  // LAN IP
+  // A System Link peer (secure 0.x.y.z), loopback and broadcasts keep it.
+  CHECK_FALSE(XSocket::VdpGoesPlain(0x00A80069u, info, sizeof(info)));
+  CHECK_FALSE(XSocket::VdpGoesPlain(0x7F000001u, info, sizeof(info)));
+  CHECK_FALSE(XSocket::VdpGoesPlain(0xFFFFFFFFu, info, sizeof(info)));
+  CHECK_FALSE(XSocket::VdpGoesPlain(0xC0A800FFu, info, sizeof(info)));
+  // Not a VDP frame (length past the end): sent as written.
+  uint8_t odd[4] = {0x10, 0x00, 'a', 'b'};
+  CHECK_FALSE(XSocket::VdpGoesPlain(0xC0A80069u, odd, sizeof(odd)));
+  CHECK_FALSE(XSocket::VdpGoesPlain(0xC0A80069u, odd, 1));
+}
+
 #ifndef XE_PLATFORM_WIN32
 TEST_CASE("XSocket same-Mac copies bind their own ports and name each other",
           "[kernel][xsocket]") {

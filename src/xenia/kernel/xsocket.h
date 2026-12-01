@@ -158,6 +158,10 @@ class XSocket : public XObject {
   X_STATUS CancelOverlappedIO();
 
   uint32_t last_wsa_error() const { return last_wsa_error_; }
+  // Whether a VDP datagram to guest address `to_addr` (host order) goes out
+  // without its 2-byte game-data length (--xnet_vdp_insecure_plain).
+  static bool VdpGoesPlain(uint32_t to_addr, const uint8_t* buf,
+                           uint32_t buf_len);
   static uint32_t GetLastWSAError();
 
   struct packet {
@@ -190,6 +194,7 @@ class XSocket : public XObject {
   uint16_t bound_port_ = 0;
 
   bool broadcast_socket_ = false;
+  bool vdp_plain_logged_ = false;
   uint32_t last_wsa_error_ = 0;
   uint32_t event_select_handle_ = X_INVALID_HANDLE_VALUE;
   uint32_t event_select_mask_ = 0;

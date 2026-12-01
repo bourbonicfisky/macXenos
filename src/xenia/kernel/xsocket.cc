@@ -62,6 +62,14 @@ DEFINE_bool(xnet_overlapped_secure_from, true,
             "joins this way). false: always the sender's LAN address.",
             "Network");
 
+DEFINE_bool(xnet_vdp_insecure_plain, true,
+            "A VDP socket's datagram to a plain LAN address (not a System "
+            "Link peer: a title answering a broadcast) goes without the "
+            "2-byte game-data length, as a plain UDP payload. Call of Duty 4 "
+            "needs it to list System Link games. false: sent as the title "
+            "wrote it.",
+            "Network");
+
 DEFINE_bool(xnet_local_ephemeral_ports, true,
             "With --xnet_local_instance: a socket the game binds to port 0, "
             "or sends or connects from unbound, gets a port from this copy's "
@@ -1050,6 +1058,15 @@ int XSocket::Send(const uint8_t* buf, uint32_t buf_len, uint32_t flags) {
               flags);
 }
 
+bool XSocket::VdpGoesPlain(uint32_t to_addr, const uint8_t* buf,
+                           uint32_t buf_len) {
+  // A plain LAN unicast: not a secure 0.x.y.z peer, loopback or broadcast.
+  const bool lan_unicast = (to_addr >> 24) != 0 && (to_addr >> 24) != 127 &&
+                           to_addr != 0xFFFFFFFFu && (to_addr & 0xFFu) != 0xFFu;
+  return lan_unicast && buf && buf_len >= 2 &&
+         xe::load_and_swap<uint16_t>(buf) <= buf_len - 2;
+}
+
 int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
                     N_XSOCKADDR_IN* to, uint32_t to_len) {
   // Send 2 copies of the packet: One to XNet (for network security) and an
@@ -1071,6 +1088,30 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
     if (to_addr && !(to_addr >> 24) &&
         !xam::XNetFilterPeerDatagram(to_addr, true)) {
       return int(buf_len);
+    }
+  }
+
+  // A VDP datagram starts with the big-endian length of its game data. That
+  // framing belongs to the secure link between consoles; to a plain LAN
+  // address (a peer the title only knows from a broadcast it answered) the
+  // datagram goes without it, as a plain UDP payload. Call of Duty 4
+  // answers its System Link "getinfo" broadcast from its VDP socket to the
+  // client's UDP socket, and the client ignores an "infoResponse" that
+  // starts with the length.
+  const int reported_len = int(buf_len);
+  if (cvars::xnet_vdp_insecure_plain && proto_ == Protocol::XE_IPPROTO_VDP &&
+      to && type_ == SOCK_DGRAM) {
+    const uint32_t to_addr = uint32_t(to->sin_addr);
+    if (VdpGoesPlain(to_addr, buf, buf_len)) {
+      if (!vdp_plain_logged_) {
+        vdp_plain_logged_ = true;
+        XELOGI("XSocket: VDP datagram to LAN address {}.{}.{}.{} sent without "
+               "its 2-byte game-data length (not a System Link peer)",
+               to_addr >> 24, (to_addr >> 16) & 0xFF, (to_addr >> 8) & 0xFF,
+               to_addr & 0xFF);
+      }
+      buf += 2;
+      buf_len -= 2;
     }
   }
 
@@ -1120,6 +1161,9 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
                    to ? (sockaddr*)&nto : nullptr, to ? sizeof(nto) : 0);
   if (to) {
     TracePacket("send", native_handle_, to, nto, buf_len, ret, buf);
+  }
+  if (ret == int(buf_len) && reported_len != ret) {
+    ret = reported_len;  // the title sent its whole VDP datagram
   }
 #ifndef XE_PLATFORM_WIN32
   if (ret < 0 && to && uint32_t(to->sin_addr) == 0xFFFFFFFFu &&
