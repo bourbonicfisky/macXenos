@@ -33,8 +33,9 @@ namespace xam {
 //     nw_path_unsatisfied_reason_local_network_denied (allowed: satisfied;
 //     no usable interface: not_available).
 // The denial must hold on a second check kConfirmDelay later (a first launch
-// shows macOS's own prompt; a player who answers Allow at once sees nothing
-// from macXenos), then the player gets one notice per session.
+// shows macOS's own prompt, and until it is answered the system reports a
+// denial; a player who answers Allow in that time sees nothing from
+// macXenos), then the player gets one notice per session.
 
 // The interface facts the check needs (getifaddrs).
 struct XNetInterfaceInfo {
@@ -66,8 +67,12 @@ XNetLanPath XNetProbeLanPath(uint32_t ipv4_host_order, uint16_t port,
 class XNetLocalNetworkMonitor {
  public:
   using Clock = std::chrono::steady_clock;
-  // A denial must still hold this long after it was first seen.
-  static constexpr Clock::duration kConfirmDelay = std::chrono::seconds(5);
+  // A denial must still hold this long after it was first seen. While macOS's
+  // first-launch prompt waits for an answer, sends fail and the path reads
+  // local_network_denied exactly as after Don't Allow (measured: the prompt
+  // was answered ~12 s after the first failed broadcast), so this outlasts a
+  // player reading the prompt.
+  static constexpr Clock::duration kConfirmDelay = std::chrono::seconds(15);
   // After a check that found no denial, failed sends wait this long before
   // starting another (a vanished peer fails every packet).
   static constexpr Clock::duration kRecheckInterval = std::chrono::seconds(30);
