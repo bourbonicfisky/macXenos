@@ -2931,43 +2931,13 @@ struct host_set {
   }
 };
 
-int_result_t NetDll_select_entry(dword_t caller, dword_t nfds,
-                                 pointer_t<x_fd_set> readfds,
-                                 pointer_t<x_fd_set> writefds,
-                                 pointer_t<x_fd_set> exceptfds,
-                                 lpvoid_t timeout_ptr) {
-  host_set host_readfds;
-  if (readfds) {
-    if (uint32_t err = host_readfds.Load(readfds)) {
-      XThread::SetLastError(err);
-      return -1;
-    }
-  }
-  host_set host_writefds;
-  if (writefds) {
-    if (uint32_t err = host_writefds.Load(writefds)) {
-      XThread::SetLastError(err);
-      return -1;
-    }
-  }
-  host_set host_exceptfds;
-  if (exceptfds) {
-    if (uint32_t err = host_exceptfds.Load(exceptfds)) {
-      XThread::SetLastError(err);
-      return -1;
-    }
-  }
-  timeval* timeout_in = nullptr;
-  timeval timeout = {};
-  if (timeout_ptr) {
-    int32_t tv_sec = static_cast<int32_t>(timeout_ptr.as_array<int32_t>()[0]);
-    int32_t tv_usec = static_cast<int32_t>(timeout_ptr.as_array<int32_t>()[1]);
-    Clock::ScaleGuestDurationTimeval(&tv_sec, &tv_usec);
-    timeout.tv_sec = tv_sec;
-    timeout.tv_usec = tv_usec;
-    timeout_in = &timeout;
-  }
-
+// One wait of NetDll_select over the loaded sets: narrows each to the ready
+// sockets and returns how many, or -1 with the Winsock error in *error.
+static int SelectWaitOnce(uint32_t nfds, host_set& host_readfds,
+                          bool has_read, host_set& host_writefds,
+                          bool has_write, host_set& host_exceptfds,
+                          bool has_except, timeval* timeout_in,
+                          uint32_t* error) {
 #ifndef XE_PLATFORM_WIN32
   // POSIX select() requires nfds = max(native_fd) + 1 (Winsock ignores nfds,
   // and Xbox 360 titles pass guest_handle + 1 such as 0x08F5 > FD_SETSIZE,
@@ -2999,22 +2969,22 @@ int_result_t NetDll_select_entry(dword_t caller, dword_t nfds,
     }
     int timeout_ms = -1;
     if (timeout_in) {
-      if (timeout.tv_sec < 0 || timeout.tv_usec < 0) {
-        XThread::SetLastError(uint32_t(X_WSAError::X_WSAEINVAL));
+      if (timeout_in->tv_sec < 0 || timeout_in->tv_usec < 0) {
+        *error = uint32_t(X_WSAError::X_WSAEINVAL);
         return -1;
       }
-      if (timeout.tv_sec == 0 && timeout.tv_usec == 0) {
+      if (timeout_in->tv_sec == 0 && timeout_in->tv_usec == 0) {
         timeout_ms = 0;
       } else {
-        int64_t ms = int64_t(timeout.tv_sec) * 1000 +
-                     (int64_t(timeout.tv_usec) + 999) / 1000;
+        int64_t ms = int64_t(timeout_in->tv_sec) * 1000 +
+                     (int64_t(timeout_in->tv_usec) + 999) / 1000;
         timeout_ms =
             static_cast<int>(std::clamp<int64_t>(ms, 1, INT_MAX));
       }
     }
     int poll_ret = poll(pfds, pfd_count, timeout_ms);
     if (poll_ret < 0) {
-      XThread::SetLastError(XSocket::GetLastWSAError());
+      *error = XSocket::GetLastWSAError();
       return -1;
     }
     auto filter_poll = [&](host_set& set, nfds_t base, short mask) {
@@ -3027,19 +2997,16 @@ int_result_t NetDll_select_entry(dword_t caller, dword_t nfds,
       set.count = new_count;
     };
     int ready_total = 0;
-    if (readfds) {
+    if (has_read) {
       filter_poll(host_readfds, read_base, POLLIN | POLLHUP | POLLERR);
-      host_readfds.Store(readfds);
       ready_total += static_cast<int>(host_readfds.count);
     }
-    if (writefds) {
+    if (has_write) {
       filter_poll(host_writefds, write_base, POLLOUT | POLLERR);
-      host_writefds.Store(writefds);
       ready_total += static_cast<int>(host_writefds.count);
     }
-    if (exceptfds) {
+    if (has_except) {
       filter_poll(host_exceptfds, except_base, POLLPRI | POLLERR);
-      host_exceptfds.Store(exceptfds);
       ready_total += static_cast<int>(host_exceptfds.count);
     }
     return ready_total;
@@ -3048,15 +3015,15 @@ int_result_t NetDll_select_entry(dword_t caller, dword_t nfds,
 
   int max_fd = -1;
   fd_set native_readfds = {0};
-  if (readfds) {
+  if (has_read) {
     host_readfds.Store(&native_readfds, &max_fd);
   }
   fd_set native_writefds = {0};
-  if (writefds) {
+  if (has_write) {
     host_writefds.Store(&native_writefds, &max_fd);
   }
   fd_set native_exceptfds = {0};
-  if (exceptfds) {
+  if (has_except) {
     host_exceptfds.Store(&native_exceptfds, &max_fd);
   }
 
@@ -3065,27 +3032,127 @@ int_result_t NetDll_select_entry(dword_t caller, dword_t nfds,
 #else
   int native_nfds = max_fd + 1;
 #endif
-  int ret = select(native_nfds, readfds ? &native_readfds : nullptr,
-                   writefds ? &native_writefds : nullptr,
-                   exceptfds ? &native_exceptfds : nullptr, timeout_in);
+  int ret = select(native_nfds, has_read ? &native_readfds : nullptr,
+                   has_write ? &native_writefds : nullptr,
+                   has_except ? &native_exceptfds : nullptr, timeout_in);
   if (ret < 0) {
-    XThread::SetLastError(XSocket::GetLastWSAError());
+    *error = XSocket::GetLastWSAError();
     return -1;
   }
-  if (readfds) {
+  if (has_read) {
     host_readfds.UpdateFrom(&native_readfds);
+  }
+  if (has_write) {
+    host_writefds.UpdateFrom(&native_writefds);
+  }
+  if (has_except) {
+    host_exceptfds.UpdateFrom(&native_exceptfds);
+  }
+  return ret;
+}
+
+int_result_t NetDll_select_entry(dword_t caller, dword_t nfds,
+                                 pointer_t<x_fd_set> readfds,
+                                 pointer_t<x_fd_set> writefds,
+                                 pointer_t<x_fd_set> exceptfds,
+                                 lpvoid_t timeout_ptr) {
+  host_set loaded_readfds;
+  if (readfds) {
+    if (uint32_t err = loaded_readfds.Load(readfds)) {
+      XThread::SetLastError(err);
+      return -1;
+    }
+  }
+  host_set loaded_writefds;
+  if (writefds) {
+    if (uint32_t err = loaded_writefds.Load(writefds)) {
+      XThread::SetLastError(err);
+      return -1;
+    }
+  }
+  host_set loaded_exceptfds;
+  if (exceptfds) {
+    if (uint32_t err = loaded_exceptfds.Load(exceptfds)) {
+      XThread::SetLastError(err);
+      return -1;
+    }
+  }
+  timeval* timeout_in = nullptr;
+  timeval timeout = {};
+  if (timeout_ptr) {
+    int32_t tv_sec = static_cast<int32_t>(timeout_ptr.as_array<int32_t>()[0]);
+    int32_t tv_usec = static_cast<int32_t>(timeout_ptr.as_array<int32_t>()[1]);
+    Clock::ScaleGuestDurationTimeval(&tv_sec, &tv_usec);
+    timeout.tv_sec = tv_sec;
+    timeout.tv_usec = tv_usec;
+    timeout_in = &timeout;
+  }
+
+  // A socket whose only queued datagrams are its own broadcasts
+  // (--xnet_drop_own_broadcasts) is not readable, as on a console: drop them
+  // before waiting, and if they were all a wait woke for, wait again for the
+  // rest of the timeout (a blocking recvfrom would otherwise hang).
+  const bool valid_timeout =
+      !timeout_in || (timeout.tv_sec >= 0 && timeout.tv_usec >= 0);
+  const auto wait_start = std::chrono::steady_clock::now();
+  const auto wait_length =
+      std::chrono::seconds(valid_timeout ? timeout.tv_sec : 0) +
+      std::chrono::microseconds(valid_timeout ? timeout.tv_usec : 0);
+  host_set host_readfds;
+  host_set host_writefds;
+  host_set host_exceptfds;
+  int ready = 0;
+  for (;;) {
+    host_readfds = loaded_readfds;
+    host_writefds = loaded_writefds;
+    host_exceptfds = loaded_exceptfds;
+    for (uint32_t i = 0; i < host_readfds.count; ++i) {
+      host_readfds.sockets[i]->DiscardOwnBroadcasts();
+    }
+    if (timeout_in && valid_timeout) {
+      const auto left =
+          std::max(std::chrono::steady_clock::duration::zero(),
+                   wait_length - (std::chrono::steady_clock::now() -
+                                  wait_start));
+      const auto left_us =
+          std::chrono::duration_cast<std::chrono::microseconds>(left).count();
+      timeout.tv_sec = decltype(timeout.tv_sec)(left_us / 1000000);
+      timeout.tv_usec = decltype(timeout.tv_usec)(left_us % 1000000);
+    }
+    uint32_t error = 0;
+    ready = SelectWaitOnce(nfds, host_readfds, bool(readfds), host_writefds,
+                           bool(writefds), host_exceptfds, bool(exceptfds),
+                           timeout_in, &error);
+    if (ready < 0) {
+      XThread::SetLastError(error);
+      return -1;
+    }
+    uint32_t still_readable = 0;
+    for (uint32_t i = 0; i < host_readfds.count; ++i) {
+      if (host_readfds.sockets[i]->DiscardOwnBroadcasts()) {
+        host_readfds.sockets[still_readable++] = host_readfds.sockets[i];
+      }
+    }
+    const int dropped = int(host_readfds.count - still_readable);
+    host_readfds.count = still_readable;
+    ready -= dropped;
+    const bool timed_out =
+        timeout_in &&
+        std::chrono::steady_clock::now() - wait_start >= wait_length;
+    if (ready > 0 || !dropped || timed_out) {
+      break;
+    }
+  }
+  if (readfds) {
     host_readfds.Store(readfds);
   }
   if (writefds) {
-    host_writefds.UpdateFrom(&native_writefds);
     host_writefds.Store(writefds);
   }
   if (exceptfds) {
-    host_exceptfds.UpdateFrom(&native_exceptfds);
     host_exceptfds.Store(exceptfds);
   }
-
-  return ret;
+  return ready;
 }
 DECLARE_XAM_EXPORT1(NetDll_select, kNetworking, kImplemented);
 

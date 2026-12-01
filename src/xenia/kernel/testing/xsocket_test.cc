@@ -17,6 +17,7 @@
 #include "xenia/kernel/xam/xam_private.h"
 
 DECLARE_uint32(xnet_local_instance);
+DECLARE_bool(xnet_drop_own_broadcasts);
 
 namespace {
 constexpr auto kGuestAfInet = xe::kernel::XSocket::AddressFamily::AF_INET;
@@ -571,6 +572,94 @@ TEST_CASE("XSocket same-Mac copies tell each other's random ports apart",
   CHECK(uint32_t(rx_from.sin_addr) == kCopy1Alias);
   CHECK(uint16_t(rx_from.sin_port) == 1017);
   close(host);
+}
+#endif
+
+TEST_CASE("XSocket own broadcasts: which datagrams are the socket's own",
+          "[kernel][xsocket]") {
+  const std::vector<uint32_t> local = {0x7F000001u, 0xC0A800F9u,
+                                       0xC0A80014u};
+  // Looped back by macOS: from this Mac, this socket's port, to a broadcast.
+  CHECK(XSocketIsOwnBroadcast(0xC0A800F9u, 11001, 11001, true, local));
+  CHECK(XSocketIsOwnBroadcast(0xC0A80014u, 11001, 11001, true, local));
+  CHECK(XSocketIsOwnBroadcast(0x7F000001u, 11001, 11001, true, local));
+  // Another Mac broadcasting from the same port number.
+  CHECK_FALSE(XSocketIsOwnBroadcast(0xC0A80050u, 11001, 11001, true, local));
+  // Another copy on this Mac (--xnet_local_instance=2 sends from 11101).
+  CHECK_FALSE(XSocketIsOwnBroadcast(0xC0A800F9u, 11101, 11001, true, local));
+  // Not sent to a broadcast address (a unicast reply, loopback included).
+  CHECK_FALSE(XSocketIsOwnBroadcast(0x7F000001u, 11001, 11001, false, local));
+  // A socket without a port yet has no own datagrams.
+  CHECK_FALSE(XSocketIsOwnBroadcast(0x7F000001u, 0, 0, true, local));
+}
+
+#ifndef XE_PLATFORM_WIN32
+TEST_CASE("XSocket own-broadcast filter keeps other datagrams",
+          "[kernel][xsocket]") {
+  auto sock = make_object<XSocket>(nullptr);
+  REQUIRE(sock->Initialize(kGuestAfInet, kGuestSockDgram,
+                           XSocket::Protocol::XE_IPPROTO_UDP) ==
+          X_STATUS_SUCCESS);
+  N_XSOCKADDR_IN bind_addr = {};
+  bind_addr.sin_family = uint16_t(kGuestAfInet);
+  bind_addr.sin_port = uint16_t(0);
+  bind_addr.sin_addr = kLoopbackBe;
+  REQUIRE(sock->Bind(&bind_addr, sizeof(bind_addr)) == X_STATUS_SUCCESS);
+  XSOCKADDR_IN name = {};
+  int name_len = sizeof(name);
+  REQUIRE(sock->GetSockName(reinterpret_cast<uint8_t*>(&name), &name_len) ==
+          X_STATUS_SUCCESS);
+  const uint16_t port = uint16_t(name.sin_port);
+  REQUIRE(port != 0);
+  uint32_t nonblocking_be = xe::byte_swap<uint32_t>(1);
+  REQUIRE(sock->IOControl(kGuestFionbio,
+                          reinterpret_cast<uint8_t*>(&nonblocking_be)) ==
+          X_STATUS_SUCCESS);
+
+  // Empty queue: nothing to keep.
+  CHECK_FALSE(sock->DiscardOwnBroadcasts());
+  {
+    // Rollback: the filter never looks (the queue counts as readable).
+    struct Guard {
+      bool saved = cvars::xnet_drop_own_broadcasts;
+      ~Guard() { cvars::xnet_drop_own_broadcasts = saved; }
+    } guard;
+    cvars::xnet_drop_own_broadcasts = false;
+    CHECK(sock->DiscardOwnBroadcasts());
+  }
+
+  // Its own unicast to itself on loopback is not a broadcast: delivered.
+  N_XSOCKADDR_IN self = {};
+  self.sin_family = uint16_t(kGuestAfInet);
+  self.sin_port = port;
+  self.sin_addr = kLoopbackBe;
+  uint8_t out[4] = {'s', 'e', 'l', 'f'};
+  REQUIRE(sock->SendTo(out, sizeof(out), 0, &self, sizeof(self)) == 4);
+  // A datagram from another socket (another copy) on loopback: delivered.
+  const int other = socket(AF_INET, SOCK_DGRAM, 0);
+  REQUIRE(other >= 0);
+  sockaddr_in dst = {};
+#if XE_PLATFORM_MAC
+  dst.sin_len = sizeof(dst);
+#endif
+  dst.sin_family = AF_INET;
+  dst.sin_port = htons(port);
+  dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  REQUIRE(sendto(other, "peer", 4, 0, reinterpret_cast<sockaddr*>(&dst),
+                 sizeof(dst)) == 4);
+  usleep(20000);
+
+  CHECK(sock->DiscardOwnBroadcasts());
+  uint8_t rx[16] = {};
+  N_XSOCKADDR_IN from = {};
+  uint32_t from_len = sizeof(from);
+  REQUIRE(sock->RecvFrom(rx, sizeof(rx), 0, &from, &from_len) == 4);
+  CHECK(std::memcmp(rx, "self", 4) == 0);
+  REQUIRE(sock->RecvFrom(rx, sizeof(rx), 0, &from, &from_len) == 4);
+  CHECK(std::memcmp(rx, "peer", 4) == 0);
+  CHECK(uint32_t(from.sin_addr) == kLoopbackBe);
+  CHECK(sock->RecvFrom(rx, sizeof(rx), 0, &from, &from_len) == -1);
+  close(other);
 }
 #endif
 
