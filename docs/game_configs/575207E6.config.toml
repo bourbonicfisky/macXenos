@@ -1,0 +1,9 @@
+# macXenos built-in per-title config: LEGO Harry Potter: Years 1-4 (575207E6).
+# Traveller's Tales LEGO engine: vertex shaders export to memory with a render
+# target bound (MetalMemexportUnrouted class=rasterizing-vertex, 17 reports
+# per boot). With that export class off (the Metal default) the main-menu background breaks into polygon shards and gameplay renders almost black
+# (the GitHub #20 class). Routed, the route renders clean to first control
+# at the same frame rate (M4 Pro, test/lego-library-1.2, 2026-11-30;
+# xenia-mac-evidence fixes-1.2-20261128/lego-library).
+[GPU]
+metal_memexport_raster = true
