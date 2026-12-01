@@ -483,9 +483,17 @@ static uint32_t LocalInstanceFromXnAddr(const XNADDR& addr) {
   return uint32_t(addr.abEnet[1] - 0x57);
 }
 
+// A key XNet holds, or (--xnet_session_keys) a live XSessionCreate session,
+// whose key a console registers: then a unicast from a peer the title never
+// looked up comes from its secure address. Caller holds xnet_state_mutex.
+static bool HaveAnyXnetKeyLocked() {
+  return !xnet_keys.empty() ||
+         (cvars::xnet_session_keys && xnet_session_keys.live_sessions() > 0);
+}
+
 bool XNetHasKeys() {
   std::lock_guard<std::mutex> lock(xnet_state_mutex);
-  return !xnet_keys.empty();
+  return HaveAnyXnetKeyLocked();
 }
 
 static bool IsZeroMac(const uint8_t mac[6]) {
@@ -1011,7 +1019,7 @@ bool XNetResolveHostToVirtualIP(uint32_t host_ip_host_order,
         return true;
       }
     }
-    if (!allow_implicit_secure || xnet_keys.empty() ||
+    if (!allow_implicit_secure || !HaveAnyXnetKeyLocked() ||
         host_ip_host_order == 0 || (host_ip_host_order >> 24) == 127 ||
         host_ip_host_order == 0xFFFFFFFFu) {
       return false;
@@ -1026,7 +1034,7 @@ bool XNetResolveHostToVirtualIP(uint32_t host_ip_host_order,
   }
 
   std::lock_guard<std::mutex> lock(xnet_state_mutex);
-  if (xnet_keys.empty()) {
+  if (!HaveAnyXnetKeyLocked()) {
     return false;
   }
   const uint32_t v_ip = DeterministicVirtualIP(host_ip_host_order);
@@ -1084,8 +1092,14 @@ void XNetNoteSessionKey(const uint8_t* session_info) {
   std::array<uint8_t, 16> key;
   std::memcpy(kid.data(), session_info, 8);
   std::memcpy(key.data(), session_info + 0x2C, 16);
-  std::lock_guard<std::mutex> lock(xnet_state_mutex);
-  xnet_session_keys.Note(kid, key);
+  {
+    std::lock_guard<std::mutex> lock(xnet_state_mutex);
+    xnet_session_keys.Note(kid, key);
+  }
+  if (cvars::xnet_session_keys && cvars::xnet_peer_hello) {
+    // As XNetRegisterKey: the session's peers say hello to the QoS port.
+    EnsureQosResponderStarted();
+  }
 }
 
 void XNetForgetSessionKey() {
