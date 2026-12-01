@@ -6,6 +6,8 @@
   controllers, graphics settings, and where your files are kept.
 - [Game compatibility](compatibility.md): the games tested regularly, how far
   each test goes, and how fast they run.
+- [System Link compatibility](system_link_compatibility.md): games tested
+  playing together between Macs on a local network.
 - [Troubleshooting](troubleshooting.md): games that won't start, graphics
   problems, slow games, and how to report a problem.
 - [Release notes](releases/): what changed in each build.
@@ -23,7 +25,7 @@
 
 | Path | What's there |
 | --- | --- |
-| `user_guide.md`, `compatibility.md`, `troubleshooting.md` | Documentation for players |
+| `user_guide.md`, `compatibility.md`, `system_link_compatibility.md`, `troubleshooting.md` | Documentation for players |
 | `building.md` | Building from source |
 | `translating.md` | Translating the dashboard and the menus |
 | `releases/` | Release notes, one file per build |
