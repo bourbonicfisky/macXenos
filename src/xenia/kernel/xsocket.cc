@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <map>
@@ -45,6 +46,28 @@
 DEFINE_bool(xnet_trace_packets, false,
             "Log every datagram a title sends or receives: guest and host "
             "address and port, length, result. For diagnosing System Link.",
+            "Network");
+
+DEFINE_bool(xnet_overlapped_recv_queue, true,
+            "A socket keeps every overlapped WSARecvFrom a title posts and "
+            "completes them in order, one datagram each, as the console does "
+            "(Forza Motorsport 2 posts two). false: one per socket, a new one "
+            "cancels the one still pending.",
+            "Network");
+
+DEFINE_bool(xnet_overlapped_secure_from, true,
+            "An overlapped WSARecvFrom names the sender as RecvFrom does: a "
+            "peer the title has a key for but never looked up shows its "
+            "secure 0.x.y.z address, as on a console (Halo Wars hosts read "
+            "joins this way). false: always the sender's LAN address.",
+            "Network");
+
+DEFINE_bool(xnet_vdp_insecure_plain, true,
+            "A VDP socket's datagram to a plain LAN address (not a System "
+            "Link peer: a title answering a broadcast) goes without the "
+            "2-byte game-data length, as a plain UDP payload. Call of Duty 4 "
+            "needs it to list System Link games. false: sent as the title "
+            "wrote it.",
             "Network");
 
 DEFINE_bool(xnet_local_ephemeral_ports, true,
@@ -282,6 +305,51 @@ void FromNativeAddress(const sockaddr_in& in, N_XSOCKADDR_IN* out,
   out->sin_addr = addr;
   out->sin_port = GuestPort(ntohs(in.sin_port));
 }
+
+#ifndef XE_PLATFORM_WIN32
+// recvfrom that also says whether the datagram was sent to a broadcast
+// address (IP_RECVDSTADDR, as RecvFrom does).
+ssize_t RecvDatagramWithDestination(int fd, uint8_t* buf, size_t len,
+                                    sockaddr_in* from, socklen_t* from_len,
+                                    bool* is_broadcast_dst) {
+  *is_broadcast_dst = false;
+#if defined(IP_RECVDSTADDR)
+  struct iovec iov = {};
+  iov.iov_base = buf;
+  iov.iov_len = len;
+  alignas(struct cmsghdr) uint8_t cbuf[CMSG_SPACE(sizeof(struct in_addr))] =
+      {};
+  struct msghdr msg = {};
+  msg.msg_name = from;
+  msg.msg_namelen = *from_len;
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_control = cbuf;
+  msg.msg_controllen = sizeof(cbuf);
+  const ssize_t n = recvmsg(fd, &msg, MSG_DONTWAIT);
+  *from_len = msg.msg_namelen;
+  if (n >= 0) {
+    for (struct cmsghdr* cm = CMSG_FIRSTHDR(&msg); cm != nullptr;
+         cm = CMSG_NXTHDR(&msg, cm)) {
+      if (cm->cmsg_level == IPPROTO_IP && cm->cmsg_type == IP_RECVDSTADDR &&
+          cm->cmsg_len >= CMSG_LEN(sizeof(struct in_addr))) {
+        struct in_addr dst = {};
+        std::memcpy(&dst, CMSG_DATA(cm), sizeof(dst));
+        const uint32_t dst_host = ntohl(dst.s_addr);
+        *is_broadcast_dst = (dst_host == 0xFFFFFFFFu) ||
+                            ((dst_host & 0xFFu) == 0xFFu) ||
+                            ((dst_host >> 28) == 0xEu);
+        break;
+      }
+    }
+  }
+  return n;
+#else
+  return recvfrom(fd, buf, len, MSG_DONTWAIT,
+                  reinterpret_cast<sockaddr*>(from), from_len);
+#endif
+}
+#endif
 
 }  // namespace
 
@@ -990,6 +1058,15 @@ int XSocket::Send(const uint8_t* buf, uint32_t buf_len, uint32_t flags) {
               flags);
 }
 
+bool XSocket::VdpGoesPlain(uint32_t to_addr, const uint8_t* buf,
+                           uint32_t buf_len) {
+  // A plain LAN unicast: not a secure 0.x.y.z peer, loopback or broadcast.
+  const bool lan_unicast = (to_addr >> 24) != 0 && (to_addr >> 24) != 127 &&
+                           to_addr != 0xFFFFFFFFu && (to_addr & 0xFFu) != 0xFFu;
+  return lan_unicast && buf && buf_len >= 2 &&
+         xe::load_and_swap<uint16_t>(buf) <= buf_len - 2;
+}
+
 int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
                     N_XSOCKADDR_IN* to, uint32_t to_len) {
   // Send 2 copies of the packet: One to XNet (for network security) and an
@@ -1011,6 +1088,30 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
     if (to_addr && !(to_addr >> 24) &&
         !xam::XNetFilterPeerDatagram(to_addr, true)) {
       return int(buf_len);
+    }
+  }
+
+  // A VDP datagram starts with the big-endian length of its game data. That
+  // framing belongs to the secure link between consoles; to a plain LAN
+  // address (a peer the title only knows from a broadcast it answered) the
+  // datagram goes without it, as a plain UDP payload. Call of Duty 4
+  // answers its System Link "getinfo" broadcast from its VDP socket to the
+  // client's UDP socket, and the client ignores an "infoResponse" that
+  // starts with the length.
+  const int reported_len = int(buf_len);
+  if (cvars::xnet_vdp_insecure_plain && proto_ == Protocol::XE_IPPROTO_VDP &&
+      to && type_ == SOCK_DGRAM) {
+    const uint32_t to_addr = uint32_t(to->sin_addr);
+    if (VdpGoesPlain(to_addr, buf, buf_len)) {
+      if (!vdp_plain_logged_) {
+        vdp_plain_logged_ = true;
+        XELOGI("XSocket: VDP datagram to LAN address {}.{}.{}.{} sent without "
+               "its 2-byte game-data length (not a System Link peer)",
+               to_addr >> 24, (to_addr >> 16) & 0xFF, (to_addr >> 8) & 0xFF,
+               to_addr & 0xFF);
+      }
+      buf += 2;
+      buf_len -= 2;
     }
   }
 
@@ -1060,6 +1161,9 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
                    to ? (sockaddr*)&nto : nullptr, to ? sizeof(nto) : 0);
   if (to) {
     TracePacket("send", native_handle_, to, nto, buf_len, ret, buf);
+  }
+  if (ret == int(buf_len) && reported_len != ret) {
+    ret = reported_len;  // the title sent its whole VDP datagram
   }
 #ifndef XE_PLATFORM_WIN32
   if (ret < 0 && to && uint32_t(to->sin_addr) == 0xFFFFFFFFu &&
@@ -1166,23 +1270,62 @@ X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
                                           uint32_t fromlen_guest_addr) {
   last_wsa_error_ = 0;
   std::unique_lock<std::mutex> lock(ov_mutex_);
-  if (ov_recv_.active && !ov_recv_.completed) {
-    ov_recv_.cancel_requested = true;
-    ov_cv_.notify_all();
+  if (!cvars::xnet_overlapped_recv_queue) {
+    // One receive per socket: a new one cancels the one still pending.
+    CancelPendingOverlappedLocked(kernel_state_);
   }
-  JoinOverlappedThreadLocked(lock);
+  auto same = [ov_guest_addr](const OverlappedRecvState& ov) {
+    return ov.ov_guest_addr == ov_guest_addr;
+  };
+  OverlappedRecvState ov;
+  ov.ov_guest_addr = ov_guest_addr;
+  ov.event_handle = event_handle;
+  ov.buf_guest_addr = buf_guest_addr;
+  ov.buf_len = buf_len;
+  ov.from_guest_addr = from_guest_addr;
+  ov.fromlen_guest_addr = fromlen_guest_addr;
+  ov.active = true;
 
-  ov_recv_ = OverlappedRecvState{};
-  ov_recv_.ov_guest_addr = ov_guest_addr;
-  ov_recv_.event_handle = event_handle;
-  ov_recv_.buf_guest_addr = buf_guest_addr;
-  ov_recv_.buf_len = buf_len;
-  ov_recv_.from_guest_addr = from_guest_addr;
-  ov_recv_.fromlen_guest_addr = fromlen_guest_addr;
-  ov_recv_.active = true;
-  ov_recv_.completed = false;
-  ov_recv_.cancel_requested = false;
+  // Still pending: the new post takes its place in the queue. Forza
+  // Motorsport 2 re-posts both of its receives on every poll.
+  auto pend = std::find_if(ov_pending_.begin(), ov_pending_.end(), same);
+  if (pend != ov_pending_.end()) {
+    *pend = ov;
+    last_wsa_error_ = uint32_t(X_WSAError::X_WSA_IO_PENDING);
+    return X_STATUS_PENDING;
+  }
+  // Completed but never read: on a console the datagram would still be
+  // waiting in the socket, so the new post gets it at once.
+  auto done = std::find_if(ov_done_.rbegin(), ov_done_.rend(), same);
+  if (cvars::xnet_overlapped_recv_queue && done != ov_done_.rend() &&
+      !done->read_by_title && !done->data.empty()) {
+    OverlappedRecvState again = ov;
+    again.data = std::move(done->data);
+    again.from = done->from;
+    ov_done_.erase(std::next(done).base());
+    DeliverOverlappedLocked(kernel_state_, std::move(again));
+    last_wsa_error_ = uint32_t(X_WSAError::X_WSA_IO_PENDING);
+    return X_STATUS_PENDING;
+  }
+  // A reused OVERLAPPED forgets what it held before.
+  ov_done_.erase(std::remove_if(ov_done_.begin(), ov_done_.end(), same),
+                 ov_done_.end());
+  ov_pending_.push_back(ov);
 
+  if (!ov_worker_running_) {
+    ov_worker_running_ = true;
+    JoinOverlappedThreadLocked(lock);  // a worker that has just finished
+    StartOverlappedWorkerLocked();
+  }
+  last_wsa_error_ = uint32_t(X_WSAError::X_WSA_IO_PENDING);
+  return X_STATUS_PENDING;
+}
+
+// Posted receives complete in post order, one datagram each, as on the
+// console: Forza Motorsport 2 keeps two posted on its discovery socket, and
+// with one receive per socket the second cancelled the first and the
+// host's answers never reached the title.
+void XSocket::StartOverlappedWorkerLocked() {
   const uint64_t fd = native_handle_;
   KernelState* ks = kernel_state_;
   ov_thread_ = std::thread([this, fd, ks]() {
@@ -1190,14 +1333,8 @@ X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
     while (true) {
       {
         std::lock_guard<std::mutex> g(ov_mutex_);
-        if (ov_recv_.cancel_requested) {
-          ov_recv_.wsa_error = uint32_t(X_WSAError::X_WSAECANCELLED);
-          ov_recv_.completed = true;
-          if (ks && ov_recv_.event_handle) {
-            auto ev = ks->object_table()->LookupObject<XEvent>(
-                ov_recv_.event_handle);
-            if (ev) ev->Set(0, false);
-          }
+        if (ov_pending_.empty()) {
+          ov_worker_running_ = false;
           ov_cv_.notify_all();
           return;
         }
@@ -1212,21 +1349,27 @@ X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
       }
       if (pfd.revents & (POLLNVAL | POLLERR)) {
         std::lock_guard<std::mutex> g(ov_mutex_);
-        ov_recv_.wsa_error = uint32_t(X_WSAError::X_WSAECANCELLED);
-        ov_recv_.completed = true;
-        ov_cv_.notify_all();
+        CancelPendingOverlappedLocked(ks);
+        ov_worker_running_ = false;
         return;
       }
 #endif
       sockaddr_in nfrom = {};
       socklen_t nfromlen = sizeof(nfrom);
+      bool implicit_secure = false;
 #ifndef XE_PLATFORM_WIN32
-      ssize_t n = recvfrom(static_cast<int>(fd), tmp.data(), tmp.size(),
-                           MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&nfrom),
-                           &nfromlen);
+      bool is_broadcast_dst = false;
+      ssize_t n = RecvDatagramWithDestination(
+          static_cast<int>(fd), tmp.data(), tmp.size(), &nfrom, &nfromlen,
+          &is_broadcast_dst);
       if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
         continue;
       }
+      // As RecvFrom: a unicast from a peer the title never looked up shows
+      // its secure address once the title has a key (a host sees its
+      // joiner as 0.x.y.z, as on a console), a broadcast its LAN address.
+      implicit_secure = cvars::xnet_overlapped_secure_from && secure_ &&
+                        !is_broadcast_dst;
 #else
       fd_set rfds;
       FD_ZERO(&rfds);
@@ -1245,7 +1388,7 @@ X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
       // skipped and the receive keeps waiting.
       if (n >= 0 && type_ == SOCK_DGRAM) {
         N_XSOCKADDR_IN peer_in;
-        FromNativeAddress(nfrom, &peer_in);
+        FromNativeAddress(nfrom, &peer_in, implicit_secure);
         const uint32_t peer_addr = uint32_t(peer_in.sin_addr);
         if (peer_addr && !(peer_addr >> 24) &&
             !xam::XNetFilterPeerDatagram(peer_addr, false)) {
@@ -1253,88 +1396,117 @@ X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
         }
       }
       std::lock_guard<std::mutex> g(ov_mutex_);
-      if (ov_recv_.cancel_requested) {
-        ov_recv_.wsa_error = uint32_t(X_WSAError::X_WSAECANCELLED);
-        ov_recv_.completed = true;
-        if (ks && ov_recv_.event_handle) {
-          auto ev =
-              ks->object_table()->LookupObject<XEvent>(ov_recv_.event_handle);
-          if (ev) ev->Set(0, false);
-        }
-        ov_cv_.notify_all();
-        return;
+      if (ov_pending_.empty()) {
+        continue;  // cancelled while it arrived: dropped
       }
+      OverlappedRecvState ov = ov_pending_.front();
+      ov_pending_.pop_front();
       if (n < 0) {
-        ov_recv_.wsa_error = GetLastWSAError();
-      } else {
-        const uint32_t received = static_cast<uint32_t>(n);
-        const uint32_t copy_len = std::min(received, ov_recv_.buf_len);
-        if (ks && ov_recv_.buf_guest_addr && copy_len) {
-          std::memcpy(ks->memory()->TranslateVirtual(ov_recv_.buf_guest_addr),
-                      tmp.data(), copy_len);
-        }
-        if (ks && ov_recv_.from_guest_addr) {
-          N_XSOCKADDR_IN in;
-          FromNativeAddress(nfrom, &in);
-          TracePacket("recv-ov", fd, &in, nfrom, ov_recv_.buf_len,
-                      int(received), tmp.data());
-          XSOCKADDR_IN guest = {};
-          guest.sin_family = in.sin_family;
-          guest.sin_port = uint16_t(in.sin_port);
-          guest.sin_addr = uint32_t(in.sin_addr);
-          std::memcpy(ks->memory()->TranslateVirtual(ov_recv_.from_guest_addr),
-                      &guest, sizeof(guest));
-        }
-        if (ks && ov_recv_.fromlen_guest_addr) {
-          xe::store_and_swap<uint32_t>(
-              ks->memory()->TranslateVirtual(ov_recv_.fromlen_guest_addr),
-              uint32_t(sizeof(XSOCKADDR_IN)));
-        }
-        ov_recv_.bytes_transferred = copy_len;
-        if (received > ov_recv_.buf_len) {
-          ov_recv_.flags = 0x8000u;  // MSG_PARTIAL
-          ov_recv_.wsa_error = uint32_t(X_WSAError::X_WSAEMSGSIZE);
-        } else {
-          ov_recv_.flags = 0;
-          ov_recv_.wsa_error = 0;
-        }
+        ov.wsa_error = GetLastWSAError();
+        FinishOverlappedLocked(ks, std::move(ov));
+        continue;
       }
-      ov_recv_.completed = true;
-      if (ks && ov_recv_.event_handle) {
-        auto ev =
-            ks->object_table()->LookupObject<XEvent>(ov_recv_.event_handle);
-        if (ev) ev->Set(0, false);
-      }
-      ov_cv_.notify_all();
-      return;
+      N_XSOCKADDR_IN in;
+      FromNativeAddress(nfrom, &in, implicit_secure);
+      TracePacket("recv-ov", fd, &in, nfrom, ov.buf_len, int(n), tmp.data());
+      ov.from.sin_family = in.sin_family;
+      ov.from.sin_port = uint16_t(in.sin_port);
+      ov.from.sin_addr = uint32_t(in.sin_addr);
+      ov.data.assign(tmp.begin(), tmp.begin() + n);
+      DeliverOverlappedLocked(ks, std::move(ov));
     }
   });
+}
 
-  last_wsa_error_ = uint32_t(X_WSAError::X_WSA_IO_PENDING);
-  return X_STATUS_PENDING;
+// Copies a received datagram (ov.data, ov.from) into the title's buffers
+// and completes the receive.
+void XSocket::DeliverOverlappedLocked(KernelState* ks,
+                                      OverlappedRecvState&& ov) {
+  const uint32_t received = uint32_t(ov.data.size());
+  const uint32_t copy_len = std::min(received, ov.buf_len);
+  if (ks && ov.buf_guest_addr && copy_len) {
+    std::memcpy(ks->memory()->TranslateVirtual(ov.buf_guest_addr),
+                ov.data.data(), copy_len);
+  }
+  if (ks && ov.from_guest_addr) {
+    std::memcpy(ks->memory()->TranslateVirtual(ov.from_guest_addr), &ov.from,
+                sizeof(ov.from));
+  }
+  if (ks && ov.fromlen_guest_addr) {
+    xe::store_and_swap<uint32_t>(
+        ks->memory()->TranslateVirtual(ov.fromlen_guest_addr),
+        uint32_t(sizeof(XSOCKADDR_IN)));
+  }
+  ov.bytes_transferred = copy_len;
+  if (received > ov.buf_len) {
+    ov.flags = 0x8000u;  // MSG_PARTIAL
+    ov.wsa_error = uint32_t(X_WSAError::X_WSAEMSGSIZE);
+  } else {
+    ov.flags = 0;
+    ov.wsa_error = 0;
+  }
+  FinishOverlappedLocked(ks, std::move(ov));
+}
+
+void XSocket::FinishOverlappedLocked(KernelState* ks,
+                                     OverlappedRecvState&& ov) {
+  ov.completed = true;
+  if (ks && ov.event_handle) {
+    auto ev = ks->object_table()->LookupObject<XEvent>(ov.event_handle);
+    if (ev) ev->Set(0, false);
+  }
+  ov_done_.push_back(std::move(ov));
+  // Results stay readable until the OVERLAPPED is posted again; keep the
+  // newest few in case a title never reads some.
+  constexpr size_t kMaxDone = 64;
+  if (ov_done_.size() > kMaxDone) {
+    ov_done_.erase(ov_done_.begin());
+  }
+  ov_cv_.notify_all();
+}
+
+void XSocket::CancelPendingOverlappedLocked(KernelState* ks) {
+  while (!ov_pending_.empty()) {
+    OverlappedRecvState ov = ov_pending_.front();
+    ov_pending_.pop_front();
+    ov.wsa_error = uint32_t(X_WSAError::X_WSAECANCELLED);
+    FinishOverlappedLocked(ks, std::move(ov));
+  }
 }
 
 bool XSocket::GetOverlappedResult(uint32_t ov_guest_addr,
                                   uint32_t* bytes_transferred, bool wait,
                                   uint32_t* flags, uint32_t* out_wsa_error) {
   std::unique_lock<std::mutex> lock(ov_mutex_);
-  if (!ov_recv_.active || ov_recv_.ov_guest_addr != ov_guest_addr) {
-    if (out_wsa_error) *out_wsa_error = uint32_t(X_WSAError::X_WSAEINVAL);
-    return false;
-  }
-  if (!ov_recv_.completed) {
+  auto pending = [this, ov_guest_addr]() {
+    return std::any_of(ov_pending_.begin(), ov_pending_.end(),
+                       [ov_guest_addr](const OverlappedRecvState& ov) {
+                         return ov.ov_guest_addr == ov_guest_addr;
+                       });
+  };
+  if (pending()) {
     if (!wait) {
       if (out_wsa_error) {
         *out_wsa_error = uint32_t(X_WSAError::X_WSA_IO_INCOMPLETE);
       }
       return false;
     }
-    ov_cv_.wait(lock, [this]() { return ov_recv_.completed; });
+    ov_cv_.wait(lock, [&pending]() { return !pending(); });
   }
-  const uint32_t err = ov_recv_.wsa_error;
-  const uint32_t xfer = ov_recv_.bytes_transferred;
-  const uint32_t flg = ov_recv_.flags;
-  JoinOverlappedThreadLocked(lock);
+  auto it = std::find_if(ov_done_.rbegin(), ov_done_.rend(),
+                         [ov_guest_addr](const OverlappedRecvState& ov) {
+                           return ov.ov_guest_addr == ov_guest_addr;
+                         });
+  if (it == ov_done_.rend()) {
+    if (out_wsa_error) *out_wsa_error = uint32_t(X_WSAError::X_WSAEINVAL);
+    return false;
+  }
+  const uint32_t err = it->wsa_error;
+  const uint32_t xfer = it->bytes_transferred;
+  const uint32_t flg = it->flags;
+  it->read_by_title = true;
+  it->data.clear();
+  it->data.shrink_to_fit();
   if (err != 0) {
     if (err == uint32_t(X_WSAError::X_WSAEMSGSIZE)) {
       if (bytes_transferred) *bytes_transferred = xfer;
@@ -1351,11 +1523,8 @@ bool XSocket::GetOverlappedResult(uint32_t ov_guest_addr,
 
 X_STATUS XSocket::CancelOverlappedIO() {
   std::unique_lock<std::mutex> lock(ov_mutex_);
-  if (ov_recv_.active && !ov_recv_.completed) {
-    ov_recv_.cancel_requested = true;
-    ov_cv_.notify_all();
-  }
-  JoinOverlappedThreadLocked(lock);
+  CancelPendingOverlappedLocked(kernel_state_);
+  JoinOverlappedThreadLocked(lock);  // the worker stops with nothing pending
   return X_STATUS_SUCCESS;
 }
 

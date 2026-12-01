@@ -100,6 +100,21 @@ DEFINE_bool(xnet_synthesize_peer_xnaddr, true,
 
 DECLARE_bool(xnet_trace_packets);
 
+DEFINE_bool(xnet_one_inaddr_per_peer, true,
+            "XNetXnAddrToInAddr gives a console the same address whatever "
+            "key it is mapped with (Halo Wars maps its host with the party "
+            "key and then the game key). false: a new address per key.",
+            "Network");
+
+DEFINE_bool(xnet_session_keys, true,
+            "A System Link session's key exchange key from XSessionCreate "
+            "counts as registered with XNet, as on a console: a title that "
+            "never calls XNetRegisterKey can still map the host "
+            "(XNetXnAddrToInAddr with the session ID) and listen for QoS. "
+            "Gears of War 2 and 3 and Shadowrun need it to join. false: only "
+            "keys from XNetRegisterKey count (the joiner hangs or fails).",
+            "Network");
+
 DEFINE_bool(xnet_peer_hello, true,
             "XNetConnect also tells the peer's macXenos this console's XNADDR "
             "(one datagram to its QoS port), the part of a console's key "
@@ -367,6 +382,8 @@ struct XNetQosLookupTask {
 
 static std::mutex xnet_state_mutex;
 static std::map<std::array<uint8_t, 8>, std::array<uint8_t, 16>> xnet_keys;
+// Keys of live XSessionCreate sessions (--xnet_session_keys).
+static XNetSessionKeys xnet_session_keys;
 static std::map<uint32_t, XNetPeerEntry> xnet_peers;
 static std::map<uint32_t, uint32_t> xnet_learned_hosts;
 // XNADDRs peers announced with a hello, by the IN_ADDR inbound packets from
@@ -472,9 +489,17 @@ static uint32_t LocalInstanceFromXnAddr(const XNADDR& addr) {
   return uint32_t(addr.abEnet[1] - 0x57);
 }
 
+// A key XNet holds, or (--xnet_session_keys) a live XSessionCreate session,
+// whose key a console registers: then a unicast from a peer the title never
+// looked up comes from its secure address. Caller holds xnet_state_mutex.
+static bool HaveAnyXnetKeyLocked() {
+  return !xnet_keys.empty() ||
+         (cvars::xnet_session_keys && xnet_session_keys.live_sessions() > 0);
+}
+
 bool XNetHasKeys() {
   std::lock_guard<std::mutex> lock(xnet_state_mutex);
-  return !xnet_keys.empty();
+  return HaveAnyXnetKeyLocked();
 }
 
 static bool IsZeroMac(const uint8_t mac[6]) {
@@ -1000,7 +1025,7 @@ bool XNetResolveHostToVirtualIP(uint32_t host_ip_host_order,
         return true;
       }
     }
-    if (!allow_implicit_secure || xnet_keys.empty() ||
+    if (!allow_implicit_secure || !HaveAnyXnetKeyLocked() ||
         host_ip_host_order == 0 || (host_ip_host_order >> 24) == 127 ||
         host_ip_host_order == 0xFFFFFFFFu) {
       return false;
@@ -1015,7 +1040,7 @@ bool XNetResolveHostToVirtualIP(uint32_t host_ip_host_order,
   }
 
   std::lock_guard<std::mutex> lock(xnet_state_mutex);
-  if (xnet_keys.empty()) {
+  if (!HaveAnyXnetKeyLocked()) {
     return false;
   }
   const uint32_t v_ip = DeterministicVirtualIP(host_ip_host_order);
@@ -1034,11 +1059,71 @@ static std::array<uint8_t, 8> ReadXnkid(const void* ptr) {
   return id;
 }
 
+static std::string XnkidString(const std::array<uint8_t, 8>& kid) {
+  return fmt::format("{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
+                     kid[0], kid[1], kid[2], kid[3], kid[4], kid[5], kid[6],
+                     kid[7]);
+}
+
+// Whether XNet holds a key for this ID. With --xnet_session_keys, a live
+// XSessionCreate session's key counts too: it is lent to XNet the first time
+// a lookup needs it (a title that registers its own keys never gets here).
+// Caller holds xnet_state_mutex.
+static bool HasXnetKeyLocked(const std::array<uint8_t, 8>& kid) {
+  if (xnet_keys.contains(kid)) {
+    return true;
+  }
+  if (!cvars::xnet_session_keys) {
+    return false;
+  }
+  auto key = xnet_session_keys.Find(kid);
+  if (!key) {
+    return false;
+  }
+  xnet_keys[kid] = *key;
+  xnet_session_keys.MarkPromoted(kid);
+  XELOGI("XNet: session {} registered from XSessionCreate (the title did not "
+         "call XNetRegisterKey)",
+         XnkidString(kid));
+  return true;
+}
+
+void XNetNoteSessionKey(const uint8_t* session_info) {
+  // XSESSION_INFO: XNKID sessionID (8), XNADDR hostAddress (0x24), XNKEY
+  // keyExchangeKey (0x10).
+  if (!session_info) {
+    return;
+  }
+  std::array<uint8_t, 8> kid;
+  std::array<uint8_t, 16> key;
+  std::memcpy(kid.data(), session_info, 8);
+  std::memcpy(key.data(), session_info + 0x2C, 16);
+  {
+    std::lock_guard<std::mutex> lock(xnet_state_mutex);
+    xnet_session_keys.Note(kid, key);
+  }
+  if (cvars::xnet_session_keys && cvars::xnet_peer_hello) {
+    // As XNetRegisterKey: the session's peers say hello to the QoS port.
+    EnsureQosResponderStarted();
+  }
+}
+
+void XNetForgetSessionKey() {
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  if (auto kid = xnet_session_keys.Forget()) {
+    xnet_keys.erase(*kid);
+    xnet_qos_listeners.erase(*kid);
+    XELOGI("XNet: session {} deleted, its key unregistered",
+           XnkidString(*kid));
+  }
+}
+
 dword_result_t NetDll_XNetCleanup_entry(dword_t caller, lpvoid_t params) {
   CancelAndJoinAllQosLookups();
   StopQosResponder();
   std::lock_guard<std::mutex> lock(xnet_state_mutex);
   xnet_keys.clear();
+  xnet_session_keys.Clear();
   xnet_peers.clear();
   xnet_learned_hosts.clear();
   xnet_hello_peers.clear();
@@ -1746,13 +1831,29 @@ dword_result_t NetDll_XNetXnAddrToInAddr_entry(dword_t caller,
 
   std::unique_lock<std::mutex> lock(xnet_state_mutex);
   auto kid = ReadXnkid(xid);
-  if (!xnet_keys.contains(kid)) {
+  if (!HasXnetKeyLocked(kid)) {
     return uint32_t(X_WSAError::X_WSAEINVAL);
   }
-  // Reuse existing mapping if same MAC + XNKID already mapped.
-  for (const auto& kv : xnet_peers) {
-    if (kv.second.xnkid == kid &&
-        std::memcmp(kv.second.xnaddr.abEnet, xn_addr->abEnet, 6) == 0) {
+  // Reuse existing mapping if same MAC + XNKID already mapped. With
+  // --xnet_one_inaddr_per_peer, the same console mapped with another key
+  // keeps its address too: macXenos tells peers apart by their LAN address
+  // only, so a second address for one peer would never receive anything.
+  // Halo Wars maps the host with the party key, then again with a new key
+  // for the game, and dropped the party ("no longer connected") when the
+  // host's packets kept arriving from the first address.
+  for (auto& kv : xnet_peers) {
+    if (std::memcmp(kv.second.xnaddr.abEnet, xn_addr->abEnet, 6) != 0) {
+      continue;
+    }
+    if (kv.second.xnkid == kid) {
+      xe::store_and_swap<uint32_t>(in_addr, kv.first);
+      return 0;
+    }
+    if (cvars::xnet_one_inaddr_per_peer &&
+        kv.second.xnaddr.ina.s_addr == xn_addr->ina.s_addr) {
+      XELOGI("XNet: {:08X} mapped again with session {}: same address",
+             kv.first, XnkidString(kid));
+      kv.second.xnkid = kid;
       xe::store_and_swap<uint32_t>(in_addr, kv.first);
       return 0;
     }
@@ -2404,7 +2505,7 @@ dword_result_t NetDll_XNetQosListen_entry(dword_t caller, lpvoid_t id,
   {
     std::lock_guard<std::mutex> lock(xnet_state_mutex);
     auto kid = ReadXnkid(id);
-    if (!xnet_keys.contains(kid)) {
+    if (!HasXnetKeyLocked(kid)) {
       return uint32_t(X_WSAError::X_WSAEINVAL);
     }
     constexpr uint32_t kEnable = 0x01;
@@ -3198,6 +3299,11 @@ dword_result_t NetDll_XNetRegisterKey_entry(dword_t caller, lpvoid_t key_id,
   {
     std::lock_guard<std::mutex> lock(xnet_state_mutex);
     auto kid = ReadXnkid(key_id);
+    if (xnet_session_keys.IsPromoted(kid)) {
+      // Lent from a session; the title registers it now and owns it.
+      xnet_session_keys.ReleasePromoted(kid);
+      return 0;
+    }
     if (xnet_keys.contains(kid)) {
       return uint32_t(X_WSAError::X_WSAEALREADY);
     }
@@ -3232,6 +3338,7 @@ dword_result_t NetDll_XNetUnregisterKey_entry(dword_t caller,
   }
   xnet_keys.erase(it);
   xnet_qos_listeners.erase(kid);
+  xnet_session_keys.ReleasePromoted(kid);
   return 0;
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetUnregisterKey, kNetworking, kImplemented);

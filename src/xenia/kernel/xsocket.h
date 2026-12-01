@@ -12,6 +12,8 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <deque>
+#include <vector>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -156,6 +158,10 @@ class XSocket : public XObject {
   X_STATUS CancelOverlappedIO();
 
   uint32_t last_wsa_error() const { return last_wsa_error_; }
+  // Whether a VDP datagram to guest address `to_addr` (host order) goes out
+  // without its 2-byte game-data length (--xnet_vdp_insecure_plain).
+  static bool VdpGoesPlain(uint32_t to_addr, const uint8_t* buf,
+                           uint32_t buf_len);
   static uint32_t GetLastWSAError();
 
   struct packet {
@@ -188,6 +194,7 @@ class XSocket : public XObject {
   uint16_t bound_port_ = 0;
 
   bool broadcast_socket_ = false;
+  bool vdp_plain_logged_ = false;
   uint32_t last_wsa_error_ = 0;
   uint32_t event_select_handle_ = X_INVALID_HANDLE_VALUE;
   uint32_t event_select_mask_ = 0;
@@ -204,13 +211,25 @@ class XSocket : public XObject {
     uint32_t wsa_error = 0;
     bool active = false;
     bool completed = false;
-    bool cancel_requested = false;
+    // The datagram and sender, kept until the title reads the result: a
+    // re-post of this OVERLAPPED before that gets the same datagram.
+    bool read_by_title = false;
+    std::vector<uint8_t> data;
+    XSOCKADDR_IN from = {};
   };
   std::mutex ov_mutex_;
   std::condition_variable ov_cv_;
-  OverlappedRecvState ov_recv_;
+  // Posted receives in post order (the oldest gets the next datagram), and
+  // finished ones by OVERLAPPED address until the title posts it again.
+  std::deque<OverlappedRecvState> ov_pending_;
+  std::vector<OverlappedRecvState> ov_done_;
+  bool ov_worker_running_ = false;
   std::thread ov_thread_;
   void JoinOverlappedThreadLocked(std::unique_lock<std::mutex>& lock);
+  void StartOverlappedWorkerLocked();
+  void FinishOverlappedLocked(KernelState* ks, OverlappedRecvState&& ov);
+  void DeliverOverlappedLocked(KernelState* ks, OverlappedRecvState&& ov);
+  void CancelPendingOverlappedLocked(KernelState* ks);
 
   std::unique_ptr<xe::threading::Event> event_;
   std::mutex incoming_packet_mutex_;

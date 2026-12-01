@@ -257,12 +257,20 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
         XELOGD("XGISessionCreateImpl: host session id {:016X}",
                xe::load_and_swap<uint64_t>(info));
       }
+      // A console registers the session's key exchange key with XNet: the
+      // host's own (above) or, for a joiner, the host's from the session
+      // info the title passes in.
+      if (session_info_ptr) {
+        XNetNoteSessionKey(
+            memory_->TranslateVirtual<uint8_t*>(session_info_ptr));
+      }
 
       return X_E_SUCCESS;
     }
     case 0x000B0011: {
       XELOGD("XGISessionDelete({:08X}, {:08X}), implemented in netplay",
              buffer_ptr, buffer_length);
+      XNetForgetSessionKey();
       return X_STATUS_SUCCESS;
     }
     case 0x000B0012: {
