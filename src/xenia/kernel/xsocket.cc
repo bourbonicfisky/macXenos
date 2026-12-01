@@ -955,6 +955,12 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
   if (from && ret >= 0) {
     FromNativeAddress(nfrom, from, secure_ && !is_broadcast_dst);
     TracePacket("recv", native_handle_, from, nfrom, buf_len, ret, buf);
+    // A secure (0.x.y.z) peer: the networking version check counts guest
+    // traffic as a session too (a host that never looks the peer up).
+    const uint32_t from_addr = uint32_t(from->sin_addr);
+    if (from_addr && !(from_addr >> 24)) {
+      xam::XNetNotePeerTraffic(from_addr);
+    }
   }
 
   if (from_len) {

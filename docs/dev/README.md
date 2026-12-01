@@ -29,6 +29,12 @@ XeFu, frame generation through MetalFX, exact EDRAM output merging, dialogue
 enhance, local networking through System Link, multiple dashboard
 styles).
 
+## System Link networking
+
+[system_link_protocol.md](system_link_protocol.md): the version of the
+datagrams and address rules copies of macXenos share for System Link, the
+hello format, and when to bump it.
+
 ## Release notes
 
 Published release notes are in [`../releases/`](../releases/).

@@ -22,16 +22,21 @@
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
+#include "xenia/kernel/xam/xnet_protocol.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_error.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
 #include "xenia/kernel/xevent.h"
 #include "xenia/kernel/xsocket.h"
 #include "xenia/kernel/xthread.h"
+#include "xenia/ui/imgui_host_notification.h"
+#include "xenia/ui/window.h"
+#include "xenia/ui/windowed_app_context.h"
 #include "xenia/xbox.h"
 
 #ifdef XE_PLATFORM_WIN32
@@ -97,7 +102,10 @@ DEFINE_bool(xnet_peer_hello, true,
             "XNetConnect also tells the peer's macXenos this console's XNADDR "
             "(one datagram to its QoS port), the part of a console's key "
             "exchange a title can see: the peer's XNetInAddrToXnAddr then "
-            "knows this console before its own lookup. false: no hello.",
+            "knows this console before its own lookup. The hello also carries "
+            "this copy's System Link networking version, so copies notice a "
+            "peer running a different version. false: no hello and no "
+            "version check.",
             "Network");
 
 DEFINE_uint32(xnet_qos_port, 3075,
@@ -138,6 +146,7 @@ typedef struct {
   uint8_t abEnet[6];             // Ethernet MAC address
   uint8_t abOnline[20];          // Online identification
 } XNADDR;
+static_assert(sizeof(XNADDR) == kXNetHelloXnAddrSize);
 
 struct XNDNS {
   xe::be<int32_t> status;
@@ -361,6 +370,15 @@ static std::map<uint32_t, uint32_t> xnet_learned_hosts;
 // XNADDRs peers announced with a hello, by the IN_ADDR inbound packets from
 // that peer get (same keying as xnet_peers).
 static std::map<uint32_t, XNetPeerEntry> xnet_hello_peers;
+// Peers' System Link networking versions (xnet_protocol.h), same keys.
+static XNetPeerVersionTable xnet_peer_versions;
+// Where to resend a hello that asked a peer for its version (same keys), until
+// it is resent once (XNetPeerVersionTable::kResend).
+struct XNetPendingHello {
+  XNADDR xnaddr = {};
+  std::array<uint8_t, 8> xnkid = {};
+};
+static std::map<uint32_t, XNetPendingHello> xnet_pending_hellos;
 static std::map<std::array<uint8_t, 8>, XNetQosListenerEntry>
     xnet_qos_listeners;
 static std::map<uint32_t, std::unique_ptr<XNetQosLookupTask>>
@@ -373,8 +391,10 @@ constexpr uint8_t kQosMagic[4] = {'X', 'Q', 'O', 'S'};
 constexpr uint8_t kQosVersion = 1;
 constexpr uint8_t kQosTypeReq = 0;
 constexpr uint8_t kQosTypeRsp = 1;
-// XNetConnect -> the peer's QoS port: the sender's XNADDR (after the header).
-constexpr uint8_t kQosTypeHello = 2;
+// XNetConnect -> the peer's QoS port: the sender's XNADDR (after the header)
+// and its networking version (see xnet_protocol.h).
+constexpr uint8_t kQosTypeHello = kXNetHelloType;
+static_assert(kQosVersion == kXNetHelloFrameVersion);
 constexpr size_t kQosHeaderSize = 26;  // 4+1+1+2+4+8+6
 constexpr uint32_t kMaxQosDataBytes = 1024;
 
@@ -475,44 +495,42 @@ static void StopQosResponder() {
 
 static uint32_t DeterministicVirtualIP(uint32_t host_ip_host_order);
 
-// A peer's hello (see kQosTypeHello): remember its XNADDR under the IN_ADDR
-// its packets arrive with here.
-static void NotePeerHello(const uint8_t* msg) {
-  XNADDR peer = {};
-  std::memcpy(&peer, msg + kQosHeaderSize, sizeof(peer));
-  const uint32_t peer_ip = ntohl(peer.ina.s_addr);
-  uint32_t in_addr = 0;
+// How a peer is named in logs and notices: its LAN address, and which copy
+// for another copy on this Mac.
+static std::string PeerLabel(const XNADDR& peer) {
+  const uint32_t ip = ntohl(peer.ina.s_addr);
+  std::string label = fmt::format("{}.{}.{}.{}", ip >> 24, (ip >> 16) & 0xFF,
+                                  (ip >> 8) & 0xFF, ip & 0xFF);
   if (const uint32_t instance = LocalInstanceFromXnAddr(peer)) {
-    if (instance == XNetLocalInstance()) {
-      return;
-    }
-    in_addr = kXNetLocalSecureBase | instance;
-  } else if (peer_ip && !XNetIsLocalHostAddr(peer_ip)) {
-    // Keyed by the address the peer reports, not the datagram's source: a
-    // Mac with two interfaces on the LAN may send from the other one.
-    in_addr = DeterministicVirtualIP(peer_ip);
-  } else {
+    label += fmt::format(" (copy {})", instance);
+  }
+  return label;
+}
+
+// Logs a peer's version difference and tells the user once (the table
+// decides "once").
+static void ReportPeerVersion(const XNetPeerVersionTable::Notice& notice) {
+  XELOGW("{}", XNetVersionLogLine(notice));
+  KernelState* ks = kernel_state();
+  Emulator* emulator = ks ? ks->emulator() : nullptr;
+  ui::Window* window = emulator ? emulator->display_window() : nullptr;
+  ui::ImGuiDrawer* drawer = emulator ? emulator->imgui_drawer() : nullptr;
+  if (!window || !drawer) {
     return;
   }
-  XNetPeerEntry entry;
-  entry.xnaddr = peer;
-  std::memcpy(entry.xnkid.data(), msg + 12, 8);
-  std::lock_guard<std::mutex> lock(xnet_state_mutex);
-  const bool fresh = !xnet_hello_peers.contains(in_addr);
-  xnet_hello_peers[in_addr] = entry;
-  if (fresh) {
-    XELOGD("XNet hello: {:08X} is {}.{}.{}.{} "
-           "MAC={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-           in_addr, peer_ip >> 24, (peer_ip >> 16) & 0xFF,
-           (peer_ip >> 8) & 0xFF, peer_ip & 0xFF, peer.abEnet[0],
-           peer.abEnet[1], peer.abEnet[2], peer.abEnet[3], peer.abEnet[4],
-           peer.abEnet[5]);
-  }
+  window->app_context().CallInUIThread(
+      [drawer, title = XNetVersionNoticeTitle(),
+       text = XNetVersionNoticeText(notice)]() {
+        XELOGI("XNet: notice shown: {}", title);
+        new xe::ui::HostNotificationWindow(drawer, title, text, 0);
+      });
 }
 
 // Tells the peer's macXenos (its QoS responder) this console's XNADDR, as a
-// console's key exchange does before the first secure packet.
-static void SendPeerHello(const XNADDR& peer, const std::array<uint8_t, 8>& kid) {
+// console's key exchange does before the first secure packet, and this
+// copy's networking version.
+static void SendPeerHello(const XNADDR& peer, const std::array<uint8_t, 8>& kid,
+                          uint8_t flags) {
   XNADDR own = {};
   FillTitleXnAddrInternal(&own);
   sockaddr_in to = {};
@@ -531,13 +549,16 @@ static void SendPeerHello(const XNADDR& peer, const std::array<uint8_t, 8>& kid)
   if (!to.sin_addr.s_addr) {
     return;
   }
-  uint8_t msg[kQosHeaderSize + sizeof(XNADDR)] = {};
-  std::memcpy(msg, kQosMagic, 4);
-  msg[4] = kQosVersion;
-  msg[5] = kQosTypeHello;
-  std::memcpy(msg + 12, kid.data(), 8);
-  std::memcpy(msg + 20, own.abEnet, 6);
-  std::memcpy(msg + kQosHeaderSize, &own, sizeof(own));
+  XNetHello hello;
+  hello.xnkid = kid;
+  std::memcpy(hello.xnaddr.data(), &own, sizeof(own));
+  hello.protocol_version = XNetAdvertisedProtocolVersion();
+  // Version 0 (only by --xnet_protocol_version_override) sends the
+  // unversioned hello of early 1.2 builds.
+  hello.versioned = hello.protocol_version != 0;
+  hello.flags = flags;
+  hello.build = XNetLocalBuildName();
+  const std::vector<uint8_t> msg = EncodeXNetHello(hello);
 #ifdef XE_PLATFORM_WIN32
   SOCKET fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (fd == INVALID_SOCKET) return;
@@ -545,13 +566,178 @@ static void SendPeerHello(const XNADDR& peer, const std::array<uint8_t, 8>& kid)
   int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (fd < 0) return;
 #endif
-  sendto(fd, reinterpret_cast<const char*>(msg), sizeof(msg), 0,
+  sendto(fd, reinterpret_cast<const char*>(msg.data()), int(msg.size()), 0,
          reinterpret_cast<sockaddr*>(&to), sizeof(to));
 #ifdef XE_PLATFORM_WIN32
   closesocket(fd);
 #else
   close(fd);
 #endif
+}
+
+// A peer's hello (see kQosTypeHello): remember its XNADDR under the IN_ADDR
+// its packets arrive with here, and its networking version. `from_ip` is the
+// datagram's source (host order).
+static void NotePeerHello(const uint8_t* msg, size_t length, uint32_t from_ip) {
+  XNetHello hello;
+  if (!DecodeXNetHello(msg, length, &hello)) {
+    return;
+  }
+  XNADDR peer = {};
+  std::memcpy(&peer, hello.xnaddr.data(), sizeof(peer));
+  const uint32_t peer_ip = ntohl(peer.ina.s_addr);
+  uint32_t in_addr = 0;
+  if (const uint32_t instance = LocalInstanceFromXnAddr(peer)) {
+    if (instance == XNetLocalInstance()) {
+      return;
+    }
+    in_addr = kXNetLocalSecureBase | instance;
+  } else if (peer_ip && !XNetIsLocalHostAddr(peer_ip)) {
+    // Keyed by the address the peer reports, not the datagram's source: a
+    // Mac with two interfaces on the LAN may send from the other one.
+    in_addr = DeterministicVirtualIP(peer_ip);
+  } else {
+    return;
+  }
+  XNetPeerEntry entry;
+  entry.xnaddr = peer;
+  entry.xnkid = hello.xnkid;
+  bool fresh;
+  {
+    std::lock_guard<std::mutex> lock(xnet_state_mutex);
+    fresh = !xnet_hello_peers.contains(in_addr);
+    xnet_hello_peers[in_addr] = entry;
+  }
+  const std::string label = PeerLabel(peer);
+  const uint32_t our_version = XNetAdvertisedProtocolVersion();
+  const auto known_before = xnet_peer_versions.SourceOf(in_addr);
+  const auto notice =
+      xnet_peer_versions.OnHello(in_addr, label, hello, our_version,
+                                 XNetPeerVersionTable::Clock::now());
+  if (fresh ||
+      known_before != XNetPeerVersionTable::Source::kVersionedHello) {
+    XELOGI("XNet hello: {:08X} is {} MAC={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:"
+           "{:02X}, System Link networking v{}{}{}",
+           in_addr, label, peer.abEnet[0], peer.abEnet[1], peer.abEnet[2],
+           peer.abEnet[3], peer.abEnet[4], peer.abEnet[5],
+           hello.protocol_version,
+           hello.versioned ? ", macXenos " : " (unversioned hello)",
+           hello.versioned ? hello.build : std::string());
+  }
+  if (notice) {
+    ReportPeerVersion(*notice);
+  }
+  // A Mac on the LAN twice (Wi-Fi and Ethernet) may send its game packets
+  // from the address it does not report: its version also goes under the
+  // address the hello came from, so its traffic is not taken for a silent
+  // (version 0) peer.
+  // (The notice, if any, was already given under the reported address.)
+  if (from_ip && !XNetIsLocalHostAddr(from_ip) &&
+      DeterministicVirtualIP(from_ip) != in_addr) {
+    xnet_peer_versions.OnHello(DeterministicVirtualIP(from_ip), label, hello,
+                               our_version,
+                               XNetPeerVersionTable::Clock::now());
+  }
+  // A peer that does not know our version yet asks for it; a reply is never
+  // answered, so two copies exchange at most one hello each way per connect.
+  if ((hello.flags & kXNetHelloWantReply) &&
+      !(hello.flags & kXNetHelloIsReply)) {
+    SendPeerHello(peer, hello.xnkid, kXNetHelloIsReply);
+  }
+}
+
+// The title started talking to a peer (its first XNetXnAddrToInAddr, its
+// first secure packet, XNetConnect, or a lookup of a peer it has only received
+// from). True when the peer's version is still unknown: the hello sent now
+// asks for one back (resent once after XNetPeerVersionTable::kResend), and
+// without one in XNetPeerVersionTable::kGrace the peer counts as version 0.
+// Call without xnet_state_mutex held.
+static bool NotePeerSession(uint32_t in_addr, const XNADDR& peer,
+                            const std::array<uint8_t, 8>& kid) {
+  if (!xnet_peer_versions.OnSession(in_addr, PeerLabel(peer),
+                                    XNetPeerVersionTable::Clock::now())) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  xnet_pending_hellos[in_addr] = XNetPendingHello{peer, kid};
+  return true;
+}
+
+static void EnsureQosResponderStarted();
+
+void XNetNotePeerTraffic(uint32_t guest_addr) {
+  if (!cvars::xnet_peer_hello || xnet_peer_versions.Tracking(guest_addr)) {
+    return;
+  }
+  // Address the peer the way XNetInAddrToXnAddr does for a peer known only
+  // from its packets: same-Mac copy N 02:(57+N):<IPv4>, another Mac 02:58.
+  XNADDR peer = {};
+  std::array<uint8_t, 8> kid = {};
+  uint32_t peer_ip = 0;
+  uint8_t mac_id = 0;
+  if (const uint32_t instance = XNetLocalInstanceFromGuestAddr(guest_addr)) {
+    if (instance == XNetLocalInstance()) {
+      return;  // this copy itself: never asked (its own hello is ignored)
+    }
+    peer_ip = OwnLanIpCached();
+    mac_id = uint8_t(0x57 + instance);
+  }
+  {
+    std::lock_guard<std::mutex> lock(xnet_state_mutex);
+    if (xnet_keys.size() == 1) {
+      kid = xnet_keys.begin()->first;
+    }
+    if (auto it = xnet_peers.find(guest_addr); it != xnet_peers.end()) {
+      peer = it->second.xnaddr;
+      kid = it->second.xnkid;
+      peer_ip = 0;
+    } else if (!peer_ip) {
+      if (auto lit = xnet_learned_hosts.find(guest_addr);
+          lit != xnet_learned_hosts.end()) {
+        peer_ip = lit->second;
+        mac_id = 0x58;
+      }
+    }
+  }
+  if (peer_ip) {
+    peer.ina.s_addr = htonl(peer_ip);
+    peer.abEnet[0] = 0x02;
+    peer.abEnet[1] = mac_id;
+    peer.abEnet[2] = uint8_t(peer_ip >> 24);
+    peer.abEnet[3] = uint8_t(peer_ip >> 16);
+    peer.abEnet[4] = uint8_t(peer_ip >> 8);
+    peer.abEnet[5] = uint8_t(peer_ip);
+  }
+  if (!peer.ina.s_addr) {
+    return;
+  }
+  EnsureQosResponderStarted();
+  if (NotePeerSession(guest_addr, peer, kid)) {
+    SendPeerHello(peer, kid, kXNetHelloWantReply);
+  }
+}
+
+static void ExpirePeerVersions() {
+  for (const uint32_t key :
+       xnet_peer_versions.DueForResend(XNetPeerVersionTable::Clock::now())) {
+    XNetPendingHello pending;
+    {
+      std::lock_guard<std::mutex> lock(xnet_state_mutex);
+      auto it = xnet_pending_hellos.find(key);
+      if (it == xnet_pending_hellos.end()) {
+        continue;
+      }
+      pending = it->second;
+      xnet_pending_hellos.erase(it);
+    }
+    XELOGD("XNet hello: no answer from {:08X} yet, asking again", key);
+    SendPeerHello(pending.xnaddr, pending.xnkid, kXNetHelloWantReply);
+  }
+  for (const auto& notice : xnet_peer_versions.Expire(
+           XNetPeerVersionTable::Clock::now(),
+           XNetAdvertisedProtocolVersion())) {
+    ReportPeerVersion(notice);
+  }
 }
 
 static void EnsureQosResponderStarted() {
@@ -600,6 +786,7 @@ static void EnsureQosResponderStarted() {
 
     std::vector<uint8_t> buf(2048);
     while (!xnet_qos_responder_stop.load()) {
+      ExpirePeerVersions();
 #ifndef XE_PLATFORM_WIN32
       struct pollfd pfd = {};
       pfd.fd = fd;
@@ -619,9 +806,10 @@ static void EnsureQosResponderStarted() {
                         reinterpret_cast<sockaddr*>(&from), &from_len);
       if (n < static_cast<decltype(n)>(kQosHeaderSize)) continue;
       if (std::memcmp(buf.data(), kQosMagic, 4) != 0) continue;
-      if (buf[4] == kQosVersion && buf[5] == kQosTypeHello &&
-          n >= static_cast<decltype(n)>(kQosHeaderSize + sizeof(XNADDR))) {
-        NotePeerHello(buf.data());
+      if (buf[4] == kQosVersion && buf[5] == kQosTypeHello) {
+        if (cvars::xnet_peer_hello) {
+          NotePeerHello(buf.data(), size_t(n), ntohl(from.sin_addr.s_addr));
+        }
         continue;
       }
       if (buf[4] != kQosVersion || buf[5] != kQosTypeReq) continue;
@@ -790,6 +978,8 @@ dword_result_t NetDll_XNetCleanup_entry(dword_t caller, lpvoid_t params) {
   xnet_peers.clear();
   xnet_learned_hosts.clear();
   xnet_hello_peers.clear();
+  xnet_pending_hellos.clear();
+  xnet_peer_versions.Reset();
   xnet_qos_listeners.clear();
   xnet_next_virtual_ip = 1;
   return 0;
@@ -1490,7 +1680,7 @@ dword_result_t NetDll_XNetXnAddrToInAddr_entry(dword_t caller,
     return 0;
   }
 
-  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  std::unique_lock<std::mutex> lock(xnet_state_mutex);
   auto kid = ReadXnkid(xid);
   if (!xnet_keys.contains(kid)) {
     return uint32_t(X_WSAError::X_WSAEINVAL);
@@ -1535,6 +1725,16 @@ dword_result_t NetDll_XNetXnAddrToInAddr_entry(dword_t caller,
          req_ip & 0xFF, xn_addr->abEnet[0], xn_addr->abEnet[1],
          xn_addr->abEnet[2], xn_addr->abEnet[3], xn_addr->abEnet[4],
          xn_addr->abEnet[5], mapped_ip);
+  lock.unlock();
+  // The title is about to talk to this peer (QoS probe or connect; some
+  // titles, Gears of War, never call XNetConnect): ask it for its networking
+  // version once.
+  if (cvars::xnet_peer_hello) {
+    EnsureQosResponderStarted();
+    if (NotePeerSession(mapped_ip, entry.xnaddr, kid)) {
+      SendPeerHello(entry.xnaddr, kid, kXNetHelloWantReply);
+    }
+  }
   return 0;
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetXnAddrToInAddr, kNetworking, kImplemented);
@@ -1620,20 +1820,29 @@ dword_result_t NetDll_XNetInAddrToXnAddr_entry(dword_t caller, dword_t in_addr,
     if (xn_addr) {
       *xn_addr = peer;
     }
+    // The session key, when there is just one (a System Link session).
+    std::array<uint8_t, 8> kid = {};
+    if (xnet_keys.size() == 1) {
+      kid = xnet_keys.begin()->first;
+    }
     if (xid) {
-      // The session key, when there is just one (a System Link session).
-      std::array<uint8_t, 8> kid = {};
-      if (xnet_keys.size() == 1) {
-        kid = xnet_keys.begin()->first;
-      }
       std::memcpy(xid, kid.data(), 8);
     }
+    lock.unlock();
     XELOGD("XNetInAddrToXnAddr: {:08X} not looked up yet -> {}.{}.{}.{} "
            "MAC={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
            uint32_t(in_addr), peer_ip >> 24, (peer_ip >> 16) & 0xFF,
            (peer_ip >> 8) & 0xFF, peer_ip & 0xFF, peer.abEnet[0],
            peer.abEnet[1], peer.abEnet[2], peer.abEnet[3], peer.abEnet[4],
            peer.abEnet[5]);
+    // Heard only through guest traffic, no hello: ask it for its version (a
+    // peer from before networking versions never answers and counts as v0).
+    if (cvars::xnet_peer_hello) {
+      EnsureQosResponderStarted();
+      if (NotePeerSession(uint32_t(in_addr), peer, kid)) {
+        SendPeerHello(peer, kid, kXNetHelloWantReply);
+      }
+    }
     return 0;
   }
   if (xn_addr) {
@@ -1729,7 +1938,10 @@ dword_result_t NetDll_XNetConnect_entry(dword_t caller, dword_t in_addr) {
     XELOGD("XNetConnect: peer {:08X} -> CONNECTED", uint32_t(in_addr));
   }
   if (hello) {
-    SendPeerHello(hello_to, hello_kid);
+    // The reply to our hello also carries the peer's networking version.
+    EnsureQosResponderStarted();
+    const bool ask = NotePeerSession(uint32_t(in_addr), hello_to, hello_kid);
+    SendPeerHello(hello_to, hello_kid, ask ? kXNetHelloWantReply : 0);
   }
   return 0;
 }

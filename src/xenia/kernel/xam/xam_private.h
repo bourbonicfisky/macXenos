@@ -56,6 +56,10 @@ uint32_t XNetLocalInstanceFromGuestAddr(uint32_t guest_addr_host_order);
 bool XNetIsLocalHostAddr(uint32_t host_ip_host_order);
 // True once the title has registered or created a key (secure traffic).
 bool XNetHasKeys();
+// A guest packet arrived from secure peer `guest_addr` (0.x.y.z): the first
+// time, the networking version check asks that peer for its version
+// (xnet_protocol.h). Cheap after that.
+void XNetNotePeerTraffic(uint32_t guest_addr_host_order);
 
 // --log_input_census: logs each new (api, args, result, guest caller) tuple
 // once, and per-tuple call counts every 5 s.

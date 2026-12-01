@@ -32,6 +32,7 @@
 #include "xenia/debug/ui/debug_window.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/xam/xam_module.h"
+#include "xenia/kernel/xam/xnet_protocol.h"
 #include "xenia/ui/file_picker.h"
 #include "xenia/ui/window.h"
 #include "xenia/ui/window_listener.h"
@@ -659,6 +660,15 @@ bool EmulatorApp::OnInitialize() {
   }
   cache_root = std::filesystem::absolute(cache_root);
   XELOGI("Host cache root: {}", cache_root);
+  // System Link between copies of macXenos: copies compare this in their
+  // hello (kernel/xam/xnet_protocol.h).
+  XELOGI("System Link networking protocol v{} ({}){}",
+         kernel::xam::XNetAdvertisedProtocolVersion(),
+         kernel::xam::XNetLocalBuildName(),
+         kernel::xam::XNetAdvertisedProtocolVersion() ==
+                 kernel::xam::kXNetMacXenosProtocolVersion
+             ? ""
+             : " [--xnet_protocol_version_override]");
 
   if (cvars::discord) {
     discord::DiscordPresence::Initialize();
