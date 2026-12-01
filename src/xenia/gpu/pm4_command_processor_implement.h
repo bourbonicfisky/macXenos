@@ -925,8 +925,28 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
       if (wait >= 0x100) {
         PrepareForWait();
         if (!cvars::vsync) {
-          // User wants it fast and dangerous.
-          // do nothing
+          // User wants it fast: spin without sleeping. The wait still has
+          // to run its backend hooks and count its time, or with vsync off
+          // nothing commits deferred GPU work while the CP waits (the stall
+          // commit after WaitRegMemStallUs, lazy commit requests and the
+          // idle re-arm in OnIdlePoll), and a guest thread that waits on
+          // that work never writes what the CP waits for (Battlefield 3's
+          // command buffer token). The "stuck" log needs the time too.
+          // slept_us is the time since the first miss here.
+          // XE_CP_WAIT_NOVSYNC_HOOKS=0 restores the bare spin.
+          static const bool s_novsync_hooks = [] {
+            const char* v = std::getenv("XE_CP_WAIT_NOVSYNC_HOOKS");
+            return !(v && v[0] == '0' && !v[1]);
+          }();
+          if (s_novsync_hooks) {
+            xe::threading::MaybeYield();
+            slept_us = uint64_t(
+                std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - first_miss)
+                    .count());
+            OnIdlePoll();
+            ReturnFromWait();
+          }
         } else {
           const uint64_t interval_us = uint64_t(wait / 0x100) * 1000;
           const uint64_t sleep_us =

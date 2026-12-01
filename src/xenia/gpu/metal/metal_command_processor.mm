@@ -7632,6 +7632,53 @@ void MetalCommandProcessor::ServiceLazyCommitRequest() {
   lazy_commit_request_.store(0, std::memory_order_release);
 }
 
+// A read fault on a lazily published page whose producer it cannot publish
+// yet lets the read see the old bytes, clears the page's read watch and
+// leaves the re-arm to the next commit (lazy_rearm_needed_, consumed right
+// after [commit]). The producer may be in the open command buffer (its own
+// commit re-arms) or, in the fault's locked pass, committed but not finished:
+// that commit has already looked at the flag. While the CP sits in a
+// WAIT_REG_MEM on the faulting thread no further commit comes, the page is
+// never watched again, and the thread keeps reading RAM without the GPU's
+// write. Battlefield 3 froze this way ("WAIT_REG_MEM stuck" on its command
+// buffer token): each frame a memexport into its job queue releases a gate
+// job, the CP then waits for the recording that job starts, and the
+// JobManagers' polls of the queue raced the 1 ms stall commit
+// (OnWaitRegMemStalled). Stuck state: flag set, every submission complete,
+// the queue page still owned by the gate export and not read-watched.
+// So re-arm from the idle and wait loops as well, once no armed record is
+// left in the open command buffer (those still have a commit coming).
+// XE_METAL_IDLE_REARM=0 is the rollback.
+void MetalCommandProcessor::ServiceLazyRearm() {
+  static const bool s_idle_rearm = metal::ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_IDLE_REARM"), true);
+  if (!s_idle_rearm ||
+      !lazy_rearm_needed_.load(std::memory_order_acquire)) {
+    return;
+  }
+  const uint64_t encoding = CurrentEncodingSubmission();
+  for (const PendingMemexport& me : pending_memexports_) {
+    if (me.lazy_armed && me.submission >= encoding) {
+      return;
+    }
+  }
+  for (const PendingWriteback& wb : pending_writebacks_) {
+    if (wb.lazy_armed && wb.submission >= encoding) {
+      return;
+    }
+  }
+  if (lazy_rearm_needed_.exchange(false, std::memory_order_acq_rel)) {
+    static std::atomic<uint64_t> s_idle_rearms{0};
+    const uint64_t n = ++s_idle_rearms;
+    if (n <= 4 || (n & 4095) == 0) {
+      XELOGI("MetalLazyRearm: idle re-arm #{} (submission {}, completed {})",
+             n, uint64_t(submission_counter_),
+             completed_submission_.load(std::memory_order_acquire));
+    }
+    RearmLazyPublications();
+  }
+}
+
 // Diagnostics XE_METAL_DUMP_RT / XE_METAL_DUMP_RT_PS (see the block): called
 // from every IssueDraw encode path that ends a draw, including the
 // geometry-emulated one that returns before the common tail.

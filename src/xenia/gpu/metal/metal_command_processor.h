@@ -1079,7 +1079,13 @@ class MetalCommandProcessor : public CommandProcessor {
   void PumpCompletedActions();
   void DumpBoundColorRtDiagnostic(const Shader* pixel_shader);
   void ServiceLazyCommitRequest();
-  void OnIdlePoll() override { ServiceLazyCommitRequest(); }
+  void OnIdlePoll() override {
+    ServiceLazyCommitRequest();
+    ServiceLazyRearm();
+  }
+  // Re-arms lazily published pages whose watch a stale read fault cleared
+  // after the commit that would have re-armed them (see the definition).
+  void ServiceLazyRearm();
   void OnWaitRegMemStalled() override;
   uint64_t WaitRegMemStallUs() const override;
 
