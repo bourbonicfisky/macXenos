@@ -545,6 +545,10 @@ class MetalCommandProcessor : public CommandProcessor {
   // XE_METAL_RECT_VS=1: expand even for titles whose config sets
   // metal_rect_vs_title_off.
   bool rect_vs_env_forced_ = false;
+  // Geometry emulation keeps each object threadgroup's payload of vertices
+  // below the top of the 16 KB payload on Apple GPUs older than Apple9
+  // (metal_geometry_payload_guard; GeometryPayloadGuardVertexSize).
+  bool geometry_payload_guard_ = false;
   // Auto-indexed quad lists become triangle lists through the shared
   // primitive processor instead of MSC geometry emulation: the mesh-shader
   // quad expansion streaks Red Dead's foliage on AMD (RX 6900 XT, 2026-10-10).

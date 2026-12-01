@@ -209,6 +209,15 @@ DEFINE_bool(
     "problem. XE_METAL_POINT_VS=0/1 overrides this setting.",
     "GPU");
 DEFINE_bool(
+    metal_geometry_payload_guard, true,
+    "On Apple GPUs older than Apple9 (M1, M2), give the Metal object+mesh "
+    "geometry emulation (rectangle lists) fewer primitives per object "
+    "threadgroup when their vertices would fill the 16 KB payload to the top. "
+    "A full payload drew 2006 FIFA World Cup's crowd as long green and black "
+    "streaks on an M1 Max. Turn off only to troubleshoot a rendering "
+    "problem. XE_METAL_GEO_PAYLOAD_GUARD=0/1 overrides this setting.",
+    "GPU");
+DEFINE_bool(
     metal_msaa_clear_fold, true,
     "Draw the Xbox 360's 2x/4x MSAA fast clears straight into the matching "
     "1x view of the same EDRAM instead of copying the whole surface out and "
@@ -1906,6 +1915,48 @@ static uint32_t GeometryEmulationChunkVertices(IRRuntimePrimitiveType primitive,
   return uint32_t(std::min<uint64_t>(chunk, draw_vertices));
 }
 
+// The vertex size to give the shader-converter runtime for a geometry-
+// emulation draw on GPUs with geometry_payload_guard_. The runtime packs as
+// many input primitives into one object threadgroup as the 16 KB payload
+// holds (16384 - 32 bytes of metadata, at most 256 threads), so 64-byte
+// vertices fill it to 16352 bytes (85 rectangles). On the M1 Max (Apple7,
+// macOS 27.0.1) a payload that full lost vertices: 2006 FIFA World Cup's crowd
+// (auto-indexed rectangle lists of 90-1460 rectangles, 64-byte vertices) drew
+// corners from the wrong vertices, a different set of long streaks on every
+// replay of the same trace. 84 rectangles per threadgroup (16160 bytes) drew
+// it clean, as did 48-byte vertices at 85 (12240 bytes); the M4 (Apple9)
+// draws 85 clean. The runtime sizes the threadgroup from the vertex size it
+// is given (the shaders' payload layout uses the real one), so a larger
+// stand-in size gives fewer primitives per threadgroup.
+static uint32_t GeometryPayloadGuardVertexSize(IRRuntimePrimitiveType primitive,
+                                               uint32_t vertex_size,
+                                               uint32_t max_input_primitives) {
+  // Vertex bytes per object threadgroup kept below the payload's top.
+  constexpr uint32_t kPayloadVertexBudget = 16384u - 32u - 256u;
+  const uint32_t per_primitive =
+      primitive == IRRuntimePrimitiveTypePoint         ? 1u
+      : primitive == IRRuntimePrimitiveTypeLineWithAdj ? 4u
+                                                       : 3u;
+  if (!vertex_size || !max_input_primitives) {
+    return vertex_size;
+  }
+  // IRRuntimeCalculateDrawInfoForGSEmulation's primitives per threadgroup.
+  auto runtime_primitives = [&](uint32_t size) {
+    uint32_t primitives =
+        (((16384u - 32u) / size) / per_primitive) * per_primitive /
+        per_primitive;
+    primitives = std::min(primitives, 1024u * max_input_primitives);
+    return std::min(primitives, 256u / per_primitive);
+  };
+  uint32_t size = vertex_size;
+  while (size < 16384u - 32u &&
+         runtime_primitives(size) * per_primitive * vertex_size >
+             kPayloadVertexBudget) {
+    ++size;
+  }
+  return size;
+}
+
 // Point sprites: expand in the vertex shader (the guest point drawn as a
 // two-triangle strip of 4 host vertices, Shader::HostVertexShaderType::
 // kPointListAsTriangleStrip) instead of the shader-converter object+mesh
@@ -3234,6 +3285,22 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
   if (rect_vs_expansion_) {
     XELOGI("MetalCommandProcessor: rectangle lists expand in the vertex "
            "shader");
+  }
+  // Apple GPUs older than Apple9 (GeometryPayloadGuardVertexSize).
+  {
+    bool apple9 = false;
+    if (@available(macOS 14.0, *)) {
+      apple9 = [device supportsFamily:MTLGPUFamilyApple9];
+    }
+    geometry_payload_guard_ =
+        [device supportsFamily:MTLGPUFamilyApple7] && !apple9 &&
+        cvars::metal_geometry_payload_guard;
+    if (const char* v = std::getenv("XE_METAL_GEO_PAYLOAD_GUARD")) {
+      geometry_payload_guard_ = v[0] == '1';
+    }
+    if (geometry_payload_guard_) {
+      XELOGI("MetalCommandProcessor: geometry emulation payload guard on");
+    }
   }
 
 
@@ -15144,7 +15211,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   // reduce-apple-gpu-frametime handoff.
   if (use_geometry_emulation) {
     IRRuntimeGeometryPipelineConfig geometry_config = {};
-    geometry_config.gsVertexSizeInBytes = gs_vertex_size;
     geometry_config.gsMaxInputPrimitivesPerMeshThreadgroup =
         gs_max_input_primitives;
     // The runtime primitive matches the GS input topology: rectangle lists
@@ -15167,6 +15233,22 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       default:
         geometry_primitive = IRRuntimePrimitiveTypeTriangle;
         break;
+    }
+    geometry_config.gsVertexSizeInBytes =
+        geometry_payload_guard_
+            ? GeometryPayloadGuardVertexSize(geometry_primitive,
+                                             gs_vertex_size,
+                                             gs_max_input_primitives)
+            : gs_vertex_size;
+    if (geometry_config.gsVertexSizeInBytes != gs_vertex_size) {
+      static bool s_payload_guard_logged = false;
+      if (!s_payload_guard_logged) {
+        s_payload_guard_logged = true;
+        XELOGI("MetalCommandProcessor: geometry payload guard engaged, first "
+               "draw={} type={} vertices={} vertex_size={} as {}",
+               trace_draw_index_, uint32_t(geometry_type), index_count,
+               gs_vertex_size, geometry_config.gsVertexSizeInBytes);
+      }
     }
     if (index_buffer_info && index_buffer_info->guest_base) {
       uint32_t index_size =
