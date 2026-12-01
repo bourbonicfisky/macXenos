@@ -179,7 +179,7 @@ smoother.
 | F1 2011 | Time Trial, Melbourne | 30 <sup>b</sup> | – | 30 <sup>d</sup> | 30 <sup>a</sup> |  |
 | Fable II | Childhood, Bowerstone at night | 30 <sup>a</sup> | 30 <sup>b</sup> | 28 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Fable III | New game, the Prince's bedroom | 30 <sup>c</sup> | 30 <sup>c</sup> | 30 <sup>c</sup> | 30 <sup>a</sup> | Fixed in 1.2: in 1.1 and earlier it could stop on a black screen loading after character select |
-| Family Games (demo disc) | The Kung Fu Panda demo, Po on the walkway above the river at first control | 60 <sup>f</sup> | – | – | – | Fixed in 1.2: in 1.1 no demo started from the menu. The Kung Fu Panda demo crashed once during its opening (1 of 7 tests) |
+| Family Games (demo disc) | The Kung Fu Panda demo, Po on the walkway above the river at first control | 60 <sup>f</sup> | – | – | – | Fixed in 1.2: in 1.1 no demo started from the menu. A rare crash in the Kung Fu Panda demo's opening (1 of 7 tests) is fixed with a built-in game patch |
 | Fallout: New Vegas | Doc Mitchell's house | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Far Cry 2 | Opening taxi ride | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Far Cry 3 | Opening (the cage) | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | At 2x internal resolution a magenta band can smear down from the top of the picture |
