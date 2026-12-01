@@ -89,6 +89,16 @@ DEFINE_uint32(xnet_qos_port, 3075,
               "discovery and RTT probing.",
               "Network");
 
+DEFINE_uint32(
+    xnet_local_instance, 0,
+    "System Link between copies of macXenos on one Mac. 0 (default): one "
+    "copy per Mac. 1-4: this copy's number; give every copy its own. Copies "
+    "share the Mac's address, so copy N binds the game's ports (N-1)*100 "
+    "above the usual ones, reports a MAC address that carries N, and sends "
+    "System Link broadcasts to every copy's ports. Copy 1 keeps the usual "
+    "ports.",
+    "Network");
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -352,6 +362,77 @@ static std::atomic<bool> xnet_qos_responder_stop{false};
 static std::thread xnet_qos_responder_thread;
 
 static void FillTitleXnAddrInternal(XNADDR* addr_ptr);
+static void DetectLanIdentity(uint32_t* out_ip_net_order, uint8_t out_mac[6]);
+
+uint32_t XNetLocalInstance() {
+  const uint32_t instance = cvars::xnet_local_instance;
+  return instance <= kXNetLocalInstanceMax ? instance : 0;
+}
+
+uint16_t XNetLocalPortOffset(uint32_t instance) {
+  if (!XNetLocalInstance() || instance < 1 ||
+      instance > kXNetLocalInstanceMax) {
+    return 0;
+  }
+  return uint16_t((instance - 1) * kXNetLocalPortStride);
+}
+
+uint32_t XNetLocalInstanceFromGuestAddr(uint32_t guest_addr) {
+  if (!XNetLocalInstance()) {
+    return 0;
+  }
+  const uint32_t base = guest_addr & ~0xFFu;
+  const uint32_t instance = guest_addr & 0xFFu;
+  if ((base != kXNetLocalAliasBase && base != kXNetLocalSecureBase) ||
+      instance < 1 || instance > kXNetLocalInstanceMax) {
+    return 0;
+  }
+  return instance;
+}
+
+// The LAN address this copy reports, host order. Detection opens a socket
+// and walks the interfaces, so it is cached for a second (it runs per packet
+// on the same-Mac path).
+static uint32_t OwnLanIpCached() {
+  static std::mutex mutex;
+  static uint32_t ip = 0;
+  static std::chrono::steady_clock::time_point when;
+  const auto now = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lock(mutex);
+  if (!ip || now - when > std::chrono::seconds(1)) {
+    uint32_t ip_net = 0;
+    uint8_t mac[6] = {};
+    DetectLanIdentity(&ip_net, mac);
+    ip = ntohl(ip_net);
+    when = now;
+  }
+  return ip;
+}
+
+bool XNetIsLocalHostAddr(uint32_t host_ip) {
+  return host_ip == INADDR_LOOPBACK || host_ip == OwnLanIpCached();
+}
+
+// The same-Mac copy an XNADDR names (see DetectLanIdentity), else 0.
+static uint32_t LocalInstanceFromXnAddr(const XNADDR& addr) {
+  if (!XNetLocalInstance()) {
+    return 0;
+  }
+  const uint32_t ip = ntohl(addr.ina.s_addr);
+  if (ip != OwnLanIpCached() || addr.abEnet[0] != 0x02 ||
+      addr.abEnet[1] < 0x58 || addr.abEnet[1] > 0x57 + kXNetLocalInstanceMax ||
+      addr.abEnet[2] != uint8_t(ip >> 24) ||
+      addr.abEnet[3] != uint8_t(ip >> 16) ||
+      addr.abEnet[4] != uint8_t(ip >> 8) || addr.abEnet[5] != uint8_t(ip)) {
+    return 0;
+  }
+  return uint32_t(addr.abEnet[1] - 0x57);
+}
+
+bool XNetHasKeys() {
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  return !xnet_keys.empty();
+}
 
 static bool IsZeroMac(const uint8_t mac[6]) {
   return (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0;
@@ -377,7 +458,8 @@ static void EnsureQosResponderStarted() {
     return;
   }
   xnet_qos_responder_stop.store(false);
-  const uint16_t qos_port = uint16_t(cvars::xnet_qos_port);
+  const uint16_t qos_port =
+      uint16_t(cvars::xnet_qos_port + XNetLocalPortOffset(XNetLocalInstance()));
   xnet_qos_responder_thread = std::thread([qos_port]() {
 #ifdef XE_PLATFORM_WIN32
     SOCKET fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -544,6 +626,10 @@ bool XNetResolveVirtualToHostIP(uint32_t guest_ip_host_order,
 bool XNetResolveHostToVirtualIP(uint32_t host_ip_host_order,
                                 uint32_t* guest_ip_host_order,
                                 bool allow_implicit_secure) {
+  // Same-Mac copies share this address: XSocket tells them apart by port.
+  if (XNetLocalInstance() && XNetIsLocalHostAddr(host_ip_host_order)) {
+    return false;
+  }
   {
     std::lock_guard<std::mutex> lock(xnet_state_mutex);
     for (const auto& kv : xnet_peers) {
@@ -1163,6 +1249,17 @@ static void DetectLanIdentity(uint32_t* out_ip_net_order, uint8_t out_mac[6]) {
       ip_net = parsed.s_addr;
     }
   }
+  if (const uint32_t instance = XNetLocalInstance()) {
+    // Same-Mac copies: 02:(57+N):<IPv4>, so a peer reading this XNADDR knows
+    // which copy (and so which ports) it names. Copy 1 is the usual address.
+    const uint32_t h = ntohl(ip_net);
+    mac[0] = 0x02;
+    mac[1] = uint8_t(0x57 + instance);
+    mac[2] = uint8_t((h >> 24) & 0xFF);
+    mac[3] = uint8_t((h >> 16) & 0xFF);
+    mac[4] = uint8_t((h >> 8) & 0xFF);
+    mac[5] = uint8_t(h & 0xFF);
+  }
   if (!cvars::xnet_mac_address.empty()) {
     uint8_t parsed_mac[6] = {};
     if (ParseMacString(cvars::xnet_mac_address, parsed_mac)) {
@@ -1185,6 +1282,10 @@ static void FillTitleXnAddrInternal(XNADDR* addr_ptr) {
     XELOGI("XNet identity: IP={}.{}.{}.{} MAC={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
            (h >> 24) & 0xFF, (h >> 16) & 0xFF, (h >> 8) & 0xFF, h & 0xFF,
            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    if (const uint32_t instance = XNetLocalInstance()) {
+      XELOGI("XNet same-Mac copy {}: ports +{}", instance,
+             XNetLocalPortOffset(instance));
+    }
   }
 
   addr_ptr->ina.s_addr = ip_net;
@@ -1299,7 +1400,11 @@ dword_result_t NetDll_XNetXnAddrToInAddr_entry(dword_t caller,
   // runs (and stays in Xbox 360's 0.0.0.0/8 secure IN_ADDR space). Fall back
   // to sequential 0.0.0.x for same-host multi-instance peers or collisions.
   uint32_t mapped_ip = 0;
-  if (req_ip != 0 && req_ip != INADDR_LOOPBACK && req_ip != own_ip) {
+  if (const uint32_t peer_instance = LocalInstanceFromXnAddr(*xn_addr)) {
+    // Another copy on this Mac: an address that names it, so XSocket can
+    // send to its ports (kXNetLocalSecureBase).
+    mapped_ip = kXNetLocalSecureBase | peer_instance;
+  } else if (req_ip != 0 && req_ip != INADDR_LOOPBACK && req_ip != own_ip) {
     const uint32_t candidate = DeterministicVirtualIP(req_ip);
     if (!xnet_peers.contains(candidate)) {
       mapped_ip = candidate;
@@ -1629,12 +1734,20 @@ dword_result_t NetDll_XNetQosLookup_entry(
         dst.sin_family = AF_INET;
         // Same-machine peers share our LAN IP, so broadcast with target MAC
         // so SO_REUSEPORT delivers the request to the peer instance.
-        const bool same_host =
+        bool same_host =
             (peer_ip_host == 0 || peer_ip_host == INADDR_LOOPBACK ||
              peer_ip_host == own_ip_host);
         dst.sin_addr.s_addr =
             htonl(same_host ? INADDR_BROADCAST : peer_ip_host);
         dst.sin_port = htons(qos_port);
+        if (const uint32_t peer_instance =
+                LocalInstanceFromXnAddr(peer.xnaddr)) {
+          // Another copy on this Mac answers on its own QoS port.
+          same_host = false;
+          dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+          dst.sin_port =
+              htons(uint16_t(qos_port + XNetLocalPortOffset(peer_instance)));
+        }
 
         for (uint32_t p = 0; p < probes_to_send && !task_ptr->cancel.load();
              ++p) {

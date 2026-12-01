@@ -32,6 +32,31 @@ bool XNetResolveHostToVirtualIP(uint32_t host_ip_host_order,
                                 uint32_t* guest_ip_host_order,
                                 bool allow_implicit_secure = false);
 
+// Same-Mac System Link (--xnet_local_instance). Copies of macXenos on one Mac
+// share its IP address, so each copy N binds the title's ports
+// (N-1) * kXNetLocalPortStride above the usual host port and the guest sees
+// another copy M at an address that carries M: 127.0.88.M for plain traffic,
+// 0.255.88.M once secure (the 0.x.y.z space XNetXnAddrToInAddr hands out).
+constexpr uint32_t kXNetLocalInstanceMax = 4;
+constexpr uint16_t kXNetLocalPortStride = 100;
+constexpr uint32_t kXNetLocalAliasBase = 0x7F005800u;   // 127.0.88.0
+constexpr uint32_t kXNetLocalSecureBase = 0x00FF5800u;  // 0.255.88.0
+// A socket the title binds to port 0 (or uses unbound) gets a port from its
+// copy's own range, [base + (N-1) * span, base + N * span), so a peer can
+// tell which copy a random-port packet came from (--xnet_local_ephemeral_ports).
+constexpr uint16_t kXNetLocalEphemeralBase = 49152;
+constexpr uint16_t kXNetLocalEphemeralSpan = 256;
+// This copy's number (1..kXNetLocalInstanceMax), or 0 when the mode is off.
+uint32_t XNetLocalInstance();
+// Port offset of copy `instance` (0 for copy 1 and when the mode is off).
+uint16_t XNetLocalPortOffset(uint32_t instance);
+// The copy a guest address names (127.0.88.M or 0.255.88.M), else 0.
+uint32_t XNetLocalInstanceFromGuestAddr(uint32_t guest_addr_host_order);
+// True for this Mac's own LAN address or the loopback address.
+bool XNetIsLocalHostAddr(uint32_t host_ip_host_order);
+// True once the title has registered or created a key (secure traffic).
+bool XNetHasKeys();
+
 // --log_input_census: logs each new (api, args, result, guest caller) tuple
 // once, and per-tuple call counts every 5 s.
 void InputCensusNote(const char* api, uint32_t a, uint32_t b, uint32_t c,
