@@ -276,6 +276,8 @@ if(APPLE)
     "-framework AppKit"
     "-framework QuartzCore"
     "-framework Metal"
+    # Local Network permission check (kernel/xam/xnet_local_network.cc).
+    "-framework Network"
     dl
     pthread
     # macOS keeps iconv in a separate libiconv (glibc bundles it on Linux).

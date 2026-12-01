@@ -706,6 +706,14 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
     sockaddr_in native;
     ToNativeAddress(in, &native);
     ret = connect(native_handle_, (sockaddr*)&native, sizeof(native));
+#ifndef XE_PLATFORM_WIN32
+    if (ret < 0) {
+      const int connect_errno = errno;
+      xam::XNetNoteLanSendFailure(connect_errno, ntohl(native.sin_addr.s_addr),
+                                  ntohs(native.sin_port));
+      errno = connect_errno;
+    }
+#endif
   } else {
     ret = connect(native_handle_, (sockaddr*)name, name_len);
   }
@@ -1035,15 +1043,23 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
       copy_to.sin_port = htons(port);
       int r = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len,
                      flags, (sockaddr*)&copy_to, sizeof(copy_to));
+#ifndef XE_PLATFORM_WIN32
+      int send_errno = r < 0 ? errno : 0;
+#endif
       TracePacket("send-bcast", native_handle_, to, copy_to, buf_len, r, buf);
 #ifndef XE_PLATFORM_WIN32
-      if (r < 0 && (errno == ENETUNREACH || errno == EHOSTUNREACH)) {
+      if (r < 0) {
+        xam::XNetNoteLanSendFailure(send_errno, 0xFFFFFFFFu, port);
+      }
+      if (r < 0 &&
+          (send_errno == ENETUNREACH || send_errno == EHOSTUNREACH)) {
         copy_to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         r = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len,
                    flags, (sockaddr*)&copy_to, sizeof(copy_to));
+        send_errno = r < 0 ? errno : 0;
       }
       if (r < 0 && !first_errno) {
-        first_errno = errno;
+        first_errno = send_errno;
       }
 #endif
       best = std::max(best, r);
@@ -1058,16 +1074,27 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
 
   int ret = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
                    to ? (sockaddr*)&nto : nullptr, to ? sizeof(nto) : 0);
+#ifndef XE_PLATFORM_WIN32
+  const int send_errno = ret < 0 ? errno : 0;
+#endif
   if (to) {
     TracePacket("send", native_handle_, to, nto, buf_len, ret, buf);
   }
 #ifndef XE_PLATFORM_WIN32
+  if (ret < 0 && to) {
+    xam::XNetNoteLanSendFailure(send_errno, ntohl(nto.sin_addr.s_addr),
+                                ntohs(nto.sin_port));
+  }
   if (ret < 0 && to && uint32_t(to->sin_addr) == 0xFFFFFFFFu &&
-      (errno == ENETUNREACH || errno == EHOSTUNREACH)) {
+      (send_errno == ENETUNREACH || send_errno == EHOSTUNREACH)) {
     // Offline host fallback: deliver local broadcast to loopback.
     nto.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     ret = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
                  (sockaddr*)&nto, sizeof(nto));
+    return ret;
+  }
+  if (ret < 0) {
+    errno = send_errno;
   }
 #endif
   return ret;

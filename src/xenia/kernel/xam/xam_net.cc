@@ -27,6 +27,7 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
+#include "xenia/kernel/xam/xnet_local_network.h"
 #include "xenia/kernel/xam/xnet_protocol.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_error.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
@@ -114,6 +115,15 @@ DEFINE_uint32(xnet_qos_port, 3075,
               "UDP port for macXenos LAN XNetQosListen / XNetQosLookup "
               "discovery and RTT probing.",
               "Network");
+
+DEFINE_bool(xnet_local_network_notice, true,
+            "When a System Link send fails because macOS Local Network "
+            "access is off for macXenos (System Settings > Privacy & "
+            "Security > Local Network), log it and tell the player once per "
+            "session. Checked only after a title's LAN send fails, and only "
+            "the system's own answer counts (a Mac without a network, or a "
+            "peer that went away, gets no notice). false: no check.",
+            "Network");
 
 DEFINE_uint32(
     xnet_local_instance, 0,
@@ -527,6 +537,72 @@ static void ShowPeerVersionNotice(const XNetPeerVersionTable::Notice& notice) {
         XELOGI("XNet: notice shown: {}", title);
         new xe::ui::HostNotificationWindow(drawer, title, text, 0);
       });
+}
+
+// macOS Local Network privacy (xnet_local_network.h): one check at a time,
+// one notice per session. Never destroyed: a check thread may still be
+// waiting when the process exits.
+static XNetLocalNetworkMonitor& xnet_local_network_monitor =
+    *new XNetLocalNetworkMonitor();
+
+static void ShowLocalNetworkNotice() {
+  KernelState* ks = kernel_state();
+  Emulator* emulator = ks ? ks->emulator() : nullptr;
+  ui::Window* window = emulator ? emulator->display_window() : nullptr;
+  ui::ImGuiDrawer* drawer = emulator ? emulator->imgui_drawer() : nullptr;
+  if (!window || !drawer) {
+    return;
+  }
+  window->app_context().CallInUIThread([drawer]() {
+    XELOGI("XNet: notice shown: {}", XNetLocalNetworkNoticeTitle());
+    new xe::ui::HostNotificationWindow(drawer, XNetLocalNetworkNoticeTitle(),
+                                       XNetLocalNetworkNoticeText(), 0);
+  });
+}
+
+void XNetNoteLanSendFailure(int error, uint32_t dst_host_order,
+                            uint16_t port) {
+  if (!cvars::xnet_local_network_notice) {
+    return;
+  }
+  using Clock = XNetLocalNetworkMonitor::Clock;
+  if (!xnet_local_network_monitor.OnSendFailure(error, dst_host_order,
+                                                Clock::now())) {
+    return;
+  }
+  XELOGI(
+      "XNet: a send to {}.{}.{}.{}:{} failed with EHOSTUNREACH; checking "
+      "macOS Local Network access",
+      dst_host_order >> 24, (dst_host_order >> 16) & 0xFF,
+      (dst_host_order >> 8) & 0xFF, dst_host_order & 0xFF, port);
+  // Off the title's thread: the probe waits on Network.framework, and a
+  // denial is confirmed kConfirmDelay later. Detached: it holds nothing of
+  // the kernel's, and the notice looks the kernel up only when it is shown.
+  std::thread([dst_host_order, port]() {
+    for (;;) {
+      XNetLocalNetworkMonitor::Probe probe;
+      probe.lan_interface = XNetHasLanInterface(XNetListInterfaces());
+      if (probe.lan_interface) {
+        probe.path = XNetProbeLanPath(dst_host_order, port,
+                                      std::chrono::milliseconds(2000));
+      }
+      const auto verdict =
+          xnet_local_network_monitor.OnProbe(probe, Clock::now());
+      XELOGI("XNet: Local Network check: LAN interface {}, path {}: {}",
+             probe.lan_interface ? "up" : "none", XNetLanPathName(probe.path),
+             verdict.reason);
+      if (verdict.step ==
+          XNetLocalNetworkMonitor::Step::kConfirmLater) {
+        std::this_thread::sleep_for(XNetLocalNetworkMonitor::kConfirmDelay);
+        continue;
+      }
+      if (verdict.step == XNetLocalNetworkMonitor::Step::kNotify) {
+        XELOGW("{}", XNetLocalNetworkLogLine(dst_host_order));
+        ShowLocalNetworkNotice();
+      }
+      return;
+    }
+  }).detach();
 }
 
 // A peer's version was learned (hello, or silence): log a difference once

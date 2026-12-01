@@ -65,6 +65,11 @@ void XNetNotePeerTraffic(uint32_t guest_addr_host_order);
 // session (when a version difference is shown), and returns false when
 // --xnet_version_mismatch=refuse drops it.
 bool XNetFilterPeerDatagram(uint32_t guest_addr_host_order, bool outbound);
+// A title's send (or connect) to host address `dst` failed with host errno
+// `error`: EHOSTUNREACH to a LAN address may mean macOS Local Network access
+// is off for macXenos; this checks, off the caller's thread, and tells the
+// player once per session (xnet_local_network.h, --xnet_local_network_notice).
+void XNetNoteLanSendFailure(int error, uint32_t dst_host_order, uint16_t port);
 
 // --log_input_census: logs each new (api, args, result, guest caller) tuple
 // once, and per-tuple call counts every 5 s.
