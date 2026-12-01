@@ -84,6 +84,22 @@ DEFINE_string(xnet_mac_address, "",
               "XNADDR.abEnet (empty = auto-detect active LAN interface MAC).",
               "Network");
 
+DEFINE_bool(xnet_synthesize_peer_xnaddr, true,
+            "XNetInAddrToXnAddr answers for a peer this copy has only "
+            "received from (no XNetXnAddrToInAddr of its own yet) with the "
+            "XNADDR that peer reports: its LAN address and the MAC macXenos "
+            "derives for it. A console learns it from the key exchange; "
+            "Halo: Reach refuses a System Link join when the lookup fails. "
+            "false restores WSAEINVAL for such peers.",
+            "Network");
+
+DEFINE_bool(xnet_peer_hello, true,
+            "XNetConnect also tells the peer's macXenos this console's XNADDR "
+            "(one datagram to its QoS port), the part of a console's key "
+            "exchange a title can see: the peer's XNetInAddrToXnAddr then "
+            "knows this console before its own lookup. false: no hello.",
+            "Network");
+
 DEFINE_uint32(xnet_qos_port, 3075,
               "UDP port for macXenos LAN XNetQosListen / XNetQosLookup "
               "discovery and RTT probing.",
@@ -342,6 +358,9 @@ static std::mutex xnet_state_mutex;
 static std::map<std::array<uint8_t, 8>, std::array<uint8_t, 16>> xnet_keys;
 static std::map<uint32_t, XNetPeerEntry> xnet_peers;
 static std::map<uint32_t, uint32_t> xnet_learned_hosts;
+// XNADDRs peers announced with a hello, by the IN_ADDR inbound packets from
+// that peer get (same keying as xnet_peers).
+static std::map<uint32_t, XNetPeerEntry> xnet_hello_peers;
 static std::map<std::array<uint8_t, 8>, XNetQosListenerEntry>
     xnet_qos_listeners;
 static std::map<uint32_t, std::unique_ptr<XNetQosLookupTask>>
@@ -354,6 +373,8 @@ constexpr uint8_t kQosMagic[4] = {'X', 'Q', 'O', 'S'};
 constexpr uint8_t kQosVersion = 1;
 constexpr uint8_t kQosTypeReq = 0;
 constexpr uint8_t kQosTypeRsp = 1;
+// XNetConnect -> the peer's QoS port: the sender's XNADDR (after the header).
+constexpr uint8_t kQosTypeHello = 2;
 constexpr size_t kQosHeaderSize = 26;  // 4+1+1+2+4+8+6
 constexpr uint32_t kMaxQosDataBytes = 1024;
 
@@ -452,6 +473,87 @@ static void StopQosResponder() {
   }
 }
 
+static uint32_t DeterministicVirtualIP(uint32_t host_ip_host_order);
+
+// A peer's hello (see kQosTypeHello): remember its XNADDR under the IN_ADDR
+// its packets arrive with here.
+static void NotePeerHello(const uint8_t* msg) {
+  XNADDR peer = {};
+  std::memcpy(&peer, msg + kQosHeaderSize, sizeof(peer));
+  const uint32_t peer_ip = ntohl(peer.ina.s_addr);
+  uint32_t in_addr = 0;
+  if (const uint32_t instance = LocalInstanceFromXnAddr(peer)) {
+    if (instance == XNetLocalInstance()) {
+      return;
+    }
+    in_addr = kXNetLocalSecureBase | instance;
+  } else if (peer_ip && !XNetIsLocalHostAddr(peer_ip)) {
+    // Keyed by the address the peer reports, not the datagram's source: a
+    // Mac with two interfaces on the LAN may send from the other one.
+    in_addr = DeterministicVirtualIP(peer_ip);
+  } else {
+    return;
+  }
+  XNetPeerEntry entry;
+  entry.xnaddr = peer;
+  std::memcpy(entry.xnkid.data(), msg + 12, 8);
+  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  const bool fresh = !xnet_hello_peers.contains(in_addr);
+  xnet_hello_peers[in_addr] = entry;
+  if (fresh) {
+    XELOGD("XNet hello: {:08X} is {}.{}.{}.{} "
+           "MAC={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+           in_addr, peer_ip >> 24, (peer_ip >> 16) & 0xFF,
+           (peer_ip >> 8) & 0xFF, peer_ip & 0xFF, peer.abEnet[0],
+           peer.abEnet[1], peer.abEnet[2], peer.abEnet[3], peer.abEnet[4],
+           peer.abEnet[5]);
+  }
+}
+
+// Tells the peer's macXenos (its QoS responder) this console's XNADDR, as a
+// console's key exchange does before the first secure packet.
+static void SendPeerHello(const XNADDR& peer, const std::array<uint8_t, 8>& kid) {
+  XNADDR own = {};
+  FillTitleXnAddrInternal(&own);
+  sockaddr_in to = {};
+#if XE_PLATFORM_MAC
+  to.sin_len = sizeof(sockaddr_in);
+#endif
+  to.sin_family = AF_INET;
+  if (const uint32_t instance = LocalInstanceFromXnAddr(peer)) {
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    to.sin_port =
+        htons(uint16_t(cvars::xnet_qos_port + XNetLocalPortOffset(instance)));
+  } else {
+    to.sin_addr.s_addr = peer.ina.s_addr;
+    to.sin_port = htons(uint16_t(cvars::xnet_qos_port));
+  }
+  if (!to.sin_addr.s_addr) {
+    return;
+  }
+  uint8_t msg[kQosHeaderSize + sizeof(XNADDR)] = {};
+  std::memcpy(msg, kQosMagic, 4);
+  msg[4] = kQosVersion;
+  msg[5] = kQosTypeHello;
+  std::memcpy(msg + 12, kid.data(), 8);
+  std::memcpy(msg + 20, own.abEnet, 6);
+  std::memcpy(msg + kQosHeaderSize, &own, sizeof(own));
+#ifdef XE_PLATFORM_WIN32
+  SOCKET fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (fd == INVALID_SOCKET) return;
+#else
+  int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (fd < 0) return;
+#endif
+  sendto(fd, reinterpret_cast<const char*>(msg), sizeof(msg), 0,
+         reinterpret_cast<sockaddr*>(&to), sizeof(to));
+#ifdef XE_PLATFORM_WIN32
+  closesocket(fd);
+#else
+  close(fd);
+#endif
+}
+
 static void EnsureQosResponderStarted() {
   std::lock_guard<std::mutex> lock(xnet_qos_responder_mutex);
   if (xnet_qos_responder_thread.joinable()) {
@@ -517,6 +619,11 @@ static void EnsureQosResponderStarted() {
                         reinterpret_cast<sockaddr*>(&from), &from_len);
       if (n < static_cast<decltype(n)>(kQosHeaderSize)) continue;
       if (std::memcmp(buf.data(), kQosMagic, 4) != 0) continue;
+      if (buf[4] == kQosVersion && buf[5] == kQosTypeHello &&
+          n >= static_cast<decltype(n)>(kQosHeaderSize + sizeof(XNADDR))) {
+        NotePeerHello(buf.data());
+        continue;
+      }
       if (buf[4] != kQosVersion || buf[5] != kQosTypeReq) continue;
 
       std::array<uint8_t, 8> kid{};
@@ -682,6 +789,7 @@ dword_result_t NetDll_XNetCleanup_entry(dword_t caller, lpvoid_t params) {
   xnet_keys.clear();
   xnet_peers.clear();
   xnet_learned_hosts.clear();
+  xnet_hello_peers.clear();
   xnet_qos_listeners.clear();
   xnet_next_virtual_ip = 1;
   return 0;
@@ -1444,13 +1552,89 @@ dword_result_t NetDll_XNetInAddrToXnAddr_entry(dword_t caller, dword_t in_addr,
     }
     return 0;
   }
-  std::lock_guard<std::mutex> lock(xnet_state_mutex);
+  // Same-Mac copies are told apart by the address alone; read the LAN
+  // address before taking the state lock (detection has its own lock).
+  const uint32_t local_peer = XNetLocalInstanceFromGuestAddr(uint32_t(in_addr));
+  const uint32_t own_lan_ip = local_peer ? OwnLanIpCached() : 0;
+  std::unique_lock<std::mutex> lock(xnet_state_mutex);
   auto it = xnet_peers.find(uint32_t(in_addr));
-  if (it == xnet_peers.end()) {
-    if (xn_addr) {
-      std::memset(xn_addr, 0, sizeof(XNADDR));
+  if (it == xnet_peers.end() && cvars::xnet_peer_hello &&
+      (local_peer || xnet_learned_hosts.contains(uint32_t(in_addr)))) {
+    // The peer's hello left before its first packet but takes another
+    // socket; give it a moment to land.
+    for (int i = 0; i < 25 && !xnet_hello_peers.contains(uint32_t(in_addr));
+         ++i) {
+      lock.unlock();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      lock.lock();
     }
-    return uint32_t(X_WSAError::X_WSAEINVAL);
+    if (auto hit = xnet_hello_peers.find(uint32_t(in_addr));
+        hit != xnet_hello_peers.end()) {
+      if (xn_addr) {
+        *xn_addr = hit->second.xnaddr;
+      }
+      if (xid) {
+        std::memcpy(xid, hit->second.xnkid.data(), 8);
+      }
+      XELOGD("XNetInAddrToXnAddr: {:08X} not looked up yet, from its hello",
+             uint32_t(in_addr));
+      return 0;
+    }
+  }
+  if (it == xnet_peers.end()) {
+    // A peer that has only sent to us (a System Link join request arrives
+    // before this side has looked the joiner up): a console already knows its
+    // XNADDR from the key exchange. Answer with the XNADDR that peer reports
+    // (see DetectLanIdentity): same-Mac copy N is 02:(57+N):<IPv4>, another
+    // Mac without a readable hardware MAC 02:58:<IPv4>. Not recorded as a
+    // peer, so the title's own XNetXnAddrToInAddr still maps it as usual.
+    uint32_t peer_ip = 0;
+    uint8_t mac_id = 0;
+    if (cvars::xnet_synthesize_peer_xnaddr) {
+      if (local_peer) {
+        peer_ip = own_lan_ip;
+        mac_id = uint8_t(0x57 + local_peer);
+      } else if (auto lit = xnet_learned_hosts.find(uint32_t(in_addr));
+                 lit != xnet_learned_hosts.end()) {
+        peer_ip = lit->second;
+        mac_id = 0x58;
+      }
+    }
+    if (!peer_ip) {
+      if (xn_addr) {
+        std::memset(xn_addr, 0, sizeof(XNADDR));
+      }
+      return uint32_t(X_WSAError::X_WSAEINVAL);
+    }
+    XNADDR peer = {};
+    peer.ina.s_addr = htonl(peer_ip);
+    peer.abEnet[0] = 0x02;
+    peer.abEnet[1] = mac_id;
+    peer.abEnet[2] = uint8_t(peer_ip >> 24);
+    peer.abEnet[3] = uint8_t(peer_ip >> 16);
+    peer.abEnet[4] = uint8_t(peer_ip >> 8);
+    peer.abEnet[5] = uint8_t(peer_ip);
+    if (cvars::xnet_console_link) {
+      peer.abOnline[16] = 1;
+    }
+    if (xn_addr) {
+      *xn_addr = peer;
+    }
+    if (xid) {
+      // The session key, when there is just one (a System Link session).
+      std::array<uint8_t, 8> kid = {};
+      if (xnet_keys.size() == 1) {
+        kid = xnet_keys.begin()->first;
+      }
+      std::memcpy(xid, kid.data(), 8);
+    }
+    XELOGD("XNetInAddrToXnAddr: {:08X} not looked up yet -> {}.{}.{}.{} "
+           "MAC={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+           uint32_t(in_addr), peer_ip >> 24, (peer_ip >> 16) & 0xFF,
+           (peer_ip >> 8) & 0xFF, peer_ip & 0xFF, peer.abEnet[0],
+           peer.abEnet[1], peer.abEnet[2], peer.abEnet[3], peer.abEnet[4],
+           peer.abEnet[5]);
+    return 0;
   }
   if (xn_addr) {
     *xn_addr = it->second.xnaddr;
@@ -1529,13 +1713,24 @@ dword_result_t NetDll_XNetConnect_entry(dword_t caller, dword_t in_addr) {
   if (uint32_t(in_addr) == INADDR_LOOPBACK) {
     return 0;
   }
-  std::lock_guard<std::mutex> lock(xnet_state_mutex);
-  auto it = xnet_peers.find(uint32_t(in_addr));
-  if (it == xnet_peers.end()) {
-    return uint32_t(X_WSAError::X_WSAEINVAL);
+  XNADDR hello_to = {};
+  std::array<uint8_t, 8> hello_kid = {};
+  bool hello = false;
+  {
+    std::lock_guard<std::mutex> lock(xnet_state_mutex);
+    auto it = xnet_peers.find(uint32_t(in_addr));
+    if (it == xnet_peers.end()) {
+      return uint32_t(X_WSAError::X_WSAEINVAL);
+    }
+    hello = cvars::xnet_peer_hello && it->second.connect_status != 2;
+    it->second.connect_status = 2;  // XNET_CONNECT_STATUS_CONNECTED
+    hello_to = it->second.xnaddr;
+    hello_kid = it->second.xnkid;
+    XELOGD("XNetConnect: peer {:08X} -> CONNECTED", uint32_t(in_addr));
   }
-  it->second.connect_status = 2;  // XNET_CONNECT_STATUS_CONNECTED
-  XELOGD("XNetConnect: peer {:08X} -> CONNECTED", uint32_t(in_addr));
+  if (hello) {
+    SendPeerHello(hello_to, hello_kid);
+  }
   return 0;
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetConnect, kNetworking, kImplemented);
@@ -2707,14 +2902,20 @@ dword_result_t NetDll_XNetRegisterKey_entry(dword_t caller, lpvoid_t key_id,
   if (!key_id || !exchange_key) {
     return uint32_t(X_WSAError::X_WSAEINVAL);
   }
-  std::lock_guard<std::mutex> lock(xnet_state_mutex);
-  auto kid = ReadXnkid(key_id);
-  if (xnet_keys.contains(kid)) {
-    return uint32_t(X_WSAError::X_WSAEALREADY);
+  {
+    std::lock_guard<std::mutex> lock(xnet_state_mutex);
+    auto kid = ReadXnkid(key_id);
+    if (xnet_keys.contains(kid)) {
+      return uint32_t(X_WSAError::X_WSAEALREADY);
+    }
+    std::array<uint8_t, 16> key{};
+    std::memcpy(key.data(), exchange_key, 16);
+    xnet_keys[kid] = key;
   }
-  std::array<uint8_t, 16> key{};
-  std::memcpy(key.data(), exchange_key, 16);
-  xnet_keys[kid] = key;
+  if (cvars::xnet_peer_hello) {
+    // A session's peers announce themselves to the QoS port (hello).
+    EnsureQosResponderStarted();
+  }
   return 0;
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetRegisterKey, kNetworking, kImplemented);
