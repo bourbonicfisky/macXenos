@@ -205,6 +205,9 @@ class XSocket : public XObject {
   uint16_t bound_port_ = 0;
   // The host port the OS gave an implicitly bound socket (getsockname).
   uint16_t own_port_cache_ = 0;
+  // The title turned SO_REUSEADDR on (what the console's rule checks; Bind may
+  // set the host option on its own).
+  bool guest_reuseaddr_ = false;
 
   // One datagram (recvmsg with IP_RECVDSTADDR): whether it was sent to a
   // broadcast address.

@@ -65,6 +65,13 @@ DEFINE_bool(xnet_drop_own_broadcasts, true,
             "the title hears its own broadcasts, as before.",
             "Network");
 
+DEFINE_bool(xnet_console_reuseaddr_rules, true,
+            "setsockopt(SO_REUSEADDR) on a socket where the title already "
+            "turned it on fails with WSAEINVAL, as on an Xbox 360 (measured, "
+            "tools/xamgen/corpus/xnet_sockopt_rules.py). false: it succeeds "
+            "again, as before.",
+            "Network");
+
 namespace xe {
 namespace kernel {
 
@@ -604,12 +611,27 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
     }
   }
 
+  // Xbox 360: turning SO_REUSEADDR on where the title already turned it on
+  // fails with WSAEINVAL (turning it off, or on once, succeeds). Only the
+  // title's own calls count: Bind sets the host option by itself for shared
+  // System Link ports.
+  const bool reuseaddr_value =
+      level == 0xFFFF && optname == 0x0004 && native_optval == &int_val;
+  if (reuseaddr_value && int_val && guest_reuseaddr_ &&
+      cvars::xnet_console_reuseaddr_rules) {
+    last_wsa_error_ = uint32_t(X_WSAError::X_WSAEINVAL);
+    return X_STATUS_UNSUCCESSFUL;
+  }
+
   int ret = setsockopt(native_handle_, native_level, native_optname,
                        static_cast<const char*>(native_optval), native_optlen);
   if (ret < 0) {
     last_wsa_error_ = GetLastWSAError();
     XELOGE("XSocket::SetOption: failed with error {:08X}", last_wsa_error_);
     return X_STATUS_UNSUCCESSFUL;
+  }
+  if (reuseaddr_value) {
+    guest_reuseaddr_ = int_val != 0;
   }
 
   // On BSD/macOS, Winsock-style shared UDP binds (e.g. multiple instances on

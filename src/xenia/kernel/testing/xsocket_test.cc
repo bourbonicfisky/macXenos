@@ -17,6 +17,7 @@
 #include "xenia/kernel/xam/xam_private.h"
 
 DECLARE_uint32(xnet_local_instance);
+DECLARE_bool(xnet_console_reuseaddr_rules);
 DECLARE_bool(xnet_drop_own_broadcasts);
 
 namespace {
@@ -574,6 +575,66 @@ TEST_CASE("XSocket same-Mac copies tell each other's random ports apart",
   close(host);
 }
 #endif
+
+TEST_CASE("XSocket SO_REUSEADDR follows the Xbox 360 re-enable rule",
+          "[kernel][xsocket]") {
+  // Measured on a console (tools/xamgen/corpus/xnet_sockopt_rules.py).
+  auto sock = make_object<XSocket>(nullptr);
+  REQUIRE(sock->Initialize(kGuestAfInet, kGuestSockDgram,
+                           XSocket::Protocol::XE_IPPROTO_UDP) ==
+          X_STATUS_SUCCESS);
+  uint32_t on_be = xe::byte_swap<uint32_t>(1);
+  uint32_t off_be = 0;
+  uint8_t on1 = 1;
+
+  SECTION("on, then on again: WSAEINVAL; the option stays on") {
+    REQUIRE(sock->SetOption(kGuestSolSocket, kGuestSoReuseAddr, &on1, 1) ==
+            X_STATUS_SUCCESS);
+    CHECK(sock->SetOption(kGuestSolSocket, kGuestSoReuseAddr, &on_be, 4) ==
+          X_STATUS_UNSUCCESSFUL);
+    CHECK(sock->last_wsa_error() == uint32_t(X_WSAError::X_WSAEINVAL));
+    uint32_t out = 0xCDCDCDCDu;
+    uint32_t out_len = sizeof(out);
+    REQUIRE(sock->GetOption(kGuestSolSocket, kGuestSoReuseAddr, &out,
+                            &out_len) == X_STATUS_SUCCESS);
+    CHECK(xe::byte_swap(out) == 1u);
+  }
+
+  SECTION("on, off, on: all succeed") {
+    CHECK(sock->SetOption(kGuestSolSocket, kGuestSoReuseAddr, &on_be, 4) ==
+          X_STATUS_SUCCESS);
+    CHECK(sock->SetOption(kGuestSolSocket, kGuestSoReuseAddr, &off_be, 4) ==
+          X_STATUS_SUCCESS);
+    CHECK(sock->SetOption(kGuestSolSocket, kGuestSoReuseAddr, &on_be, 4) ==
+          X_STATUS_SUCCESS);
+  }
+
+  SECTION("macXenos' own reuse on a System Link bind is not the title's") {
+    // Bind turns the host option on for a broadcast socket; the title's
+    // first SO_REUSEADDR after that still succeeds.
+    REQUIRE(sock->SetOption(kGuestSolSocket, kGuestSoBroadcast, &on_be, 4) ==
+            X_STATUS_SUCCESS);
+    N_XSOCKADDR_IN bind_addr = {};
+    bind_addr.sin_family = uint16_t(kGuestAfInet);
+    bind_addr.sin_port = uint16_t(0);
+    bind_addr.sin_addr = 0u;
+    REQUIRE(sock->Bind(&bind_addr, sizeof(bind_addr)) == X_STATUS_SUCCESS);
+    CHECK(sock->SetOption(kGuestSolSocket, kGuestSoReuseAddr, &on_be, 4) ==
+          X_STATUS_SUCCESS);
+  }
+
+  SECTION("rollback: --xnet_console_reuseaddr_rules=false") {
+    struct Guard {
+      bool saved = cvars::xnet_console_reuseaddr_rules;
+      ~Guard() { cvars::xnet_console_reuseaddr_rules = saved; }
+    } guard;
+    cvars::xnet_console_reuseaddr_rules = false;
+    CHECK(sock->SetOption(kGuestSolSocket, kGuestSoReuseAddr, &on_be, 4) ==
+          X_STATUS_SUCCESS);
+    CHECK(sock->SetOption(kGuestSolSocket, kGuestSoReuseAddr, &on_be, 4) ==
+          X_STATUS_SUCCESS);
+  }
+}
 
 TEST_CASE("XSocket own broadcasts: which datagrams are the socket's own",
           "[kernel][xsocket]") {
