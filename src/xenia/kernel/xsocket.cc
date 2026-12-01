@@ -913,54 +913,69 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
   socklen_t nfromlen = sizeof(sockaddr_in);
   bool is_broadcast_dst = false;
   int ret = -1;
+  // Repeats only when --xnet_version_mismatch=refuse drops the datagram (a
+  // peer at another networking version): the title never sees it, and a
+  // non-blocking socket then reports WSAEWOULDBLOCK as for an empty queue.
+  for (;;) {
+    nfrom = {};
+    nfromlen = sizeof(sockaddr_in);
+    is_broadcast_dst = false;
 #if defined(IP_RECVDSTADDR)
-  if (type_ == SOCK_DGRAM && from) {
-    struct iovec iov = {};
-    iov.iov_base = buf;
-    iov.iov_len = buf_len;
-    alignas(struct cmsghdr) uint8_t cbuf[CMSG_SPACE(sizeof(struct in_addr))] =
-        {};
-    struct msghdr msg = {};
-    msg.msg_name = &nfrom;
-    msg.msg_namelen = nfromlen;
-    msg.msg_iov = &iov;
-    msg.msg_iovlen = 1;
-    msg.msg_control = cbuf;
-    msg.msg_controllen = sizeof(cbuf);
-    ret = static_cast<int>(recvmsg(native_handle_, &msg, flags));
-    nfromlen = msg.msg_namelen;
-    if (ret >= 0) {
-      for (struct cmsghdr* cm = CMSG_FIRSTHDR(&msg); cm != nullptr;
-           cm = CMSG_NXTHDR(&msg, cm)) {
-        if (cm->cmsg_level == IPPROTO_IP && cm->cmsg_type == IP_RECVDSTADDR &&
-            cm->cmsg_len >= CMSG_LEN(sizeof(struct in_addr))) {
-          struct in_addr dst = {};
-          std::memcpy(&dst, CMSG_DATA(cm), sizeof(dst));
-          const uint32_t dst_host = ntohl(dst.s_addr);
-          is_broadcast_dst = (dst_host == 0xFFFFFFFFu) ||
-                             ((dst_host & 0xFFu) == 0xFFu) ||
-                             ((dst_host >> 28) == 0xEu);
-          break;
+    if (type_ == SOCK_DGRAM && from) {
+      struct iovec iov = {};
+      iov.iov_base = buf;
+      iov.iov_len = buf_len;
+      alignas(struct cmsghdr) uint8_t
+          cbuf[CMSG_SPACE(sizeof(struct in_addr))] = {};
+      struct msghdr msg = {};
+      msg.msg_name = &nfrom;
+      msg.msg_namelen = nfromlen;
+      msg.msg_iov = &iov;
+      msg.msg_iovlen = 1;
+      msg.msg_control = cbuf;
+      msg.msg_controllen = sizeof(cbuf);
+      ret = static_cast<int>(recvmsg(native_handle_, &msg, flags));
+      nfromlen = msg.msg_namelen;
+      if (ret >= 0) {
+        for (struct cmsghdr* cm = CMSG_FIRSTHDR(&msg); cm != nullptr;
+             cm = CMSG_NXTHDR(&msg, cm)) {
+          if (cm->cmsg_level == IPPROTO_IP &&
+              cm->cmsg_type == IP_RECVDSTADDR &&
+              cm->cmsg_len >= CMSG_LEN(sizeof(struct in_addr))) {
+            struct in_addr dst = {};
+            std::memcpy(&dst, CMSG_DATA(cm), sizeof(dst));
+            const uint32_t dst_host = ntohl(dst.s_addr);
+            is_broadcast_dst = (dst_host == 0xFFFFFFFFu) ||
+                               ((dst_host & 0xFFu) == 0xFFu) ||
+                               ((dst_host >> 28) == 0xEu);
+            break;
+          }
+        }
+      }
+    } else {
+      ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len,
+                     flags, (sockaddr*)&nfrom, &nfromlen);
+    }
+#else
+    ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
+                   (sockaddr*)&nfrom, &nfromlen);
+#endif
+    if (from && ret >= 0) {
+      FromNativeAddress(nfrom, from, secure_ && !is_broadcast_dst);
+      TracePacket("recv", native_handle_, from, nfrom, buf_len, ret, buf);
+      // A secure (0.x.y.z) peer: the networking version check counts guest
+      // traffic as a session too (a host that never looks the peer up), and
+      // may refuse it.
+      const uint32_t from_addr = uint32_t(from->sin_addr);
+      if (from_addr && !(from_addr >> 24)) {
+        if (type_ != SOCK_DGRAM) {
+          xam::XNetNotePeerTraffic(from_addr);
+        } else if (!xam::XNetFilterPeerDatagram(from_addr, false)) {
+          continue;
         }
       }
     }
-  } else {
-    ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
-                   (sockaddr*)&nfrom, &nfromlen);
-  }
-#else
-  ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
-                 (sockaddr*)&nfrom, &nfromlen);
-#endif
-  if (from && ret >= 0) {
-    FromNativeAddress(nfrom, from, secure_ && !is_broadcast_dst);
-    TracePacket("recv", native_handle_, from, nfrom, buf_len, ret, buf);
-    // A secure (0.x.y.z) peer: the networking version check counts guest
-    // traffic as a session too (a host that never looks the peer up).
-    const uint32_t from_addr = uint32_t(from->sin_addr);
-    if (from_addr && !(from_addr >> 24)) {
-      xam::XNetNotePeerTraffic(from_addr);
-    }
+    break;
   }
 
   if (from_len) {
@@ -987,6 +1002,17 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
     xnet->SendPacket(this, to, buf, buf_len);
   }
   */
+
+  // A secure (0.x.y.z) peer: counted for the networking version check, and
+  // with --xnet_version_mismatch=refuse a peer at another version gets
+  // nothing (reported as sent: UDP never promises delivery).
+  if (to && type_ == SOCK_DGRAM) {
+    const uint32_t to_addr = uint32_t(to->sin_addr);
+    if (to_addr && !(to_addr >> 24) &&
+        !xam::XNetFilterPeerDatagram(to_addr, true)) {
+      return int(buf_len);
+    }
+  }
 
   EnsureLocalEphemeralBound();
   sockaddr_in nto;
@@ -1214,6 +1240,18 @@ X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
                        static_cast<int>(tmp.size()), 0,
                        reinterpret_cast<sockaddr*>(&nfrom), &nfromlen);
 #endif
+      // A secure (0.x.y.z) peer: the networking version check's first-packet
+      // hook and session count, as in RecvFrom; a refused datagram is
+      // skipped and the receive keeps waiting.
+      if (n >= 0 && type_ == SOCK_DGRAM) {
+        N_XSOCKADDR_IN peer_in;
+        FromNativeAddress(nfrom, &peer_in);
+        const uint32_t peer_addr = uint32_t(peer_in.sin_addr);
+        if (peer_addr && !(peer_addr >> 24) &&
+            !xam::XNetFilterPeerDatagram(peer_addr, false)) {
+          continue;
+        }
+      }
       std::lock_guard<std::mutex> g(ov_mutex_);
       if (ov_recv_.cancel_requested) {
         ov_recv_.wsa_error = uint32_t(X_WSAError::X_WSAECANCELLED);

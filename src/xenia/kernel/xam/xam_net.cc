@@ -98,6 +98,8 @@ DEFINE_bool(xnet_synthesize_peer_xnaddr, true,
             "false restores WSAEINVAL for such peers.",
             "Network");
 
+DECLARE_bool(xnet_trace_packets);
+
 DEFINE_bool(xnet_peer_hello, true,
             "XNetConnect also tells the peer's macXenos this console's XNADDR "
             "(one datagram to its QoS port), the part of a console's key "
@@ -507,10 +509,11 @@ static std::string PeerLabel(const XNADDR& peer) {
   return label;
 }
 
-// Logs a peer's version difference and tells the user once (the table
-// decides "once").
-static void ReportPeerVersion(const XNetPeerVersionTable::Notice& notice) {
-  XELOGW("{}", XNetVersionLogLine(notice));
+// Shows a peer's version difference to the user (the table decides when:
+// once a game joins that peer, once per peer and version).
+static void ShowPeerVersionNotice(const XNetPeerVersionTable::Notice& notice) {
+  XELOGW("XNet: notice for {}: v{} vs v{}{}", notice.peer, notice.peer_version,
+         notice.our_version, notice.refused ? " (refused)" : "");
   KernelState* ks = kernel_state();
   Emulator* emulator = ks ? ks->emulator() : nullptr;
   ui::Window* window = emulator ? emulator->display_window() : nullptr;
@@ -519,11 +522,26 @@ static void ReportPeerVersion(const XNetPeerVersionTable::Notice& notice) {
     return;
   }
   window->app_context().CallInUIThread(
-      [drawer, title = XNetVersionNoticeTitle(),
+      [drawer, title = XNetVersionNoticeTitle(notice),
        text = XNetVersionNoticeText(notice)]() {
         XELOGI("XNet: notice shown: {}", title);
         new xe::ui::HostNotificationWindow(drawer, title, text, 0);
       });
+}
+
+// A peer's version was learned (hello, or silence): log a difference once
+// (browsing too), and show it if a game already joined that peer.
+static void ReportPeerVersion(const XNetPeerVersionTable::Update& update) {
+  if (update.log) {
+    XELOGW("{}", XNetVersionLogLine(*update.log));
+    if (!update.notice) {
+      XELOGI("XNet: no notice for {} yet: no game has joined it",
+             update.log->peer);
+    }
+  }
+  if (update.notice) {
+    ShowPeerVersionNotice(*update.notice);
+  }
 }
 
 // Tells the peer's macXenos (its QoS responder) this console's XNADDR, as a
@@ -611,9 +629,9 @@ static void NotePeerHello(const uint8_t* msg, size_t length, uint32_t from_ip) {
   const std::string label = PeerLabel(peer);
   const uint32_t our_version = XNetAdvertisedProtocolVersion();
   const auto known_before = xnet_peer_versions.SourceOf(in_addr);
-  const auto notice =
-      xnet_peer_versions.OnHello(in_addr, label, hello, our_version,
-                                 XNetPeerVersionTable::Clock::now());
+  const auto update = xnet_peer_versions.OnHello(
+      in_addr, label, hello, our_version, XNetPeerVersionTable::Clock::now(),
+      XNetVersionMismatchPolicy());
   if (fresh ||
       known_before != XNetPeerVersionTable::Source::kVersionedHello) {
     XELOGI("XNet hello: {:08X} is {} MAC={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:"
@@ -624,19 +642,20 @@ static void NotePeerHello(const uint8_t* msg, size_t length, uint32_t from_ip) {
            hello.versioned ? ", macXenos " : " (unversioned hello)",
            hello.versioned ? hello.build : std::string());
   }
-  if (notice) {
-    ReportPeerVersion(*notice);
-  }
+  ReportPeerVersion(update);
   // A Mac on the LAN twice (Wi-Fi and Ethernet) may send its game packets
   // from the address it does not report: its version also goes under the
   // address the hello came from, so its traffic is not taken for a silent
   // (version 0) peer.
-  // (The notice, if any, was already given under the reported address.)
+  // (The difference was already logged under the reported address; a
+  // notice comes from whichever address the game's session runs on.)
   if (from_ip && !XNetIsLocalHostAddr(from_ip) &&
       DeterministicVirtualIP(from_ip) != in_addr) {
-    xnet_peer_versions.OnHello(DeterministicVirtualIP(from_ip), label, hello,
-                               our_version,
-                               XNetPeerVersionTable::Clock::now());
+    auto alias_update = xnet_peer_versions.OnHello(
+        DeterministicVirtualIP(from_ip), label, hello, our_version,
+        XNetPeerVersionTable::Clock::now(), XNetVersionMismatchPolicy());
+    alias_update.log.reset();
+    ReportPeerVersion(alias_update);
   }
   // A peer that does not know our version yet asks for it; a reply is never
   // answered, so two copies exchange at most one hello each way per connect.
@@ -733,11 +752,56 @@ static void ExpirePeerVersions() {
     XELOGD("XNet hello: no answer from {:08X} yet, asking again", key);
     SendPeerHello(pending.xnaddr, pending.xnkid, kXNetHelloWantReply);
   }
-  for (const auto& notice : xnet_peer_versions.Expire(
-           XNetPeerVersionTable::Clock::now(),
-           XNetAdvertisedProtocolVersion())) {
-    ReportPeerVersion(notice);
+  for (const auto& update : xnet_peer_versions.Expire(
+           XNetPeerVersionTable::Clock::now(), XNetAdvertisedProtocolVersion(),
+           XNetVersionMismatchPolicy())) {
+    ReportPeerVersion(update);
   }
+}
+
+bool XNetFilterPeerDatagram(uint32_t guest_addr, bool outbound) {
+  if (!cvars::xnet_peer_hello) {
+    return true;  // no hello, no versions: nothing to decide on
+  }
+  XNetNotePeerTraffic(guest_addr);
+  const auto traffic = xnet_peer_versions.OnTraffic(
+      guest_addr, outbound, XNetPeerVersionTable::Clock::now(),
+      XNetAdvertisedProtocolVersion(), XNetVersionMismatchPolicy());
+  if (traffic.closed_window && cvars::xnet_trace_packets) {
+    XELOGI("XNetTrace window {:08X}: {} sent, {} received in {} s{}",
+           guest_addr, traffic.closed_window->first,
+           traffic.closed_window->second,
+           std::chrono::duration_cast<std::chrono::seconds>(
+               XNetPeerVersionTable::kSessionWindow)
+               .count(),
+           xnet_peer_versions.Joined(guest_addr) ? " (session)" : "");
+  }
+  if (traffic.first_drop) {
+    if (traffic.drop == XNetPeerVersionTable::Drop::kMismatch) {
+      XELOGW("XNet: refusing game traffic with {:08X} (v{}, this copy v{}; "
+             "xnet_version_mismatch = refuse)",
+             guest_addr, xnet_peer_versions.Version(guest_addr).value_or(0),
+             XNetAdvertisedProtocolVersion());
+    } else {
+      XELOGI("XNet: holding game traffic with {:08X} until its version is "
+             "known (xnet_version_mismatch = refuse)",
+             guest_addr);
+    }
+  }
+  if (traffic.joined_now) {
+    const auto version = xnet_peer_versions.Version(guest_addr);
+    XELOGI("XNet: game session with {:08X} ({}; {})", guest_addr,
+           traffic.drop != XNetPeerVersionTable::Drop::kNone
+               ? "join attempt, refused"
+               : traffic.one_way ? "join attempt, unanswered"
+                                 : "datagrams both ways",
+           version ? fmt::format("v{}", *version)
+                   : std::string("version still unknown"));
+  }
+  if (traffic.notice) {
+    ShowPeerVersionNotice(*traffic.notice);
+  }
+  return traffic.deliver;
 }
 
 static void EnsureQosResponderStarted() {
@@ -1942,6 +2006,23 @@ dword_result_t NetDll_XNetConnect_entry(dword_t caller, dword_t in_addr) {
     EnsureQosResponderStarted();
     const bool ask = NotePeerSession(uint32_t(in_addr), hello_to, hello_kid);
     SendPeerHello(hello_to, hello_kid, ask ? kXNetHelloWantReply : 0);
+  }
+  if (cvars::xnet_peer_hello) {
+    // A join (Halo 3, ODST and Halo: Reach connect exactly then, both
+    // sides): a version difference is shown now, or as soon as it is known.
+    const auto join = xnet_peer_versions.OnConnect(
+        uint32_t(in_addr), XNetPeerVersionTable::Clock::now(),
+        XNetAdvertisedProtocolVersion(), XNetVersionMismatchPolicy());
+    if (join.joined_now) {
+      const auto version = xnet_peer_versions.Version(uint32_t(in_addr));
+      XELOGI("XNet: game session with {:08X} (XNetConnect; {})",
+             uint32_t(in_addr),
+             version ? fmt::format("v{}", *version)
+                     : std::string("version still unknown"));
+    }
+    if (join.notice) {
+      ShowPeerVersionNotice(*join.notice);
+    }
   }
   return 0;
 }

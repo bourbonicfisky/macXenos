@@ -159,8 +159,10 @@ TEST_CASE("XNet peer versions: matching peers get no notice",
   CHECK(table.OnSession(0x00FF5802, "192.168.0.105 (copy 2)", kT0));
   CHECK(table.Tracking(0x00FF5802));
   CHECK_FALSE(table.OnSession(0x00FF5802, "192.168.0.105 (copy 2)", kT0));
-  CHECK_FALSE(table.OnHello(0x00FF5802, "192.168.0.105 (copy 2)",
-                            SampleHello(true, 1), 1, kT0));
+  const auto update = table.OnHello(0x00FF5802, "192.168.0.105 (copy 2)",
+                                    SampleHello(true, 1), 1, kT0);
+  CHECK_FALSE(update.log);
+  CHECK_FALSE(update.notice);
   CHECK(table.Version(0x00FF5802) == 1u);
   CHECK(table.SourceOf(0x00FF5802) == Source::kVersionedHello);
   // The hello cancelled the grace period: nothing turns into version 0.
@@ -168,48 +170,209 @@ TEST_CASE("XNet peer versions: matching peers get no notice",
   CHECK(table.Version(0x00FF5802) == 1u);
   // Already known: a later session asks for nothing.
   CHECK_FALSE(table.OnSession(0x00FF5802, "", kT0));
+  // A game session with it: no notice either.
+  for (int i = 0; i < 40; ++i) {
+    CHECK_FALSE(table.OnTraffic(0x00FF5802, i & 1, kT0, 1).notice);
+  }
+  CHECK(table.Joined(0x00FF5802));
 }
 
-TEST_CASE("XNet peer versions: a mismatch is noticed once per peer",
+namespace {
+// `n` secure game datagrams each way, all at `t`; returns the notices.
+std::vector<XNetPeerVersionTable::Notice> Exchange(
+    XNetPeerVersionTable& table, uint32_t key, int n,
+    XNetPeerVersionTable::Clock::time_point t, uint32_t our_version = 1,
+    xam::XNetVersionPolicy policy = xam::XNetVersionPolicy::kWarn,
+    int* delivered = nullptr) {
+  std::vector<XNetPeerVersionTable::Notice> notices;
+  for (int i = 0; i < n; ++i) {
+    for (bool outbound : {true, false}) {
+      auto traffic = table.OnTraffic(key, outbound, t, our_version, policy);
+      if (traffic.deliver && delivered) {
+        ++*delivered;
+      }
+      if (traffic.notice) {
+        notices.push_back(*traffic.notice);
+      }
+    }
+  }
+  return notices;
+}
+}  // namespace
+
+TEST_CASE("XNet peer versions: a mismatch is logged at once, shown on join",
           "[kernel][xnet_protocol]") {
   XNetPeerVersionTable table;
-  auto notice = table.OnHello(0x0000A869, "192.168.0.105",
+  REQUIRE(table.OnSession(0x0000A869, "192.168.0.105", kT0));
+  auto update = table.OnHello(0x0000A869, "192.168.0.105",
                               SampleHello(true, 2), 1, kT0);
-  REQUIRE(notice);
-  CHECK(notice->peer_version == 2);
-  CHECK(notice->our_version == 1);
-  CHECK(notice->source == Source::kVersionedHello);
-  CHECK(notice->build == "1.1+120 (abc123456)");
-  // The same peer again (reply, reconnect): no second notice.
-  CHECK_FALSE(table.OnHello(0x0000A869, "192.168.0.105",
-                            SampleHello(true, 2), 1, kT0));
-  // Another peer at the same other version gets its own.
-  CHECK(table.OnHello(0x0000A86A, "192.168.0.106", SampleHello(true, 2), 1,
-                      kT0));
-  // After XNetCleanup the same peer and version still stay quiet.
-  table.Reset();
-  CHECK_FALSE(table.Version(0x0000A869));
-  CHECK_FALSE(table.OnHello(0x0000A869, "192.168.0.105",
-                            SampleHello(true, 2), 1, kT0));
+  // Learned while browsing: logged, not shown.
+  REQUIRE(update.log);
+  CHECK_FALSE(update.notice);
+  CHECK(update.log->peer_version == 2);
+  CHECK(update.log->our_version == 1);
+  CHECK(update.log->source == Source::kVersionedHello);
+  CHECK(update.log->build == "1.1+120 (abc123456)");
+  CHECK_FALSE(update.log->refused);
+  // The same peer again (reply, reconnect): no second log line.
+  update = table.OnHello(0x0000A869, "192.168.0.105", SampleHello(true, 2), 1,
+                         kT0);
+  CHECK_FALSE(update.log);
+  CHECK_FALSE(update.notice);
 
-  const std::string text = xam::XNetVersionNoticeText(*notice);
-  CHECK(text.find("192.168.0.105") != std::string::npos);
-  CHECK(text.find("v2") != std::string::npos);
-  CHECK(text.find("v1") != std::string::npos);
-  CHECK(text.find("macXenos 1.1+120") != std::string::npos);
-  CHECK(xam::XNetVersionLogLine(*notice).find("Update both") !=
-        std::string::npos);
+  SECTION("browsing traffic stays below a session") {
+    // Halo 3's list: a few datagrams each way per refresh, and one-way
+    // bursts to a host that does not answer.
+    CHECK(Exchange(table, 0x0000A869, 5, kT0).empty());
+    for (int i = 0; i < 20; ++i) {
+      CHECK_FALSE(table.OnTraffic(0x0000A869, true, kT0, 1).notice);
+    }
+    // Refreshes in later windows start over.
+    CHECK(Exchange(table, 0x0000A869, 10, kT0 + std::chrono::seconds(11))
+              .empty());
+    CHECK(Exchange(table, 0x0000A869, 10, kT0 + std::chrono::seconds(22))
+              .empty());
+    CHECK_FALSE(table.Joined(0x0000A869));
+  }
+  SECTION("a game session shows it once") {
+    const auto notices = Exchange(table, 0x0000A869, 40, kT0);
+    REQUIRE(notices.size() == 1);
+    CHECK(table.Joined(0x0000A869));
+    CHECK(notices[0].peer == "192.168.0.105");
+    CHECK(notices[0].peer_version == 2);
+    CHECK_FALSE(notices[0].refused);
+    // Still once after XNetCleanup and a new session.
+    table.Reset();
+    CHECK_FALSE(table.Version(0x0000A869));
+    CHECK_FALSE(table.Joined(0x0000A869));
+    update = table.OnHello(0x0000A869, "192.168.0.105", SampleHello(true, 2),
+                           1, kT0);
+    CHECK_FALSE(update.log);
+    CHECK(Exchange(table, 0x0000A869, 40, kT0).empty());
+
+    const std::string text = xam::XNetVersionNoticeText(notices[0]);
+    CHECK(text.find("192.168.0.105") != std::string::npos);
+    CHECK(text.find("v2") != std::string::npos);
+    CHECK(text.find("v1") != std::string::npos);
+    CHECK(text.find("macXenos 1.1+120") != std::string::npos);
+    CHECK(text.find("refuse") == std::string::npos);
+    CHECK(xam::XNetVersionLogLine(notices[0]).find("Update both") !=
+          std::string::npos);
+  }
+  SECTION("another peer at the same other version is its own") {
+    update = table.OnHello(0x0000A86A, "192.168.0.106", SampleHello(true, 2),
+                           1, kT0);
+    CHECK(update.log);
+    CHECK(Exchange(table, 0x0000A86A, 20, kT0).size() == 1);
+  }
+}
+
+TEST_CASE("XNet peer versions: XNetConnect is a join",
+          "[kernel][xnet_protocol]") {
+  XNetPeerVersionTable table;
+  SECTION("the version is already known") {
+    REQUIRE(table.OnSession(0x0000A869, "192.168.0.105", kT0));
+    CHECK(table.OnHello(0x0000A869, "192.168.0.105", SampleHello(true, 2), 1,
+                        kT0)
+              .log);
+    CHECK_FALSE(table.Joined(0x0000A869));
+    auto join = table.OnConnect(0x0000A869, kT0, 1);
+    CHECK(join.joined_now);
+    REQUIRE(join.notice);
+    CHECK(join.notice->peer_version == 2);
+    // Connecting again (Halo 3 does, every few seconds in a lobby): quiet.
+    join = table.OnConnect(0x0000A869, kT0, 1);
+    CHECK_FALSE(join.joined_now);
+    CHECK_FALSE(join.notice);
+    CHECK(Exchange(table, 0x0000A869, 40, kT0).empty());
+  }
+  SECTION("the answer arrives just after the connect") {
+    // Halo 3's joiner maps the host (hello sent) and connects in the same
+    // instant; the reply comes a millisecond later.
+    REQUIRE(table.OnSession(0x0000A869, "192.168.0.105", kT0));
+    auto join = table.OnConnect(0x0000A869, kT0, 1);
+    CHECK(join.joined_now);
+    CHECK_FALSE(join.notice);
+    const auto update = table.OnHello(0x0000A869, "192.168.0.105",
+                                      SampleHello(true, 2), 1, kT0);
+    CHECK(update.log);
+    CHECK(update.notice);
+  }
+  SECTION("a matching peer") {
+    table.OnHello(0x0000A869, "192.168.0.105", SampleHello(true, 1), 1, kT0);
+    const auto join = table.OnConnect(0x0000A869, kT0, 1);
+    CHECK(join.joined_now);
+    CHECK_FALSE(join.notice);
+  }
+  SECTION("refused") {
+    table.OnHello(0x0000A869, "192.168.0.105", SampleHello(true, 2), 1, kT0,
+                  xam::XNetVersionPolicy::kRefuse);
+    const auto join = table.OnConnect(0x0000A869, kT0, 1,
+                                      xam::XNetVersionPolicy::kRefuse);
+    REQUIRE(join.notice);
+    CHECK(join.notice->refused);
+  }
+}
+
+TEST_CASE("XNet peer versions: an unanswered join with another version",
+          "[kernel][xnet_protocol]") {
+  // A peer that refuses us (xnet_version_mismatch = refuse on its side)
+  // never answers: the joiner's attempt is one-way, and warn shows it too.
+  XNetPeerVersionTable table;
+  table.OnHello(0x0000A869, "192.168.0.105", SampleHello(true, 2), 1, kT0);
+  int notices = 0;
+  for (uint32_t i = 0; i < XNetPeerVersionTable::kJoinAttemptDatagrams; ++i) {
+    auto traffic = table.OnTraffic(0x0000A869, true, kT0, 1);
+    CHECK(traffic.deliver);
+    if (traffic.notice) {
+      ++notices;
+      CHECK_FALSE(traffic.notice->refused);
+    }
+  }
+  CHECK(notices == 1);
+  CHECK(table.Joined(0x0000A869));
+  // A peer at our version that does not answer is no join.
+  table.OnHello(0x0000A86A, "192.168.0.106", SampleHello(true, 1), 1, kT0);
+  for (int i = 0; i < 100; ++i) {
+    CHECK_FALSE(table.OnTraffic(0x0000A86A, true, kT0, 1).notice);
+  }
+  CHECK_FALSE(table.Joined(0x0000A86A));
+}
+
+TEST_CASE("XNet peer versions: a version learned after the join is shown then",
+          "[kernel][xnet_protocol]") {
+  XNetPeerVersionTable table;
+  // Gears of War's host: the joiner's packets start the check and the
+  // session at once.
+  REQUIRE(table.OnSession(0x0000A869, "192.168.0.105", kT0));
+  CHECK(Exchange(table, 0x0000A869, 20, kT0).empty());
+  CHECK(table.Joined(0x0000A869));
+  SECTION("a late versioned hello") {
+    const auto update = table.OnHello(0x0000A869, "192.168.0.105",
+                                      SampleHello(true, 2), 1, kT0);
+    CHECK(update.log);
+    REQUIRE(update.notice);
+    CHECK(update.notice->peer_version == 2);
+  }
+  SECTION("a silent peer, at the end of its grace period") {
+    const auto updates = table.Expire(kT0 + XNetPeerVersionTable::kGrace, 1);
+    REQUIRE(updates.size() == 1);
+    REQUIRE(updates[0].notice);
+    CHECK(updates[0].notice->source == Source::kSilent);
+    CHECK(updates[0].notice->peer_version == 0);
+  }
 }
 
 TEST_CASE("XNet peer versions: version 0 peers", "[kernel][xnet_protocol]") {
   SECTION("an unversioned hello is version 0 at once") {
     XNetPeerVersionTable table;
-    auto notice = table.OnHello(0x00FF5801, "192.168.0.105 (copy 1)",
-                                SampleHello(false), 1, kT0);
-    REQUIRE(notice);
-    CHECK(notice->peer_version == 0);
-    CHECK(notice->source == Source::kUnversionedHello);
-    CHECK(xam::XNetVersionNoticeText(*notice).find("early 1.2") !=
+    const auto update = table.OnHello(0x00FF5801, "192.168.0.105 (copy 1)",
+                                      SampleHello(false), 1, kT0);
+    REQUIRE(update.log);
+    CHECK_FALSE(update.notice);
+    CHECK(update.log->peer_version == 0);
+    CHECK(update.log->source == Source::kUnversionedHello);
+    CHECK(xam::XNetVersionNoticeText(*update.log).find("early 1.2") !=
           std::string::npos);
   }
   SECTION("a session with no hello becomes version 0 after the grace period") {
@@ -217,21 +380,27 @@ TEST_CASE("XNet peer versions: version 0 peers", "[kernel][xnet_protocol]") {
     REQUIRE(table.OnSession(0x00FF5801, "192.168.0.105 (copy 1)", kT0));
     CHECK_FALSE(table.Version(0x00FF5801));
     CHECK(table.Expire(kT0 + std::chrono::seconds(1), 1).empty());
-    auto notices = table.Expire(kT0 + XNetPeerVersionTable::kGrace, 1);
-    REQUIRE(notices.size() == 1);
-    CHECK(notices[0].peer == "192.168.0.105 (copy 1)");
-    CHECK(notices[0].peer_version == 0);
-    CHECK(notices[0].source == Source::kSilent);
-    CHECK(xam::XNetVersionNoticeText(notices[0]).find("sent no version") !=
-          std::string::npos);
+    auto updates = table.Expire(kT0 + XNetPeerVersionTable::kGrace, 1);
+    REQUIRE(updates.size() == 1);
+    REQUIRE(updates[0].log);
+    CHECK_FALSE(updates[0].notice);  // no game joined it yet
+    CHECK(updates[0].log->peer == "192.168.0.105 (copy 1)");
+    CHECK(updates[0].log->peer_version == 0);
+    CHECK(updates[0].log->source == Source::kSilent);
+    CHECK(xam::XNetVersionNoticeText(*updates[0].log)
+              .find("sent no version") != std::string::npos);
     CHECK(table.Version(0x00FF5801) == 0u);
     // Once only.
     CHECK(table.Expire(kT0 + std::chrono::seconds(30), 1).empty());
     CHECK_FALSE(table.OnSession(0x00FF5801, "", kT0));
-    // A late hello from the same build stays quiet (already noticed at v0).
-    CHECK_FALSE(table.OnHello(0x00FF5801, "", SampleHello(false), 1, kT0));
-    // A hello at our version records it without a notice.
-    CHECK_FALSE(table.OnHello(0x00FF5801, "", SampleHello(true, 1), 1, kT0));
+    // A late hello from the same build stays quiet (already logged at v0).
+    auto update =
+        table.OnHello(0x00FF5801, "", SampleHello(false), 1, kT0);
+    CHECK_FALSE(update.log);
+    // A hello at our version records it without anything to tell.
+    update = table.OnHello(0x00FF5801, "", SampleHello(true, 1), 1, kT0);
+    CHECK_FALSE(update.log);
+    CHECK_FALSE(update.notice);
     CHECK(table.Version(0x00FF5801) == 1u);
   }
   SECTION("a silent peer is asked once more before it counts as version 0") {
@@ -245,12 +414,14 @@ TEST_CASE("XNet peer versions: version 0 peers", "[kernel][xnet_protocol]") {
     CHECK(table.DueForResend(kT0 + std::chrono::seconds(2)).empty());
     // The answer to the second hello arrives in time: no version 0.
     CHECK_FALSE(table.OnHello(0x00FF5802, "", SampleHello(true, 1), 1,
-                              kT0 + std::chrono::seconds(2)));
+                              kT0 + std::chrono::seconds(2))
+                    .log);
     CHECK(table.Expire(kT0 + std::chrono::seconds(10), 1).empty());
     CHECK(table.Version(0x00FF5802) == 1u);
     // A peer that answered at once is never asked again.
     REQUIRE(table.OnSession(0x00FF5803, "192.168.0.105 (copy 3)", kT0));
-    CHECK_FALSE(table.OnHello(0x00FF5803, "", SampleHello(true, 1), 1, kT0));
+    CHECK_FALSE(
+        table.OnHello(0x00FF5803, "", SampleHello(true, 1), 1, kT0).log);
     CHECK(table.DueForResend(kT0 + std::chrono::seconds(2)).empty());
   }
   SECTION("a copy that advertises 0 itself sees no difference with v0") {
@@ -259,6 +430,141 @@ TEST_CASE("XNet peer versions: version 0 peers", "[kernel][xnet_protocol]") {
     CHECK(table.Expire(kT0 + std::chrono::seconds(5), 0).empty());
     CHECK(table.Version(0x00FF5801) == 0u);
   }
+}
+
+TEST_CASE("XNet version mismatch policy: warn never touches traffic",
+          "[kernel][xnet_protocol]") {
+  using xam::XNetVersionPolicy;
+  XNetPeerVersionTable table;
+  REQUIRE(table.OnSession(0x0000A869, "192.168.0.105", kT0));
+  int delivered = 0;
+  // Pending, then known at another version: every datagram goes through.
+  Exchange(table, 0x0000A869, 4, kT0, 1, XNetVersionPolicy::kWarn, &delivered);
+  table.OnHello(0x0000A869, "192.168.0.105", SampleHello(true, 2), 1, kT0);
+  Exchange(table, 0x0000A869, 30, kT0, 1, XNetVersionPolicy::kWarn,
+           &delivered);
+  CHECK(delivered == 68);
+  const auto traffic = table.OnTraffic(0x0000A869, true, kT0, 1);
+  CHECK(traffic.deliver);
+  CHECK(traffic.drop == XNetPeerVersionTable::Drop::kNone);
+}
+
+TEST_CASE("XNet version mismatch policy: refuse", "[kernel][xnet_protocol]") {
+  using xam::XNetVersionPolicy;
+  constexpr auto kRefuse = XNetVersionPolicy::kRefuse;
+  XNetPeerVersionTable table;
+
+  SECTION("a peer at our version plays") {
+    REQUIRE(table.OnSession(0x00FF5802, "192.168.0.105 (copy 2)", kT0));
+    table.OnHello(0x00FF5802, "", SampleHello(true, 1), 1, kT0, kRefuse);
+    int delivered = 0;
+    CHECK(Exchange(table, 0x00FF5802, 20, kT0, 1, kRefuse, &delivered)
+              .empty());
+    CHECK(delivered == 40);
+    CHECK(table.Joined(0x00FF5802));
+  }
+  SECTION("a peer at another version gets no traffic either way") {
+    REQUIRE(table.OnSession(0x0000A869, "192.168.0.105", kT0));
+    const auto update = table.OnHello(0x0000A869, "192.168.0.105",
+                                      SampleHello(true, 2), 1, kT0, kRefuse);
+    REQUIRE(update.log);
+    CHECK(update.log->refused);
+    CHECK(xam::XNetVersionLogLine(*update.log).find("refuse") !=
+          std::string::npos);
+    CHECK_FALSE(update.notice);  // browsing: logged only
+    auto first = table.OnTraffic(0x0000A869, true, kT0, 1, kRefuse);
+    CHECK_FALSE(first.deliver);
+    CHECK(first.drop == XNetPeerVersionTable::Drop::kMismatch);
+    CHECK(first.first_drop);
+    auto inbound = table.OnTraffic(0x0000A869, false, kT0, 1, kRefuse);
+    CHECK_FALSE(inbound.deliver);
+    CHECK_FALSE(inbound.first_drop);
+    // The first refused datagram was the join attempt (no title sends
+    // secure game datagrams to a peer it only lists): one notice.
+    REQUIRE(first.notice);
+    CHECK(first.joined_now);
+    CHECK(first.one_way);
+    CHECK(first.notice->refused);
+    CHECK(xam::XNetVersionNoticeTitle(*first.notice).find("refused") !=
+          std::string::npos);
+    CHECK(xam::XNetVersionNoticeText(*first.notice).find("cannot join") !=
+          std::string::npos);
+    CHECK_FALSE(inbound.notice);
+    for (int i = 0; i < 40; ++i) {
+      auto t = table.OnTraffic(0x0000A869, true, kT0, 1, kRefuse);
+      CHECK_FALSE(t.deliver);
+      CHECK_FALSE(t.notice);
+    }
+  }
+  SECTION("the host side of a refused join: one-way inbound") {
+    // Halo 3's joiner sends ~10 datagrams before it gives up.
+    table.OnHello(0x0000A869, "192.168.0.105", SampleHello(true, 2), 1, kT0,
+                  kRefuse);
+    int notices = 0;
+    for (int i = 0; i < 10; ++i) {
+      auto t = table.OnTraffic(0x0000A869, false, kT0, 1, kRefuse);
+      CHECK_FALSE(t.deliver);
+      notices += t.notice ? 1 : 0;
+    }
+    CHECK(notices == 1);
+  }
+  SECTION("traffic is held while the version check runs") {
+    REQUIRE(table.OnSession(0x0000A869, "192.168.0.105", kT0));
+    auto held = table.OnTraffic(0x0000A869, false, kT0, 1, kRefuse);
+    CHECK_FALSE(held.deliver);
+    CHECK(held.drop == XNetPeerVersionTable::Drop::kPending);
+    CHECK(held.first_drop);
+    CHECK_FALSE(held.notice);
+    SECTION("a matching answer releases it") {
+      table.OnHello(0x0000A869, "", SampleHello(true, 1), 1, kT0, kRefuse);
+      CHECK(table.OnTraffic(0x0000A869, false, kT0, 1, kRefuse).deliver);
+    }
+    SECTION("a silent peer is version 0 and refused") {
+      // A join that started in the grace period never got through.
+      int delivered = 0;
+      CHECK(Exchange(table, 0x0000A869, 20, kT0, 1, kRefuse, &delivered)
+                .empty());
+      CHECK(delivered == 0);
+      const auto updates =
+          table.Expire(kT0 + XNetPeerVersionTable::kGrace, 1, kRefuse);
+      REQUIRE(updates.size() == 1);
+      REQUIRE(updates[0].notice);
+      CHECK(updates[0].notice->refused);
+      CHECK(updates[0].notice->peer_version == 0);
+      auto later = table.OnTraffic(0x0000A869, true,
+                                   kT0 + std::chrono::seconds(4), 1, kRefuse);
+      CHECK_FALSE(later.deliver);
+      CHECK(later.drop == XNetPeerVersionTable::Drop::kMismatch);
+      CHECK_FALSE(later.notice);  // shown once, at the end of the grace
+    }
+  }
+  SECTION("a peer no check could start for is not held") {
+    // e.g. --xnet_peer_hello=false: nothing to decide on.
+    CHECK(table.OnTraffic(0x0000A869, true, kT0, 1, kRefuse).deliver);
+    CHECK_FALSE(table.Tracking(0x0000A869));
+  }
+}
+
+TEST_CASE("XNet version mismatch policy setting",
+          "[kernel][xnet_protocol]") {
+  using xam::XNetVersionPolicy;
+  bool known = false;
+  CHECK(xam::ParseXNetVersionPolicy("warn", &known) ==
+        XNetVersionPolicy::kWarn);
+  CHECK(known);
+  CHECK(xam::ParseXNetVersionPolicy("refuse", &known) ==
+        XNetVersionPolicy::kRefuse);
+  CHECK(known);
+  CHECK(xam::ParseXNetVersionPolicy("Refuse", &known) ==
+        XNetVersionPolicy::kRefuse);
+  CHECK(xam::ParseXNetVersionPolicy("block", &known) ==
+        XNetVersionPolicy::kWarn);
+  CHECK_FALSE(known);
+  CHECK(xam::ParseXNetVersionPolicy("", &known) == XNetVersionPolicy::kWarn);
+  CHECK(std::string(xam::XNetVersionPolicyName(XNetVersionPolicy::kRefuse)) ==
+        "refuse");
+  // The default.
+  CHECK(xam::XNetVersionMismatchPolicy() == XNetVersionPolicy::kWarn);
 }
 
 TEST_CASE("XNet advertised version follows the test override",

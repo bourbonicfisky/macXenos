@@ -18,6 +18,8 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace xe {
@@ -40,6 +42,21 @@ namespace xam {
 //      traffic, or the unversioned hello of early 1.2 builds, 114985612).
 //   1: the hello carries this version and the build name (this change).
 constexpr uint32_t kXNetMacXenosProtocolVersion = 1;
+
+// What a copy does with a peer at another version (--xnet_version_mismatch).
+//   kWarn (default): log it when it is learned; tell the user once a game
+//     actually joins that peer (see XNetPeerVersionTable); traffic is never
+//     touched.
+//   kRefuse: no game traffic with that peer: its secure guest datagrams are
+//     dropped both ways, and held back (dropped) while a version check of it
+//     is still running; the user is told when a game tries to join it.
+enum class XNetVersionPolicy { kWarn, kRefuse };
+// "warn" or "refuse" (any case); anything else is kWarn, with *known false.
+XNetVersionPolicy ParseXNetVersionPolicy(std::string_view text,
+                                         bool* known = nullptr);
+// The --xnet_version_mismatch setting.
+XNetVersionPolicy XNetVersionMismatchPolicy();
+const char* XNetVersionPolicyName(XNetVersionPolicy policy);
 
 // The version this copy advertises: kXNetMacXenosProtocolVersion, or the
 // --xnet_protocol_version_override test value.
@@ -91,9 +108,28 @@ bool DecodeXNetHello(const uint8_t* data, size_t length, XNetHello* out);
 // guest sees the peer as. Thread-safe.
 //
 // Rules: a peer's version is the one its hello carries; a peer whose hello has
-// no version, or that sent none within kGrace of a session starting, is
-// version 0. A peer whose version differs from ours gets one notice per
-// (peer, version). Guest traffic is never blocked or changed.
+// no version, or that sent none within kGrace of a check starting, is
+// version 0. Versions are learned as soon as the title starts talking to a
+// peer: a title that maps or QoS-probes sessions it only lists learns theirs
+// while browsing.
+//
+// A peer at another version is logged once when that is learned, but shown to
+// the user (once per peer and version) only when a game joins it:
+//   - XNetConnect to it (OnConnect). Halo 3, ODST and Halo: Reach call it
+//     exactly at the join, on both sides; none of them contacts a listed
+//     host securely while only browsing (their lists come from broadcasts).
+//   - Or a game session seen in its traffic (OnTraffic): secure game
+//     datagrams both ways, at least kSessionDatagrams each way within
+//     kSessionWindow. Gears of War never calls XNetConnect, and its host
+//     never maps the joiner; a lobby there runs at dozens a second.
+// A mapping (XNetXnAddrToInAddr), a QoS probe or a lookup alone is browsing.
+//
+// Policy kRefuse also drops that peer's game datagrams (OnTraffic's deliver),
+// so no session can form. A join with a peer at another version that does
+// not answer (refused, by this copy or by the peer) shows as one-way traffic:
+// kJoinAttemptDatagrams attempted datagrams in either direction within
+// kSessionWindow count as the join too, and with kRefuse the first refused
+// datagram does.
 class XNetPeerVersionTable {
  public:
   using Clock = std::chrono::steady_clock;
@@ -102,10 +138,13 @@ class XNetPeerVersionTable {
   // (a lost datagram, or a peer whose QoS port opened a moment late), so one
   // drop does not make a current peer look like version 0.
   static constexpr Clock::duration kResend = std::chrono::milliseconds(1500);
+  static constexpr Clock::duration kSessionWindow = std::chrono::seconds(10);
+  static constexpr uint32_t kSessionDatagrams = 16;
+  static constexpr uint32_t kJoinAttemptDatagrams = 32;
 
   enum class Source {
     kNone,             // nothing heard yet
-    kSilent,           // a session started, no hello within kGrace
+    kSilent,           // a check ran, no hello within kGrace
     kUnversionedHello, // early 1.2 hello
     kVersionedHello,
   };
@@ -117,31 +156,74 @@ class XNetPeerVersionTable {
     uint32_t our_version = 0;
     Source source = Source::kNone;
     std::string build;  // the peer's, empty before version 1
+    bool refused = false;  // policy kRefuse
   };
 
-  // A hello from `key`. Returns the notice to show, if this is the first time
-  // this peer is seen at a version other than ours.
-  std::optional<Notice> OnHello(uint32_t key, const std::string& peer,
-                                const XNetHello& hello, uint32_t our_version,
-                                Clock::time_point now);
+  // What learning a peer's version tells the caller.
+  struct Update {
+    // First time this peer is known at this other version: log it.
+    std::optional<Notice> log;
+    // Show it: a game has already joined this peer.
+    std::optional<Notice> notice;
+  };
+
+  // A hello from `key`.
+  Update OnHello(uint32_t key, const std::string& peer, const XNetHello& hello,
+                 uint32_t our_version, Clock::time_point now,
+                 XNetVersionPolicy policy = XNetVersionPolicy::kWarn);
   // The title started talking to `key` (its first XNetXnAddrToInAddr, its
   // first secure packet, XNetConnect, or looking up a peer it has only
   // received from). True when its version is unknown and no grace period runs
   // yet: the caller asks it for a hello (kXNetHelloWantReply).
   bool OnSession(uint32_t key, const std::string& peer, Clock::time_point now);
-  // Peers still silent kResend after their session started: the caller asks
+  // Peers still silent kResend after their check started: the caller asks
   // each once more (each key is returned once per grace period).
   std::vector<uint32_t> DueForResend(Clock::time_point now);
-  // Peers whose grace period ended without a hello become version 0; returns
-  // their notices (each once).
-  std::vector<Notice> Expire(Clock::time_point now, uint32_t our_version);
+  // Peers whose grace period ended without a hello become version 0.
+  std::vector<Update> Expire(
+      Clock::time_point now, uint32_t our_version,
+      XNetVersionPolicy policy = XNetVersionPolicy::kWarn);
+
+  enum class Drop {
+    kNone,
+    kPending,   // kRefuse: the peer's version check is still running
+    kMismatch,  // kRefuse: the peer is at another version
+  };
+  struct Traffic {
+    bool deliver = true;
+    Drop drop = Drop::kNone;
+    // The first drop for this peer and reason (log it).
+    bool first_drop = false;
+    // This datagram made the peer a game session (or, refused, a join
+    // attempt).
+    bool joined_now = false;
+    // joined_now by a one-way join attempt, not a two-way session.
+    bool one_way = false;
+    std::optional<Notice> notice;
+    // The window this datagram closed (for --xnet_trace_packets): datagrams
+    // sent and received in it.
+    std::optional<std::pair<uint32_t, uint32_t>> closed_window;
+  };
+  // A secure game datagram to (outbound) or from `key`. Untracked peers (no
+  // check could start) are delivered and not counted.
+  Traffic OnTraffic(uint32_t key, bool outbound, Clock::time_point now,
+                    uint32_t our_version,
+                    XNetVersionPolicy policy = XNetVersionPolicy::kWarn);
+
+  // XNetConnect to `key`: the title joins it (or takes it into its game).
+  // Returns joined_now and the notice, if any (deliver/drop unused).
+  Traffic OnConnect(uint32_t key, Clock::time_point now, uint32_t our_version,
+                    XNetVersionPolicy policy = XNetVersionPolicy::kWarn);
+
   // Whether anything is known or pending about `key` (cheap per packet).
   bool Tracking(uint32_t key) const;
   // The peer's version once known (hello, or silent past kGrace).
   std::optional<uint32_t> Version(uint32_t key) const;
   Source SourceOf(uint32_t key) const;
-  // XNetCleanup: forget versions and grace periods, keep which notices were
-  // shown (still once per peer and version for the process).
+  bool Joined(uint32_t key) const;
+  // XNetCleanup: forget versions, grace periods and sessions, keep which
+  // peers were logged and noticed (still once per peer and version for the
+  // process).
   void Reset();
 
  private:
@@ -154,19 +236,33 @@ class XNetPeerVersionTable {
     bool resent = false;
     Clock::time_point resend_at = {};
     Clock::time_point deadline = {};
+    // Game-session meter (OnTraffic): datagrams in the current window.
+    bool joined = false;
+    Clock::time_point window_start = {};
+    uint32_t sent = 0;
+    uint32_t received = 0;
+    bool logged_pending_drop = false;
+    bool logged_mismatch_drop = false;
   };
+  Notice MakeNotice(uint32_t key, const Peer& peer, uint32_t our_version,
+                    XNetVersionPolicy policy) const;
+  Update Learned(uint32_t key, const Peer& peer, uint32_t our_version,
+                 XNetVersionPolicy policy);
   std::optional<Notice> NoticeIfNew(uint32_t key, const Peer& peer,
-                                    uint32_t our_version);
+                                    uint32_t our_version,
+                                    XNetVersionPolicy policy);
 
   mutable std::mutex mutex_;
   std::map<uint32_t, Peer> peers_;
-  // (key, version) pairs already noticed.
+  // (key, version) pairs already logged / shown to the user.
+  std::map<uint32_t, std::vector<uint32_t>> logged_;
   std::map<uint32_t, std::vector<uint32_t>> noticed_;
 };
 
 // The log line and the notice for a version difference.
 std::string XNetVersionLogLine(const XNetPeerVersionTable::Notice& notice);
-std::string XNetVersionNoticeTitle();
+std::string XNetVersionNoticeTitle(
+    const XNetPeerVersionTable::Notice& notice);
 std::string XNetVersionNoticeText(const XNetPeerVersionTable::Notice& notice);
 
 }  // namespace xam

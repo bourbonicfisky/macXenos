@@ -10,6 +10,7 @@
 #include "xenia/kernel/xam/xnet_protocol.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 
 #include "third_party/fmt/include/fmt/format.h"
@@ -25,9 +26,37 @@ DEFINE_CVar(xnet_protocol_version_override, -1,
             "early 1.2 builds. -1 (default): the real version.",
             "Network", true, int32_t);
 
+DEFINE_string(xnet_version_mismatch, "warn",
+              "What to do with a System Link peer whose macXenos uses a "
+              "different networking version (docs/dev/"
+              "system_link_protocol.md). \"warn\": log it, and tell the user "
+              "once a game joins that peer; play goes on. \"refuse\": no "
+              "game traffic with that peer (a version 0 peer included): "
+              "joins fail, and the user is told why.",
+              "Network");
+
 namespace xe {
 namespace kernel {
 namespace xam {
+
+XNetVersionPolicy ParseXNetVersionPolicy(std::string_view text, bool* known) {
+  std::string lower(text);
+  std::transform(lower.begin(), lower.end(), lower.begin(),
+                 [](unsigned char c) { return char(std::tolower(c)); });
+  if (known) {
+    *known = lower == "warn" || lower == "refuse";
+  }
+  return lower == "refuse" ? XNetVersionPolicy::kRefuse
+                           : XNetVersionPolicy::kWarn;
+}
+
+XNetVersionPolicy XNetVersionMismatchPolicy() {
+  return ParseXNetVersionPolicy(cvars::xnet_version_mismatch);
+}
+
+const char* XNetVersionPolicyName(XNetVersionPolicy policy) {
+  return policy == XNetVersionPolicy::kRefuse ? "refuse" : "warn";
+}
 
 namespace {
 constexpr uint8_t kFrameMagic[4] = {'X', 'Q', 'O', 'S'};
@@ -106,16 +135,9 @@ bool DecodeXNetHello(const uint8_t* data, size_t length, XNetHello* out) {
   return true;
 }
 
-std::optional<XNetPeerVersionTable::Notice> XNetPeerVersionTable::NoticeIfNew(
-    uint32_t key, const Peer& peer, uint32_t our_version) {
-  if (peer.version == our_version) {
-    return std::nullopt;
-  }
-  auto& shown = noticed_[key];
-  if (std::find(shown.begin(), shown.end(), peer.version) != shown.end()) {
-    return std::nullopt;
-  }
-  shown.push_back(peer.version);
+XNetPeerVersionTable::Notice XNetPeerVersionTable::MakeNotice(
+    uint32_t key, const Peer& peer, uint32_t our_version,
+    XNetVersionPolicy policy) const {
   Notice notice;
   notice.key = key;
   notice.peer = peer.label;
@@ -123,12 +145,47 @@ std::optional<XNetPeerVersionTable::Notice> XNetPeerVersionTable::NoticeIfNew(
   notice.our_version = our_version;
   notice.source = peer.source;
   notice.build = peer.build;
+  notice.refused = policy == XNetVersionPolicy::kRefuse;
   return notice;
 }
 
-std::optional<XNetPeerVersionTable::Notice> XNetPeerVersionTable::OnHello(
+std::optional<XNetPeerVersionTable::Notice> XNetPeerVersionTable::NoticeIfNew(
+    uint32_t key, const Peer& peer, uint32_t our_version,
+    XNetVersionPolicy policy) {
+  if (peer.source == Source::kNone || peer.version == our_version) {
+    return std::nullopt;
+  }
+  auto& shown = noticed_[key];
+  if (std::find(shown.begin(), shown.end(), peer.version) != shown.end()) {
+    return std::nullopt;
+  }
+  shown.push_back(peer.version);
+  return MakeNotice(key, peer, our_version, policy);
+}
+
+XNetPeerVersionTable::Update XNetPeerVersionTable::Learned(
+    uint32_t key, const Peer& peer, uint32_t our_version,
+    XNetVersionPolicy policy) {
+  Update update;
+  if (peer.version == our_version) {
+    return update;
+  }
+  auto& logged = logged_[key];
+  if (std::find(logged.begin(), logged.end(), peer.version) == logged.end()) {
+    logged.push_back(peer.version);
+    update.log = MakeNotice(key, peer, our_version, policy);
+  }
+  // Browsing only learns; a game that already joined this peer (its version
+  // arrived late, or it was silent for kGrace) is told now.
+  if (peer.joined) {
+    update.notice = NoticeIfNew(key, peer, our_version, policy);
+  }
+  return update;
+}
+
+XNetPeerVersionTable::Update XNetPeerVersionTable::OnHello(
     uint32_t key, const std::string& peer_label, const XNetHello& hello,
-    uint32_t our_version, Clock::time_point now) {
+    uint32_t our_version, Clock::time_point now, XNetVersionPolicy policy) {
   std::lock_guard<std::mutex> lock(mutex_);
   Peer& peer = peers_[key];
   if (!peer_label.empty()) {
@@ -141,7 +198,7 @@ std::optional<XNetPeerVersionTable::Notice> XNetPeerVersionTable::OnHello(
   peer.build = hello.versioned ? hello.build : std::string();
   peer.awaiting = false;
   (void)now;
-  return NoticeIfNew(key, peer, our_version);
+  return Learned(key, peer, our_version, policy);
 }
 
 bool XNetPeerVersionTable::OnSession(uint32_t key,
@@ -175,9 +232,9 @@ std::vector<uint32_t> XNetPeerVersionTable::DueForResend(
   return keys;
 }
 
-std::vector<XNetPeerVersionTable::Notice> XNetPeerVersionTable::Expire(
-    Clock::time_point now, uint32_t our_version) {
-  std::vector<Notice> notices;
+std::vector<XNetPeerVersionTable::Update> XNetPeerVersionTable::Expire(
+    Clock::time_point now, uint32_t our_version, XNetVersionPolicy policy) {
+  std::vector<Update> updates;
   std::lock_guard<std::mutex> lock(mutex_);
   for (auto& [key, peer] : peers_) {
     if (!peer.awaiting || now < peer.deadline) {
@@ -187,11 +244,65 @@ std::vector<XNetPeerVersionTable::Notice> XNetPeerVersionTable::Expire(
     peer.source = Source::kSilent;
     peer.version = 0;
     peer.build.clear();
-    if (auto notice = NoticeIfNew(key, peer, our_version)) {
-      notices.push_back(std::move(*notice));
+    Update update = Learned(key, peer, our_version, policy);
+    if (update.log || update.notice) {
+      updates.push_back(std::move(update));
     }
   }
-  return notices;
+  return updates;
+}
+
+XNetPeerVersionTable::Traffic XNetPeerVersionTable::OnTraffic(
+    uint32_t key, bool outbound, Clock::time_point now, uint32_t our_version,
+    XNetVersionPolicy policy) {
+  Traffic traffic;
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = peers_.find(key);
+  if (it == peers_.end() ||
+      (it->second.source == Source::kNone && !it->second.awaiting)) {
+    return traffic;
+  }
+  Peer& peer = it->second;
+  if (now - peer.window_start >= kSessionWindow) {
+    if (peer.sent || peer.received) {
+      traffic.closed_window = std::make_pair(peer.sent, peer.received);
+    }
+    peer.window_start = now;
+    peer.sent = 0;
+    peer.received = 0;
+  }
+  ++(outbound ? peer.sent : peer.received);
+  const bool known = peer.source != Source::kNone;
+  const bool mismatch = known && peer.version != our_version;
+  if (policy == XNetVersionPolicy::kRefuse && (mismatch || peer.awaiting)) {
+    traffic.deliver = false;
+    traffic.drop = mismatch ? Drop::kMismatch : Drop::kPending;
+    bool& logged = mismatch ? peer.logged_mismatch_drop
+                            : peer.logged_pending_drop;
+    traffic.first_drop = !logged;
+    logged = true;
+  }
+  if (!peer.joined) {
+    const bool session = peer.sent >= kSessionDatagrams &&
+                         peer.received >= kSessionDatagrams;
+    // A peer at another version that gets no answers (refused, here or by
+    // it): the join attempt is one-way. Refused here, the first game
+    // datagram is the attempt (no title sends secure game datagrams to a
+    // peer it only lists; Halo 3's joiner sends ~10 before it gives up).
+    const bool join_attempt =
+        mismatch &&
+        (traffic.drop == Drop::kMismatch ||
+         std::max(peer.sent, peer.received) >= kJoinAttemptDatagrams);
+    if (session || join_attempt) {
+      peer.joined = true;
+      traffic.joined_now = true;
+      traffic.one_way = !session;
+    }
+  }
+  if (peer.joined && mismatch) {
+    traffic.notice = NoticeIfNew(key, peer, our_version, policy);
+  }
+  return traffic;
 }
 
 bool XNetPeerVersionTable::Tracking(uint32_t key) const {
@@ -215,6 +326,27 @@ XNetPeerVersionTable::Source XNetPeerVersionTable::SourceOf(
   std::lock_guard<std::mutex> lock(mutex_);
   auto it = peers_.find(key);
   return it == peers_.end() ? Source::kNone : it->second.source;
+}
+
+XNetPeerVersionTable::Traffic XNetPeerVersionTable::OnConnect(
+    uint32_t key, Clock::time_point now, uint32_t our_version,
+    XNetVersionPolicy policy) {
+  (void)now;
+  Traffic traffic;
+  std::lock_guard<std::mutex> lock(mutex_);
+  Peer& peer = peers_[key];
+  if (!peer.joined) {
+    peer.joined = true;
+    traffic.joined_now = true;
+  }
+  traffic.notice = NoticeIfNew(key, peer, our_version, policy);
+  return traffic;
+}
+
+bool XNetPeerVersionTable::Joined(uint32_t key) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = peers_.find(key);
+  return it != peers_.end() && it->second.joined;
 }
 
 void XNetPeerVersionTable::Reset() {
@@ -241,17 +373,31 @@ std::string DescribePeerBuild(const XNetPeerVersionTable::Notice& notice) {
 std::string XNetVersionLogLine(const XNetPeerVersionTable::Notice& notice) {
   return fmt::format(
       "XNet: the macXenos at {} uses System Link networking v{} ({}); this "
-      "copy uses v{}. Guest traffic still flows, but games may refuse joins. "
-      "Update both to the same version.",
+      "copy uses v{}. {} Update both to the same version.",
       notice.peer, notice.peer_version, DescribePeerBuild(notice),
-      notice.our_version);
+      notice.our_version,
+      notice.refused
+          ? "xnet_version_mismatch = refuse: no game traffic with it."
+          : "Guest traffic still flows (the user is told if a game joins "
+            "it), but games may refuse joins.");
 }
 
-std::string XNetVersionNoticeTitle() {
-  return "System Link: different macXenos version";
+std::string XNetVersionNoticeTitle(
+    const XNetPeerVersionTable::Notice& notice) {
+  return notice.refused ? "System Link: refused a different macXenos version"
+                        : "System Link: different macXenos version";
 }
 
 std::string XNetVersionNoticeText(const XNetPeerVersionTable::Notice& notice) {
+  if (notice.refused) {
+    return fmt::format(
+        "The macXenos at {} uses System Link networking v{}\n({}); this copy "
+        "uses v{}.\nThis copy refuses other versions (xnet_version_mismatch "
+        "= refuse),\nso the game cannot join it. Update both to the same "
+        "version.",
+        notice.peer, notice.peer_version, DescribePeerBuild(notice),
+        notice.our_version);
+  }
   return fmt::format(
       "The macXenos at {} uses System Link networking v{}\n({}); this copy "
       "uses v{}.\nUpdate both to the same version.",
