@@ -179,6 +179,7 @@ DEFINE_transient_bool(portable, true,
 
 DECLARE_bool(debug);
 DECLARE_path(save_root);
+DECLARE_string(xnet_version_mismatch);
 
 DEFINE_bool(discord, true, "Enable Discord rich presence", "General");
 
@@ -662,13 +663,25 @@ bool EmulatorApp::OnInitialize() {
   XELOGI("Host cache root: {}", cache_root);
   // System Link between copies of macXenos: copies compare this in their
   // hello (kernel/xam/xnet_protocol.h).
-  XELOGI("System Link networking protocol v{} ({}){}",
+  XELOGI("System Link networking protocol v{} ({}){}, version mismatch: {}",
          kernel::xam::XNetAdvertisedProtocolVersion(),
          kernel::xam::XNetLocalBuildName(),
          kernel::xam::XNetAdvertisedProtocolVersion() ==
                  kernel::xam::kXNetMacXenosProtocolVersion
              ? ""
-             : " [--xnet_protocol_version_override]");
+             : " [--xnet_protocol_version_override]",
+         kernel::xam::XNetVersionPolicyName(
+             kernel::xam::XNetVersionMismatchPolicy()));
+  {
+    bool known_policy = true;
+    kernel::xam::ParseXNetVersionPolicy(cvars::xnet_version_mismatch,
+                                        &known_policy);
+    if (!known_policy) {
+      XELOGW("xnet_version_mismatch = \"{}\" is not \"warn\" or \"refuse\"; "
+             "using \"warn\"",
+             cvars::xnet_version_mismatch);
+    }
+  }
 
   if (cvars::discord) {
     discord::DiscordPresence::Initialize();
