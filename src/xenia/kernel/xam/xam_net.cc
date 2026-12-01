@@ -100,6 +100,12 @@ DEFINE_bool(xnet_synthesize_peer_xnaddr, true,
 
 DECLARE_bool(xnet_trace_packets);
 
+DEFINE_bool(xnet_one_inaddr_per_peer, true,
+            "XNetXnAddrToInAddr gives a console the same address whatever "
+            "key it is mapped with (Halo Wars maps its host with the party "
+            "key and then the game key). false: a new address per key.",
+            "Network");
+
 DEFINE_bool(xnet_session_keys, true,
             "A System Link session's key exchange key from XSessionCreate "
             "counts as registered with XNet, as on a console: a title that "
@@ -1828,10 +1834,26 @@ dword_result_t NetDll_XNetXnAddrToInAddr_entry(dword_t caller,
   if (!HasXnetKeyLocked(kid)) {
     return uint32_t(X_WSAError::X_WSAEINVAL);
   }
-  // Reuse existing mapping if same MAC + XNKID already mapped.
-  for (const auto& kv : xnet_peers) {
-    if (kv.second.xnkid == kid &&
-        std::memcmp(kv.second.xnaddr.abEnet, xn_addr->abEnet, 6) == 0) {
+  // Reuse existing mapping if same MAC + XNKID already mapped. With
+  // --xnet_one_inaddr_per_peer, the same console mapped with another key
+  // keeps its address too: macXenos tells peers apart by their LAN address
+  // only, so a second address for one peer would never receive anything.
+  // Halo Wars maps the host with the party key, then again with a new key
+  // for the game, and dropped the party ("no longer connected") when the
+  // host's packets kept arriving from the first address.
+  for (auto& kv : xnet_peers) {
+    if (std::memcmp(kv.second.xnaddr.abEnet, xn_addr->abEnet, 6) != 0) {
+      continue;
+    }
+    if (kv.second.xnkid == kid) {
+      xe::store_and_swap<uint32_t>(in_addr, kv.first);
+      return 0;
+    }
+    if (cvars::xnet_one_inaddr_per_peer &&
+        kv.second.xnaddr.ina.s_addr == xn_addr->ina.s_addr) {
+      XELOGI("XNet: {:08X} mapped again with session {}: same address",
+             kv.first, XnkidString(kid));
+      kv.second.xnkid = kid;
       xe::store_and_swap<uint32_t>(in_addr, kv.first);
       return 0;
     }
