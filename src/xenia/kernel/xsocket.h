@@ -211,6 +211,11 @@ class XSocket : public XObject {
     uint32_t wsa_error = 0;
     bool active = false;
     bool completed = false;
+    // The datagram and sender, kept until the title reads the result: a
+    // re-post of this OVERLAPPED before that gets the same datagram.
+    bool read_by_title = false;
+    std::vector<uint8_t> data;
+    XSOCKADDR_IN from = {};
   };
   std::mutex ov_mutex_;
   std::condition_variable ov_cv_;
@@ -223,6 +228,7 @@ class XSocket : public XObject {
   void JoinOverlappedThreadLocked(std::unique_lock<std::mutex>& lock);
   void StartOverlappedWorkerLocked();
   void FinishOverlappedLocked(KernelState* ks, OverlappedRecvState&& ov);
+  void DeliverOverlappedLocked(KernelState* ks, OverlappedRecvState&& ov);
   void CancelPendingOverlappedLocked(KernelState* ks);
 
   std::unique_ptr<xe::threading::Event> event_;

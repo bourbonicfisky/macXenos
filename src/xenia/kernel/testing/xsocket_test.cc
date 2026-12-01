@@ -8,6 +8,7 @@
  */
 
 #include <chrono>
+#include <thread>
 
 #include "xenia/kernel/xsocket.h"
 
@@ -469,6 +470,28 @@ TEST_CASE("XSocket overlapped recvfroms posted together complete in order",
   // An OVERLAPPED never posted is unknown.
   CHECK_FALSE(rx->GetOverlappedResult(0x82003000u, &xfer, false, &flags, &err));
   CHECK(err == uint32_t(X_WSAError::X_WSAEINVAL));
+
+  // Forza Motorsport 2 re-posts a receive before reading it: a datagram
+  // that completed it in the meantime is not lost, the new post gets it.
+  REQUIRE(rx->StartOverlappedRecvFrom(kOvA, 0, 0, 64, 0, 0) ==
+          X_STATUS_PENDING);
+  REQUIRE(tx->SendTo(second, sizeof(second), 0, &dst, sizeof(dst)) ==
+          int(sizeof(second)));
+  for (int i = 0; i < 200; ++i) {  // the worker completes it (no event here)
+    uint32_t e = 0;
+    rx->GetOverlappedResult(kOvB, &xfer, false, &flags, &e);  // not A
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  REQUIRE(rx->StartOverlappedRecvFrom(kOvA, 0, 0, 64, 0, 0) ==
+          X_STATUS_PENDING);
+  REQUIRE(rx->GetOverlappedResult(kOvA, &xfer, false, &flags, &err));
+  CHECK(xfer == sizeof(second));
+  // Read now: posting it again waits for a new datagram.
+  REQUIRE(rx->StartOverlappedRecvFrom(kOvA, 0, 0, 64, 0, 0) ==
+          X_STATUS_PENDING);
+  CHECK_FALSE(rx->GetOverlappedResult(kOvA, &xfer, false, &flags, &err));
+  CHECK(err == uint32_t(X_WSAError::X_WSA_IO_INCOMPLETE));
+  REQUIRE(rx->CancelOverlappedIO() == X_STATUS_SUCCESS);
 }
 
 TEST_CASE("XSocket VDP to a plain LAN address drops the length prefix",
