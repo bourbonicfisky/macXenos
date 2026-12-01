@@ -259,6 +259,45 @@ class XNetPeerVersionTable {
   std::map<uint32_t, std::vector<uint32_t>> noticed_;
 };
 
+// Session keys from XSessionCreate. On a console, creating a System Link
+// session registers its key exchange key with XNet, so a title can map the
+// host (XNetXnAddrToInAddr with the session ID) or listen for QoS without
+// calling XNetRegisterKey itself. Unreal Engine 3 titles (Gears of War 2
+// and 3) and Shadowrun rely on that; Halo 3, Reach and Gears of War register
+// their own keys. macXenos only lends a session key to XNet when a title
+// looks up an ID it never registered (Promote), so titles that register
+// their own keys see exactly the same key set as before. Not locked: the
+// caller holds the XNet state lock.
+class XNetSessionKeys {
+ public:
+  using Id = std::array<uint8_t, 8>;
+  using Key = std::array<uint8_t, 16>;
+
+  // XSessionCreate (host or joiner) with this session's ID and key. A zero
+  // ID (no session info) is ignored.
+  void Note(const Id& id, const Key& key);
+  // The key of a live session with this ID, if any.
+  std::optional<Key> Find(const Id& id) const;
+  // Records that XNet now holds this session's key because a lookup needed
+  // it; Forget hands back the IDs to drop from XNet again.
+  void MarkPromoted(const Id& id);
+  bool IsPromoted(const Id& id) const;
+  // The title registered this ID itself (XNetRegisterKey) or unregistered
+  // it (XNetUnregisterKey): from now on it owns the key, not the session.
+  void ReleasePromoted(const Id& id);
+  // XSessionDelete. macXenos hands every session the same object, so the
+  // most recently created live session goes. Returns its ID if XNet holds
+  // its key only because of the session (and no other live session uses
+  // it): the caller unregisters it.
+  std::optional<Id> Forget();
+  void Clear();
+  size_t live_sessions() const { return sessions_.size(); }
+
+ private:
+  std::vector<std::pair<Id, Key>> sessions_;  // creation order
+  std::vector<Id> promoted_;
+};
+
 // The log line and the notice for a version difference.
 std::string XNetVersionLogLine(const XNetPeerVersionTable::Notice& notice);
 std::string XNetVersionNoticeTitle(

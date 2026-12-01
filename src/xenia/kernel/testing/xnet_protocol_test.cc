@@ -24,6 +24,7 @@ using xam::DecodeXNetHello;
 using xam::EncodeXNetHello;
 using xam::XNetHello;
 using xam::XNetPeerVersionTable;
+using xam::XNetSessionKeys;
 using Source = XNetPeerVersionTable::Source;
 
 namespace {
@@ -582,6 +583,68 @@ TEST_CASE("XNet advertised version follows the test override",
         xam::kXNetMacXenosProtocolVersion);
   cvars::xnet_protocol_version_override = saved;
   CHECK_FALSE(xam::XNetLocalBuildName().empty());
+}
+
+TEST_CASE("XNet session keys: a session's key is found until deleted",
+          "[kernel][xnet_protocol]") {
+  XNetSessionKeys keys;
+  const XNetSessionKeys::Id host_id = {0x00, 0x0C, 0xA2, 0x35,
+                                       0x38, 0x1B, 0xF0, 0x92};
+  XNetSessionKeys::Key key{};
+  key[0] = 0x5A;
+  CHECK_FALSE(keys.Find(host_id));
+  keys.Note(host_id, key);
+  REQUIRE(keys.Find(host_id));
+  CHECK((*keys.Find(host_id))[0] == 0x5A);
+  // Never lent to XNet: deleting the session asks nothing to be dropped.
+  CHECK_FALSE(keys.Forget());
+  CHECK_FALSE(keys.Find(host_id));
+  CHECK(keys.live_sessions() == 0);
+}
+
+TEST_CASE("XNet session keys: a zero session ID is ignored",
+          "[kernel][xnet_protocol]") {
+  XNetSessionKeys keys;
+  keys.Note(XNetSessionKeys::Id{}, XNetSessionKeys::Key{});
+  CHECK(keys.live_sessions() == 0);
+  CHECK_FALSE(keys.Find(XNetSessionKeys::Id{}));
+}
+
+TEST_CASE("XNet session keys: a lent key is dropped with its session",
+          "[kernel][xnet_protocol]") {
+  XNetSessionKeys keys;
+  const XNetSessionKeys::Id a = {1, 2, 3, 4, 5, 6, 7, 8};
+  const XNetSessionKeys::Id b = {9, 9, 9, 9, 9, 9, 9, 9};
+  // Shadowrun: hosts a session, deletes it, then joins another.
+  keys.Note(a, {});
+  keys.MarkPromoted(a);
+  auto dropped = keys.Forget();
+  REQUIRE(dropped);
+  CHECK(*dropped == a);
+  CHECK_FALSE(keys.IsPromoted(a));
+  keys.Note(b, {});
+  keys.MarkPromoted(b);
+  // Two live sessions with the same ID: the key stays until both are gone.
+  keys.Note(b, {});
+  CHECK_FALSE(keys.Forget());
+  CHECK(keys.IsPromoted(b));
+  REQUIRE(keys.Forget());
+  CHECK(keys.live_sessions() == 0);
+}
+
+TEST_CASE("XNet session keys: a key the title registers itself is its own",
+          "[kernel][xnet_protocol]") {
+  XNetSessionKeys keys;
+  const XNetSessionKeys::Id a = {1, 1, 1, 1, 1, 1, 1, 1};
+  keys.Note(a, {});
+  keys.MarkPromoted(a);
+  keys.ReleasePromoted(a);  // XNetRegisterKey / XNetUnregisterKey
+  CHECK_FALSE(keys.Forget());
+  keys.Note(a, {});
+  keys.MarkPromoted(a);
+  keys.Clear();  // XNetCleanup
+  CHECK(keys.live_sessions() == 0);
+  CHECK_FALSE(keys.IsPromoted(a));
 }
 
 }  // namespace test

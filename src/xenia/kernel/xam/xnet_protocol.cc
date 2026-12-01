@@ -405,6 +405,55 @@ std::string XNetVersionNoticeText(const XNetPeerVersionTable::Notice& notice) {
       notice.our_version);
 }
 
+void XNetSessionKeys::Note(const Id& id, const Key& key) {
+  if (id == Id{}) {
+    return;
+  }
+  sessions_.emplace_back(id, key);
+}
+
+std::optional<XNetSessionKeys::Key> XNetSessionKeys::Find(const Id& id) const {
+  for (auto it = sessions_.rbegin(); it != sessions_.rend(); ++it) {
+    if (it->first == id) {
+      return it->second;
+    }
+  }
+  return std::nullopt;
+}
+
+void XNetSessionKeys::MarkPromoted(const Id& id) {
+  if (!IsPromoted(id)) {
+    promoted_.push_back(id);
+  }
+}
+
+bool XNetSessionKeys::IsPromoted(const Id& id) const {
+  return std::find(promoted_.begin(), promoted_.end(), id) != promoted_.end();
+}
+
+void XNetSessionKeys::ReleasePromoted(const Id& id) {
+  promoted_.erase(std::remove(promoted_.begin(), promoted_.end(), id),
+                  promoted_.end());
+}
+
+std::optional<XNetSessionKeys::Id> XNetSessionKeys::Forget() {
+  if (sessions_.empty()) {
+    return std::nullopt;
+  }
+  const Id id = sessions_.back().first;
+  sessions_.pop_back();
+  if (Find(id) || !IsPromoted(id)) {
+    return std::nullopt;  // still in use by another session, or not ours
+  }
+  ReleasePromoted(id);
+  return id;
+}
+
+void XNetSessionKeys::Clear() {
+  sessions_.clear();
+  promoted_.clear();
+}
+
 }  // namespace xam
 }  // namespace kernel
 }  // namespace xe

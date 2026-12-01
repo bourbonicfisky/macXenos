@@ -65,6 +65,12 @@ void XNetNotePeerTraffic(uint32_t guest_addr_host_order);
 // session (when a version difference is shown), and returns false when
 // --xnet_version_mismatch=refuse drops it.
 bool XNetFilterPeerDatagram(uint32_t guest_addr_host_order, bool outbound);
+// XSessionCreate (host or joiner) with its XSESSION_INFO: the session's
+// key exchange key counts as registered with XNet (--xnet_session_keys).
+void XNetNoteSessionKey(const uint8_t* session_info);
+// XSessionDelete: drops the key of the most recent live session again if
+// only the session had registered it.
+void XNetForgetSessionKey();
 
 // --log_input_census: logs each new (api, args, result, guest caller) tuple
 // once, and per-tuple call counts every 5 s.
