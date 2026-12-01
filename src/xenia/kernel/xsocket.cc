@@ -55,6 +55,13 @@ DEFINE_bool(xnet_overlapped_recv_queue, true,
             "cancels the one still pending.",
             "Network");
 
+DEFINE_bool(xnet_overlapped_secure_from, true,
+            "An overlapped WSARecvFrom names the sender as RecvFrom does: a "
+            "peer the title has a key for but never looked up shows its "
+            "secure 0.x.y.z address, as on a console (Halo Wars hosts read "
+            "joins this way). false: always the sender's LAN address.",
+            "Network");
+
 DEFINE_bool(xnet_local_ephemeral_ports, true,
             "With --xnet_local_instance: a socket the game binds to port 0, "
             "or sends or connects from unbound, gets a port from this copy's "
@@ -290,6 +297,51 @@ void FromNativeAddress(const sockaddr_in& in, N_XSOCKADDR_IN* out,
   out->sin_addr = addr;
   out->sin_port = GuestPort(ntohs(in.sin_port));
 }
+
+#ifndef XE_PLATFORM_WIN32
+// recvfrom that also says whether the datagram was sent to a broadcast
+// address (IP_RECVDSTADDR, as RecvFrom does).
+ssize_t RecvDatagramWithDestination(int fd, uint8_t* buf, size_t len,
+                                    sockaddr_in* from, socklen_t* from_len,
+                                    bool* is_broadcast_dst) {
+  *is_broadcast_dst = false;
+#if defined(IP_RECVDSTADDR)
+  struct iovec iov = {};
+  iov.iov_base = buf;
+  iov.iov_len = len;
+  alignas(struct cmsghdr) uint8_t cbuf[CMSG_SPACE(sizeof(struct in_addr))] =
+      {};
+  struct msghdr msg = {};
+  msg.msg_name = from;
+  msg.msg_namelen = *from_len;
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_control = cbuf;
+  msg.msg_controllen = sizeof(cbuf);
+  const ssize_t n = recvmsg(fd, &msg, MSG_DONTWAIT);
+  *from_len = msg.msg_namelen;
+  if (n >= 0) {
+    for (struct cmsghdr* cm = CMSG_FIRSTHDR(&msg); cm != nullptr;
+         cm = CMSG_NXTHDR(&msg, cm)) {
+      if (cm->cmsg_level == IPPROTO_IP && cm->cmsg_type == IP_RECVDSTADDR &&
+          cm->cmsg_len >= CMSG_LEN(sizeof(struct in_addr))) {
+        struct in_addr dst = {};
+        std::memcpy(&dst, CMSG_DATA(cm), sizeof(dst));
+        const uint32_t dst_host = ntohl(dst.s_addr);
+        *is_broadcast_dst = (dst_host == 0xFFFFFFFFu) ||
+                            ((dst_host & 0xFFu) == 0xFFu) ||
+                            ((dst_host >> 28) == 0xEu);
+        break;
+      }
+    }
+  }
+  return n;
+#else
+  return recvfrom(fd, buf, len, MSG_DONTWAIT,
+                  reinterpret_cast<sockaddr*>(from), from_len);
+#endif
+}
+#endif
 
 }  // namespace
 
@@ -1242,13 +1294,20 @@ void XSocket::StartOverlappedWorkerLocked() {
 #endif
       sockaddr_in nfrom = {};
       socklen_t nfromlen = sizeof(nfrom);
+      bool implicit_secure = false;
 #ifndef XE_PLATFORM_WIN32
-      ssize_t n = recvfrom(static_cast<int>(fd), tmp.data(), tmp.size(),
-                           MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&nfrom),
-                           &nfromlen);
+      bool is_broadcast_dst = false;
+      ssize_t n = RecvDatagramWithDestination(
+          static_cast<int>(fd), tmp.data(), tmp.size(), &nfrom, &nfromlen,
+          &is_broadcast_dst);
       if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
         continue;
       }
+      // As RecvFrom: a unicast from a peer the title never looked up shows
+      // its secure address once the title has a key (a host sees its
+      // joiner as 0.x.y.z, as on a console), a broadcast its LAN address.
+      implicit_secure = cvars::xnet_overlapped_secure_from && secure_ &&
+                        !is_broadcast_dst;
 #else
       fd_set rfds;
       FD_ZERO(&rfds);
@@ -1267,7 +1326,7 @@ void XSocket::StartOverlappedWorkerLocked() {
       // skipped and the receive keeps waiting.
       if (n >= 0 && type_ == SOCK_DGRAM) {
         N_XSOCKADDR_IN peer_in;
-        FromNativeAddress(nfrom, &peer_in);
+        FromNativeAddress(nfrom, &peer_in, implicit_secure);
         const uint32_t peer_addr = uint32_t(peer_in.sin_addr);
         if (peer_addr && !(peer_addr >> 24) &&
             !xam::XNetFilterPeerDatagram(peer_addr, false)) {
@@ -1291,7 +1350,7 @@ void XSocket::StartOverlappedWorkerLocked() {
         }
         if (ks && ov.from_guest_addr) {
           N_XSOCKADDR_IN in;
-          FromNativeAddress(nfrom, &in);
+          FromNativeAddress(nfrom, &in, implicit_secure);
           TracePacket("recv-ov", fd, &in, nfrom, ov.buf_len, int(received),
                       tmp.data());
           XSOCKADDR_IN guest = {};
