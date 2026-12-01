@@ -402,6 +402,75 @@ TEST_CASE("XSocket overlapped recvfrom completes on arrival and cancels cleanly"
   CHECK(err == uint32_t(X_WSAError::X_WSAECANCELLED));
 }
 
+TEST_CASE("XSocket overlapped recvfroms posted together complete in order",
+          "[kernel][xsocket]") {
+  auto rx = make_object<XSocket>(nullptr);
+  auto tx = make_object<XSocket>(nullptr);
+  REQUIRE(rx->Initialize(kGuestAfInet, kGuestSockDgram,
+                         XSocket::Protocol::XE_IPPROTO_UDP) ==
+          X_STATUS_SUCCESS);
+  REQUIRE(tx->Initialize(kGuestAfInet, kGuestSockDgram,
+                         XSocket::Protocol::XE_IPPROTO_UDP) ==
+          X_STATUS_SUCCESS);
+  N_XSOCKADDR_IN bind_addr = {};
+  bind_addr.sin_family = uint16_t(kGuestAfInet);
+  bind_addr.sin_port = uint16_t(0);
+  bind_addr.sin_addr = kLoopbackBe;
+  REQUIRE(rx->Bind(&bind_addr, sizeof(bind_addr)) == X_STATUS_SUCCESS);
+  XSOCKADDR_IN rx_guest = {};
+  int rx_len = sizeof(rx_guest);
+  REQUIRE(rx->GetSockName(reinterpret_cast<uint8_t*>(&rx_guest), &rx_len) ==
+          X_STATUS_SUCCESS);
+  N_XSOCKADDR_IN dst = {};
+  dst.sin_family = uint16_t(kGuestAfInet);
+  dst.sin_port = uint16_t(rx_guest.sin_port);
+  dst.sin_addr = kLoopbackBe;
+
+  // Forza Motorsport 2 keeps two receives posted on one socket.
+  constexpr uint32_t kOvA = 0x82002000u;
+  constexpr uint32_t kOvB = 0x82002040u;
+  REQUIRE(rx->StartOverlappedRecvFrom(kOvA, 0, 0, 64, 0, 0) ==
+          X_STATUS_PENDING);
+  REQUIRE(rx->StartOverlappedRecvFrom(kOvB, 0, 0, 64, 0, 0) ==
+          X_STATUS_PENDING);
+  uint32_t xfer = 0, flags = 0, err = 0;
+  CHECK_FALSE(rx->GetOverlappedResult(kOvA, &xfer, false, &flags, &err));
+  CHECK(err == uint32_t(X_WSAError::X_WSA_IO_INCOMPLETE));
+  CHECK_FALSE(rx->GetOverlappedResult(kOvB, &xfer, false, &flags, &err));
+  CHECK(err == uint32_t(X_WSAError::X_WSA_IO_INCOMPLETE));
+
+  uint8_t first[3] = {'O', 'N', 'E'};
+  uint8_t second[5] = {'T', 'W', 'O', '!', '!'};
+  REQUIRE(tx->SendTo(first, sizeof(first), 0, &dst, sizeof(dst)) ==
+          int(sizeof(first)));
+  REQUIRE(rx->GetOverlappedResult(kOvA, &xfer, true, &flags, &err));
+  CHECK(xfer == sizeof(first));
+  // The second is still waiting for its own datagram.
+  CHECK_FALSE(rx->GetOverlappedResult(kOvB, &xfer, false, &flags, &err));
+  CHECK(err == uint32_t(X_WSAError::X_WSA_IO_INCOMPLETE));
+  REQUIRE(tx->SendTo(second, sizeof(second), 0, &dst, sizeof(dst)) ==
+          int(sizeof(second)));
+  REQUIRE(rx->GetOverlappedResult(kOvB, &xfer, true, &flags, &err));
+  CHECK(xfer == sizeof(second));
+  // A finished result stays readable.
+  REQUIRE(rx->GetOverlappedResult(kOvA, &xfer, false, &flags, &err));
+  CHECK(xfer == sizeof(first));
+
+  // Cancelling fails every receive still pending.
+  REQUIRE(rx->StartOverlappedRecvFrom(kOvA, 0, 0, 64, 0, 0) ==
+          X_STATUS_PENDING);
+  REQUIRE(rx->StartOverlappedRecvFrom(kOvB, 0, 0, 64, 0, 0) ==
+          X_STATUS_PENDING);
+  REQUIRE(rx->CancelOverlappedIO() == X_STATUS_SUCCESS);
+  CHECK_FALSE(rx->GetOverlappedResult(kOvA, &xfer, false, &flags, &err));
+  CHECK(err == uint32_t(X_WSAError::X_WSAECANCELLED));
+  CHECK_FALSE(rx->GetOverlappedResult(kOvB, &xfer, false, &flags, &err));
+  CHECK(err == uint32_t(X_WSAError::X_WSAECANCELLED));
+  // An OVERLAPPED never posted is unknown.
+  CHECK_FALSE(rx->GetOverlappedResult(0x82003000u, &xfer, false, &flags, &err));
+  CHECK(err == uint32_t(X_WSAError::X_WSAEINVAL));
+}
+
 #ifndef XE_PLATFORM_WIN32
 TEST_CASE("XSocket same-Mac copies bind their own ports and name each other",
           "[kernel][xsocket]") {

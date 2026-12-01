@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <map>
@@ -45,6 +46,13 @@
 DEFINE_bool(xnet_trace_packets, false,
             "Log every datagram a title sends or receives: guest and host "
             "address and port, length, result. For diagnosing System Link.",
+            "Network");
+
+DEFINE_bool(xnet_overlapped_recv_queue, true,
+            "A socket keeps every overlapped WSARecvFrom a title posts and "
+            "completes them in order, one datagram each, as the console does "
+            "(Forza Motorsport 2 posts two). false: one per socket, a new one "
+            "cancels the one still pending.",
             "Network");
 
 DEFINE_bool(xnet_local_ephemeral_ports, true,
@@ -1166,23 +1174,44 @@ X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
                                           uint32_t fromlen_guest_addr) {
   last_wsa_error_ = 0;
   std::unique_lock<std::mutex> lock(ov_mutex_);
-  if (ov_recv_.active && !ov_recv_.completed) {
-    ov_recv_.cancel_requested = true;
-    ov_cv_.notify_all();
+  if (!cvars::xnet_overlapped_recv_queue) {
+    // One receive per socket: a new one cancels the one still pending.
+    CancelPendingOverlappedLocked(kernel_state_);
   }
-  JoinOverlappedThreadLocked(lock);
+  // A reused OVERLAPPED forgets what it held before.
+  auto same = [ov_guest_addr](const OverlappedRecvState& ov) {
+    return ov.ov_guest_addr == ov_guest_addr;
+  };
+  ov_done_.erase(std::remove_if(ov_done_.begin(), ov_done_.end(), same),
+                 ov_done_.end());
+  ov_pending_.erase(
+      std::remove_if(ov_pending_.begin(), ov_pending_.end(), same),
+      ov_pending_.end());
 
-  ov_recv_ = OverlappedRecvState{};
-  ov_recv_.ov_guest_addr = ov_guest_addr;
-  ov_recv_.event_handle = event_handle;
-  ov_recv_.buf_guest_addr = buf_guest_addr;
-  ov_recv_.buf_len = buf_len;
-  ov_recv_.from_guest_addr = from_guest_addr;
-  ov_recv_.fromlen_guest_addr = fromlen_guest_addr;
-  ov_recv_.active = true;
-  ov_recv_.completed = false;
-  ov_recv_.cancel_requested = false;
+  OverlappedRecvState ov;
+  ov.ov_guest_addr = ov_guest_addr;
+  ov.event_handle = event_handle;
+  ov.buf_guest_addr = buf_guest_addr;
+  ov.buf_len = buf_len;
+  ov.from_guest_addr = from_guest_addr;
+  ov.fromlen_guest_addr = fromlen_guest_addr;
+  ov.active = true;
+  ov_pending_.push_back(ov);
 
+  if (!ov_worker_running_) {
+    ov_worker_running_ = true;
+    JoinOverlappedThreadLocked(lock);  // a worker that has just finished
+    StartOverlappedWorkerLocked();
+  }
+  last_wsa_error_ = uint32_t(X_WSAError::X_WSA_IO_PENDING);
+  return X_STATUS_PENDING;
+}
+
+// Posted receives complete in post order, one datagram each, as on the
+// console: Forza Motorsport 2 keeps two posted on its discovery socket, and
+// with one receive per socket the second cancelled the first and the
+// host's answers never reached the title.
+void XSocket::StartOverlappedWorkerLocked() {
   const uint64_t fd = native_handle_;
   KernelState* ks = kernel_state_;
   ov_thread_ = std::thread([this, fd, ks]() {
@@ -1190,14 +1219,8 @@ X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
     while (true) {
       {
         std::lock_guard<std::mutex> g(ov_mutex_);
-        if (ov_recv_.cancel_requested) {
-          ov_recv_.wsa_error = uint32_t(X_WSAError::X_WSAECANCELLED);
-          ov_recv_.completed = true;
-          if (ks && ov_recv_.event_handle) {
-            auto ev = ks->object_table()->LookupObject<XEvent>(
-                ov_recv_.event_handle);
-            if (ev) ev->Set(0, false);
-          }
+        if (ov_pending_.empty()) {
+          ov_worker_running_ = false;
           ov_cv_.notify_all();
           return;
         }
@@ -1212,9 +1235,8 @@ X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
       }
       if (pfd.revents & (POLLNVAL | POLLERR)) {
         std::lock_guard<std::mutex> g(ov_mutex_);
-        ov_recv_.wsa_error = uint32_t(X_WSAError::X_WSAECANCELLED);
-        ov_recv_.completed = true;
-        ov_cv_.notify_all();
+        CancelPendingOverlappedLocked(ks);
+        ov_worker_running_ = false;
         return;
       }
 #endif
@@ -1253,88 +1275,107 @@ X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
         }
       }
       std::lock_guard<std::mutex> g(ov_mutex_);
-      if (ov_recv_.cancel_requested) {
-        ov_recv_.wsa_error = uint32_t(X_WSAError::X_WSAECANCELLED);
-        ov_recv_.completed = true;
-        if (ks && ov_recv_.event_handle) {
-          auto ev =
-              ks->object_table()->LookupObject<XEvent>(ov_recv_.event_handle);
-          if (ev) ev->Set(0, false);
-        }
-        ov_cv_.notify_all();
-        return;
+      if (ov_pending_.empty()) {
+        continue;  // cancelled while it arrived: dropped
       }
+      OverlappedRecvState ov = ov_pending_.front();
+      ov_pending_.pop_front();
       if (n < 0) {
-        ov_recv_.wsa_error = GetLastWSAError();
+        ov.wsa_error = GetLastWSAError();
       } else {
         const uint32_t received = static_cast<uint32_t>(n);
-        const uint32_t copy_len = std::min(received, ov_recv_.buf_len);
-        if (ks && ov_recv_.buf_guest_addr && copy_len) {
-          std::memcpy(ks->memory()->TranslateVirtual(ov_recv_.buf_guest_addr),
+        const uint32_t copy_len = std::min(received, ov.buf_len);
+        if (ks && ov.buf_guest_addr && copy_len) {
+          std::memcpy(ks->memory()->TranslateVirtual(ov.buf_guest_addr),
                       tmp.data(), copy_len);
         }
-        if (ks && ov_recv_.from_guest_addr) {
+        if (ks && ov.from_guest_addr) {
           N_XSOCKADDR_IN in;
           FromNativeAddress(nfrom, &in);
-          TracePacket("recv-ov", fd, &in, nfrom, ov_recv_.buf_len,
-                      int(received), tmp.data());
+          TracePacket("recv-ov", fd, &in, nfrom, ov.buf_len, int(received),
+                      tmp.data());
           XSOCKADDR_IN guest = {};
           guest.sin_family = in.sin_family;
           guest.sin_port = uint16_t(in.sin_port);
           guest.sin_addr = uint32_t(in.sin_addr);
-          std::memcpy(ks->memory()->TranslateVirtual(ov_recv_.from_guest_addr),
+          std::memcpy(ks->memory()->TranslateVirtual(ov.from_guest_addr),
                       &guest, sizeof(guest));
         }
-        if (ks && ov_recv_.fromlen_guest_addr) {
+        if (ks && ov.fromlen_guest_addr) {
           xe::store_and_swap<uint32_t>(
-              ks->memory()->TranslateVirtual(ov_recv_.fromlen_guest_addr),
+              ks->memory()->TranslateVirtual(ov.fromlen_guest_addr),
               uint32_t(sizeof(XSOCKADDR_IN)));
         }
-        ov_recv_.bytes_transferred = copy_len;
-        if (received > ov_recv_.buf_len) {
-          ov_recv_.flags = 0x8000u;  // MSG_PARTIAL
-          ov_recv_.wsa_error = uint32_t(X_WSAError::X_WSAEMSGSIZE);
+        ov.bytes_transferred = copy_len;
+        if (received > ov.buf_len) {
+          ov.flags = 0x8000u;  // MSG_PARTIAL
+          ov.wsa_error = uint32_t(X_WSAError::X_WSAEMSGSIZE);
         } else {
-          ov_recv_.flags = 0;
-          ov_recv_.wsa_error = 0;
+          ov.flags = 0;
+          ov.wsa_error = 0;
         }
       }
-      ov_recv_.completed = true;
-      if (ks && ov_recv_.event_handle) {
-        auto ev =
-            ks->object_table()->LookupObject<XEvent>(ov_recv_.event_handle);
-        if (ev) ev->Set(0, false);
-      }
-      ov_cv_.notify_all();
-      return;
+      FinishOverlappedLocked(ks, std::move(ov));
     }
   });
+}
 
-  last_wsa_error_ = uint32_t(X_WSAError::X_WSA_IO_PENDING);
-  return X_STATUS_PENDING;
+void XSocket::FinishOverlappedLocked(KernelState* ks,
+                                     OverlappedRecvState&& ov) {
+  ov.completed = true;
+  if (ks && ov.event_handle) {
+    auto ev = ks->object_table()->LookupObject<XEvent>(ov.event_handle);
+    if (ev) ev->Set(0, false);
+  }
+  ov_done_.push_back(std::move(ov));
+  // Results stay readable until the OVERLAPPED is posted again; keep the
+  // newest few in case a title never reads some.
+  constexpr size_t kMaxDone = 64;
+  if (ov_done_.size() > kMaxDone) {
+    ov_done_.erase(ov_done_.begin());
+  }
+  ov_cv_.notify_all();
+}
+
+void XSocket::CancelPendingOverlappedLocked(KernelState* ks) {
+  while (!ov_pending_.empty()) {
+    OverlappedRecvState ov = ov_pending_.front();
+    ov_pending_.pop_front();
+    ov.wsa_error = uint32_t(X_WSAError::X_WSAECANCELLED);
+    FinishOverlappedLocked(ks, std::move(ov));
+  }
 }
 
 bool XSocket::GetOverlappedResult(uint32_t ov_guest_addr,
                                   uint32_t* bytes_transferred, bool wait,
                                   uint32_t* flags, uint32_t* out_wsa_error) {
   std::unique_lock<std::mutex> lock(ov_mutex_);
-  if (!ov_recv_.active || ov_recv_.ov_guest_addr != ov_guest_addr) {
-    if (out_wsa_error) *out_wsa_error = uint32_t(X_WSAError::X_WSAEINVAL);
-    return false;
-  }
-  if (!ov_recv_.completed) {
+  auto pending = [this, ov_guest_addr]() {
+    return std::any_of(ov_pending_.begin(), ov_pending_.end(),
+                       [ov_guest_addr](const OverlappedRecvState& ov) {
+                         return ov.ov_guest_addr == ov_guest_addr;
+                       });
+  };
+  if (pending()) {
     if (!wait) {
       if (out_wsa_error) {
         *out_wsa_error = uint32_t(X_WSAError::X_WSA_IO_INCOMPLETE);
       }
       return false;
     }
-    ov_cv_.wait(lock, [this]() { return ov_recv_.completed; });
+    ov_cv_.wait(lock, [&pending]() { return !pending(); });
   }
-  const uint32_t err = ov_recv_.wsa_error;
-  const uint32_t xfer = ov_recv_.bytes_transferred;
-  const uint32_t flg = ov_recv_.flags;
-  JoinOverlappedThreadLocked(lock);
+  auto it = std::find_if(ov_done_.rbegin(), ov_done_.rend(),
+                         [ov_guest_addr](const OverlappedRecvState& ov) {
+                           return ov.ov_guest_addr == ov_guest_addr;
+                         });
+  if (it == ov_done_.rend()) {
+    if (out_wsa_error) *out_wsa_error = uint32_t(X_WSAError::X_WSAEINVAL);
+    return false;
+  }
+  const uint32_t err = it->wsa_error;
+  const uint32_t xfer = it->bytes_transferred;
+  const uint32_t flg = it->flags;
   if (err != 0) {
     if (err == uint32_t(X_WSAError::X_WSAEMSGSIZE)) {
       if (bytes_transferred) *bytes_transferred = xfer;
@@ -1351,11 +1392,8 @@ bool XSocket::GetOverlappedResult(uint32_t ov_guest_addr,
 
 X_STATUS XSocket::CancelOverlappedIO() {
   std::unique_lock<std::mutex> lock(ov_mutex_);
-  if (ov_recv_.active && !ov_recv_.completed) {
-    ov_recv_.cancel_requested = true;
-    ov_cv_.notify_all();
-  }
-  JoinOverlappedThreadLocked(lock);
+  CancelPendingOverlappedLocked(kernel_state_);
+  JoinOverlappedThreadLocked(lock);  // the worker stops with nothing pending
   return X_STATUS_SUCCESS;
 }
 
