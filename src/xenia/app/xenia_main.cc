@@ -180,6 +180,7 @@ DEFINE_transient_bool(portable, true,
 DECLARE_bool(debug);
 DECLARE_path(save_root);
 DECLARE_string(xnet_version_mismatch);
+DECLARE_int32(xnet_protocol_version_override);
 
 DEFINE_bool(discord, true, "Enable Discord rich presence", "General");
 
@@ -669,6 +670,9 @@ bool EmulatorApp::OnInitialize() {
          kernel::xam::XNetAdvertisedProtocolVersion() ==
                  kernel::xam::kXNetMacXenosProtocolVersion
              ? ""
+         : !kernel::xam::XNetTitleIsolation() &&
+                 cvars::xnet_protocol_version_override < 0
+             ? " [--xnet_title_isolation=false: untagged, as v1]"
              : " [--xnet_protocol_version_override]",
          kernel::xam::XNetVersionPolicyName(
              kernel::xam::XNetVersionMismatchPolicy()));

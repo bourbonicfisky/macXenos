@@ -128,7 +128,8 @@ TEST_CASE("XNet hello without a version decodes as version 0",
 
   SECTION("a truncated extension is ignored, not trusted") {
     auto v1 = EncodeXNetHello(SampleHello(true, 7));
-    v1.resize(v1.size() - 3);  // build name cut short
+    // Build name cut short (a version 2 and up hello also ends in its tail).
+    v1.resize(v1.size() - xam::kXNetHelloV2TailSize - 3);
     REQUIRE(DecodeXNetHello(v1.data(), v1.size(), &out));
     CHECK_FALSE(out.versioned);
     CHECK(out.protocol_version == 0);
@@ -645,6 +646,106 @@ TEST_CASE("XNet session keys: a key the title registers itself is its own",
   keys.Clear();  // XNetCleanup
   CHECK(keys.live_sessions() == 0);
   CHECK_FALSE(keys.IsPromoted(a));
+}
+
+TEST_CASE("XNet game tag encodes title, sender and sequence",
+          "[kernel][xnet_protocol][xnet_isolation]") {
+  xam::XNetGameTag tag;
+  tag.title_id = 0x4D5307E6u;  // Halo 3
+  tag.sender = 0x12345678u;
+  tag.sequence = 0xFFFFFFFEu;
+  uint8_t wire[xam::kXNetGameTagSize + 4] = {};
+  xam::EncodeXNetGameTag(tag, wire);
+  const uint8_t expected[xam::kXNetGameTagSize] = {
+      'X',  'G',  2,    0,    0x4D, 0x53, 0x07, 0xE6,
+      0x12, 0x34, 0x56, 0x78, 0xFF, 0xFF, 0xFF, 0xFE};
+  CHECK(std::memcmp(wire, expected, sizeof(expected)) == 0);
+  xam::XNetGameTag back;
+  REQUIRE(xam::DecodeXNetGameTag(wire, sizeof(wire), &back));
+  CHECK(back.title_id == tag.title_id);
+  CHECK(back.sender == tag.sender);
+  CHECK(back.sequence == tag.sequence);
+  // Too short, another magic or tag version, or sender 0: not a tag (a v1
+  // copy's game payload).
+  CHECK_FALSE(xam::DecodeXNetGameTag(wire, xam::kXNetGameTagSize - 1,
+                                     nullptr));
+  wire[1] = 'Q';
+  CHECK_FALSE(xam::DecodeXNetGameTag(wire, sizeof(wire), nullptr));
+  wire[1] = 'G';
+  wire[2] = 1;
+  CHECK_FALSE(xam::DecodeXNetGameTag(wire, sizeof(wire), nullptr));
+  wire[2] = 2;
+  std::memset(wire + 8, 0, 4);
+  CHECK_FALSE(xam::DecodeXNetGameTag(wire, sizeof(wire), nullptr));
+}
+
+TEST_CASE("XNet v2 hello names the title and stays readable by v1",
+          "[kernel][xnet_protocol][xnet_isolation]") {
+  XNetHello hello = SampleHello(true, 2);
+  hello.title_id = 0x4D530808u;  // Halo Wars
+  const auto msg = EncodeXNetHello(hello);
+  CHECK(msg.size() == xam::kXNetLegacyHelloSize +
+                          xam::kXNetHelloExtensionHeaderSize +
+                          hello.build.size() + xam::kXNetHelloV2TailSize);
+  XNetHello back;
+  REQUIRE(DecodeXNetHello(msg.data(), msg.size(), &back));
+  CHECK(back.protocol_version == 2u);
+  CHECK(back.build == hello.build);
+  CHECK(back.has_v2_tail);
+  CHECK(back.title_id == 0x4D530808u);
+  // A v1 build reads the extension header and the build name only; the tail
+  // after them changes nothing it reads.
+  const uint8_t* ext = msg.data() + xam::kXNetLegacyHelloSize;
+  CHECK(std::memcmp(ext, "XMXV", 4) == 0);
+  CHECK(((ext[4] << 8) | ext[5]) == 2);
+  CHECK(ext[7] == hello.build.size());
+  CHECK(std::string(reinterpret_cast<const char*>(ext + 8), ext[7]) ==
+        hello.build);
+  // A v1 hello has no tail.
+  const auto v1 = EncodeXNetHello(SampleHello(true, 1));
+  REQUIRE(DecodeXNetHello(v1.data(), v1.size(), &back));
+  CHECK_FALSE(back.has_v2_tail);
+  CHECK(back.title_id == 0u);
+}
+
+TEST_CASE("XNet versions 2 and 1 can't play together",
+          "[kernel][xnet_protocol][xnet_isolation]") {
+  CHECK(xam::XNetVersionsCanPlay(2, 2));
+  CHECK(xam::XNetVersionsCanPlay(2, 3));
+  CHECK(xam::XNetVersionsCanPlay(1, 0));
+  CHECK_FALSE(xam::XNetVersionsCanPlay(2, 1));
+  CHECK_FALSE(xam::XNetVersionsCanPlay(0, 2));
+
+  XNetPeerVersionTable table;
+  XNetHello hello = SampleHello(true, 1);
+  table.OnConnect(0x00A80069u, kT0, 2);
+  const auto update = table.OnHello(0x00A80069u, "192.168.0.105", hello, 2,
+                                    kT0);
+  REQUIRE(update.notice);
+  CHECK(xam::XNetVersionNoticeTitle(*update.notice) ==
+        "System Link: macXenos versions can't play together");
+  const std::string text = xam::XNetVersionNoticeText(*update.notice);
+  CHECK(text.find("v1") != std::string::npos);
+  CHECK(text.find("can't play together") != std::string::npos);
+  CHECK(xam::XNetVersionLogLine(*update.notice).find("can't play together") !=
+        std::string::npos);
+
+  // v2 against a future v3: a plain difference, as before.
+  XNetPeerVersionTable later;
+  later.OnConnect(0x00A80050u, kT0, 2);
+  const auto v3 = later.OnHello(0x00A80050u, "192.168.0.80",
+                                SampleHello(true, 3), 2, kT0);
+  REQUIRE(v3.notice);
+  CHECK(xam::XNetVersionNoticeTitle(*v3.notice) ==
+        "System Link: different macXenos version");
+
+  // An older peer known only from its untagged datagrams.
+  const std::string older =
+      xam::XNetOlderPeerNoticeText("192.168.0.105", 0, 2);
+  CHECK(older.find("v1 or earlier") != std::string::npos);
+  CHECK(older.find("can't play together") != std::string::npos);
+  CHECK(xam::XNetOlderPeerNoticeText("192.168.0.105", 1, 2).find("v1;") !=
+        std::string::npos);
 }
 
 }  // namespace test

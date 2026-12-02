@@ -170,9 +170,11 @@ class XSocket : public XObject {
                            bool wait, uint32_t* flags, uint32_t* out_wsa_error);
   X_STATUS CancelOverlappedIO();
 
-  // Drops this socket's own broadcasts from the head of its receive queue
-  // (--xnet_drop_own_broadcasts). False when the queue is then known empty.
-  bool DiscardOwnBroadcasts();
+  // Drops datagrams the title must never see from the head of its receive
+  // queue: this socket's own broadcasts (--xnet_drop_own_broadcasts), and
+  // with --xnet_title_isolation datagrams without a game tag or with another
+  // title's. False when the queue is then known empty.
+  bool DiscardUndeliverable();
 
   uint32_t last_wsa_error() const { return last_wsa_error_; }
   // Whether a VDP datagram to guest address `to_addr` (host order) goes out
@@ -225,6 +227,22 @@ class XSocket : public XObject {
   // A datagram this socket broadcast itself, looped back by the host
   // (--xnet_drop_own_broadcasts).
   bool IsOwnBroadcast(const ::sockaddr_in& from, bool broadcast_dst);
+
+  // --xnet_title_isolation: what the game tag in front of a received
+  // datagram (`data`, `n` bytes as received) says. `consume`: this read
+  // takes the datagram off the queue (not a MSG_PEEK look).
+  enum class Arrival {
+    kDeliver,     // this title's: hand the payload after the tag over
+    kUntagged,    // no tag: an older macXenos, or another program
+    kOtherTitle,  // another game's
+  };
+  Arrival CheckGameTag(const uint8_t* data, int n, const ::sockaddr_in& from,
+                       bool consume);
+  // Trace label for a dropped datagram.
+  static const char* ArrivalName(Arrival arrival);
+  // Prepends this copy's game tag to an outgoing datagram.
+  static void TagDatagram(const uint8_t* payload, uint32_t len,
+                          std::vector<uint8_t>* out);
 
   bool broadcast_socket_ = false;
   bool vdp_plain_logged_ = false;

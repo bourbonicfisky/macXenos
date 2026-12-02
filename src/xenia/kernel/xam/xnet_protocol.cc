@@ -35,6 +35,16 @@ DEFINE_string(xnet_version_mismatch, "warn",
               "joins fail, and the user is told why.",
               "Network");
 
+DEFINE_bool(xnet_title_isolation, true,
+            "Each System Link datagram carries a small macXenos tag with the "
+            "game's title ID (System Link networking v2), and a copy hands a "
+            "game only datagrams from the same game, as a console's per-title "
+            "encryption does: different games sharing a port (Halo 3 and "
+            "Halo Wars both use 1001) no longer hear each other. false: "
+            "datagrams go untagged, exactly as networking v1, and every game "
+            "on the network hears every other on shared ports.",
+            "Network");
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -64,12 +74,62 @@ constexpr uint8_t kExtensionMagic[4] = {'X', 'M', 'X', 'V'};
 constexpr size_t kXnAddrMacOffset = 10;  // ina, inaOnline, wPortOnline
 }  // namespace
 
+bool XNetTitleIsolation() { return cvars::xnet_title_isolation; }
+
 uint32_t XNetAdvertisedProtocolVersion() {
   const int32_t override_version = cvars::xnet_protocol_version_override;
   if (override_version >= 0 && override_version <= 0xFFFF) {
     return uint32_t(override_version);
   }
-  return kXNetMacXenosProtocolVersion;
+  // Untagged, this copy's wire is version 1's exactly.
+  return XNetTitleIsolation() ? kXNetMacXenosProtocolVersion
+                              : kXNetFirstTaggedVersion - 1;
+}
+
+namespace {
+constexpr uint8_t kGameTagMagic[2] = {'X', 'G'};
+constexpr uint8_t kHelloV2Magic[4] = {'X', 'M', 'X', '2'};
+
+void StoreBe32(uint8_t* out, uint32_t value) {
+  out[0] = uint8_t(value >> 24);
+  out[1] = uint8_t(value >> 16);
+  out[2] = uint8_t(value >> 8);
+  out[3] = uint8_t(value);
+}
+
+uint32_t LoadBe32(const uint8_t* in) {
+  return (uint32_t(in[0]) << 24) | (uint32_t(in[1]) << 16) |
+         (uint32_t(in[2]) << 8) | uint32_t(in[3]);
+}
+}  // namespace
+
+void EncodeXNetGameTag(const XNetGameTag& tag, uint8_t* out) {
+  out[0] = kGameTagMagic[0];
+  out[1] = kGameTagMagic[1];
+  out[2] = kXNetGameTagVersion;
+  out[3] = tag.flags;
+  StoreBe32(out + 4, tag.title_id);
+  StoreBe32(out + 8, tag.sender);
+  StoreBe32(out + 12, tag.sequence);
+}
+
+bool DecodeXNetGameTag(const uint8_t* data, size_t length, XNetGameTag* out) {
+  if (!data || length < kXNetGameTagSize || data[0] != kGameTagMagic[0] ||
+      data[1] != kGameTagMagic[1] || data[2] != kXNetGameTagVersion) {
+    return false;
+  }
+  XNetGameTag tag;
+  tag.flags = data[3];
+  tag.title_id = LoadBe32(data + 4);
+  tag.sender = LoadBe32(data + 8);
+  tag.sequence = LoadBe32(data + 12);
+  if (!tag.sender) {
+    return false;
+  }
+  if (out) {
+    *out = tag;
+  }
+  return true;
 }
 
 const std::string& XNetLocalBuildName() {
@@ -103,6 +163,12 @@ std::vector<uint8_t> EncodeXNetHello(const XNetHello& hello) {
   ext[7] = uint8_t(build_len);
   std::memcpy(ext + kXNetHelloExtensionHeaderSize, hello.build.data(),
               build_len);
+  if (hello.protocol_version >= kXNetFirstTaggedVersion) {
+    const size_t tail = msg.size();
+    msg.resize(tail + kXNetHelloV2TailSize, 0);
+    std::memcpy(msg.data() + tail, kHelloV2Magic, 4);
+    StoreBe32(msg.data() + tail + 4, hello.title_id);
+  }
   return msg;
 }
 
@@ -128,6 +194,14 @@ bool DecodeXNetHello(const uint8_t* data, size_t length, XNetHello* out) {
     hello.build.assign(
         reinterpret_cast<const char*>(ext + kXNetHelloExtensionHeaderSize),
         ext[7]);
+    const uint8_t* tail = ext + kXNetHelloExtensionHeaderSize + ext[7];
+    const size_t tail_len = ext_len - kXNetHelloExtensionHeaderSize - ext[7];
+    if (hello.protocol_version >= kXNetFirstTaggedVersion &&
+        tail_len >= kXNetHelloV2TailSize &&
+        std::memcmp(tail, kHelloV2Magic, 4) == 0) {
+      hello.has_v2_tail = true;
+      hello.title_id = LoadBe32(tail + 4);
+    }
   }
   if (out) {
     *out = std::move(hello);
@@ -371,6 +445,8 @@ std::string DescribePeerBuild(const XNetPeerVersionTable::Notice& notice) {
 }  // namespace
 
 std::string XNetVersionLogLine(const XNetPeerVersionTable::Notice& notice) {
+  const bool can_play =
+      XNetVersionsCanPlay(notice.peer_version, notice.our_version);
   return fmt::format(
       "XNet: the macXenos at {} uses System Link networking v{} ({}); this "
       "copy uses v{}. {} Update both to the same version.",
@@ -378,17 +454,33 @@ std::string XNetVersionLogLine(const XNetPeerVersionTable::Notice& notice) {
       notice.our_version,
       notice.refused
           ? "xnet_version_mismatch = refuse: no game traffic with it."
+      : !can_play
+          ? "These versions can't play together: neither one's game "
+            "traffic reaches the other's game."
           : "Guest traffic still flows (the user is told if a game joins "
             "it), but games may refuse joins.");
 }
 
 std::string XNetVersionNoticeTitle(
     const XNetPeerVersionTable::Notice& notice) {
+  if (!notice.refused &&
+      !XNetVersionsCanPlay(notice.peer_version, notice.our_version)) {
+    return "System Link: macXenos versions can't play together";
+  }
   return notice.refused ? "System Link: refused a different macXenos version"
                         : "System Link: different macXenos version";
 }
 
 std::string XNetVersionNoticeText(const XNetPeerVersionTable::Notice& notice) {
+  if (!notice.refused &&
+      !XNetVersionsCanPlay(notice.peer_version, notice.our_version)) {
+    return fmt::format(
+        "The macXenos at {} uses System Link networking v{}\n({}); this copy "
+        "uses v{}.\nThese versions can't play together. Update both to the "
+        "same version.",
+        notice.peer, notice.peer_version, DescribePeerBuild(notice),
+        notice.our_version);
+  }
   if (notice.refused) {
     return fmt::format(
         "The macXenos at {} uses System Link networking v{}\n({}); this copy "
@@ -403,6 +495,37 @@ std::string XNetVersionNoticeText(const XNetPeerVersionTable::Notice& notice) {
       "uses v{}.\nUpdate both to the same version.",
       notice.peer, notice.peer_version, DescribePeerBuild(notice),
       notice.our_version);
+}
+
+namespace {
+std::string OlderPeerVersionText(uint32_t peer_version) {
+  return peer_version ? fmt::format("v{}", peer_version)
+                      : std::string("an older version (v1 or earlier)");
+}
+}  // namespace
+
+std::string XNetOlderPeerNoticeTitle() {
+  return "System Link: macXenos versions can't play together";
+}
+
+std::string XNetOlderPeerNoticeText(const std::string& peer,
+                                    uint32_t peer_version,
+                                    uint32_t our_version) {
+  return fmt::format(
+      "The macXenos at {} uses System Link networking {};\nthis copy uses "
+      "v{}. These versions can't play together.\nUpdate both to the same "
+      "version.",
+      peer, OlderPeerVersionText(peer_version), our_version);
+}
+
+std::string XNetOlderPeerLogLine(const std::string& peer,
+                                 uint32_t peer_version, uint32_t our_version) {
+  return fmt::format(
+      "XNet: the macXenos at {} uses System Link networking {}; this copy "
+      "uses v{}. Its game datagrams carry no game tag and are dropped here, "
+      "and this copy's tagged ones are garbage to it: these versions can't "
+      "play together. Update both to the same version.",
+      peer, OlderPeerVersionText(peer_version), our_version);
 }
 
 void XNetSessionKeys::Note(const Id& id, const Key& key) {

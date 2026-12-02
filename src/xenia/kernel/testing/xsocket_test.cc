@@ -8,7 +8,9 @@
  */
 
 #include <chrono>
+#include <cstring>
 #include <thread>
+#include <vector>
 
 #include "xenia/kernel/xsocket.h"
 
@@ -16,10 +18,12 @@
 #include "xenia/base/byte_order.h"
 #include "xenia/base/cvar.h"
 #include "xenia/kernel/xam/xam_private.h"
+#include "xenia/kernel/xam/xnet_protocol.h"
 
 DECLARE_uint32(xnet_local_instance);
 DECLARE_bool(xnet_console_reuseaddr_rules);
 DECLARE_bool(xnet_drop_own_broadcasts);
+DECLARE_bool(xnet_title_isolation);
 
 namespace {
 constexpr auto kGuestAfInet = xe::kernel::XSocket::AddressFamily::AF_INET;
@@ -58,6 +62,29 @@ constexpr uint32_t kGuestIpTtl = 0x0004;
 constexpr uint32_t kGuestFionbio = 0x8004667Eu;
 constexpr uint32_t kGuestFionread = 0x4004667Fu;
 constexpr uint32_t kLoopbackBe = 0x7F000001u;
+
+// Tests of addressing that use plain host sockets for "the other copy":
+// those send and expect untagged datagrams.
+struct TitleIsolationOff {
+  bool saved = cvars::xnet_title_isolation;
+  TitleIsolationOff() { cvars::xnet_title_isolation = false; }
+  ~TitleIsolationOff() { cvars::xnet_title_isolation = saved; }
+};
+
+// A datagram as another copy of macXenos sends it: the game tag of
+// `title_id` from `sender`, then `text`.
+std::vector<uint8_t> TaggedDatagram(const char* text, uint32_t title_id,
+                                    uint32_t sender, uint32_t sequence) {
+  const size_t len = std::strlen(text);
+  std::vector<uint8_t> out(xam::kXNetGameTagSize + len);
+  xam::XNetGameTag tag;
+  tag.title_id = title_id;
+  tag.sender = sender;
+  tag.sequence = sequence;
+  xam::EncodeXNetGameTag(tag, out.data());
+  std::memcpy(out.data() + xam::kXNetGameTagSize, text, len);
+  return out;
+}
 
 }  // namespace
 
@@ -517,6 +544,7 @@ TEST_CASE("XSocket same-Mac copies bind their own ports and name each other",
           "[kernel][xsocket]") {
   // This process plays copy 2; a plain socket on copy 1's port stands in for
   // the other copy.
+  TitleIsolationOff untagged;
   struct InstanceGuard {
     uint32_t saved = cvars::xnet_local_instance;
     ~InstanceGuard() { cvars::xnet_local_instance = saved; }
@@ -589,6 +617,7 @@ TEST_CASE("XSocket same-Mac copies tell each other's random ports apart",
           "[kernel][xsocket]") {
   // Gears of War's client binds its VDP socket to port 0. This process plays
   // copy 2; a plain socket in copy 1's ephemeral range stands in for copy 1.
+  TitleIsolationOff untagged;
   struct InstanceGuard {
     uint32_t saved = cvars::xnet_local_instance;
     ~InstanceGuard() { cvars::xnet_local_instance = saved; }
@@ -786,15 +815,17 @@ TEST_CASE("XSocket own-broadcast filter keeps other datagrams",
           X_STATUS_SUCCESS);
 
   // Empty queue: nothing to keep.
-  CHECK_FALSE(sock->DiscardOwnBroadcasts());
+  CHECK_FALSE(sock->DiscardUndeliverable());
   {
-    // Rollback: the filter never looks (the queue counts as readable).
+    // Rollback (and no title isolation): the filter never looks (the queue
+    // counts as readable).
+    TitleIsolationOff untagged;
     struct Guard {
       bool saved = cvars::xnet_drop_own_broadcasts;
       ~Guard() { cvars::xnet_drop_own_broadcasts = saved; }
     } guard;
     cvars::xnet_drop_own_broadcasts = false;
-    CHECK(sock->DiscardOwnBroadcasts());
+    CHECK(sock->DiscardUndeliverable());
   }
 
   // Its own unicast to itself on loopback is not a broadcast: delivered.
@@ -814,11 +845,14 @@ TEST_CASE("XSocket own-broadcast filter keeps other datagrams",
   dst.sin_family = AF_INET;
   dst.sin_port = htons(port);
   dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  REQUIRE(sendto(other, "peer", 4, 0, reinterpret_cast<sockaddr*>(&dst),
-                 sizeof(dst)) == 4);
+  const auto peer_datagram =
+      TaggedDatagram("peer", xam::XNetGameTagTitle(), 0x5EED0001u, 1);
+  REQUIRE(sendto(other, peer_datagram.data(), peer_datagram.size(), 0,
+                 reinterpret_cast<sockaddr*>(&dst),
+                 sizeof(dst)) == int(peer_datagram.size()));
   usleep(20000);
 
-  CHECK(sock->DiscardOwnBroadcasts());
+  CHECK(sock->DiscardUndeliverable());
   uint8_t rx[16] = {};
   N_XSOCKADDR_IN from = {};
   uint32_t from_len = sizeof(from);
@@ -850,13 +884,13 @@ TEST_CASE("XSocket own-broadcast filter leaves posted receives to their worker",
   REQUIRE(port != 0);
 
   // Nothing posted, nothing queued: known empty.
-  CHECK_FALSE(sock->DiscardOwnBroadcasts());
+  CHECK_FALSE(sock->DiscardUndeliverable());
   // A posted overlapped receive: its worker reads the socket (and drops own
   // broadcasts itself), so select/FIONREAD's filter must not take anything.
   constexpr uint32_t kOv = 0x82004000u;
   REQUIRE(sock->StartOverlappedRecvFrom(kOv, 0, 0, 64, 0, 0) ==
           X_STATUS_PENDING);
-  CHECK(sock->DiscardOwnBroadcasts());
+  CHECK(sock->DiscardUndeliverable());
 
   const int other = socket(AF_INET, SOCK_DGRAM, 0);
   REQUIRE(other >= 0);
@@ -867,8 +901,11 @@ TEST_CASE("XSocket own-broadcast filter leaves posted receives to their worker",
   dst.sin_family = AF_INET;
   dst.sin_port = htons(port);
   dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  REQUIRE(sendto(other, "peer", 4, 0, reinterpret_cast<sockaddr*>(&dst),
-                 sizeof(dst)) == 4);
+  const auto peer_datagram =
+      TaggedDatagram("peer", xam::XNetGameTagTitle(), 0x5EED0002u, 1);
+  REQUIRE(sendto(other, peer_datagram.data(), peer_datagram.size(), 0,
+                 reinterpret_cast<sockaddr*>(&dst),
+                 sizeof(dst)) == int(peer_datagram.size()));
   uint32_t xfer = 0, flags = 0, err = 0;
   REQUIRE(sock->GetOverlappedResult(kOv, &xfer, true, &flags, &err));
   CHECK(xfer == 4u);
@@ -878,7 +915,166 @@ TEST_CASE("XSocket own-broadcast filter leaves posted receives to their worker",
   REQUIRE(sock->StartOverlappedRecvFrom(kOv, 0, 0, 64, 0, 0) ==
           X_STATUS_PENDING);
   REQUIRE(sock->CancelOverlappedIO() == X_STATUS_SUCCESS);
-  CHECK_FALSE(sock->DiscardOwnBroadcasts());
+  CHECK_FALSE(sock->DiscardUndeliverable());
+  close(other);
+}
+#endif
+
+#ifndef XE_PLATFORM_WIN32
+namespace {
+// A non-blocking guest UDP socket bound to a loopback port; returns the port.
+uint16_t BindLoopbackGuestSocket(XSocket* sock) {
+  REQUIRE(sock->Initialize(kGuestAfInet, kGuestSockDgram,
+                           XSocket::Protocol::XE_IPPROTO_UDP) ==
+          X_STATUS_SUCCESS);
+  N_XSOCKADDR_IN bind_addr = {};
+  bind_addr.sin_family = uint16_t(kGuestAfInet);
+  bind_addr.sin_port = uint16_t(0);
+  bind_addr.sin_addr = kLoopbackBe;
+  REQUIRE(sock->Bind(&bind_addr, sizeof(bind_addr)) == X_STATUS_SUCCESS);
+  XSOCKADDR_IN name = {};
+  int name_len = sizeof(name);
+  REQUIRE(sock->GetSockName(reinterpret_cast<uint8_t*>(&name), &name_len) ==
+          X_STATUS_SUCCESS);
+  uint32_t nonblocking_be = xe::byte_swap<uint32_t>(1);
+  REQUIRE(sock->IOControl(kGuestFionbio,
+                          reinterpret_cast<uint8_t*>(&nonblocking_be)) ==
+          X_STATUS_SUCCESS);
+  return uint16_t(name.sin_port);
+}
+
+sockaddr_in LoopbackTo(uint16_t port) {
+  sockaddr_in dst = {};
+#if XE_PLATFORM_MAC
+  dst.sin_len = sizeof(dst);
+#endif
+  dst.sin_family = AF_INET;
+  dst.sin_port = htons(port);
+  dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  return dst;
+}
+
+void SendRaw(int fd, const void* data, size_t len, uint16_t port) {
+  const sockaddr_in dst = LoopbackTo(port);
+  REQUIRE(sendto(fd, data, len, 0, reinterpret_cast<const sockaddr*>(&dst),
+                 sizeof(dst)) == int(len));
+}
+}  // namespace
+
+TEST_CASE("XSocket title isolation: a game hears only its own title",
+          "[kernel][xsocket][xnet_isolation]") {
+  REQUIRE(cvars::xnet_title_isolation);
+  auto sock = make_object<XSocket>(nullptr);
+  const uint16_t port = BindLoopbackGuestSocket(sock.get());
+  const uint32_t own_title = xam::XNetGameTagTitle();
+  const int other = socket(AF_INET, SOCK_DGRAM, 0);
+  REQUIRE(other >= 0);
+
+  // An older macXenos (no tag), another game (Halo Wars on Halo 3's port),
+  // then this game.
+  SendRaw(other, "old", 3, port);
+  const auto halo_wars =
+      TaggedDatagram("hw", own_title ^ 0x4D530808u, 0x5EED0010u, 1);
+  SendRaw(other, halo_wars.data(), halo_wars.size(), port);
+  const auto mine = TaggedDatagram("mine", own_title, 0x5EED0011u, 1);
+  SendRaw(other, mine.data(), mine.size(), port);
+  usleep(20000);
+
+  // FIONREAD skips what the title will never get and counts the payload.
+  uint32_t avail_be = 0;
+  REQUIRE(sock->IOControl(kGuestFionread,
+                          reinterpret_cast<uint8_t*>(&avail_be)) ==
+          X_STATUS_SUCCESS);
+  CHECK(xe::byte_swap<uint32_t>(avail_be) == 4u);
+  uint8_t rx[16] = {};
+  N_XSOCKADDR_IN from = {};
+  uint32_t from_len = sizeof(from);
+  REQUIRE(sock->RecvFrom(rx, sizeof(rx), 0, &from, &from_len) == 4);
+  CHECK(std::memcmp(rx, "mine", 4) == 0);
+  CHECK(sock->RecvFrom(rx, sizeof(rx), 0, &from, &from_len) == -1);
+
+  // recvfrom alone (no FIONREAD first) drops them the same way, and a short
+  // buffer gets the start of the payload, never the tag.
+  SendRaw(other, "old", 3, port);
+  SendRaw(other, halo_wars.data(), halo_wars.size(), port);
+  SendRaw(other, mine.data(), mine.size(), port);
+  usleep(20000);
+  uint8_t small[2] = {};
+  REQUIRE(sock->RecvFrom(small, sizeof(small), 0, &from, &from_len) == 2);
+  CHECK(std::memcmp(small, "mi", 2) == 0);
+
+  // What this copy sends carries its title's tag; the payload follows.
+  N_XSOCKADDR_IN to = {};
+  to.sin_family = uint16_t(kGuestAfInet);
+  // (`other` has a port: its sends above bound it.)
+  sockaddr_in other_addr = {};
+  socklen_t other_len = sizeof(other_addr);
+  REQUIRE(getsockname(other, reinterpret_cast<sockaddr*>(&other_addr),
+                      &other_len) == 0);
+  to.sin_port = ntohs(other_addr.sin_port);
+  to.sin_addr = kLoopbackBe;
+  uint8_t out[5] = {'h', 'e', 'l', 'l', 'o'};
+  REQUIRE(sock->SendTo(out, sizeof(out), 0, &to, sizeof(to)) == 5);
+  timeval tv = {1, 0};
+  setsockopt(other, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  uint8_t wire[64] = {};
+  const ssize_t n = recv(other, wire, sizeof(wire), 0);
+  REQUIRE(n == ssize_t(xam::kXNetGameTagSize + sizeof(out)));
+  xam::XNetGameTag tag;
+  REQUIRE(xam::DecodeXNetGameTag(wire, size_t(n), &tag));
+  CHECK(tag.title_id == own_title);
+  CHECK(tag.sender == xam::XNetGameTagSender());
+  CHECK(std::memcmp(wire + xam::kXNetGameTagSize, out, sizeof(out)) == 0);
+  // Each datagram gets the next sequence number.
+  REQUIRE(sock->SendTo(out, sizeof(out), 0, &to, sizeof(to)) == 5);
+  REQUIRE(recv(other, wire, sizeof(wire), 0) == n);
+  xam::XNetGameTag next;
+  REQUIRE(xam::DecodeXNetGameTag(wire, size_t(n), &next));
+  CHECK(next.sequence != tag.sequence);
+  close(other);
+}
+
+TEST_CASE("XSocket title isolation: posted receives skip other games",
+          "[kernel][xsocket][xnet_isolation]") {
+  auto sock = make_object<XSocket>(nullptr);
+  const uint16_t port = BindLoopbackGuestSocket(sock.get());
+  const uint32_t own_title = xam::XNetGameTagTitle();
+  const int other = socket(AF_INET, SOCK_DGRAM, 0);
+  REQUIRE(other >= 0);
+  constexpr uint32_t kOv = 0x82005000u;
+  REQUIRE(sock->StartOverlappedRecvFrom(kOv, 0, 0, 64, 0, 0) ==
+          X_STATUS_PENDING);
+  SendRaw(other, "old", 3, port);
+  const auto pdz = TaggedDatagram("pdz", own_title + 1, 0x5EED0020u, 1);
+  SendRaw(other, pdz.data(), pdz.size(), port);
+  usleep(50000);
+  uint32_t xfer = 0, flags = 0, err = 0;
+  CHECK_FALSE(sock->GetOverlappedResult(kOv, &xfer, false, &flags, &err));
+  CHECK(err == uint32_t(X_WSAError::X_WSA_IO_INCOMPLETE));
+  const auto mine = TaggedDatagram("mine!", own_title, 0x5EED0021u, 1);
+  SendRaw(other, mine.data(), mine.size(), port);
+  REQUIRE(sock->GetOverlappedResult(kOv, &xfer, true, &flags, &err));
+  CHECK(xfer == 5u);
+  CHECK(err == 0u);
+  REQUIRE(sock->CancelOverlappedIO() == X_STATUS_SUCCESS);
+  close(other);
+}
+
+TEST_CASE("XSocket title isolation off: untagged, as networking v1",
+          "[kernel][xsocket][xnet_isolation]") {
+  TitleIsolationOff untagged;
+  CHECK(xam::XNetAdvertisedProtocolVersion() == 1u);
+  auto sock = make_object<XSocket>(nullptr);
+  const uint16_t port = BindLoopbackGuestSocket(sock.get());
+  const int other = socket(AF_INET, SOCK_DGRAM, 0);
+  REQUIRE(other >= 0);
+  SendRaw(other, "old", 3, port);
+  usleep(20000);
+  uint8_t rx[16] = {};
+  N_XSOCKADDR_IN from = {};
+  uint32_t from_len = sizeof(from);
+  REQUIRE(sock->RecvFrom(rx, sizeof(rx), 0, &from, &from_len) == 3);
+  CHECK(std::memcmp(rx, "old", 3) == 0);
   close(other);
 }
 #endif

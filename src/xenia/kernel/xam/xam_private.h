@@ -65,6 +65,20 @@ void XNetNotePeerTraffic(uint32_t guest_addr_host_order);
 // session (when a version difference is shown), and returns false when
 // --xnet_version_mismatch=refuse drops it.
 bool XNetFilterPeerDatagram(uint32_t guest_addr_host_order, bool outbound);
+// --xnet_title_isolation (System Link networking v2, xnet_protocol.h): the
+// title ID every outgoing game datagram's tag carries (the running title's),
+// this process's random sender ID and the next sequence number.
+uint32_t XNetGameTagTitle();
+uint32_t XNetGameTagSender();
+uint32_t XNetNextGameTagSequence();
+// A game socket on host port `own_port` dropped a datagram without a game tag
+// from `src`:`src_port` (host order): logged once per sender; an older
+// macXenos is asked for its version, and told about (once) when it is one.
+void XNetNoteUntaggedDatagram(uint32_t src_host_order, uint16_t src_port,
+                              uint16_t own_port);
+// A game socket dropped another title's datagram from `src`: logged once per
+// sender and title.
+void XNetNoteOtherTitleDatagram(uint32_t src_host_order, uint32_t title_id);
 // XSessionCreate (host or joiner) with its XSESSION_INFO: the session's
 // key exchange key counts as registered with XNet (--xnet_session_keys).
 void XNetNoteSessionKey(const uint8_t* session_info);

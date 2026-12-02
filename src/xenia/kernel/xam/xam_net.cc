@@ -16,8 +16,11 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <random>
+#include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "xenia/base/cvar.h"
@@ -414,6 +417,16 @@ static std::map<uint32_t, std::unique_ptr<XNetQosLookupTask>>
     xnet_qos_lookups;
 static uint32_t xnet_next_virtual_ip = 1;  // 0.0.0.1, 0.0.0.2, ...
 
+// Senders of untagged or other-title datagrams already logged, older peers
+// already shown, and peers asked for their version because they sent
+// untagged datagrams (by the IN_ADDR their hello is keyed with). For the life
+// of the process.
+static std::mutex xnet_foreign_mutex;
+static std::set<std::pair<uint32_t, uint32_t>> xnet_foreign_logged;
+static std::set<uint32_t> xnet_older_peers_shown;
+static std::set<uint32_t> xnet_untagged_peers;
+static void ShowOlderPeerNotice(uint32_t peer_ip, uint32_t peer_version);
+
 // Lightweight LAN QoS UDP protocol for macXenos <-> macXenos XNetQosListen /
 // XNetQosLookup exchange.
 constexpr uint8_t kQosMagic[4] = {'X', 'Q', 'O', 'S'};
@@ -426,6 +439,12 @@ constexpr uint8_t kQosTypeHello = kXNetHelloType;
 static_assert(kQosVersion == kXNetHelloFrameVersion);
 constexpr size_t kQosHeaderSize = 26;  // 4+1+1+2+4+8+6
 constexpr uint32_t kMaxQosDataBytes = 1024;
+// From networking v2 (--xnet_title_isolation) a request names the title:
+// 'XMXT' and the title ID (big-endian) after the header. A request has no
+// payload, so a v1 responder never reads it; a v2 responder ignores another
+// title's requests.
+constexpr uint8_t kQosTitleMagic[4] = {'X', 'M', 'X', 'T'};
+constexpr size_t kQosTitleExtensionSize = 8;
 
 static std::mutex xnet_qos_responder_mutex;
 static std::atomic<bool> xnet_qos_responder_stop{false};
@@ -677,6 +696,7 @@ static void SendPeerHello(const XNADDR& peer, const std::array<uint8_t, 8>& kid,
   hello.versioned = hello.protocol_version != 0;
   hello.flags = flags;
   hello.build = XNetLocalBuildName();
+  hello.title_id = XNetGameTagTitle();
   const std::vector<uint8_t> msg = EncodeXNetHello(hello);
 #ifdef XE_PLATFORM_WIN32
   SOCKET fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -705,6 +725,18 @@ static void NotePeerHello(const uint8_t* msg, size_t length, uint32_t from_ip) {
   XNADDR peer = {};
   std::memcpy(&peer, hello.xnaddr.data(), sizeof(peer));
   const uint32_t peer_ip = ntohl(peer.ina.s_addr);
+  if (XNetTitleIsolation() && hello.has_v2_tail && hello.title_id &&
+      XNetGameTagTitle() && hello.title_id != XNetGameTagTitle()) {
+    // Another game's copy: nothing of it is this game's business (its
+    // datagrams never reach this game either). Answer, so it learns this
+    // copy's version, but record nothing.
+    XNetNoteOtherTitleDatagram(peer_ip ? peer_ip : from_ip, hello.title_id);
+    if ((hello.flags & kXNetHelloWantReply) &&
+        !(hello.flags & kXNetHelloIsReply)) {
+      SendPeerHello(peer, hello.xnkid, kXNetHelloIsReply);
+    }
+    return;
+  }
   uint32_t in_addr = 0;
   if (const uint32_t instance = LocalInstanceFromXnAddr(peer)) {
     if (instance == XNetLocalInstance()) {
@@ -744,6 +776,21 @@ static void NotePeerHello(const uint8_t* msg, size_t length, uint32_t from_ip) {
            hello.versioned ? hello.build : std::string());
   }
   ReportPeerVersion(update);
+  // A peer asked because it sent untagged game datagrams: an older
+  // macXenos, which can't play with this one.
+  if (XNetTitleIsolation() &&
+      !XNetVersionsCanPlay(hello.versioned ? hello.protocol_version : 0,
+                           our_version)) {
+    bool asked = false;
+    {
+      std::lock_guard<std::mutex> lock(xnet_foreign_mutex);
+      asked = xnet_untagged_peers.contains(in_addr);
+    }
+    if (asked) {
+      ShowOlderPeerNotice(peer_ip,
+                          hello.versioned ? hello.protocol_version : 0);
+    }
+  }
   // A Mac on the LAN twice (Wi-Fi and Ethernet) may send its game packets
   // from the address it does not report: its version also goes under the
   // address the hello came from, so its traffic is not taken for a silent
@@ -905,6 +952,137 @@ bool XNetFilterPeerDatagram(uint32_t guest_addr, bool outbound) {
   return traffic.deliver;
 }
 
+uint32_t XNetGameTagTitle() {
+  // The running title never changes within a process (a title that launches
+  // another starts a new one); read once it is known.
+  static std::atomic<uint32_t> cached{0};
+  uint32_t title = cached.load(std::memory_order_relaxed);
+  if (title) {
+    return title;
+  }
+  KernelState* ks = kernel_state();
+  title = ks ? ks->title_id() : 0;
+  if (title) {
+    cached.store(title, std::memory_order_relaxed);
+  }
+  return title;
+}
+
+uint32_t XNetGameTagSender() {
+  static const uint32_t sender = []() {
+    std::random_device device;
+    uint32_t value = 0;
+    while (!value) {
+      value = device();
+    }
+    return value;
+  }();
+  return sender;
+}
+
+uint32_t XNetNextGameTagSequence() {
+  static std::atomic<uint32_t> sequence{0};
+  return sequence.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+static std::string Ipv4String(uint32_t ip) {
+  return fmt::format("{}.{}.{}.{}", ip >> 24, (ip >> 16) & 0xFF,
+                     (ip >> 8) & 0xFF, ip & 0xFF);
+}
+
+
+// Privileged guest ports (below 1024) are bound 10000 up (XSocket::Bind),
+// plus a same-Mac copy's offset: only macXenos sends to or from these.
+static bool IsMacXenosShiftedPort(uint16_t port) {
+  return port > 10000 &&
+         port < 10000 + 1024 + kXNetLocalInstanceMax * kXNetLocalPortStride;
+}
+
+// An older macXenos (v0/v1: untagged game datagrams) can't play with this
+// copy: say so once per peer address, whatever the policy.
+static void ShowOlderPeerNotice(uint32_t peer_ip, uint32_t peer_version) {
+  {
+    std::lock_guard<std::mutex> lock(xnet_foreign_mutex);
+    if (!xnet_older_peers_shown.insert(peer_ip).second) {
+      return;
+    }
+  }
+  const std::string label = Ipv4String(peer_ip);
+  const uint32_t ours = XNetAdvertisedProtocolVersion();
+  XELOGW("{}", XNetOlderPeerLogLine(label, peer_version, ours));
+  KernelState* ks = kernel_state();
+  Emulator* emulator = ks ? ks->emulator() : nullptr;
+  ui::Window* window = emulator ? emulator->display_window() : nullptr;
+  ui::ImGuiDrawer* drawer = emulator ? emulator->imgui_drawer() : nullptr;
+  if (!window || !drawer) {
+    return;
+  }
+  window->app_context().CallInUIThread(
+      [drawer, title = XNetOlderPeerNoticeTitle(),
+       text = XNetOlderPeerNoticeText(label, peer_version, ours)]() {
+        XELOGI("XNet: notice shown: {}", title);
+        new xe::ui::HostNotificationWindow(drawer, title, text, 0);
+      });
+}
+
+void XNetNoteOtherTitleDatagram(uint32_t src, uint32_t title_id) {
+  {
+    std::lock_guard<std::mutex> lock(xnet_foreign_mutex);
+    if (xnet_foreign_logged.size() > 512 ||
+        !xnet_foreign_logged.insert({src, title_id}).second) {
+      return;
+    }
+  }
+  XELOGI("XNet: ignoring System Link traffic from {} for another game "
+         "(title {:08X}); this game is {:08X}",
+         Ipv4String(src), title_id, XNetGameTagTitle());
+}
+
+void XNetNoteUntaggedDatagram(uint32_t src, uint16_t src_port,
+                              uint16_t own_port) {
+  {
+    std::lock_guard<std::mutex> lock(xnet_foreign_mutex);
+    // Title 0 never tags anything: the untagged slot of this sender.
+    if (xnet_foreign_logged.size() > 512 ||
+        !xnet_foreign_logged.insert({src, 0}).second) {
+      return;
+    }
+  }
+  const bool macxenos_port =
+      IsMacXenosShiftedPort(own_port) || IsMacXenosShiftedPort(src_port);
+  XELOGI("XNet: dropped a datagram without a game tag from {}:{} (port {}): "
+         "{}",
+         Ipv4String(src), src_port, own_port,
+         macxenos_port ? "an older macXenos (System Link networking v1 or "
+                         "earlier)"
+                       : "an older macXenos, or another program");
+  if (!src || (src >> 24) == 127 || XNetIsLocalHostAddr(src)) {
+    return;  // another copy on this Mac: logged only
+  }
+  if (macxenos_port) {
+    ShowOlderPeerNotice(src, 0);
+  }
+  if (!cvars::xnet_peer_hello) {
+    return;
+  }
+  // Ask it for its version: an older macXenos answers a hello that wants a
+  // reply (v1 does; v0 builds may not), and then it is told about too.
+  XNADDR peer = {};
+  peer.ina.s_addr = htonl(src);
+  peer.abEnet[0] = 0x02;
+  peer.abEnet[1] = 0x58;
+  peer.abEnet[2] = uint8_t(src >> 24);
+  peer.abEnet[3] = uint8_t(src >> 16);
+  peer.abEnet[4] = uint8_t(src >> 8);
+  peer.abEnet[5] = uint8_t(src);
+  {
+    std::lock_guard<std::mutex> lock(xnet_foreign_mutex);
+    xnet_untagged_peers.insert(DeterministicVirtualIP(src));
+  }
+  EnsureQosResponderStarted();
+  SendPeerHello(peer, {}, kXNetHelloWantReply);
+}
+
 static void EnsureQosResponderStarted() {
   std::lock_guard<std::mutex> lock(xnet_qos_responder_mutex);
   if (xnet_qos_responder_thread.joinable()) {
@@ -978,6 +1156,15 @@ static void EnsureQosResponderStarted() {
         continue;
       }
       if (buf[4] != kQosVersion || buf[5] != kQosTypeReq) continue;
+
+      if (XNetTitleIsolation() &&
+          n >= static_cast<decltype(n)>(kQosHeaderSize +
+                                        kQosTitleExtensionSize) &&
+          std::memcmp(buf.data() + kQosHeaderSize, kQosTitleMagic, 4) == 0 &&
+          xe::load_and_swap<uint32_t>(buf.data() + kQosHeaderSize + 4) !=
+              XNetGameTagTitle()) {
+        continue;  // another game's QoS probe
+      }
 
       std::array<uint8_t, 8> kid{};
       std::memcpy(kid.data(), buf.data() + 12, 8);
@@ -2417,7 +2604,7 @@ dword_result_t NetDll_XNetQosLookup_entry(
         for (uint32_t p = 0; p < probes_to_send && !task_ptr->cancel.load();
              ++p) {
           const uint32_t seq = seq_counter++;
-          uint8_t req[kQosHeaderSize] = {};
+          uint8_t req[kQosHeaderSize + kQosTitleExtensionSize] = {};
           std::memcpy(req, kQosMagic, 4);
           req[4] = kQosVersion;
           req[5] = kQosTypeReq;
@@ -2425,15 +2612,22 @@ dword_result_t NetDll_XNetQosLookup_entry(
           xe::store_and_swap<uint32_t>(req + 8, seq);
           std::memcpy(req + 12, peer.xnkid.data(), 8);
           std::memcpy(req + 20, peer.xnaddr.abEnet, 6);
+          const size_t req_len =
+              XNetTitleIsolation() ? sizeof(req) : kQosHeaderSize;
+          if (req_len == sizeof(req)) {
+            std::memcpy(req + kQosHeaderSize, kQosTitleMagic, 4);
+            xe::store_and_swap<uint32_t>(req + kQosHeaderSize + 4,
+                                         XNetGameTagTitle());
+          }
 
           const auto t0 = std::chrono::steady_clock::now();
           auto sret = sendto(fd, reinterpret_cast<const char*>(req),
-                             sizeof(req), 0, reinterpret_cast<sockaddr*>(&dst),
+                             req_len, 0, reinterpret_cast<sockaddr*>(&dst),
                              sizeof(dst));
           if (sret < 0 && same_host) {
             dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            sret = sendto(fd, reinterpret_cast<const char*>(req), sizeof(req),
-                          0, reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+            sret = sendto(fd, reinterpret_cast<const char*>(req), req_len, 0,
+                          reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
           }
           if (sret < 0) continue;
           sent++;
@@ -3208,7 +3402,7 @@ int_result_t NetDll_select_entry(dword_t caller, dword_t nfds,
     host_writefds = loaded_writefds;
     host_exceptfds = loaded_exceptfds;
     for (uint32_t i = 0; i < host_readfds.count; ++i) {
-      host_readfds.sockets[i]->DiscardOwnBroadcasts();
+      host_readfds.sockets[i]->DiscardUndeliverable();
     }
     if (timeout_in && valid_timeout) {
       const auto left =
@@ -3230,7 +3424,7 @@ int_result_t NetDll_select_entry(dword_t caller, dword_t nfds,
     }
     uint32_t still_readable = 0;
     for (uint32_t i = 0; i < host_readfds.count; ++i) {
-      if (host_readfds.sockets[i]->DiscardOwnBroadcasts()) {
+      if (host_readfds.sockets[i]->DiscardUndeliverable()) {
         host_readfds.sockets[still_readable++] = host_readfds.sockets[i];
       }
     }

@@ -26,6 +26,7 @@
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xam/xnet_local_network.h"
+#include "xenia/kernel/xam/xnet_protocol.h"
 #include "xenia/kernel/xevent.h"
 
 #ifdef XE_PLATFORM_WIN32
@@ -706,7 +707,7 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
     // kernel sockaddr header in the queued byte count (e.g. 24 instead of 8).
     // Xbox 360 and Winsock report the exact datagram payload size. Peek the
     // next queued datagram without consuming it.
-    DiscardOwnBroadcasts();
+    DiscardUndeliverable();
     std::vector<uint8_t> peek_buf(65536);
     ssize_t peeked = recv(native_handle_, peek_buf.data(), peek_buf.size(),
                           MSG_PEEK | MSG_DONTWAIT);
@@ -719,6 +720,10 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
       }
     } else {
       value = static_cast<uint32_t>(peeked);
+      // The title's payload, without the game tag in front of it.
+      if (xam::XNetTitleIsolation() && value >= xam::kXNetGameTagSize) {
+        value -= uint32_t(xam::kXNetGameTagSize);
+      }
     }
     xe::store_and_swap<uint32_t>(arg_ptr, value);
     return X_STATUS_SUCCESS;
@@ -984,6 +989,10 @@ object_ref<XSocket> XSocket::Accept(N_XSOCKADDR* name, int* name_len) {
 int XSocket::Shutdown(int how) { return shutdown(native_handle_, how); }
 
 int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
+  if (type_ == SOCK_DGRAM && xam::XNetTitleIsolation()) {
+    // A connected UDP socket: the same tag rules as recvfrom.
+    return RecvFrom(buf, buf_len, flags, nullptr, nullptr);
+  }
   return recv(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags);
 }
 
@@ -1059,9 +1068,51 @@ bool XSocket::IsOwnBroadcast(const sockaddr_in& from, bool broadcast_dst) {
                                broadcast_dst, LocalHostAddresses());
 }
 
-bool XSocket::DiscardOwnBroadcasts() {
+void XSocket::TagDatagram(const uint8_t* payload, uint32_t len,
+                          std::vector<uint8_t>* out) {
+  out->resize(xam::kXNetGameTagSize + len);
+  xam::XNetGameTag tag;
+  tag.title_id = xam::XNetGameTagTitle();
+  tag.sender = xam::XNetGameTagSender();
+  tag.sequence = xam::XNetNextGameTagSequence();
+  xam::EncodeXNetGameTag(tag, out->data());
+  if (len) {
+    std::memcpy(out->data() + xam::kXNetGameTagSize, payload, len);
+  }
+}
+
+XSocket::Arrival XSocket::CheckGameTag(const uint8_t* data, int n,
+                                       const sockaddr_in& from,
+                                       bool consume) {
+  (void)consume;
+  const uint32_t src = ntohl(from.sin_addr.s_addr);
+  xam::XNetGameTag tag;
+  if (n < 0 || !xam::DecodeXNetGameTag(data, size_t(n), &tag)) {
+    xam::XNetNoteUntaggedDatagram(src, ntohs(from.sin_port), OwnHostPort());
+    return Arrival::kUntagged;
+  }
+  if (tag.title_id != xam::XNetGameTagTitle()) {
+    xam::XNetNoteOtherTitleDatagram(src, tag.title_id);
+    return Arrival::kOtherTitle;
+  }
+  return Arrival::kDeliver;
+}
+
+const char* XSocket::ArrivalName(Arrival arrival) {
+  switch (arrival) {
+    case Arrival::kUntagged:
+      return "drop-untagged";
+    case Arrival::kOtherTitle:
+      return "drop-title";
+    default:
+      return "deliver";
+  }
+}
+
+bool XSocket::DiscardUndeliverable() {
 #ifndef XE_PLATFORM_WIN32
-  if (type_ != SOCK_DGRAM || !cvars::xnet_drop_own_broadcasts) {
+  const bool tags = xam::XNetTitleIsolation();
+  if (type_ != SOCK_DGRAM || (!cvars::xnet_drop_own_broadcasts && !tags)) {
     return true;
   }
   {
@@ -1074,21 +1125,28 @@ bool XSocket::DiscardOwnBroadcasts() {
     }
   }
   for (;;) {
-    uint8_t head = 0;
+    uint8_t head[xam::kXNetGameTagSize] = {};
     sockaddr_in from = {};
     uint32_t from_len = sizeof(from);
     bool broadcast_dst = false;
-    const int n = ReceiveDatagram(&head, sizeof(head), MSG_PEEK | MSG_DONTWAIT,
+    const int n = ReceiveDatagram(head, sizeof(head), MSG_PEEK | MSG_DONTWAIT,
                                   &from, &from_len, &broadcast_dst);
     if (n < 0) {
       // EAGAIN: nothing queued. Anything else is left for the title's call.
       return errno != EAGAIN && errno != EWOULDBLOCK;
     }
-    if (!IsOwnBroadcast(from, broadcast_dst)) {
+    if (IsOwnBroadcast(from, broadcast_dst)) {
+      TracePacket("drop-own", native_handle_, nullptr, from, 0, n);
+    } else if (!tags) {
       return true;
+    } else {
+      const Arrival arrival = CheckGameTag(head, n, from, true);
+      if (arrival == Arrival::kDeliver) {
+        return true;
+      }
+      TracePacket(ArrivalName(arrival), native_handle_, nullptr, from, 0, n);
     }
-    TracePacket("drop-own", native_handle_, nullptr, from, 0, n);
-    recv(native_handle_, &head, sizeof(head), MSG_DONTWAIT);
+    recv(native_handle_, head, sizeof(head), MSG_DONTWAIT);
   }
 #else
   return true;
@@ -1124,6 +1182,13 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
   socklen_t nfromlen = sizeof(sockaddr_in);
   bool is_broadcast_dst = false;
   int ret = -1;
+  // --xnet_title_isolation: the datagram arrives with the game tag in front;
+  // read it whole into `wire` and hand the title what follows the tag.
+  const bool tags = type_ == SOCK_DGRAM && xam::XNetTitleIsolation();
+  std::vector<uint8_t> wire;
+  if (tags) {
+    wire.resize(size_t(buf_len) + xam::kXNetGameTagSize);
+  }
   // Repeats when --xnet_version_mismatch=refuse drops the datagram (a peer at
   // another networking version), or when it is this socket's own broadcast
   // (a console never hears those): the title never sees it, and a
@@ -1132,7 +1197,10 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
     nfrom = {};
     nfromlen = sizeof(sockaddr_in);
     is_broadcast_dst = false;
-    if (type_ == SOCK_DGRAM) {
+    if (tags) {
+      ret = ReceiveDatagram(wire.data(), uint32_t(wire.size()), int(flags),
+                            &nfrom, &nfromlen, &is_broadcast_dst);
+    } else if (type_ == SOCK_DGRAM) {
       ret = ReceiveDatagram(buf, buf_len, int(flags), &nfrom, &nfromlen,
                             &is_broadcast_dst);
     } else {
@@ -1149,6 +1217,25 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
       }
 #endif
       continue;
+    }
+    if (tags && ret >= 0) {
+      const Arrival arrival =
+          CheckGameTag(wire.data(), ret, nfrom, !(flags & MSG_PEEK));
+      if (arrival != Arrival::kDeliver) {
+        TracePacket(ArrivalName(arrival), native_handle_, nullptr, nfrom,
+                    buf_len, ret);
+#ifndef XE_PLATFORM_WIN32
+        if (flags & MSG_PEEK) {
+          uint8_t discard = 0;
+          recv(native_handle_, &discard, sizeof(discard), MSG_DONTWAIT);
+        }
+#endif
+        continue;
+      }
+      ret -= int(xam::kXNetGameTagSize);
+      if (ret > 0) {
+        std::memcpy(buf, wire.data() + xam::kXNetGameTagSize, size_t(ret));
+      }
     }
     if (from && ret >= 0) {
       FromNativeAddress(nfrom, from, secure_ && !is_broadcast_dst);
@@ -1176,6 +1263,15 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
 }
 
 int XSocket::Send(const uint8_t* buf, uint32_t buf_len, uint32_t flags) {
+  if (type_ == SOCK_DGRAM && xam::XNetTitleIsolation()) {
+    // A connected UDP socket: tagged like sendto.
+    std::vector<uint8_t> wire;
+    TagDatagram(buf, buf_len, &wire);
+    const int ret = int(send(native_handle_,
+                             reinterpret_cast<const char*>(wire.data()),
+                             wire.size(), flags));
+    return ret < 0 ? ret : int(buf_len);
+  }
   return send(native_handle_, reinterpret_cast<const char*>(buf), buf_len,
               flags);
 }
@@ -1237,6 +1333,17 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
     }
   }
 
+  // --xnet_title_isolation: the game tag goes in front (traces still show
+  // the title's own payload).
+  const uint8_t* payload = buf;
+  const uint32_t payload_len = buf_len;
+  std::vector<uint8_t> tagged;
+  if (type_ == SOCK_DGRAM && xam::XNetTitleIsolation()) {
+    TagDatagram(buf, buf_len, &tagged);
+    buf = tagged.data();
+    buf_len = uint32_t(tagged.size());
+  }
+
   EnsureLocalEphemeralBound();
   sockaddr_in nto;
   if (to) {
@@ -1261,7 +1368,8 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
 #ifndef XE_PLATFORM_WIN32
       int send_errno = r < 0 ? errno : 0;
 #endif
-      TracePacket("send-bcast", native_handle_, to, copy_to, buf_len, r, buf);
+      TracePacket("send-bcast", native_handle_, to, copy_to, payload_len,
+                  r < 0 ? r : int(payload_len), payload);
 #ifndef XE_PLATFORM_WIN32
       if (r < 0) {
         xam::XNetNoteLanSendFailure(send_errno, 0xFFFFFFFFu, port);
@@ -1291,7 +1399,7 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
       errno = first_errno;
     }
 #endif
-    return best;
+    return best < 0 ? best : reported_len;
   }
 
   int ret = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
@@ -1300,10 +1408,13 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
   const int send_errno = ret < 0 ? errno : 0;
 #endif
   if (to) {
-    TracePacket("send", native_handle_, to, nto, buf_len, ret, buf);
+    TracePacket("send", native_handle_, to, nto, payload_len,
+                ret < 0 ? ret : int(payload_len), payload);
   }
-  if (ret == int(buf_len) && reported_len != ret) {
-    ret = reported_len;  // the title sent its whole VDP datagram
+  if (ret >= 0) {
+    // The title sent its whole datagram (a VDP one without its length, or
+    // with the game tag in front, included).
+    ret = reported_len;
   }
 #ifndef XE_PLATFORM_WIN32
   if (ret < 0 && to) {
@@ -1316,12 +1427,12 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
     // to this socket's own port (a console never hears its own broadcast).
     if (cvars::xnet_drop_own_broadcasts &&
         ntohs(nto.sin_port) == OwnHostPort()) {
-      return int(buf_len);
+      return reported_len;
     }
     nto.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     ret = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
                  (sockaddr*)&nto, sizeof(nto));
-    return ret;
+    return ret < 0 ? ret : reported_len;
   }
   if (ret < 0) {
     errno = send_errno;
@@ -1510,6 +1621,7 @@ void XSocket::StartOverlappedWorkerLocked() {
       sockaddr_in nfrom = {};
       socklen_t nfromlen = sizeof(nfrom);
       bool implicit_secure = false;
+      size_t payload_offset = 0;
 #ifndef XE_PLATFORM_WIN32
       bool is_broadcast_dst = false;
       ssize_t n = ReceiveDatagram(tmp.data(), uint32_t(tmp.size()),
@@ -1524,6 +1636,17 @@ void XSocket::StartOverlappedWorkerLocked() {
           IsOwnBroadcast(nfrom, is_broadcast_dst)) {
         TracePacket("drop-own", fd, nullptr, nfrom, 0, int(n));
         continue;
+      }
+      // --xnet_title_isolation: another game's datagram, or one without a
+      // game tag, never completes a receive; this title's loses its tag.
+      if (n >= 0 && type_ == SOCK_DGRAM && xam::XNetTitleIsolation()) {
+        const Arrival arrival = CheckGameTag(tmp.data(), int(n), nfrom, true);
+        if (arrival != Arrival::kDeliver) {
+          TracePacket(ArrivalName(arrival), fd, nullptr, nfrom, 0, int(n));
+          continue;
+        }
+        payload_offset = xam::kXNetGameTagSize;
+        n -= ssize_t(payload_offset);
       }
       // As RecvFrom: a unicast from a peer the title never looked up shows
       // its secure address once the title has a key (a host sees its
@@ -1568,11 +1691,13 @@ void XSocket::StartOverlappedWorkerLocked() {
       }
       N_XSOCKADDR_IN in;
       FromNativeAddress(nfrom, &in, implicit_secure);
-      TracePacket("recv-ov", fd, &in, nfrom, ov.buf_len, int(n), tmp.data());
+      TracePacket("recv-ov", fd, &in, nfrom, ov.buf_len, int(n),
+                  tmp.data() + payload_offset);
       ov.from.sin_family = in.sin_family;
       ov.from.sin_port = uint16_t(in.sin_port);
       ov.from.sin_addr = uint32_t(in.sin_addr);
-      ov.data.assign(tmp.begin(), tmp.begin() + n);
+      ov.data.assign(tmp.begin() + payload_offset,
+                     tmp.begin() + payload_offset + n);
       DeliverOverlappedLocked(ks, std::move(ov));
     }
   });

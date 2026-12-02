@@ -40,8 +40,50 @@ namespace xam {
 //
 //   0: no version (builds before this constant; heard only through guest
 //      traffic, or the unversioned hello of early 1.2 builds, 114985612).
-//   1: the hello carries this version and the build name (this change).
-constexpr uint32_t kXNetMacXenosProtocolVersion = 1;
+//   1: the hello carries this version and the build name.
+//   2: every guest datagram carries a game tag (title ID, sender, sequence;
+//      see XNetGameTag) and a copy hands a game only datagrams of its own
+//      title; the hello and QoS requests name the title too. A v2 copy and
+//      a v1 (or older) copy can't play together: each one's game datagrams
+//      are garbage or dropped at the other (XNetVersionsCanPlay).
+constexpr uint32_t kXNetMacXenosProtocolVersion = 2;
+// The first version whose guest datagrams carry the game tag.
+constexpr uint32_t kXNetFirstTaggedVersion = 2;
+
+// Whether copies advertising these two versions can exchange game traffic:
+// both tag their datagrams, or neither does.
+inline bool XNetVersionsCanPlay(uint32_t a, uint32_t b) {
+  return (a >= kXNetFirstTaggedVersion) == (b >= kXNetFirstTaggedVersion);
+}
+
+// The game tag (protocol v2) in front of every guest datagram one copy sends
+// another (UDP and VDP; the title never sees it):
+//
+//   0  'X' 'G'       2  tag version (2)    3  flags (0)
+//   4  title ID (u32, big-endian): the sender's running title
+//   8  sender (u32, big-endian): random per process, never 0
+//   12 sequence (u32, big-endian): per process, +1 per datagram sent
+//
+// A console encrypts its System Link traffic with the title's LAN key, so
+// another title can't read it; macXenos sends the guest's payload in the
+// clear on the guest's own port, so titles sharing a port (Halo 3, Halo
+// Wars, Perfect Dark Zero and Call of Duty 4 all use 1001) heard each other.
+// The receiving copy drops a datagram without a tag (an older macXenos, or
+// another program) or with another title's ID. Sender and sequence let a
+// copy drop the second copy of a datagram that reached it twice (a Mac on
+// the LAN through two interfaces).
+constexpr size_t kXNetGameTagSize = 16;
+constexpr uint8_t kXNetGameTagVersion = 2;
+struct XNetGameTag {
+  uint32_t title_id = 0;
+  uint32_t sender = 0;
+  uint32_t sequence = 0;
+  uint8_t flags = 0;
+};
+void EncodeXNetGameTag(const XNetGameTag& tag, uint8_t* out);
+// False if `data` does not start with a game tag (too short, wrong magic or
+// tag version, sender 0).
+bool DecodeXNetGameTag(const uint8_t* data, size_t length, XNetGameTag* out);
 
 // What a copy does with a peer at another version (--xnet_version_mismatch).
 //   kWarn (default): log it when it is learned; tell the user once a game
@@ -58,7 +100,10 @@ XNetVersionPolicy ParseXNetVersionPolicy(std::string_view text,
 XNetVersionPolicy XNetVersionMismatchPolicy();
 const char* XNetVersionPolicyName(XNetVersionPolicy policy);
 
-// The version this copy advertises: kXNetMacXenosProtocolVersion, or the
+// --xnet_title_isolation: game datagrams carry the game tag (version 2).
+bool XNetTitleIsolation();
+// The version this copy advertises: kXNetMacXenosProtocolVersion (1 with
+// --xnet_title_isolation=false: the wire is then exactly version 1's), or the
 // --xnet_protocol_version_override test value.
 uint32_t XNetAdvertisedProtocolVersion();
 // This copy's build, as the hello names it ("1.1+120 (abc12345)").
@@ -75,11 +120,15 @@ const std::string& XNetLocalBuildName();
 //   62  'XMXV'            66 protocol version (u16, big-endian)
 //   68  flags             69 build name length L (<= 48)
 //   70  build name (L bytes UTF-8, no terminator)
+//   --- 70 + L: end of the v1 hello; v1 builds ignore what follows ---
+//   +0  'XMX2'            +4 title ID (u32, big-endian), version 2 and up
+//   +8  reserved (u32, 0)
 constexpr size_t kXNetHelloXnAddrOffset = 26;
 constexpr size_t kXNetHelloXnAddrSize = 36;
 constexpr size_t kXNetLegacyHelloSize =
     kXNetHelloXnAddrOffset + kXNetHelloXnAddrSize;  // 62
 constexpr size_t kXNetHelloExtensionHeaderSize = 8;
+constexpr size_t kXNetHelloV2TailSize = 12;
 constexpr size_t kXNetHelloMaxBuildName = 48;
 constexpr uint8_t kXNetHelloFrameVersion = 1;
 constexpr uint8_t kXNetHelloType = 2;
@@ -95,6 +144,9 @@ struct XNetHello {
   uint32_t protocol_version = 0;
   uint8_t flags = 0;
   std::string build;
+  // Version 2 tail (written when protocol_version >= 2): the sender's title.
+  bool has_v2_tail = false;
+  uint32_t title_id = 0;
 };
 
 // versioned == false writes the 62-byte early-1.2 hello (what
@@ -298,11 +350,22 @@ class XNetSessionKeys {
   std::vector<Id> promoted_;
 };
 
-// The log line and the notice for a version difference.
+// The log line and the notice for a version difference. When the two
+// versions can't play together (XNetVersionsCanPlay) they say so.
 std::string XNetVersionLogLine(const XNetPeerVersionTable::Notice& notice);
 std::string XNetVersionNoticeTitle(
     const XNetPeerVersionTable::Notice& notice);
 std::string XNetVersionNoticeText(const XNetPeerVersionTable::Notice& notice);
+
+// A copy with --xnet_title_isolation got untagged game datagrams from an
+// older macXenos (version `peer_version`, or 0 when only known to be older
+// than 2: it answered no hello, but sent to a port only macXenos uses).
+std::string XNetOlderPeerNoticeTitle();
+std::string XNetOlderPeerNoticeText(const std::string& peer,
+                                    uint32_t peer_version,
+                                    uint32_t our_version);
+std::string XNetOlderPeerLogLine(const std::string& peer,
+                                 uint32_t peer_version, uint32_t our_version);
 
 }  // namespace xam
 }  // namespace kernel
