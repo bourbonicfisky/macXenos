@@ -997,7 +997,8 @@ TEST_CASE("XSocket title isolation: a game hears only its own title",
   // buffer gets the start of the payload, never the tag.
   SendRaw(other, "old", 3, port);
   SendRaw(other, halo_wars.data(), halo_wars.size(), port);
-  SendRaw(other, mine.data(), mine.size(), port);
+  const auto mine_again = TaggedDatagram("mine", own_title, 0x5EED0011u, 2);
+  SendRaw(other, mine_again.data(), mine_again.size(), port);
   usleep(20000);
   uint8_t small[2] = {};
   REQUIRE(sock->RecvFrom(small, sizeof(small), 0, &from, &from_len) == 2);
@@ -1075,6 +1076,66 @@ TEST_CASE("XSocket title isolation off: untagged, as networking v1",
   uint32_t from_len = sizeof(from);
   REQUIRE(sock->RecvFrom(rx, sizeof(rx), 0, &from, &from_len) == 3);
   CHECK(std::memcmp(rx, "old", 3) == 0);
+  close(other);
+}
+#endif
+
+#ifndef XE_PLATFORM_WIN32
+TEST_CASE("XSocket drops a second copy of the same game datagram",
+          "[kernel][xsocket][xnet_duplicates]") {
+  // A Mac on the LAN through Wi-Fi and Ethernet gets every broadcast once
+  // per interface: same sender, same sequence.
+  auto sock = make_object<XSocket>(nullptr);
+  const uint16_t port = BindLoopbackGuestSocket(sock.get());
+  const uint32_t own_title = xam::XNetGameTagTitle();
+  const int other = socket(AF_INET, SOCK_DGRAM, 0);
+  REQUIRE(other >= 0);
+  const auto query = TaggedDatagram("query", own_title, 0x5EED0030u, 41);
+  const auto next = TaggedDatagram("next", own_title, 0x5EED0030u, 42);
+  const auto other_sender =
+      TaggedDatagram("query", own_title, 0x5EED0031u, 41);
+  SendRaw(other, query.data(), query.size(), port);
+  SendRaw(other, query.data(), query.size(), port);  // the second interface
+  SendRaw(other, other_sender.data(), other_sender.size(), port);
+  SendRaw(other, next.data(), next.size(), port);
+  usleep(20000);
+
+  uint8_t rx[16] = {};
+  N_XSOCKADDR_IN from = {};
+  uint32_t from_len = sizeof(from);
+  // A peek doesn't count: the read after it still gets the datagram.
+  REQUIRE(sock->RecvFrom(rx, sizeof(rx), MSG_PEEK, &from, &from_len) == 5);
+  uint32_t avail_be = 0;
+  REQUIRE(sock->IOControl(kGuestFionread,
+                          reinterpret_cast<uint8_t*>(&avail_be)) ==
+          X_STATUS_SUCCESS);
+  CHECK(xe::byte_swap<uint32_t>(avail_be) == 5u);
+  REQUIRE(sock->RecvFrom(rx, sizeof(rx), 0, &from, &from_len) == 5);
+  CHECK(std::memcmp(rx, "query", 5) == 0);
+  // The copy is skipped; another sender's datagram with the same sequence
+  // and the next one are not.
+  REQUIRE(sock->RecvFrom(rx, sizeof(rx), 0, &from, &from_len) == 5);
+  CHECK(std::memcmp(rx, "query", 5) == 0);
+  REQUIRE(sock->RecvFrom(rx, sizeof(rx), 0, &from, &from_len) == 4);
+  CHECK(std::memcmp(rx, "next", 4) == 0);
+  CHECK(sock->RecvFrom(rx, sizeof(rx), 0, &from, &from_len) == -1);
+
+  // FIONREAD/select skip a copy at the head of the queue.
+  SendRaw(other, next.data(), next.size(), port);
+  usleep(20000);
+  CHECK_FALSE(sock->DiscardUndeliverable());
+
+  // Posted receives too.
+  constexpr uint32_t kOv = 0x82006000u;
+  REQUIRE(sock->StartOverlappedRecvFrom(kOv, 0, 0, 64, 0, 0) ==
+          X_STATUS_PENDING);
+  const auto third = TaggedDatagram("third", own_title, 0x5EED0030u, 43);
+  SendRaw(other, next.data(), next.size(), port);
+  SendRaw(other, third.data(), third.size(), port);
+  uint32_t xfer = 0, flags = 0, err = 0;
+  REQUIRE(sock->GetOverlappedResult(kOv, &xfer, true, &flags, &err));
+  CHECK(xfer == 5u);
+  REQUIRE(sock->CancelOverlappedIO() == X_STATUS_SUCCESS);
   close(other);
 }
 #endif

@@ -37,6 +37,10 @@
 // clang-format on
 #else
 #include <arpa/inet.h>
+#include <net/if.h>
+#if defined(__APPLE__) || defined(__FreeBSD__)
+#include <net/if_dl.h>
+#endif
 #include <netinet/in.h>
 #include <netinet/ip.h>
 #include <netinet/tcp.h>
@@ -87,6 +91,14 @@ DEFINE_bool(xnet_drop_own_broadcasts, true,
             "an Xbox 360 (macOS loops each broadcast back to the sender). "
             "Other copies of macXenos on this Mac still get them. false: "
             "the title hears its own broadcasts, as before.",
+            "Network");
+
+DEFINE_bool(xnet_drop_duplicate_datagrams, true,
+            "With --xnet_title_isolation: a socket drops a second copy of a "
+            "game datagram it already delivered (same sender and sequence "
+            "in its game tag). A Mac on the LAN through Wi-Fi and Ethernet "
+            "receives every broadcast once per interface, and games listed "
+            "it twice. false: every copy reaches the game.",
             "Network");
 
 DEFINE_bool(xnet_console_reuseaddr_rules, true,
@@ -143,7 +155,7 @@ bool IsBroadcastDestination(uint32_t dst_host_order) {
 
 void TracePacket(const char* what, uint64_t fd, const N_XSOCKADDR_IN* guest,
                  const sockaddr_in& host, uint32_t len, int ret,
-                 const uint8_t* data = nullptr) {
+                 const uint8_t* data = nullptr, uint32_t if_index = 0) {
   if (!cvars::xnet_trace_packets) {
     return;
   }
@@ -158,10 +170,17 @@ void TracePacket(const char* what, uint64_t fd, const N_XSOCKADDR_IN* guest,
   const uint32_t g = guest ? uint32_t(guest->sin_addr) : 0;
   const uint16_t gp = guest ? uint16_t(guest->sin_port) : 0;
   const uint32_t h = ntohl(host.sin_addr.s_addr);
-  XELOGI("XNetTrace {} fd={} guest={}.{}.{}.{}:{} host={}.{}.{}.{}:{} len={} ret={} {}",
+  std::string via;
+#ifndef XE_PLATFORM_WIN32
+  char if_name[IF_NAMESIZE] = {};
+  if (if_index && if_indextoname(if_index, if_name)) {
+    via = std::string(" if=") + if_name;
+  }
+#endif
+  XELOGI("XNetTrace {} fd={} guest={}.{}.{}.{}:{} host={}.{}.{}.{}:{}{} len={} ret={} {}",
          what, fd, g >> 24, (g >> 16) & 0xFF, (g >> 8) & 0xFF, g & 0xFF, gp,
          h >> 24, (h >> 16) & 0xFF, (h >> 8) & 0xFF, h & 0xFF,
-         ntohs(host.sin_port), len, ret, hex);
+         ntohs(host.sin_port), via, len, ret, hex);
 }
 
 // Ports below 1024 need privileges on some hosts, so Bind moves them up by
@@ -414,6 +433,9 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
   if (af == AF_INET && type == SOCK_DGRAM) {
     int one = 1;
     setsockopt(native_handle_, IPPROTO_IP, IP_RECVDSTADDR, &one, sizeof(one));
+#if defined(IP_RECVIF)
+    setsockopt(native_handle_, IPPROTO_IP, IP_RECVIF, &one, sizeof(one));
+#endif
   }
 #endif
 
@@ -998,13 +1020,17 @@ int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
 
 int XSocket::ReceiveDatagram(uint8_t* buf, uint32_t buf_len, int flags,
                              sockaddr_in* from, uint32_t* from_len,
-                             bool* broadcast_dst) {
+                             bool* broadcast_dst, uint32_t* if_index) {
   *broadcast_dst = false;
+  if (if_index) {
+    *if_index = 0;
+  }
 #if defined(IP_RECVDSTADDR)
   struct iovec iov = {};
   iov.iov_base = buf;
   iov.iov_len = buf_len;
-  alignas(struct cmsghdr) uint8_t cbuf[CMSG_SPACE(sizeof(struct in_addr))] = {};
+  alignas(struct cmsghdr) uint8_t cbuf[CMSG_SPACE(sizeof(struct in_addr)) +
+                                       CMSG_SPACE(64)] = {};
   struct msghdr msg = {};
   msg.msg_name = from;
   msg.msg_namelen = *from_len;
@@ -1023,8 +1049,19 @@ int XSocket::ReceiveDatagram(uint8_t* buf, uint32_t buf_len, int flags,
         struct in_addr dst = {};
         std::memcpy(&dst, CMSG_DATA(cm), sizeof(dst));
         *broadcast_dst = IsBroadcastDestination(ntohl(dst.s_addr));
-        break;
       }
+#if defined(IP_RECVIF) && (defined(__APPLE__) || defined(__FreeBSD__))
+      if (if_index && cm->cmsg_level == IPPROTO_IP &&
+          cm->cmsg_type == IP_RECVIF &&
+          cm->cmsg_len >= CMSG_LEN(offsetof(struct sockaddr_dl, sdl_index) +
+                                   sizeof(uint16_t))) {
+        struct sockaddr_dl sdl = {};
+        std::memcpy(&sdl, CMSG_DATA(cm),
+                    std::min<size_t>(sizeof(sdl),
+                                     cm->cmsg_len - CMSG_LEN(0)));
+        *if_index = sdl.sdl_index;
+      }
+#endif
     }
   }
   return ret;
@@ -1084,7 +1121,6 @@ void XSocket::TagDatagram(const uint8_t* payload, uint32_t len,
 XSocket::Arrival XSocket::CheckGameTag(const uint8_t* data, int n,
                                        const sockaddr_in& from,
                                        bool consume) {
-  (void)consume;
   const uint32_t src = ntohl(from.sin_addr.s_addr);
   xam::XNetGameTag tag;
   if (n < 0 || !xam::DecodeXNetGameTag(data, size_t(n), &tag)) {
@@ -1095,6 +1131,25 @@ XSocket::Arrival XSocket::CheckGameTag(const uint8_t* data, int n,
     xam::XNetNoteOtherTitleDatagram(src, tag.title_id);
     return Arrival::kOtherTitle;
   }
+  // The same datagram again: a Mac on the LAN through two interfaces hears
+  // every broadcast once on each.
+  if (!cvars::xnet_drop_duplicate_datagrams) {
+    return Arrival::kDeliver;
+  }
+  std::lock_guard<std::mutex> lock(duplicate_mutex_);
+  if (duplicates_.Seen(tag.sender, tag.sequence)) {
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true)) {
+      XELOGI("XNet: dropped a second copy of a game datagram from "
+             "{}.{}.{}.{} (a Mac on the LAN through two interfaces hears "
+             "each broadcast twice); logged once",
+             src >> 24, (src >> 16) & 0xFF, (src >> 8) & 0xFF, src & 0xFF);
+    }
+    return Arrival::kDuplicate;
+  }
+  if (consume) {
+    duplicates_.Accept(tag.sender, tag.sequence);
+  }
   return Arrival::kDeliver;
 }
 
@@ -1104,6 +1159,8 @@ const char* XSocket::ArrivalName(Arrival arrival) {
       return "drop-untagged";
     case Arrival::kOtherTitle:
       return "drop-title";
+    case Arrival::kDuplicate:
+      return "drop-dup";
     default:
       return "deliver";
   }
@@ -1129,22 +1186,26 @@ bool XSocket::DiscardUndeliverable() {
     sockaddr_in from = {};
     uint32_t from_len = sizeof(from);
     bool broadcast_dst = false;
+    uint32_t if_index = 0;
     const int n = ReceiveDatagram(head, sizeof(head), MSG_PEEK | MSG_DONTWAIT,
-                                  &from, &from_len, &broadcast_dst);
+                                  &from, &from_len, &broadcast_dst, &if_index);
     if (n < 0) {
       // EAGAIN: nothing queued. Anything else is left for the title's call.
       return errno != EAGAIN && errno != EWOULDBLOCK;
     }
     if (IsOwnBroadcast(from, broadcast_dst)) {
-      TracePacket("drop-own", native_handle_, nullptr, from, 0, n);
+      TracePacket("drop-own", native_handle_, nullptr, from, 0, n, nullptr,
+                  if_index);
     } else if (!tags) {
       return true;
     } else {
-      const Arrival arrival = CheckGameTag(head, n, from, true);
+      // Only looked at: the title's own read takes (and records) it.
+      const Arrival arrival = CheckGameTag(head, n, from, false);
       if (arrival == Arrival::kDeliver) {
         return true;
       }
-      TracePacket(ArrivalName(arrival), native_handle_, nullptr, from, 0, n);
+      TracePacket(ArrivalName(arrival), native_handle_, nullptr, from, 0, n,
+                  nullptr, if_index);
     }
     recv(native_handle_, head, sizeof(head), MSG_DONTWAIT);
   }
@@ -1181,6 +1242,7 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
   sockaddr_in nfrom = {};
   socklen_t nfromlen = sizeof(sockaddr_in);
   bool is_broadcast_dst = false;
+  uint32_t recv_if = 0;
   int ret = -1;
   // --xnet_title_isolation: the datagram arrives with the game tag in front;
   // read it whole into `wire` and hand the title what follows the tag.
@@ -1199,17 +1261,18 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
     is_broadcast_dst = false;
     if (tags) {
       ret = ReceiveDatagram(wire.data(), uint32_t(wire.size()), int(flags),
-                            &nfrom, &nfromlen, &is_broadcast_dst);
+                            &nfrom, &nfromlen, &is_broadcast_dst, &recv_if);
     } else if (type_ == SOCK_DGRAM) {
       ret = ReceiveDatagram(buf, buf_len, int(flags), &nfrom, &nfromlen,
-                            &is_broadcast_dst);
+                            &is_broadcast_dst, &recv_if);
     } else {
       ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len,
                      flags, (sockaddr*)&nfrom, &nfromlen);
     }
     if (ret >= 0 && type_ == SOCK_DGRAM &&
         IsOwnBroadcast(nfrom, is_broadcast_dst)) {
-      TracePacket("drop-own", native_handle_, nullptr, nfrom, buf_len, ret);
+      TracePacket("drop-own", native_handle_, nullptr, nfrom, buf_len, ret,
+                  nullptr, recv_if);
 #ifndef XE_PLATFORM_WIN32
       if (flags & MSG_PEEK) {
         uint8_t discard = 0;
@@ -1223,7 +1286,7 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
           CheckGameTag(wire.data(), ret, nfrom, !(flags & MSG_PEEK));
       if (arrival != Arrival::kDeliver) {
         TracePacket(ArrivalName(arrival), native_handle_, nullptr, nfrom,
-                    buf_len, ret);
+                    buf_len, ret, nullptr, recv_if);
 #ifndef XE_PLATFORM_WIN32
         if (flags & MSG_PEEK) {
           uint8_t discard = 0;
@@ -1239,7 +1302,8 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
     }
     if (from && ret >= 0) {
       FromNativeAddress(nfrom, from, secure_ && !is_broadcast_dst);
-      TracePacket("recv", native_handle_, from, nfrom, buf_len, ret, buf);
+      TracePacket("recv", native_handle_, from, nfrom, buf_len, ret, buf,
+                  recv_if);
       // A secure (0.x.y.z) peer: the networking version check counts guest
       // traffic as a session too (a host that never looks the peer up), and
       // may refuse it.
@@ -1622,11 +1686,12 @@ void XSocket::StartOverlappedWorkerLocked() {
       socklen_t nfromlen = sizeof(nfrom);
       bool implicit_secure = false;
       size_t payload_offset = 0;
+      uint32_t recv_if = 0;
 #ifndef XE_PLATFORM_WIN32
       bool is_broadcast_dst = false;
       ssize_t n = ReceiveDatagram(tmp.data(), uint32_t(tmp.size()),
                                   MSG_DONTWAIT, &nfrom, &nfromlen,
-                                  &is_broadcast_dst);
+                                  &is_broadcast_dst, &recv_if);
       if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
         continue;
       }
@@ -1634,7 +1699,8 @@ void XSocket::StartOverlappedWorkerLocked() {
       // never hears it, so no posted receive takes it.
       if (n >= 0 && type_ == SOCK_DGRAM &&
           IsOwnBroadcast(nfrom, is_broadcast_dst)) {
-        TracePacket("drop-own", fd, nullptr, nfrom, 0, int(n));
+        TracePacket("drop-own", fd, nullptr, nfrom, 0, int(n), nullptr,
+                    recv_if);
         continue;
       }
       // --xnet_title_isolation: another game's datagram, or one without a
@@ -1642,7 +1708,8 @@ void XSocket::StartOverlappedWorkerLocked() {
       if (n >= 0 && type_ == SOCK_DGRAM && xam::XNetTitleIsolation()) {
         const Arrival arrival = CheckGameTag(tmp.data(), int(n), nfrom, true);
         if (arrival != Arrival::kDeliver) {
-          TracePacket(ArrivalName(arrival), fd, nullptr, nfrom, 0, int(n));
+          TracePacket(ArrivalName(arrival), fd, nullptr, nfrom, 0, int(n),
+                      nullptr, recv_if);
           continue;
         }
         payload_offset = xam::kXNetGameTagSize;
@@ -1692,7 +1759,7 @@ void XSocket::StartOverlappedWorkerLocked() {
       N_XSOCKADDR_IN in;
       FromNativeAddress(nfrom, &in, implicit_secure);
       TracePacket("recv-ov", fd, &in, nfrom, ov.buf_len, int(n),
-                  tmp.data() + payload_offset);
+                  tmp.data() + payload_offset, recv_if);
       ov.from.sin_family = in.sin_family;
       ov.from.sin_port = uint16_t(in.sin_port);
       ov.from.sin_addr = uint32_t(in.sin_addr);

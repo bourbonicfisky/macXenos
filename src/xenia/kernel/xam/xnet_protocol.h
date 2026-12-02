@@ -109,6 +109,30 @@ uint32_t XNetAdvertisedProtocolVersion();
 // This copy's build, as the hello names it ("1.1+120 (abc12345)").
 const std::string& XNetLocalBuildName();
 
+// Drops the second copy of a game datagram (same sender and sequence in its
+// game tag). A Mac with two interfaces on the LAN (Wi-Fi and Ethernet) gets
+// every broadcast once per interface (measured, 2026-12-01): a host answered
+// each System Link query twice and Gears of War listed it twice. Keeps the
+// last kWindow sequence numbers of up to kMaxSenders senders. Not locked.
+class XNetDuplicateFilter {
+ public:
+  static constexpr uint32_t kWindow = 64;
+  static constexpr size_t kMaxSenders = 64;
+  // True: a datagram with this sender and sequence was already accepted.
+  bool Seen(uint32_t sender, uint32_t sequence) const;
+  // Records an accepted datagram.
+  void Accept(uint32_t sender, uint32_t sequence);
+
+ private:
+  struct Window {
+    uint32_t highest = 0;
+    uint64_t bits = 0;  // bit i: highest - i accepted
+    uint64_t last_use = 0;
+  };
+  std::map<uint32_t, Window> windows_;
+  uint64_t uses_ = 0;
+};
+
 // The hello (QoS port, XNetConnect): the XQOS frame header (unchanged since
 // the QoS responder's first version), the sender's XNADDR, then from protocol
 // version 1 an extension:

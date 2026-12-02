@@ -499,6 +499,49 @@ std::string XNetVersionNoticeText(const XNetPeerVersionTable::Notice& notice) {
       notice.our_version);
 }
 
+bool XNetDuplicateFilter::Seen(uint32_t sender, uint32_t sequence) const {
+  auto it = windows_.find(sender);
+  if (it == windows_.end()) {
+    return false;
+  }
+  const int32_t behind = int32_t(it->second.highest - sequence);
+  if (behind < 0 || uint32_t(behind) >= kWindow) {
+    return false;  // newer, or too old to tell: delivered
+  }
+  return (it->second.bits >> behind) & 1;
+}
+
+void XNetDuplicateFilter::Accept(uint32_t sender, uint32_t sequence) {
+  auto it = windows_.find(sender);
+  if (it == windows_.end()) {
+    if (windows_.size() >= kMaxSenders) {
+      auto oldest = windows_.begin();
+      for (auto w = windows_.begin(); w != windows_.end(); ++w) {
+        if (w->second.last_use < oldest->second.last_use) {
+          oldest = w;
+        }
+      }
+      windows_.erase(oldest);
+    }
+    Window window;
+    window.highest = sequence;
+    window.bits = 1;
+    window.last_use = ++uses_;
+    windows_[sender] = window;
+    return;
+  }
+  Window& window = it->second;
+  window.last_use = ++uses_;
+  const int32_t ahead = int32_t(sequence - window.highest);
+  if (ahead > 0) {
+    window.bits = uint32_t(ahead) >= kWindow ? 0 : window.bits << ahead;
+    window.bits |= 1;
+    window.highest = sequence;
+  } else if (uint32_t(-ahead) < kWindow) {
+    window.bits |= uint64_t(1) << uint32_t(-ahead);
+  }
+}
+
 std::optional<XNetLanIdentityTracker::Change> XNetLanIdentityTracker::Update(
     const XNetLanIdentity& now) {
   auto remember = [this](const XNetLanIdentity& identity) {

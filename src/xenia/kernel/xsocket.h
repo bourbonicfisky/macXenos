@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "xenia/base/byte_order.h"
+#include "xenia/kernel/xam/xnet_protocol.h"
 #include "xenia/kernel/xobject.h"
 
 // No socket headers here: XSocket's own AF_INET enumerator would clash.
@@ -217,11 +218,12 @@ class XSocket : public XObject {
   // set the host option on its own).
   bool guest_reuseaddr_ = false;
 
-  // One datagram (recvmsg with IP_RECVDSTADDR): whether it was sent to a
-  // broadcast address.
+  // One datagram (recvmsg with IP_RECVDSTADDR and IP_RECVIF): whether it was
+  // sent to a broadcast address, and the interface it arrived on (0 if
+  // unknown).
   int ReceiveDatagram(uint8_t* buf, uint32_t buf_len, int flags,
                       ::sockaddr_in* from, uint32_t* from_len,
-                      bool* broadcast_dst);
+                      bool* broadcast_dst, uint32_t* if_index = nullptr);
   // This socket's host port (bound, or implicitly bound by a send).
   uint16_t OwnHostPort();
   // A datagram this socket broadcast itself, looped back by the host
@@ -235,6 +237,7 @@ class XSocket : public XObject {
     kDeliver,     // this title's: hand the payload after the tag over
     kUntagged,    // no tag: an older macXenos, or another program
     kOtherTitle,  // another game's
+    kDuplicate,   // a second copy of one already delivered (two interfaces)
   };
   Arrival CheckGameTag(const uint8_t* data, int n, const ::sockaddr_in& from,
                        bool consume);
@@ -243,6 +246,10 @@ class XSocket : public XObject {
   // Prepends this copy's game tag to an outgoing datagram.
   static void TagDatagram(const uint8_t* payload, uint32_t len,
                           std::vector<uint8_t>* out);
+
+  // Game datagrams already delivered (sender, sequence), for kDuplicate.
+  std::mutex duplicate_mutex_;
+  xam::XNetDuplicateFilter duplicates_;
 
   bool broadcast_socket_ = false;
   bool vdp_plain_logged_ = false;

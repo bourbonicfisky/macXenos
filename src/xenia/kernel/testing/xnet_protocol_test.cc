@@ -843,6 +843,37 @@ TEST_CASE("XNet v2 hello carries the previous address",
   CHECK(back.title_id == 0x4D5307E6u);
 }
 
+TEST_CASE("XNet duplicate filter drops a datagram's second copy",
+          "[kernel][xnet_protocol][xnet_duplicates]") {
+  xam::XNetDuplicateFilter filter;
+  CHECK_FALSE(filter.Seen(7, 100));
+  filter.Accept(7, 100);
+  CHECK(filter.Seen(7, 100));
+  CHECK_FALSE(filter.Seen(8, 100));  // another sender
+  CHECK_FALSE(filter.Seen(7, 101));  // the next datagram
+  filter.Accept(7, 102);
+  CHECK(filter.Seen(7, 100));
+  CHECK_FALSE(filter.Seen(7, 101));  // late, not yet seen: delivered
+  filter.Accept(7, 101);
+  CHECK(filter.Seen(7, 101));
+  // Older than the window: can't tell, delivered.
+  filter.Accept(7, 102 + xam::XNetDuplicateFilter::kWindow);
+  CHECK_FALSE(filter.Seen(7, 100));
+  // Sequence numbers wrap.
+  filter.Accept(9, 0xFFFFFFFFu);
+  filter.Accept(9, 1);
+  CHECK(filter.Seen(9, 0xFFFFFFFFu));
+  CHECK(filter.Seen(9, 1));
+  CHECK_FALSE(filter.Seen(9, 0));
+  // Many senders: the least recently used go.
+  for (uint32_t sender = 100;
+       sender < 100 + xam::XNetDuplicateFilter::kMaxSenders; ++sender) {
+    filter.Accept(sender, 1);
+  }
+  CHECK_FALSE(filter.Seen(8, 100));
+  CHECK(filter.Seen(100 + xam::XNetDuplicateFilter::kMaxSenders - 1, 1));
+}
+
 }  // namespace test
 }  // namespace kernel
 }  // namespace xe
