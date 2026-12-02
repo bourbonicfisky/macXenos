@@ -184,12 +184,43 @@ void GuestProbe(PPCContext* ppc_context, void* arg0, void* arg1) {
                                           ppc_context->TranslateVirtual(back - 8)));
       sp = back;
     }
+    // XE_GUEST_PROBE_LOG_STRINGS=1: also r5/r6, and the text of any of
+    // r3-r6 that points at a printable C string (a title's disabled debug
+    // log: probe its logger and read the format string and arguments).
+    static const bool s_log_strings =
+        std::getenv("XE_GUEST_PROBE_LOG_STRINGS") != nullptr;
+    std::string strings;
+    if (s_log_strings) {
+      strings = fmt::format(" r5={:08X} r6={:08X}", uint32_t(ppc_context->r[5]),
+                            uint32_t(ppc_context->r[6]));
+      for (int reg = 3; reg <= 6; ++reg) {
+        const uint32_t ptr = uint32_t(ppc_context->r[reg]);
+        if (ptr < 0x40000000u || ptr >= 0x90000000u) {
+          continue;
+        }
+        const char* text = reinterpret_cast<const char*>(
+            ppc_context->TranslateVirtual(ptr));
+        std::string value;
+        size_t i = 0;
+        for (; i < 160 && text[i]; ++i) {
+          const unsigned char c = static_cast<unsigned char>(text[i]);
+          if (c < 0x20 || c > 0x7E) {
+            break;
+          }
+          value += char(c);
+        }
+        if (value.size() >= 2 && (i == 160 || !text[i])) {
+          strings += fmt::format(" r{}=\"{}\"", reg, value);
+        }
+      }
+    }
     XELOGI("GuestProbeLog pc={:08X} t={:X} lr={:08X} r3={:08X} r4={:08X} "
-           "r11={:08X} r30={:08X} r31={:08X} chain{}",
+           "r11={:08X} r30={:08X} r31={:08X} chain{}{}",
            uint32_t(ppc_context->scratch), ppc_context->thread_id,
            uint32_t(ppc_context->lr), uint32_t(ppc_context->r[3]),
            uint32_t(ppc_context->r[4]), uint32_t(ppc_context->r[11]),
-           uint32_t(ppc_context->r[30]), uint32_t(ppc_context->r[31]), chain);
+           uint32_t(ppc_context->r[30]), uint32_t(ppc_context->r[31]), chain,
+           strings);
   }
   const bool rare = GuestProbeIsRare(uint32_t(ppc_context->scratch));
   if (!rare && !GuestProbeR31InRange(uint32_t(ppc_context->r[31]))) {
