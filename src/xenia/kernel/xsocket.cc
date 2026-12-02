@@ -23,6 +23,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
+#include "xenia/cpu/thread_state.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
@@ -55,6 +56,13 @@ DEFINE_bool(xnet_trace_packets, false,
             "Log every datagram a title sends or receives: guest and host "
             "address and port, length, result. For diagnosing System Link.",
             "Network");
+
+DEFINE_string(xnet_trace_send_stack, "",
+              "Diagnostic: when a datagram a title sends starts with these "
+              "hex bytes (e.g. 8802), log the guest return addresses of the "
+              "send (link register and the stack back chain), to find the "
+              "title code that built it. Command line only.",
+              "Network");
 
 DEFINE_bool(xnet_overlapped_recv_queue, true,
             "A socket keeps every overlapped WSARecvFrom a title posts and "
@@ -1369,8 +1377,48 @@ bool XSocket::VdpGoesPlain(uint32_t to_addr, const uint8_t* buf,
 // --xnet_trace_send_stack: the guest call stack of a send whose payload
 // starts with the given bytes. Frames chain through [r1]; a caller's return
 // address is 8 bytes below its frame.
+void XNetTraceGuestStack(Memory* memory, const char* what) {
+  auto* thread_state = cpu::ThreadState::Get();
+  if (!thread_state) {
+    return;
+  }
+  auto* ctx = thread_state->context();
+  std::string chain = fmt::format("lr {:08X}", uint32_t(ctx->lr));
+  uint32_t sp = uint32_t(ctx->r[1]);
+  for (int depth = 0; depth < 16 && sp; ++depth) {
+    const uint32_t caller_sp = xe::load_and_swap<uint32_t>(
+        memory->TranslateVirtual<const uint8_t*>(sp));
+    if (!caller_sp || caller_sp <= sp || caller_sp - sp > 0x100000) {
+      break;
+    }
+    chain += fmt::format(" {:08X}", xe::load_and_swap<uint32_t>(
+                                        memory->TranslateVirtual<const uint8_t*>(
+                                            caller_sp - 8)));
+    sp = caller_sp;
+  }
+  XELOGI("XNetTrace {}-stack sp {:08X} {}", what, uint32_t(ctx->r[1]), chain);
+}
+
+static void TraceSendStack(Memory* memory, const uint8_t* buf,
+                           uint32_t buf_len) {
+  const std::string& prefix_hex = cvars::xnet_trace_send_stack;
+  if (prefix_hex.empty() || prefix_hex.size() % 2 ||
+      buf_len < prefix_hex.size() / 2) {
+    return;
+  }
+  for (size_t i = 0; i < prefix_hex.size() / 2; ++i) {
+    if (std::stoul(prefix_hex.substr(i * 2, 2), nullptr, 16) != buf[i]) {
+      return;
+    }
+  }
+  XNetTraceGuestStack(memory, "send");
+}
+
 int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
                     N_XSOCKADDR_IN* to, uint32_t to_len) {
+  if (!cvars::xnet_trace_send_stack.empty() && kernel_state_) {
+    TraceSendStack(kernel_state_->memory(), buf, buf_len);
+  }
   // Send 2 copies of the packet: One to XNet (for network security) and an
   // unencrypted copy for other Xenia hosts.
   // TODO(DrChat): Enable when I commit XNet.

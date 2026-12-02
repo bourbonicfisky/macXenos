@@ -106,6 +106,10 @@ bool XSocketIsOwnBroadcast(uint32_t src_host_order, uint16_t src_port,
                            uint16_t own_port, bool broadcast_dst,
                            const std::vector<uint32_t>& local_addrs);
 
+// Logs the guest call stack (link register and back chain) of the current
+// guest thread, for --xnet_trace_send_stack diagnostics.
+void XNetTraceGuestStack(Memory* memory, const char* what);
+
 class XSocket : public XObject {
  public:
   static constexpr uint32_t kStatusPending = 0x103;  // STATUS_PENDING

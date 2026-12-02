@@ -122,6 +122,7 @@ DEFINE_bool(xnet_synthesize_peer_xnaddr, true,
             "Network");
 
 DECLARE_bool(xnet_trace_packets);
+DECLARE_string(xnet_trace_send_stack);
 
 DEFINE_bool(xnet_one_inaddr_per_peer, true,
             "XNetXnAddrToInAddr gives a console the same address whatever "
@@ -3980,6 +3981,9 @@ DECLARE_XAM_EXPORT1(NetDll_XNetReplaceKey, kNetworking, kStub);
 
 dword_result_t NetDll_XNetUnregisterKey_entry(dword_t caller,
                                               lpvoid_t key_id) {
+  if (!cvars::xnet_trace_send_stack.empty()) {
+    XNetTraceGuestStack(kernel_memory(), "unregister-key");
+  }
   if (!key_id) {
     return uint32_t(X_WSAError::X_WSAEINVAL);
   }
