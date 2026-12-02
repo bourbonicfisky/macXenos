@@ -14,9 +14,17 @@
 #include "xenia/base/logging.h"
 #include "xenia/kernel/xam/xam_private.h"
 
+#include <algorithm>
 #include <random>
 
 DECLARE_bool(xnet_resolve_own_address);
+
+DEFINE_bool(xgi_session_modify, true,
+            "XSessionModify (XGI message 0x000B0018) succeeds. Left 4 Dead 2 "
+            "sends it on both sides right after creating its System Link "
+            "session. false restores the old behaviour: the message is "
+            "unimplemented and fails.",
+            "Network");
 
 namespace xe {
 namespace kernel {
@@ -109,6 +117,20 @@ struct XUSER_ANID {
 };
 
 XgiApp::XgiApp(KernelState* kernel_state) : App(kernel_state, 0xFB) {}
+
+// The XUIDs of a session join or leave, for the log.
+std::string XgiApp::SessionXuidsText(uint32_t xuids_ptr, uint32_t count) {
+  std::string text;
+  if (!xuids_ptr) {
+    return text;
+  }
+  const uint8_t* xuids = memory_->TranslateVirtual<const uint8_t*>(xuids_ptr);
+  for (uint32_t i = 0; i < std::min<uint32_t>(count, 16); ++i) {
+    text += fmt::format("{}{:016X}", i ? " " : "",
+                        xe::load_and_swap<uint64_t>(xuids + i * 8));
+  }
+  return text;
+}
 
 // http://mb.mirage.org/bugzilla/xliveless/main.c
 
@@ -274,16 +296,24 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       return X_STATUS_SUCCESS;
     }
     case 0x000B0012: {
-      assert_true(buffer_length == 0x14);
-      uint32_t session_ptr = xe::load_and_swap<uint32_t>(buffer + 0x0);
-      uint32_t user_count = xe::load_and_swap<uint32_t>(buffer + 0x4);
-      uint32_t unk_0 = xe::load_and_swap<uint32_t>(buffer + 0x8);
-      uint32_t user_index_array = xe::load_and_swap<uint32_t>(buffer + 0xC);
-      uint32_t private_slots_array = xe::load_and_swap<uint32_t>(buffer + 0x10);
-
-      assert_zero(unk_0);
-      XELOGD("XGISessionJoinLocal({:08X}, {}, {}, {:08X}, {:08X})", session_ptr,
-             user_count, unk_0, user_index_array, private_slots_array);
+      // XSessionJoinLocal passes user indices, XSessionJoinRemote XUIDs
+      // (the third field, which was read as an always-zero unknown).
+      XSessionMembersRequest join;
+      if (!ParseXSessionMembers(buffer, buffer_length, &join)) {
+        XELOGE("XGISessionJoin: short buffer ({:X} bytes)", buffer_length);
+        return X_E_INVALIDARG;
+      }
+      if (join.remote()) {
+        XELOGD("XGISessionJoinRemote({:08X}, {}, xuids {:08X}: {}, private "
+               "{:08X})",
+               join.session_ptr, join.count, join.xuid_array_ptr,
+               SessionXuidsText(join.xuid_array_ptr, join.count),
+               join.private_slot_array_ptr);
+      } else {
+        XELOGD("XGISessionJoinLocal({:08X}, {}, {:08X}, {:08X}, {:08X})",
+               join.session_ptr, join.count, join.xuid_array_ptr,
+               join.user_index_array_ptr, join.private_slot_array_ptr);
+      }
       return X_E_SUCCESS;
     }
     case 0x000B0013: {
@@ -292,6 +322,14 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       // > Local and split screen; the X_E_FAIL an unhandled message returns
       // stopped it with "Error leaving session gameSession 0xcafedead
       // 0x80004005" (GitHub issue 14).
+      XSessionMembersRequest leave;
+      if (ParseXSessionMembers(buffer, buffer_length, &leave) &&
+          leave.remote()) {
+        XELOGD("XGISessionLeaveRemote({:08X}, {}, xuids {:08X}: {})",
+               leave.session_ptr, leave.count, leave.xuid_array_ptr,
+               SessionXuidsText(leave.xuid_array_ptr, leave.count));
+        return X_E_SUCCESS;
+      }
       uint32_t session_ptr =
           buffer_length >= 0x4 ? xe::load_and_swap<uint32_t>(buffer + 0x0) : 0;
       uint32_t user_count =
@@ -311,6 +349,24 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       XELOGD("XSessionEnd({:08X}, {:08X}), implemented in netplay", buffer_ptr,
              buffer_length);
       return X_STATUS_SUCCESS;
+    }
+    case 0x000B0018: {
+      // XSessionModify: new join/invite flags and slot counts for a session.
+      // macXenos keeps no per-session state (every session is the one
+      // XamSessionCreateHandle stub object), so there is nothing to update;
+      // a console accepts the change and so does this.
+      if (!cvars::xgi_session_modify) {
+        break;
+      }
+      XSessionModifyRequest modify;
+      if (!ParseXSessionModify(buffer, buffer_length, &modify)) {
+        XELOGE("XSessionModify: short buffer ({:X} bytes)", buffer_length);
+        return X_E_INVALIDARG;
+      }
+      XELOGD("XSessionModify({:08X}, flags {:08X}, {} public, {} private)",
+             modify.session_ptr, modify.flags, modify.max_public_slots,
+             modify.max_private_slots);
+      return X_E_SUCCESS;
     }
     case 0x000B0021: {
       XELOGD("XUserReadStats");

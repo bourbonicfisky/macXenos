@@ -10,6 +10,8 @@
 #ifndef XENIA_KERNEL_XAM_APPS_XGI_APP_H_
 #define XENIA_KERNEL_XAM_APPS_XGI_APP_H_
 
+#include <string>
+
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/app_manager.h"
 
@@ -24,6 +26,9 @@ class XgiApp : public App {
 
   X_HRESULT DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
                                 uint32_t buffer_length) override;
+
+ private:
+  std::string SessionXuidsText(uint32_t xuids_ptr, uint32_t count);
 };
 
 }  // namespace apps
