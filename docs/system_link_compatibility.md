@@ -22,18 +22,18 @@ lists the games we have tested it with and what happened.
 
 | Game | Title ID | Mode tested | Players | Result | Tested | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| Halo 3 | 4D5307E6 | Custom Games, Slayer | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac mini and Mac Studio, each hosting in turn; also Mac Studio hosting with the M1 Max joining |
-| Halo 3: ODST (Disc 1) | 4D530877 | Firefight | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac mini and Mac Studio, each hosting in turn; also M4 Pro (Wi-Fi) hosting with the Mac Studio joining |
-| Halo: Reach | 4D53085B | Custom Game, Slayer | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac Studio and Mac mini, each hosting in turn. The first join attempt works |
-| Gears of War | 4D5307D5 | Versus, Gridlock | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac mini and Mac Studio, each hosting in turn; also M1 Max hosting with the M4 Pro (Wi-Fi) joining |
-| Gears of War 2 | 4D53082D | Multiplayer, Warzone | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac Studio and M4 Pro (Wi-Fi), each hosting in turn; also Mac Studio hosting with the Mac mini joining |
-| Gears of War 3 | 4D5308AB | Versus, Team Deathmatch (Private) | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac mini and Mac Studio, each hosting in turn; also M4 Pro (Wi-Fi) hosting with the M1 Max joining |
-| Halo Wars | 4D530808 | System Link, 1v1 on Blood Gulch | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac Studio and M4 Pro (Wi-Fi), each hosting in turn; also M1 Max hosting with the Mac Studio joining. No desync seen |
-| Call of Duty 4: Modern Warfare | 415607E6 | Team Deathmatch, Backlot | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac mini and M4 Pro (Wi-Fi), each hosting in turn; also Mac mini hosting with the Mac Studio joining. The joining Mac drops into the match in progress |
-| Call of Duty: Modern Warfare 2 | 41560817 | Team Deathmatch, Afghan | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac Studio and M4 Pro (Wi-Fi), each hosting in turn; also Mac mini hosting with the M4 Pro joining. The joining Mac drops into the match in progress |
-| Call of Duty: Black Ops | 41560855 | Team Deathmatch, Array | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac mini and Mac Studio, each hosting in turn; also M4 Pro (Wi-Fi) hosting with the Mac mini joining. The host's game shows in the list once its match has started; the joining Mac drops into the match in progress |
-| Perfect Dark Zero | 4D5307D3 | Combat Arena, Deathmatch | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac Studio and Mac mini, each hosting in turn; also Mac mini hosting with the M4 Pro (Wi-Fi) joining |
-| Forza Motorsport 2 | 4D5307EA | Multiplayer, System Link race | 2 Macs | Partial | Dec 1, 2026 (1.2) | Mac Studio hosting with the Mac mini joining, and M1 Max hosting with the Mac Studio joining. The joining Mac sees the host's race in the list, but joining fails with "Game session is full or no longer available" |
+| Halo 3 | 4D5307E6 | Custom Games, Slayer | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac mini and Mac Studio, each hosting in turn; also Mac Studio hosting with the M1 Max joining. Re-tested with games kept apart: M1 Max hosting with the Mac Studio joining, and alongside a Halo Wars match on two other Macs (Dec 1, 2026) |
+| Halo 3: ODST (Disc 1) | 4D530877 | Firefight | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac mini and Mac Studio, each hosting in turn; also M4 Pro (Wi-Fi) hosting with the Mac Studio joining. Re-tested with games kept apart: Mac Studio hosting with the M4 Pro joining (Dec 1, 2026) |
+| Halo: Reach | 4D53085B | Custom Game, Slayer | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac Studio and Mac mini, each hosting in turn. The first join attempt works. Re-tested with games kept apart: Mac Studio hosting with the Mac mini joining, and the reverse (Dec 1, 2026) |
+| Gears of War | 4D5307D5 | Versus, Gridlock | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac mini and Mac Studio, each hosting in turn; also M1 Max hosting with the M4 Pro (Wi-Fi) joining. Re-tested with games kept apart: Mac Studio hosting with the M4 Pro joining (the Studio, on Wi-Fi and Ethernet, listed once), and M1 Max hosting with the M4 Pro joining (Dec 1, 2026) |
+| Gears of War 2 | 4D53082D | Multiplayer, Warzone | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac Studio and M4 Pro (Wi-Fi), each hosting in turn; also Mac Studio hosting with the Mac mini joining. Re-tested with games kept apart: M1 Max (Wi-Fi and Ethernet) hosting with the Mac mini joining; listed once (Dec 1, 2026) |
+| Gears of War 3 | 4D5308AB | Versus, Team Deathmatch (Private) | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac mini and Mac Studio, each hosting in turn; also M4 Pro (Wi-Fi) hosting with the M1 Max joining. Re-tested with games kept apart: M1 Max (Wi-Fi and Ethernet) hosting with the Mac Studio joining; listed once (Dec 1, 2026) |
+| Halo Wars | 4D530808 | System Link, 1v1 on Blood Gulch | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac Studio and M4 Pro (Wi-Fi), each hosting in turn; also M1 Max hosting with the Mac Studio joining. No desync seen. Re-tested with games kept apart: Mac Studio hosting with the M1 Max joining, M1 Max hosting with the M4 Pro joining next to a Halo 3 match, and Mac Studio hosting with the M4 Pro joining while a Halo 3 copy browsed (Dec 1, 2026) |
+| Call of Duty 4: Modern Warfare | 415607E6 | Team Deathmatch, Backlot | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac mini and M4 Pro (Wi-Fi), each hosting in turn; also Mac mini hosting with the Mac Studio joining. The joining Mac drops into the match in progress. Re-tested with games kept apart: Mac Studio hosting with the Mac mini joining (Dec 1, 2026) |
+| Call of Duty: Modern Warfare 2 | 41560817 | Team Deathmatch, Afghan | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac Studio and M4 Pro (Wi-Fi), each hosting in turn; also Mac mini hosting with the M4 Pro joining. The joining Mac drops into the match in progress. Re-tested with games kept apart: M4 Pro hosting with the Mac Studio joining (Dec 1, 2026) |
+| Call of Duty: Black Ops | 41560855 | Team Deathmatch, Array | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac mini and Mac Studio, each hosting in turn; also M4 Pro (Wi-Fi) hosting with the Mac mini joining. The host's game shows in the list once its match has started; the joining Mac drops into the match in progress. Re-tested with games kept apart: Mac mini hosting with the M4 Pro joining (Dec 1, 2026) |
+| Perfect Dark Zero | 4D5307D3 | Combat Arena, Deathmatch | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac Studio and Mac mini, each hosting in turn; also Mac mini hosting with the M4 Pro (Wi-Fi) joining. Re-tested with games kept apart: M4 Pro hosting with the Mac mini joining (Dec 1, 2026) |
+| Forza Motorsport 2 | 4D5307EA | Multiplayer, System Link race | 2 Macs | Partial | Dec 1, 2026 (1.2) | Mac Studio hosting with the Mac mini joining, and M1 Max hosting with the Mac Studio joining. The joining Mac sees the host's race in the list, but joining fails with "Game session is full or no longer available". Re-tested with games kept apart (Mac Studio hosting, M1 Max joining): listed once, same join failure (Dec 1, 2026) |
 | Shadowrun | 4D5307D6 | Private Match, System Link | 2 Macs | Partial | Dec 1, 2026 (1.2) | The joining Mac gets into the host's lobby, but its Ready option stays greyed out and the host's match starts without it |
 
 ### More than two Macs, one Mac, and long matches
@@ -42,6 +42,14 @@ lists the games we have tested it with and what happened.
   showing 3 players and the Slayer match starting on all three. Once a Mac
   Studio hosted with a Mac mini and an M4 Pro (Wi-Fi) joining; once a Mac
   mini hosted with a Mac Studio and an M1 Max joining (Dec 1, 2026, 1.2).
+- **Two games at once:** a Halo 3 match (Mac mini hosting, Mac Studio
+  joining) and a Halo Wars match (M1 Max hosting, M4 Pro joining) ran on
+  the same network at the same time. Both games use the same network
+  port; both matches started, and each Mac heard only its own game's
+  partner (Dec 1, 2026, 1.2).
+- **Three Macs again, games kept apart:** a Mac mini hosted Halo 3 with a
+  Mac Studio and an M1 Max joining; 3 players in the lobby and Slayer on
+  all three (Dec 1, 2026, 1.2).
 - **Two copies on one Mac, Halo 3:** on an M1 Max, the second copy listed
   only the first copy's game (not its own), joined it, and the Slayer match
   started in both (Dec 1, 2026, 1.2).
@@ -60,7 +68,9 @@ lists the games we have tested it with and what happened.
 - **Same macXenos version on every Mac.** Copies of macXenos tell each other
   which System Link version they use. If they differ, you get a notice when a
   game joins, asking you to update both. By default the game still tries to
-  connect.
+  connect. Copies from before the change that keeps games apart (below) can't
+  play with this version at all: the games don't see each other, and the
+  newer copy shows a notice saying the two versions can't play together.
 - **Local Network permission.** macOS asks the first time macXenos uses the
   network. If you said no, turn it on in System Settings › Privacy & Security
   › Local Network, otherwise the Macs can't see each other. When a System
@@ -75,19 +85,19 @@ lists the games we have tested it with and what happened.
 - **Closer to a console's network rules.** In 1.2 a game that asks for the
   same network option twice (reusing an address) gets the error a console
   gives. None of the games on this page relies on the old behaviour.
-- **Wi-Fi: keep the Mac's network address steady.** macXenos reads the Mac's
-  address when it starts. If the address changes while you play (some Wi-Fi
-  setups hand out a new one every so often, for example with a rotating
-  private Wi-Fi address), the other Macs may stop hearing from it or leave
-  it out of the match. Restarting macXenos picks up the new address. A
-  fixed address for the Mac on your router avoids it.
-- **One game at a time on the network.** Two different games that use the
-  same network port can confuse each other when both are running on the
-  same network, for example Halo 3 and Halo Wars. Play one System Link game
-  at a time.
-- **A Mac on both Wi-Fi and Ethernet** can show up twice in some games'
-  lists (Gears of War, Gears of War 2 and 3). Joining the first entry
-  worked.
+- **When the Mac's network address changes.** Some Wi-Fi setups hand out a
+  new address every so often (for example with a rotating private Wi-Fi
+  address). macXenos notices within a second or two, tells the other Macs
+  it knows, and uses the new address for the next game you host or join;
+  no restart needed. A match already running when the address changes may
+  drop. The same happens when the network goes away and comes back. A fixed
+  address for the Mac on your router avoids the interruption.
+- **Several games on one network.** Different System Link games can run on
+  the same network at the same time, for example a Halo 3 match on two Macs
+  and a Halo Wars match on two others. Each copy of macXenos passes only its
+  own game's traffic to the game, the way consoles keep games apart.
+- **A Mac on both Wi-Fi and Ethernet** shows up once in game lists, like
+  any other Mac.
 - **Call of Duty (4, Modern Warfare 2, Black Ops):** the host's game appears
   in the list once its match has started and the map has loaded. If the list
   is empty, press Refresh. The joining Mac joins the match in progress.
