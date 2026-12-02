@@ -44,6 +44,10 @@ class HostNotificationWindow final : ImGuiHostNotification {
                               position_id) {};
 
   void OnDraw(ImGuiIO& io) override;
+
+ private:
+  // The first draw logs how the toast was sized and placed.
+  bool logged_layout_ = false;
 };
 
 }  // namespace ui

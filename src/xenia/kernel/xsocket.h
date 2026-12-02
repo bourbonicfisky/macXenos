@@ -19,9 +19,13 @@
 #include <mutex>
 #include <queue>
 #include <thread>
+#include <vector>
 
 #include "xenia/base/byte_order.h"
 #include "xenia/kernel/xobject.h"
+
+// No socket headers here: XSocket's own AF_INET enumerator would clash.
+struct sockaddr_in;
 
 namespace xe {
 namespace kernel {
@@ -92,6 +96,15 @@ struct N_XSOCKADDR_IN {
   char x_sin_zero[8];
 };
 
+// True if a datagram from `src`:`src_port` sent to a broadcast address is
+// one the socket on host port `own_port` broadcast itself: it comes from that
+// port on this Mac (loopback, or one of `local_addrs`). Another copy of
+// macXenos on this Mac sends from its own ports, and another Mac from its own
+// address, so neither matches.
+bool XSocketIsOwnBroadcast(uint32_t src_host_order, uint16_t src_port,
+                           uint16_t own_port, bool broadcast_dst,
+                           const std::vector<uint32_t>& local_addrs);
+
 class XSocket : public XObject {
  public:
   static const XObject::Type kObjectType = XObject::Type::Socket;
@@ -157,6 +170,10 @@ class XSocket : public XObject {
                            bool wait, uint32_t* flags, uint32_t* out_wsa_error);
   X_STATUS CancelOverlappedIO();
 
+  // Drops this socket's own broadcasts from the head of its receive queue
+  // (--xnet_drop_own_broadcasts). False when the queue is then known empty.
+  bool DiscardOwnBroadcasts();
+
   uint32_t last_wsa_error() const { return last_wsa_error_; }
   // Whether a VDP datagram to guest address `to_addr` (host order) goes out
   // without its 2-byte game-data length (--xnet_vdp_insecure_plain).
@@ -192,6 +209,22 @@ class XSocket : public XObject {
 
   bool bound_ = false;  // Explicitly bound to an IP address?
   uint16_t bound_port_ = 0;
+  // The host port the OS gave an implicitly bound socket (getsockname).
+  uint16_t own_port_cache_ = 0;
+  // The title turned SO_REUSEADDR on (what the console's rule checks; Bind may
+  // set the host option on its own).
+  bool guest_reuseaddr_ = false;
+
+  // One datagram (recvmsg with IP_RECVDSTADDR): whether it was sent to a
+  // broadcast address.
+  int ReceiveDatagram(uint8_t* buf, uint32_t buf_len, int flags,
+                      ::sockaddr_in* from, uint32_t* from_len,
+                      bool* broadcast_dst);
+  // This socket's host port (bound, or implicitly bound by a send).
+  uint16_t OwnHostPort();
+  // A datagram this socket broadcast itself, looped back by the host
+  // (--xnet_drop_own_broadcasts).
+  bool IsOwnBroadcast(const ::sockaddr_in& from, bool broadcast_dst);
 
   bool broadcast_socket_ = false;
   bool vdp_plain_logged_ = false;

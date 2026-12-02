@@ -81,6 +81,9 @@ class ImGuiNotification {
     creation_time_ = new_creation_time;
   }
 
+  void SetTimeToClose(uint32_t milliseconds) { time_to_close_ = milliseconds; }
+  uint32_t GetTimeToClose() const { return time_to_close_; }
+
   const bool IsMarkedForDeletion() const { return marked_for_deletion_; }
   std::string_view GetTitle() const { return title_; }
   std::string_view GetDescription() const { return description_; }

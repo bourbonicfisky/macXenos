@@ -10,6 +10,7 @@
 #include "src/xenia/kernel/xsocket.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -24,6 +25,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
+#include "xenia/kernel/xam/xnet_local_network.h"
 #include "xenia/kernel/xevent.h"
 
 #ifdef XE_PLATFORM_WIN32
@@ -79,10 +81,64 @@ DEFINE_bool(xnet_local_ephemeral_ports, true,
             "own address.",
             "Network");
 
+DEFINE_bool(xnet_drop_own_broadcasts, true,
+            "A socket never receives the broadcasts it sent itself, as on "
+            "an Xbox 360 (macOS loops each broadcast back to the sender). "
+            "Other copies of macXenos on this Mac still get them. false: "
+            "the title hears its own broadcasts, as before.",
+            "Network");
+
+DEFINE_bool(xnet_console_reuseaddr_rules, true,
+            "setsockopt(SO_REUSEADDR) on a socket where the title already "
+            "turned it on fails with WSAEINVAL, as on an Xbox 360 (measured, "
+            "tools/xamgen/corpus/xnet_sockopt_rules.py). false: it succeeds "
+            "again, as before.",
+            "Network");
+
 namespace xe {
 namespace kernel {
 
+bool XSocketIsOwnBroadcast(uint32_t src_host_order, uint16_t src_port,
+                           uint16_t own_port, bool broadcast_dst,
+                           const std::vector<uint32_t>& local_addrs) {
+  if (!broadcast_dst || !own_port || src_port != own_port) {
+    return false;
+  }
+  if ((src_host_order >> 24) == 127) {
+    return true;
+  }
+  return std::find(local_addrs.begin(), local_addrs.end(), src_host_order) !=
+         local_addrs.end();
+}
+
 namespace {
+
+// This Mac's IPv4 addresses (host order), refreshed at most every 2 s.
+std::vector<uint32_t> LocalHostAddresses() {
+  static std::mutex mutex;
+  static std::vector<uint32_t> cached;
+  static std::chrono::steady_clock::time_point stamp;
+  static bool valid = false;
+  std::lock_guard<std::mutex> lock(mutex);
+  const auto now = std::chrono::steady_clock::now();
+  if (!valid || now - stamp > std::chrono::seconds(2)) {
+    cached.clear();
+    for (const auto& info : xam::XNetListInterfaces()) {
+      if (info.ipv4) {
+        cached.push_back(info.ipv4);
+      }
+    }
+    stamp = now;
+    valid = true;
+  }
+  return cached;
+}
+
+// A received datagram's destination was a broadcast address.
+bool IsBroadcastDestination(uint32_t dst_host_order) {
+  return dst_host_order == 0xFFFFFFFFu || (dst_host_order & 0xFFu) == 0xFFu ||
+         (dst_host_order >> 28) == 0xEu;
+}
 
 void TracePacket(const char* what, uint64_t fd, const N_XSOCKADDR_IN* guest,
                  const sockaddr_in& host, uint32_t len, int ret,
@@ -305,51 +361,6 @@ void FromNativeAddress(const sockaddr_in& in, N_XSOCKADDR_IN* out,
   out->sin_addr = addr;
   out->sin_port = GuestPort(ntohs(in.sin_port));
 }
-
-#ifndef XE_PLATFORM_WIN32
-// recvfrom that also says whether the datagram was sent to a broadcast
-// address (IP_RECVDSTADDR, as RecvFrom does).
-ssize_t RecvDatagramWithDestination(int fd, uint8_t* buf, size_t len,
-                                    sockaddr_in* from, socklen_t* from_len,
-                                    bool* is_broadcast_dst) {
-  *is_broadcast_dst = false;
-#if defined(IP_RECVDSTADDR)
-  struct iovec iov = {};
-  iov.iov_base = buf;
-  iov.iov_len = len;
-  alignas(struct cmsghdr) uint8_t cbuf[CMSG_SPACE(sizeof(struct in_addr))] =
-      {};
-  struct msghdr msg = {};
-  msg.msg_name = from;
-  msg.msg_namelen = *from_len;
-  msg.msg_iov = &iov;
-  msg.msg_iovlen = 1;
-  msg.msg_control = cbuf;
-  msg.msg_controllen = sizeof(cbuf);
-  const ssize_t n = recvmsg(fd, &msg, MSG_DONTWAIT);
-  *from_len = msg.msg_namelen;
-  if (n >= 0) {
-    for (struct cmsghdr* cm = CMSG_FIRSTHDR(&msg); cm != nullptr;
-         cm = CMSG_NXTHDR(&msg, cm)) {
-      if (cm->cmsg_level == IPPROTO_IP && cm->cmsg_type == IP_RECVDSTADDR &&
-          cm->cmsg_len >= CMSG_LEN(sizeof(struct in_addr))) {
-        struct in_addr dst = {};
-        std::memcpy(&dst, CMSG_DATA(cm), sizeof(dst));
-        const uint32_t dst_host = ntohl(dst.s_addr);
-        *is_broadcast_dst = (dst_host == 0xFFFFFFFFu) ||
-                            ((dst_host & 0xFFu) == 0xFFu) ||
-                            ((dst_host >> 28) == 0xEu);
-        break;
-      }
-    }
-  }
-  return n;
-#else
-  return recvfrom(fd, buf, len, MSG_DONTWAIT,
-                  reinterpret_cast<sockaddr*>(from), from_len);
-#endif
-}
-#endif
 
 }  // namespace
 
@@ -623,12 +634,27 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
     }
   }
 
+  // Xbox 360: turning SO_REUSEADDR on where the title already turned it on
+  // fails with WSAEINVAL (turning it off, or on once, succeeds). Only the
+  // title's own calls count: Bind sets the host option by itself for shared
+  // System Link ports.
+  const bool reuseaddr_value =
+      level == 0xFFFF && optname == 0x0004 && native_optval == &int_val;
+  if (reuseaddr_value && int_val && guest_reuseaddr_ &&
+      cvars::xnet_console_reuseaddr_rules) {
+    last_wsa_error_ = uint32_t(X_WSAError::X_WSAEINVAL);
+    return X_STATUS_UNSUCCESSFUL;
+  }
+
   int ret = setsockopt(native_handle_, native_level, native_optname,
                        static_cast<const char*>(native_optval), native_optlen);
   if (ret < 0) {
     last_wsa_error_ = GetLastWSAError();
     XELOGE("XSocket::SetOption: failed with error {:08X}", last_wsa_error_);
     return X_STATUS_UNSUCCESSFUL;
+  }
+  if (reuseaddr_value) {
+    guest_reuseaddr_ = int_val != 0;
   }
 
   // On BSD/macOS, Winsock-style shared UDP binds (e.g. multiple instances on
@@ -680,6 +706,7 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
     // kernel sockaddr header in the queued byte count (e.g. 24 instead of 8).
     // Xbox 360 and Winsock report the exact datagram payload size. Peek the
     // next queued datagram without consuming it.
+    DiscardOwnBroadcasts();
     std::vector<uint8_t> peek_buf(65536);
     ssize_t peeked = recv(native_handle_, peek_buf.data(), peek_buf.size(),
                           MSG_PEEK | MSG_DONTWAIT);
@@ -774,6 +801,14 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
     sockaddr_in native;
     ToNativeAddress(in, &native);
     ret = connect(native_handle_, (sockaddr*)&native, sizeof(native));
+#ifndef XE_PLATFORM_WIN32
+    if (ret < 0) {
+      const int connect_errno = errno;
+      xam::XNetNoteLanSendFailure(connect_errno, ntohl(native.sin_addr.s_addr),
+                                  ntohs(native.sin_port));
+      errno = connect_errno;
+    }
+#endif
   } else {
     ret = connect(native_handle_, (sockaddr*)name, name_len);
   }
@@ -952,6 +987,114 @@ int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
   return recv(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags);
 }
 
+int XSocket::ReceiveDatagram(uint8_t* buf, uint32_t buf_len, int flags,
+                             sockaddr_in* from, uint32_t* from_len,
+                             bool* broadcast_dst) {
+  *broadcast_dst = false;
+#if defined(IP_RECVDSTADDR)
+  struct iovec iov = {};
+  iov.iov_base = buf;
+  iov.iov_len = buf_len;
+  alignas(struct cmsghdr) uint8_t cbuf[CMSG_SPACE(sizeof(struct in_addr))] = {};
+  struct msghdr msg = {};
+  msg.msg_name = from;
+  msg.msg_namelen = *from_len;
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_control = cbuf;
+  msg.msg_controllen = sizeof(cbuf);
+  const int ret =
+      static_cast<int>(recvmsg(static_cast<int>(native_handle_), &msg, flags));
+  *from_len = msg.msg_namelen;
+  if (ret >= 0) {
+    for (struct cmsghdr* cm = CMSG_FIRSTHDR(&msg); cm != nullptr;
+         cm = CMSG_NXTHDR(&msg, cm)) {
+      if (cm->cmsg_level == IPPROTO_IP && cm->cmsg_type == IP_RECVDSTADDR &&
+          cm->cmsg_len >= CMSG_LEN(sizeof(struct in_addr))) {
+        struct in_addr dst = {};
+        std::memcpy(&dst, CMSG_DATA(cm), sizeof(dst));
+        *broadcast_dst = IsBroadcastDestination(ntohl(dst.s_addr));
+        break;
+      }
+    }
+  }
+  return ret;
+#else
+  socklen_t len = socklen_t(*from_len);
+  const int ret =
+      recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
+               reinterpret_cast<sockaddr*>(from), &len);
+  *from_len = uint32_t(len);
+  return ret;
+#endif
+}
+
+uint16_t XSocket::OwnHostPort() {
+  if (bound_port_) {
+    return bound_port_;
+  }
+  if (!own_port_cache_) {
+    sockaddr_in local = {};
+    socklen_t len = sizeof(local);
+    if (getsockname(native_handle_, reinterpret_cast<sockaddr*>(&local),
+                    &len) == 0 &&
+        local.sin_family == AF_INET) {
+      own_port_cache_ = ntohs(local.sin_port);
+    }
+  }
+  return own_port_cache_;
+}
+
+bool XSocket::IsOwnBroadcast(const sockaddr_in& from, bool broadcast_dst) {
+  if (!cvars::xnet_drop_own_broadcasts || !broadcast_dst ||
+      from.sin_family != AF_INET) {
+    return false;
+  }
+  const uint16_t own_port = OwnHostPort();
+  const uint16_t src_port = ntohs(from.sin_port);
+  if (!own_port || src_port != own_port) {
+    return false;
+  }
+  return XSocketIsOwnBroadcast(ntohl(from.sin_addr.s_addr), src_port, own_port,
+                               broadcast_dst, LocalHostAddresses());
+}
+
+bool XSocket::DiscardOwnBroadcasts() {
+#ifndef XE_PLATFORM_WIN32
+  if (type_ != SOCK_DGRAM || !cvars::xnet_drop_own_broadcasts) {
+    return true;
+  }
+  {
+    // While overlapped receives are posted, their worker reads this socket
+    // and drops own broadcasts itself; peeking and discarding here too
+    // could throw away a datagram the worker took in between.
+    std::lock_guard<std::mutex> g(ov_mutex_);
+    if (ov_worker_running_) {
+      return true;
+    }
+  }
+  for (;;) {
+    uint8_t head = 0;
+    sockaddr_in from = {};
+    uint32_t from_len = sizeof(from);
+    bool broadcast_dst = false;
+    const int n = ReceiveDatagram(&head, sizeof(head), MSG_PEEK | MSG_DONTWAIT,
+                                  &from, &from_len, &broadcast_dst);
+    if (n < 0) {
+      // EAGAIN: nothing queued. Anything else is left for the title's call.
+      return errno != EAGAIN && errno != EWOULDBLOCK;
+    }
+    if (!IsOwnBroadcast(from, broadcast_dst)) {
+      return true;
+    }
+    TracePacket("drop-own", native_handle_, nullptr, from, 0, n);
+    recv(native_handle_, &head, sizeof(head), MSG_DONTWAIT);
+  }
+#else
+  return true;
+#endif
+}
+
 int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
                       N_XSOCKADDR_IN* from, uint32_t* from_len) {
   // Pop from secure packets first
@@ -981,53 +1124,32 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
   socklen_t nfromlen = sizeof(sockaddr_in);
   bool is_broadcast_dst = false;
   int ret = -1;
-  // Repeats only when --xnet_version_mismatch=refuse drops the datagram (a
-  // peer at another networking version): the title never sees it, and a
+  // Repeats when --xnet_version_mismatch=refuse drops the datagram (a peer at
+  // another networking version), or when it is this socket's own broadcast
+  // (a console never hears those): the title never sees it, and a
   // non-blocking socket then reports WSAEWOULDBLOCK as for an empty queue.
   for (;;) {
     nfrom = {};
     nfromlen = sizeof(sockaddr_in);
     is_broadcast_dst = false;
-#if defined(IP_RECVDSTADDR)
-    if (type_ == SOCK_DGRAM && from) {
-      struct iovec iov = {};
-      iov.iov_base = buf;
-      iov.iov_len = buf_len;
-      alignas(struct cmsghdr) uint8_t
-          cbuf[CMSG_SPACE(sizeof(struct in_addr))] = {};
-      struct msghdr msg = {};
-      msg.msg_name = &nfrom;
-      msg.msg_namelen = nfromlen;
-      msg.msg_iov = &iov;
-      msg.msg_iovlen = 1;
-      msg.msg_control = cbuf;
-      msg.msg_controllen = sizeof(cbuf);
-      ret = static_cast<int>(recvmsg(native_handle_, &msg, flags));
-      nfromlen = msg.msg_namelen;
-      if (ret >= 0) {
-        for (struct cmsghdr* cm = CMSG_FIRSTHDR(&msg); cm != nullptr;
-             cm = CMSG_NXTHDR(&msg, cm)) {
-          if (cm->cmsg_level == IPPROTO_IP &&
-              cm->cmsg_type == IP_RECVDSTADDR &&
-              cm->cmsg_len >= CMSG_LEN(sizeof(struct in_addr))) {
-            struct in_addr dst = {};
-            std::memcpy(&dst, CMSG_DATA(cm), sizeof(dst));
-            const uint32_t dst_host = ntohl(dst.s_addr);
-            is_broadcast_dst = (dst_host == 0xFFFFFFFFu) ||
-                               ((dst_host & 0xFFu) == 0xFFu) ||
-                               ((dst_host >> 28) == 0xEu);
-            break;
-          }
-        }
-      }
+    if (type_ == SOCK_DGRAM) {
+      ret = ReceiveDatagram(buf, buf_len, int(flags), &nfrom, &nfromlen,
+                            &is_broadcast_dst);
     } else {
       ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len,
                      flags, (sockaddr*)&nfrom, &nfromlen);
     }
-#else
-    ret = recvfrom(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
-                   (sockaddr*)&nfrom, &nfromlen);
+    if (ret >= 0 && type_ == SOCK_DGRAM &&
+        IsOwnBroadcast(nfrom, is_broadcast_dst)) {
+      TracePacket("drop-own", native_handle_, nullptr, nfrom, buf_len, ret);
+#ifndef XE_PLATFORM_WIN32
+      if (flags & MSG_PEEK) {
+        uint8_t discard = 0;
+        recv(native_handle_, &discard, sizeof(discard), MSG_DONTWAIT);
+      }
 #endif
+      continue;
+    }
     if (from && ret >= 0) {
       FromNativeAddress(nfrom, from, secure_ && !is_broadcast_dst);
       TracePacket("recv", native_handle_, from, nfrom, buf_len, ret, buf);
@@ -1136,15 +1258,30 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
       copy_to.sin_port = htons(port);
       int r = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len,
                      flags, (sockaddr*)&copy_to, sizeof(copy_to));
+#ifndef XE_PLATFORM_WIN32
+      int send_errno = r < 0 ? errno : 0;
+#endif
       TracePacket("send-bcast", native_handle_, to, copy_to, buf_len, r, buf);
 #ifndef XE_PLATFORM_WIN32
-      if (r < 0 && (errno == ENETUNREACH || errno == EHOSTUNREACH)) {
-        copy_to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        r = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len,
-                   flags, (sockaddr*)&copy_to, sizeof(copy_to));
+      if (r < 0) {
+        xam::XNetNoteLanSendFailure(send_errno, 0xFFFFFFFFu, port);
+      }
+      if (r < 0 &&
+          (send_errno == ENETUNREACH || send_errno == EHOSTUNREACH)) {
+        if (cvars::xnet_drop_own_broadcasts && port == OwnHostPort()) {
+          // A console never hears its own broadcast: no loopback copy to
+          // this socket's own port (other copies' ports still get one).
+          r = int(buf_len);
+          send_errno = 0;
+        } else {
+          copy_to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+          r = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len,
+                     flags, (sockaddr*)&copy_to, sizeof(copy_to));
+          send_errno = r < 0 ? errno : 0;
+        }
       }
       if (r < 0 && !first_errno) {
-        first_errno = errno;
+        first_errno = send_errno;
       }
 #endif
       best = std::max(best, r);
@@ -1159,6 +1296,9 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
 
   int ret = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
                    to ? (sockaddr*)&nto : nullptr, to ? sizeof(nto) : 0);
+#ifndef XE_PLATFORM_WIN32
+  const int send_errno = ret < 0 ? errno : 0;
+#endif
   if (to) {
     TracePacket("send", native_handle_, to, nto, buf_len, ret, buf);
   }
@@ -1166,12 +1306,25 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
     ret = reported_len;  // the title sent its whole VDP datagram
   }
 #ifndef XE_PLATFORM_WIN32
+  if (ret < 0 && to) {
+    xam::XNetNoteLanSendFailure(send_errno, ntohl(nto.sin_addr.s_addr),
+                                ntohs(nto.sin_port));
+  }
   if (ret < 0 && to && uint32_t(to->sin_addr) == 0xFFFFFFFFu &&
-      (errno == ENETUNREACH || errno == EHOSTUNREACH)) {
-    // Offline host fallback: deliver local broadcast to loopback.
+      (send_errno == ENETUNREACH || send_errno == EHOSTUNREACH)) {
+    // Offline host fallback: deliver local broadcast to loopback; but not
+    // to this socket's own port (a console never hears its own broadcast).
+    if (cvars::xnet_drop_own_broadcasts &&
+        ntohs(nto.sin_port) == OwnHostPort()) {
+      return int(buf_len);
+    }
     nto.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     ret = sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
                  (sockaddr*)&nto, sizeof(nto));
+    return ret;
+  }
+  if (ret < 0) {
+    errno = send_errno;
   }
 #endif
   return ret;
@@ -1359,10 +1512,17 @@ void XSocket::StartOverlappedWorkerLocked() {
       bool implicit_secure = false;
 #ifndef XE_PLATFORM_WIN32
       bool is_broadcast_dst = false;
-      ssize_t n = RecvDatagramWithDestination(
-          static_cast<int>(fd), tmp.data(), tmp.size(), &nfrom, &nfromlen,
-          &is_broadcast_dst);
+      ssize_t n = ReceiveDatagram(tmp.data(), uint32_t(tmp.size()),
+                                  MSG_DONTWAIT, &nfrom, &nfromlen,
+                                  &is_broadcast_dst);
       if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        continue;
+      }
+      // This socket's own broadcast, looped back by the host: a console
+      // never hears it, so no posted receive takes it.
+      if (n >= 0 && type_ == SOCK_DGRAM &&
+          IsOwnBroadcast(nfrom, is_broadcast_dst)) {
+        TracePacket("drop-own", fd, nullptr, nfrom, 0, int(n));
         continue;
       }
       // As RecvFrom: a unicast from a peer the title never looked up shows

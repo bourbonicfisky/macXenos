@@ -71,6 +71,11 @@ void XNetNoteSessionKey(const uint8_t* session_info);
 // XSessionDelete: drops the key of the most recent live session again if
 // only the session had registered it.
 void XNetForgetSessionKey();
+// A title's send (or connect) to host address `dst` failed with host errno
+// `error`: EHOSTUNREACH to a LAN address may mean macOS Local Network access
+// is off for macXenos; this checks, off the caller's thread, and tells the
+// player once per session (xnet_local_network.h, --xnet_local_network_notice).
+void XNetNoteLanSendFailure(int error, uint32_t dst_host_order, uint16_t port);
 
 // --log_input_census: logs each new (api, args, result, guest caller) tuple
 // once, and per-tuple call counts every 5 s.
