@@ -101,6 +101,13 @@ DEFINE_bool(xnet_drop_duplicate_datagrams, true,
             "it twice. false: every copy reaches the game.",
             "Network");
 
+DEFINE_bool(xnet_drop_unmapped_secure_sends, true,
+            "A datagram to a secure 0.x.y.z address that no longer maps to a "
+            "peer (it just left) is dropped quietly and reported as sent. "
+            "false: it goes out to the 0.x.y.z address itself and fails "
+            "with EHOSTUNREACH.",
+            "Network");
+
 DEFINE_bool(xnet_console_reuseaddr_rules, true,
             "setsockopt(SO_REUSEADDR) on a socket where the title already "
             "turned it on fails with WSAEINVAL, as on an Xbox 360 (measured, "
@@ -1369,6 +1376,27 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
     const uint32_t to_addr = uint32_t(to->sin_addr);
     if (to_addr && !(to_addr >> 24) &&
         !xam::XNetFilterPeerDatagram(to_addr, true)) {
+      return int(buf_len);
+    }
+    // A secure address no longer mapped to anyone (the peer just left, or
+    // the title unregistered it): there is no host to send to. Dropped
+    // quietly as sent, instead of going out to the 0.x.y.z address itself
+    // (EHOSTUNREACH) (--xnet_drop_unmapped_secure_sends).
+    if (cvars::xnet_drop_unmapped_secure_sends && to_addr && !(to_addr >> 24) &&
+        !xam::XNetLocalInstanceFromGuestAddr(to_addr) &&
+        !xam::XNetResolveVirtualToHostIP(to_addr, nullptr)) {
+      sockaddr_in nowhere = {};
+      nowhere.sin_addr.s_addr = htonl(to_addr);
+      nowhere.sin_port = htons(uint16_t(to->sin_port));
+      TracePacket("drop-unmapped", native_handle_, to, nowhere, buf_len,
+                  int(buf_len));
+      static std::atomic<bool> logged{false};
+      if (!logged.exchange(true)) {
+        XELOGI("XSocket: dropped a send to {}.{}.{}.{}, a secure address no "
+               "longer mapped to a peer (it left); logged once",
+               to_addr >> 24, (to_addr >> 16) & 0xFF, (to_addr >> 8) & 0xFF,
+               to_addr & 0xFF);
+      }
       return int(buf_len);
     }
   }

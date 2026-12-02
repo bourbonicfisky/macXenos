@@ -80,7 +80,7 @@ class XNetLocalNetworkMonitor {
   // A send by the title failed with host `error` (errno) to
   // `dst_host_order`. True: start a check of that address now (the caller
   // then reports each probe to OnProbe until it says done). Only EHOSTUNREACH
-  // to a non-loopback address counts; never once the notice was shown, never
+  // to a LAN address counts (not loopback, not a 0.x.y.z secure address); never once the notice was shown, never
   // while a check runs, and at most every kRecheckInterval after a check that
   // found no denial.
   bool OnSendFailure(int error, uint32_t dst_host_order, Clock::time_point now);

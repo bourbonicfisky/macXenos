@@ -1140,6 +1140,24 @@ TEST_CASE("XSocket drops a second copy of the same game datagram",
 }
 #endif
 
+TEST_CASE("XSocket drops a send to a secure address nobody maps",
+          "[kernel][xsocket]") {
+  // A peer that just left: its 0.x.y.z address is no longer mapped. The send
+  // is reported as sent and never goes out (it used to fail with
+  // EHOSTUNREACH and start a Local Network check).
+  auto sock = make_object<XSocket>(nullptr);
+  REQUIRE(sock->Initialize(kGuestAfInet, kGuestSockDgram,
+                           XSocket::Protocol::XE_IPPROTO_UDP) ==
+          X_STATUS_SUCCESS);
+  N_XSOCKADDR_IN to = {};
+  to.sin_family = uint16_t(kGuestAfInet);
+  to.sin_port = uint16_t(1001);
+  to.sin_addr = 0x00A800F9u;  // 0.168.0.249
+  REQUIRE_FALSE(xam::XNetResolveVirtualToHostIP(0x00A800F9u, nullptr));
+  uint8_t out[6] = {'a', 'g', 'a', 'i', 'n', '?'};
+  CHECK(sock->SendTo(out, sizeof(out), 0, &to, sizeof(to)) == 6);
+}
+
 }  // namespace test
 }  // namespace kernel
 }  // namespace xe

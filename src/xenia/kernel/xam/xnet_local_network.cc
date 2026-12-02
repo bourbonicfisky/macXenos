@@ -165,8 +165,11 @@ bool XNetLocalNetworkMonitor::OnSendFailure(int error, uint32_t dst_host_order,
   (void)now;
   return false;
 #else
+  // 0.x.y.z is a System Link peer's secure address, never a host on the
+  // LAN: a send there failed because the peer's mapping is gone, not
+  // because of the setting.
   if (error != EHOSTUNREACH || !dst_host_order ||
-      (dst_host_order >> 24) == 127) {
+      (dst_host_order >> 24) == 127 || (dst_host_order >> 24) == 0) {
     return false;
   }
   std::lock_guard<std::mutex> lock(mutex_);

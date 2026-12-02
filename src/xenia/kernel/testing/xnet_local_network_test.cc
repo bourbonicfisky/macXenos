@@ -84,6 +84,8 @@ TEST_CASE("Local Network check: only EHOSTUNREACH to a LAN address starts it",
   // Loopback (another copy on this Mac) is never blocked by the setting.
   CHECK_FALSE(monitor.OnSendFailure(EHOSTUNREACH, 0x7F000001u, t0));
   CHECK_FALSE(monitor.OnSendFailure(EHOSTUNREACH, 0, t0));
+  // A peer's secure address whose mapping is gone (the peer just left).
+  CHECK_FALSE(monitor.OnSendFailure(EHOSTUNREACH, 0x00A800F9u, t0));
   CHECK(monitor.OnSendFailure(EHOSTUNREACH, kBroadcast, t0));
   // One check at a time: later failed packets do not start another.
   CHECK(monitor.checking());
