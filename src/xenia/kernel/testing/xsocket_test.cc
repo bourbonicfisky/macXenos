@@ -1158,6 +1158,34 @@ TEST_CASE("XSocket drops a send to a secure address nobody maps",
   CHECK(sock->SendTo(out, sizeof(out), 0, &to, sizeof(to)) == 6);
 }
 
+TEST_CASE("XSocket overlapped status words follow the console",
+          "[kernel][xsocket]") {
+  // Forza Motorsport 2 polls Internal of its receive OVERLAPPEDs: pending
+  // (0x103) from the post, then the result, with the count in InternalHigh.
+  uint8_t ov[20];
+  std::memset(ov, 0xCD, sizeof(ov));
+  XSocket::EncodeOverlappedStatus(ov, XSocket::kStatusPending, 0, 0, true);
+  CHECK(xe::load_and_swap<uint32_t>(ov + 0x0) == 0x103u);
+  CHECK(xe::load_and_swap<uint32_t>(ov + 0x4) == 0u);
+  CHECK(xe::load_and_swap<uint32_t>(ov + 0x8) == 0u);
+  // hEvent and OffsetHigh are never touched.
+  CHECK(xe::load_and_swap<uint32_t>(ov + 0xC) == 0xCDCDCDCDu);
+  CHECK(xe::load_and_swap<uint32_t>(ov + 0x10) == 0xCDCDCDCDu);
+
+  XSocket::EncodeOverlappedStatus(ov, XSocket::OverlappedInternalFor(0), 16, 0,
+                                  true);
+  CHECK(xe::load_and_swap<uint32_t>(ov + 0x0) == 0u);
+  CHECK(xe::load_and_swap<uint32_t>(ov + 0x4) == 16u);
+
+  // A cancelled receive: HRESULT_FROM_WIN32(WSAECANCELLED), count kept.
+  XSocket::EncodeOverlappedStatus(
+      ov,
+      XSocket::OverlappedInternalFor(uint32_t(X_WSAError::X_WSAECANCELLED)), 0,
+      0, false);
+  CHECK(xe::load_and_swap<uint32_t>(ov + 0x0) == 0x80072777u);
+  CHECK(xe::load_and_swap<uint32_t>(ov + 0x4) == 16u);
+}
+
 }  // namespace test
 }  // namespace kernel
 }  // namespace xe

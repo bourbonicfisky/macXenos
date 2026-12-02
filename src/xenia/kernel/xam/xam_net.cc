@@ -1969,6 +1969,11 @@ dword_result_t NetDll_WSASendTo_entry(
   if (num_bytes_sent) {
     *num_bytes_sent = static_cast<uint32_t>(ret);
   }
+  // Sent at once: the OVERLAPPED reads complete with the byte count.
+  if (overlapped) {
+    XSocket::WriteOverlappedStatus(kernel_state(), overlapped.guest_address(),
+                                   0, static_cast<uint32_t>(ret), 0, true);
+  }
   if (overlapped && overlapped->event_handle) {
     auto ev = kernel_state()->object_table()->LookupObject<XEvent>(
         overlapped->event_handle);

@@ -10,6 +10,7 @@
 #include "src/xenia/kernel/xsocket.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <deque>
@@ -106,6 +107,15 @@ DEFINE_bool(xnet_drop_unmapped_secure_sends, true,
             "peer (it just left) is dropped quietly and reported as sent. "
             "false: it goes out to the 0.x.y.z address itself and fails "
             "with EHOSTUNREACH.",
+            "Network");
+
+DEFINE_bool(xnet_overlapped_status, true,
+            "An overlapped receive keeps the console's status in the title's "
+            "OVERLAPPED: Internal reads STATUS_PENDING (0x103) from the post "
+            "until it completes, then the result (0, or 0x8007xxxx for a "
+            "Winsock error) with InternalHigh the byte count, and posting "
+            "resets the event. Forza Motorsport 2 polls Internal instead of "
+            "waiting. false: the OVERLAPPED is never written, as before.",
             "Network");
 
 DEFINE_bool(xnet_console_reuseaddr_rules, true,
@@ -1356,6 +1366,9 @@ bool XSocket::VdpGoesPlain(uint32_t to_addr, const uint8_t* buf,
          xe::load_and_swap<uint16_t>(buf) <= buf_len - 2;
 }
 
+// --xnet_trace_send_stack: the guest call stack of a send whose payload
+// starts with the given bytes. Frames chain through [r1]; a caller's return
+// address is 8 bytes below its frame.
 int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
                     N_XSOCKADDR_IN* to, uint32_t to_len) {
   // Send 2 copies of the packet: One to XNet (for network security) and an
@@ -1621,6 +1634,37 @@ void XSocket::JoinOverlappedThreadLocked(std::unique_lock<std::mutex>& lock) {
   lock.lock();
 }
 
+// XWSAOVERLAPPED: Internal (+0), InternalHigh (+4), Offset (+8), OffsetHigh
+// (+0xC), hEvent (+0x10). A console keeps the NT status of the operation in
+// Internal (STATUS_PENDING while it runs, then HRESULT_FROM_WIN32 of the
+// Winsock result) and the byte count in InternalHigh, as Windows does; Xenia
+// Edge writes them the same way.
+void XSocket::WriteOverlappedStatus(KernelState* ks, uint32_t ov_guest_addr,
+                                    uint32_t internal, uint32_t internal_high,
+                                    uint32_t flags, bool with_count) {
+  if (!cvars::xnet_overlapped_status || !ks || !ov_guest_addr) {
+    return;
+  }
+  EncodeOverlappedStatus(ks->memory()->TranslateVirtual<uint8_t*>(ov_guest_addr),
+                         internal, internal_high, flags, with_count);
+}
+
+void XSocket::EncodeOverlappedStatus(uint8_t* ov, uint32_t internal,
+                                     uint32_t internal_high, uint32_t flags,
+                                     bool with_count) {
+  if (with_count) {
+    xe::store_and_swap<uint32_t>(ov + 0x4, internal_high);
+    xe::store_and_swap<uint32_t>(ov + 0x8, flags);
+  }
+  // Internal last: a title polling it sees the count already in place.
+  std::atomic_thread_fence(std::memory_order_release);
+  xe::store_and_swap<uint32_t>(ov + 0x0, internal);
+}
+
+uint32_t XSocket::OverlappedInternalFor(uint32_t wsa_error) {
+  return wsa_error ? (0x80070000u | (wsa_error & 0xFFFFu)) : 0u;
+}
+
 X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
                                           uint32_t event_handle,
                                           uint32_t buf_guest_addr,
@@ -1669,6 +1713,18 @@ X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
   // A reused OVERLAPPED forgets what it held before.
   ov_done_.erase(std::remove_if(ov_done_.begin(), ov_done_.end(), same),
                  ov_done_.end());
+  // In progress from here: the event is reset and Internal reads pending
+  // until a datagram completes it.
+  if (cvars::xnet_overlapped_status) {
+    if (event_handle && kernel_state_) {
+      if (auto ev = kernel_state_->object_table()->LookupObject<XEvent>(
+              event_handle)) {
+        ev->Reset();
+      }
+    }
+    WriteOverlappedStatus(kernel_state_, ov_guest_addr, kStatusPending, 0, 0,
+                          true);
+  }
   ov_pending_.push_back(ov);
 
   if (!ov_worker_running_) {
@@ -1834,6 +1890,14 @@ void XSocket::DeliverOverlappedLocked(KernelState* ks,
 void XSocket::FinishOverlappedLocked(KernelState* ks,
                                      OverlappedRecvState&& ov) {
   ov.completed = true;
+  // A failed receive leaves the count and flags as they were; a datagram
+  // larger than the buffer (WSAEMSGSIZE) reports what was copied.
+  const bool with_count =
+      !ov.wsa_error || ov.wsa_error == uint32_t(X_WSAError::X_WSAEMSGSIZE);
+  WriteOverlappedStatus(
+      ks, ov.ov_guest_addr,
+      OverlappedInternalFor(ov.wsa_error),
+      ov.bytes_transferred, ov.flags, with_count);
   if (ks && ov.event_handle) {
     auto ev = ks->object_table()->LookupObject<XEvent>(ov.event_handle);
     if (ev) ev->Set(0, false);

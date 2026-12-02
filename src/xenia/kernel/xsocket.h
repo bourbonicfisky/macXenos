@@ -108,6 +108,18 @@ bool XSocketIsOwnBroadcast(uint32_t src_host_order, uint16_t src_port,
 
 class XSocket : public XObject {
  public:
+  static constexpr uint32_t kStatusPending = 0x103;  // STATUS_PENDING
+  // Writes Internal (and with_count: InternalHigh and Offset) of a title's
+  // XWSAOVERLAPPED (--xnet_overlapped_status).
+  static void WriteOverlappedStatus(KernelState* ks, uint32_t ov_guest_addr,
+                                    uint32_t internal, uint32_t internal_high,
+                                    uint32_t flags, bool with_count);
+  // The same on host memory holding a guest XWSAOVERLAPPED (big-endian).
+  static void EncodeOverlappedStatus(uint8_t* ov, uint32_t internal,
+                                     uint32_t internal_high, uint32_t flags,
+                                     bool with_count);
+  // Internal of a finished operation: 0, or HRESULT_FROM_WIN32(wsa_error).
+  static uint32_t OverlappedInternalFor(uint32_t wsa_error);
   static const XObject::Type kObjectType = XObject::Type::Socket;
 
   enum AddressFamily {
