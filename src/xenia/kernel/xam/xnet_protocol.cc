@@ -168,6 +168,7 @@ std::vector<uint8_t> EncodeXNetHello(const XNetHello& hello) {
     msg.resize(tail + kXNetHelloV2TailSize, 0);
     std::memcpy(msg.data() + tail, kHelloV2Magic, 4);
     StoreBe32(msg.data() + tail + 4, hello.title_id);
+    StoreBe32(msg.data() + tail + 8, hello.previous_ip);
   }
   return msg;
 }
@@ -201,6 +202,7 @@ bool DecodeXNetHello(const uint8_t* data, size_t length, XNetHello* out) {
         std::memcmp(tail, kHelloV2Magic, 4) == 0) {
       hello.has_v2_tail = true;
       hello.title_id = LoadBe32(tail + 4);
+      hello.previous_ip = LoadBe32(tail + 8);
     }
   }
   if (out) {
@@ -495,6 +497,87 @@ std::string XNetVersionNoticeText(const XNetPeerVersionTable::Notice& notice) {
       "uses v{}.\nUpdate both to the same version.",
       notice.peer, notice.peer_version, DescribePeerBuild(notice),
       notice.our_version);
+}
+
+std::optional<XNetLanIdentityTracker::Change> XNetLanIdentityTracker::Update(
+    const XNetLanIdentity& now) {
+  auto remember = [this](const XNetLanIdentity& identity) {
+    if (!identity.lan()) {
+      return;
+    }
+    for (const auto& [ip, mac] : history_) {
+      if (ip == identity.ip && mac == identity.mac) {
+        return;
+      }
+    }
+    history_.emplace_back(identity.ip, identity.mac);
+    if (history_.size() > 16) {
+      history_.erase(history_.begin());
+    }
+  };
+  if (!known_) {
+    known_ = true;
+    current_ = now;
+    if (now.lan()) {
+      last_lan_ip_ = now.ip;
+    }
+    remember(now);
+    return std::nullopt;
+  }
+  if (now.ip == current_.ip && now.mac == current_.mac) {
+    current_.interface_name = now.interface_name;
+    return std::nullopt;
+  }
+  Change change;
+  change.before = current_;
+  change.after = now;
+  if (!now.lan()) {
+    change.kind = Change::Kind::kLost;
+  } else {
+    change.kind = current_.lan() ? Change::Kind::kChanged : Change::Kind::kBack;
+    if (last_lan_ip_ && last_lan_ip_ != now.ip) {
+      change.previous_lan_ip = last_lan_ip_;
+    }
+    last_lan_ip_ = now.ip;
+  }
+  current_ = now;
+  remember(now);
+  if (!change.before.lan() && !now.lan()) {
+    return std::nullopt;  // still no network (only the MAC moved)
+  }
+  return change;
+}
+
+bool XNetLanIdentityTracker::WasOwn(uint32_t ip,
+                                    const std::array<uint8_t, 6>& mac) const {
+  for (const auto& [own_ip, own_mac] : history_) {
+    if (own_ip == ip && own_mac == mac) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void XNetMovedHosts::Note(uint32_t from, uint32_t to) {
+  if (!from || !to || from == to) {
+    return;
+  }
+  for (auto& [old_ip, now_ip] : moved_) {
+    if (now_ip == from) {
+      now_ip = to;
+    }
+  }
+  moved_[from] = to;
+  // Back at an address it once left: that address is its own again.
+  moved_.erase(to);
+  for (auto it = moved_.begin(); it != moved_.end();) {
+    it = it->first == it->second ? moved_.erase(it) : std::next(it);
+  }
+}
+
+uint32_t XNetMovedHosts::Resolve(uint32_t ip) const {
+  auto it = moved_.find(ip);
+  return it == moved_.end() ? ip : it->second;
 }
 
 namespace {

@@ -122,7 +122,8 @@ const std::string& XNetLocalBuildName();
 //   70  build name (L bytes UTF-8, no terminator)
 //   --- 70 + L: end of the v1 hello; v1 builds ignore what follows ---
 //   +0  'XMX2'            +4 title ID (u32, big-endian), version 2 and up
-//   +8  reserved (u32, 0)
+//   +8  previous LAN address (u32, big-endian IPv4, 0 for none): the
+//       sender's address before it changed (its peers follow it there)
 constexpr size_t kXNetHelloXnAddrOffset = 26;
 constexpr size_t kXNetHelloXnAddrSize = 36;
 constexpr size_t kXNetLegacyHelloSize =
@@ -144,9 +145,11 @@ struct XNetHello {
   uint32_t protocol_version = 0;
   uint8_t flags = 0;
   std::string build;
-  // Version 2 tail (written when protocol_version >= 2): the sender's title.
+  // Version 2 tail (written when protocol_version >= 2): the sender's title,
+  // and its LAN address before a change (host order, 0 for none).
   bool has_v2_tail = false;
   uint32_t title_id = 0;
+  uint32_t previous_ip = 0;
 };
 
 // versioned == false writes the 62-byte early-1.2 hello (what
@@ -348,6 +351,65 @@ class XNetSessionKeys {
  private:
   std::vector<std::pair<Id, Key>> sessions_;  // creation order
   std::vector<Id> promoted_;
+};
+
+// This Mac's LAN identity as System Link reports it (XNADDR): the address
+// (host order; 127.0.0.1 when the Mac has no LAN address), the MAC and the
+// interface it came from.
+struct XNetLanIdentity {
+  uint32_t ip = 0;
+  std::array<uint8_t, 6> mac = {};
+  std::string interface_name;
+  bool lan() const { return ip != 0 && (ip >> 24) != 127; }
+};
+
+// Follows the identity while macXenos runs (--xnet_follow_address_changes):
+// a DHCP lease renewed to another address (a rotating private Wi-Fi address
+// does that), the network going away and coming back. Not locked.
+class XNetLanIdentityTracker {
+ public:
+  struct Change {
+    enum class Kind {
+      kChanged,  // another LAN address (or MAC)
+      kLost,     // no LAN address any more
+      kBack,     // a LAN address again
+    };
+    Kind kind = Kind::kChanged;
+    XNetLanIdentity before;
+    XNetLanIdentity after;
+    // The last LAN address before `after`, when it differs from it (peers
+    // that knew this Mac there move it): 0 otherwise.
+    uint32_t previous_lan_ip = 0;
+  };
+  // The identity detected now. The first call only records it.
+  std::optional<Change> Update(const XNetLanIdentity& now);
+  bool known() const { return known_; }
+  const XNetLanIdentity& current() const { return current_; }
+  // Whether this process ever reported this address and MAC (a title may
+  // still hold its XNADDR from before a change).
+  bool WasOwn(uint32_t ip, const std::array<uint8_t, 6>& mac) const;
+
+ private:
+  bool known_ = false;
+  XNetLanIdentity current_;
+  uint32_t last_lan_ip_ = 0;
+  std::vector<std::pair<uint32_t, std::array<uint8_t, 6>>> history_;
+};
+
+// Peers whose LAN address changed (their hello named the previous one):
+// traffic for the old address goes to the new one. Not locked.
+class XNetMovedHosts {
+ public:
+  // `from` now answers at `to` (host order). A peer that moves back is
+  // handled: nothing ever resolves to an address that moved on.
+  void Note(uint32_t from, uint32_t to);
+  // Where `ip` is now (itself if it never moved).
+  uint32_t Resolve(uint32_t ip) const;
+  bool empty() const { return moved_.empty(); }
+  void Clear() { moved_.clear(); }
+
+ private:
+  std::map<uint32_t, uint32_t> moved_;
 };
 
 // The log line and the notice for a version difference. When the two

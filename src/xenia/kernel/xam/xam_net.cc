@@ -11,11 +11,13 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
@@ -87,6 +89,23 @@ DEFINE_string(xnet_lan_ip, "",
               "Override IPv4 address reported by XNetGetTitleXnAddr (empty = "
               "auto-detect active LAN interface, fallback 127.0.0.1).",
               "Network");
+
+DEFINE_bool(xnet_follow_address_changes, true,
+            "Follow this Mac's LAN address while running (a DHCP lease "
+            "renewed to another address, as a rotating private Wi-Fi "
+            "address does; the network going away and coming back): log the "
+            "change, report the new address from then on, and tell known "
+            "macXenos peers, which then send to the new address. A session "
+            "in progress may drop. false: no watching and no telling peers "
+            "(the address is still read when a game asks for it).",
+            "Network");
+
+DEFINE_transient_string(
+    xnet_lan_ip_test_file, "",
+    "Testing: a file holding the IPv4 address System Link reports, read "
+    "again every second, so a test can change the address while running "
+    "(command line only). Empty: the real address.",
+    "Network");
 
 DEFINE_string(xnet_mac_address, "",
               "Override 6-byte MAC address (XX:XX:XX:XX:XX:XX) reported in "
@@ -331,6 +350,8 @@ static const XNetStartupParams kXNetDefaultStartupParams = {
 
 XNetStartupParams xnet_startup_params = kXNetDefaultStartupParams;
 
+static void EnsureLanIdentityMonitor();
+
 dword_result_t NetDll_XNetStartup_entry(dword_t caller,
                                         pointer_t<XNetStartupParams> params) {
   xnet_startup_params = kXNetDefaultStartupParams;
@@ -348,6 +369,8 @@ dword_result_t NetDll_XNetStartup_entry(dword_t caller,
   }
 
   auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
+  // Watch this Mac's LAN address while the title networks.
+  EnsureLanIdentityMonitor();
 
   /*
   if (!xam->xnet()) {
@@ -416,6 +439,9 @@ static std::map<std::array<uint8_t, 8>, XNetQosListenerEntry>
 static std::map<uint32_t, std::unique_ptr<XNetQosLookupTask>>
     xnet_qos_lookups;
 static uint32_t xnet_next_virtual_ip = 1;  // 0.0.0.1, 0.0.0.2, ...
+// Peers whose LAN address changed (--xnet_follow_address_changes): their hello
+// named the old one. Under xnet_state_mutex.
+static XNetMovedHosts xnet_moved_hosts;
 
 // Senders of untagged or other-title datagrams already logged, older peers
 // already shown, and peers asked for their version because they sent
@@ -426,6 +452,12 @@ static std::set<std::pair<uint32_t, uint32_t>> xnet_foreign_logged;
 static std::set<uint32_t> xnet_older_peers_shown;
 static std::set<uint32_t> xnet_untagged_peers;
 static void ShowOlderPeerNotice(uint32_t peer_ip, uint32_t peer_version);
+
+static std::string Ipv4String(uint32_t ip) {
+  return fmt::format("{}.{}.{}.{}", ip >> 24, (ip >> 16) & 0xFF,
+                     (ip >> 8) & 0xFF, ip & 0xFF);
+}
+
 
 // Lightweight LAN QoS UDP protocol for macXenos <-> macXenos XNetQosListen /
 // XNetQosLookup exchange.
@@ -451,7 +483,104 @@ static std::atomic<bool> xnet_qos_responder_stop{false};
 static std::thread xnet_qos_responder_thread;
 
 static void FillTitleXnAddrInternal(XNADDR* addr_ptr);
-static void DetectLanIdentity(uint32_t* out_ip_net_order, uint8_t out_mac[6]);
+static XNetLanIdentity DetectLanIdentityNow();
+
+// This Mac's LAN identity (xnet_protocol.h XNetLanIdentityTracker), read at
+// most once a second; the monitor thread (--xnet_follow_address_changes) reads
+// it every second while a title uses XNet, so a change is noticed even while
+// the game is idle.
+static std::mutex xnet_identity_mutex;
+static XNetLanIdentityTracker xnet_identity_tracker;
+static std::chrono::steady_clock::time_point xnet_identity_stamp;
+static std::mutex xnet_identity_monitor_mutex;
+static std::condition_variable xnet_identity_monitor_cv;
+static bool xnet_identity_monitor_stop = false;
+static std::thread xnet_identity_monitor_thread;
+// Changes seen by any thread, handled (logged, announced) by the monitor
+// thread only: a reader may hold xnet_state_mutex, which announcing takes.
+static std::vector<XNetLanIdentityTracker::Change> xnet_identity_changes;
+static void OnLanIdentityChanged(const XNetLanIdentityTracker::Change& change);
+static void EnsureLanIdentityMonitor();
+
+static XNetLanIdentity CurrentLanIdentity() {
+  const auto now = std::chrono::steady_clock::now();
+  std::optional<XNetLanIdentityTracker::Change> change;
+  XNetLanIdentity identity;
+  {
+    std::lock_guard<std::mutex> lock(xnet_identity_mutex);
+    if (xnet_identity_tracker.known() &&
+        now - xnet_identity_stamp < std::chrono::seconds(1)) {
+      return xnet_identity_tracker.current();
+    }
+    change = xnet_identity_tracker.Update(DetectLanIdentityNow());
+    xnet_identity_stamp = now;
+    identity = xnet_identity_tracker.current();
+    if (change && cvars::xnet_follow_address_changes) {
+      xnet_identity_changes.push_back(*change);
+    }
+  }
+  if (change && cvars::xnet_follow_address_changes) {
+    EnsureLanIdentityMonitor();
+    xnet_identity_monitor_cv.notify_all();
+  }
+  return identity;
+}
+
+// An XNADDR this process reported before its address changed (a title may
+// still hold it, Shadowrun looks its own host address up).
+static bool WasOwnIdentity(const XNADDR& addr) {
+  std::array<uint8_t, 6> mac;
+  std::memcpy(mac.data(), addr.abEnet, 6);
+  std::lock_guard<std::mutex> lock(xnet_identity_mutex);
+  return xnet_identity_tracker.WasOwn(ntohl(addr.ina.s_addr), mac);
+}
+
+static void EnsureLanIdentityMonitor() {
+  if (!cvars::xnet_follow_address_changes) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(xnet_identity_monitor_mutex);
+  if (xnet_identity_monitor_thread.joinable()) {
+    return;
+  }
+  xnet_identity_monitor_stop = false;
+  xnet_identity_monitor_thread = std::thread([]() {
+    std::unique_lock<std::mutex> lock(xnet_identity_monitor_mutex);
+    while (!xnet_identity_monitor_stop) {
+      lock.unlock();
+      CurrentLanIdentity();
+      std::vector<XNetLanIdentityTracker::Change> changes;
+      {
+        std::lock_guard<std::mutex> identity_lock(xnet_identity_mutex);
+        changes.swap(xnet_identity_changes);
+      }
+      for (const auto& change : changes) {
+        OnLanIdentityChanged(change);
+      }
+      lock.lock();
+      xnet_identity_monitor_cv.wait_for(lock, std::chrono::seconds(1), []() {
+        if (xnet_identity_monitor_stop) {
+          return true;
+        }
+        std::lock_guard<std::mutex> identity_lock(xnet_identity_mutex);
+        return !xnet_identity_changes.empty();
+      });
+    }
+  });
+}
+
+static void StopLanIdentityMonitor() {
+  std::thread to_join;
+  {
+    std::lock_guard<std::mutex> lock(xnet_identity_monitor_mutex);
+    xnet_identity_monitor_stop = true;
+    to_join = std::move(xnet_identity_monitor_thread);
+  }
+  xnet_identity_monitor_cv.notify_all();
+  if (to_join.joinable()) {
+    to_join.join();
+  }
+}
 
 uint32_t XNetLocalInstance() {
   const uint32_t instance = cvars::xnet_local_instance;
@@ -479,24 +608,9 @@ uint32_t XNetLocalInstanceFromGuestAddr(uint32_t guest_addr) {
   return instance;
 }
 
-// The LAN address this copy reports, host order. Detection opens a socket
-// and walks the interfaces, so it is cached for a second (it runs per packet
-// on the same-Mac path).
-static uint32_t OwnLanIpCached() {
-  static std::mutex mutex;
-  static uint32_t ip = 0;
-  static std::chrono::steady_clock::time_point when;
-  const auto now = std::chrono::steady_clock::now();
-  std::lock_guard<std::mutex> lock(mutex);
-  if (!ip || now - when > std::chrono::seconds(1)) {
-    uint32_t ip_net = 0;
-    uint8_t mac[6] = {};
-    DetectLanIdentity(&ip_net, mac);
-    ip = ntohl(ip_net);
-    when = now;
-  }
-  return ip;
-}
+// The LAN address this copy reports, host order (CurrentLanIdentity: read at
+// most once a second; it runs per packet on the same-Mac path).
+static uint32_t OwnLanIpCached() { return CurrentLanIdentity().ip; }
 
 bool XNetIsLocalHostAddr(uint32_t host_ip) {
   return host_ip == INADDR_LOOPBACK || host_ip == OwnLanIpCached();
@@ -667,26 +781,11 @@ static void ReportPeerVersion(const XNetPeerVersionTable::Update& update) {
 // Tells the peer's macXenos (its QoS responder) this console's XNADDR, as a
 // console's key exchange does before the first secure packet, and this
 // copy's networking version.
-static void SendPeerHello(const XNADDR& peer, const std::array<uint8_t, 8>& kid,
-                          uint8_t flags) {
+static std::vector<uint8_t> BuildPeerHello(const std::array<uint8_t, 8>& kid,
+                                           uint8_t flags,
+                                           uint32_t previous_ip) {
   XNADDR own = {};
   FillTitleXnAddrInternal(&own);
-  sockaddr_in to = {};
-#if XE_PLATFORM_MAC
-  to.sin_len = sizeof(sockaddr_in);
-#endif
-  to.sin_family = AF_INET;
-  if (const uint32_t instance = LocalInstanceFromXnAddr(peer)) {
-    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    to.sin_port =
-        htons(uint16_t(cvars::xnet_qos_port + XNetLocalPortOffset(instance)));
-  } else {
-    to.sin_addr.s_addr = peer.ina.s_addr;
-    to.sin_port = htons(uint16_t(cvars::xnet_qos_port));
-  }
-  if (!to.sin_addr.s_addr) {
-    return;
-  }
   XNetHello hello;
   hello.xnkid = kid;
   std::memcpy(hello.xnaddr.data(), &own, sizeof(own));
@@ -697,7 +796,12 @@ static void SendPeerHello(const XNADDR& peer, const std::array<uint8_t, 8>& kid,
   hello.flags = flags;
   hello.build = XNetLocalBuildName();
   hello.title_id = XNetGameTagTitle();
-  const std::vector<uint8_t> msg = EncodeXNetHello(hello);
+  hello.previous_ip = previous_ip;
+  return EncodeXNetHello(hello);
+}
+
+static void SendHelloTo(const std::vector<uint8_t>& msg, const sockaddr_in& to,
+                        bool broadcast) {
 #ifdef XE_PLATFORM_WIN32
   SOCKET fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (fd == INVALID_SOCKET) return;
@@ -705,13 +809,124 @@ static void SendPeerHello(const XNADDR& peer, const std::array<uint8_t, 8>& kid,
   int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (fd < 0) return;
 #endif
+  if (broadcast) {
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&one),
+               sizeof(one));
+  }
   sendto(fd, reinterpret_cast<const char*>(msg.data()), int(msg.size()), 0,
-         reinterpret_cast<sockaddr*>(&to), sizeof(to));
+         reinterpret_cast<const sockaddr*>(&to), sizeof(to));
 #ifdef XE_PLATFORM_WIN32
   closesocket(fd);
 #else
   close(fd);
 #endif
+}
+
+static void SendPeerHello(const XNADDR& peer, const std::array<uint8_t, 8>& kid,
+                          uint8_t flags, uint32_t previous_ip = 0) {
+  sockaddr_in to = {};
+#if XE_PLATFORM_MAC
+  to.sin_len = sizeof(sockaddr_in);
+#endif
+  to.sin_family = AF_INET;
+  if (const uint32_t instance = LocalInstanceFromXnAddr(peer)) {
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    to.sin_port =
+        htons(uint16_t(cvars::xnet_qos_port + XNetLocalPortOffset(instance)));
+  } else {
+    uint32_t ip = ntohl(peer.ina.s_addr);
+    {
+      std::lock_guard<std::mutex> lock(xnet_state_mutex);
+      ip = xnet_moved_hosts.Resolve(ip);
+    }
+    to.sin_addr.s_addr = htonl(ip);
+    to.sin_port = htons(uint16_t(cvars::xnet_qos_port));
+  }
+  if (!to.sin_addr.s_addr) {
+    return;
+  }
+  SendHelloTo(BuildPeerHello(kid, flags, previous_ip), to, false);
+}
+
+// This Mac's address changed (CurrentLanIdentity): tell every peer this copy
+// knows, and the LAN (copies whose QoS port is open), with a hello naming the
+// old address, so they send to the new one. Same-Mac copies share the address
+// and notice the change themselves.
+static void AnnounceAddressChange(uint32_t previous_ip, uint32_t current_ip) {
+  std::vector<std::pair<XNADDR, std::array<uint8_t, 8>>> targets;
+  {
+    std::lock_guard<std::mutex> lock(xnet_state_mutex);
+    std::set<uint32_t> seen;
+    auto add = [&](const XNADDR& addr, const std::array<uint8_t, 8>& kid) {
+      const uint32_t ip = ntohl(addr.ina.s_addr);
+      // This Mac's own addresses (same-Mac copies) are skipped.
+      if (!ip || (ip >> 24) == 127 || ip == previous_ip || ip == current_ip ||
+          !seen.insert(xnet_moved_hosts.Resolve(ip)).second) {
+        return;
+      }
+      targets.emplace_back(addr, kid);
+    };
+    for (const auto& [key, entry] : xnet_peers) {
+      add(entry.xnaddr, entry.xnkid);
+    }
+    for (const auto& [key, entry] : xnet_hello_peers) {
+      add(entry.xnaddr, entry.xnkid);
+    }
+    for (const auto& [key, ip] : xnet_learned_hosts) {
+      XNADDR addr = {};
+      addr.ina.s_addr = htonl(ip);
+      add(addr, {});
+    }
+  }
+  for (const auto& [addr, kid] : targets) {
+    SendPeerHello(addr, kid, 0, previous_ip);
+  }
+  sockaddr_in to = {};
+#if XE_PLATFORM_MAC
+  to.sin_len = sizeof(sockaddr_in);
+#endif
+  to.sin_family = AF_INET;
+  to.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+  to.sin_port = htons(uint16_t(cvars::xnet_qos_port));
+  SendHelloTo(BuildPeerHello({}, 0, previous_ip), to, true);
+  XELOGI("XNet: told {} known peer{} and the LAN (QoS port {}) about the new "
+         "address",
+         targets.size(), targets.size() == 1 ? "" : "s",
+         uint32_t(cvars::xnet_qos_port));
+}
+
+static void OnLanIdentityChanged(const XNetLanIdentityTracker::Change& change) {
+  using Kind = XNetLanIdentityTracker::Change::Kind;
+  const auto ip_text = [](uint32_t ip) {
+    return fmt::format("{}.{}.{}.{}", ip >> 24, (ip >> 16) & 0xFF,
+                       (ip >> 8) & 0xFF, ip & 0xFF);
+  };
+  switch (change.kind) {
+    case Kind::kChanged:
+      XELOGW("XNet: this Mac's LAN address changed from {} to {} ({}); a "
+             "System Link session in progress may drop, the next one uses "
+             "the new address",
+             ip_text(change.before.ip), ip_text(change.after.ip),
+             change.after.interface_name);
+      break;
+    case Kind::kLost:
+      XELOGW("XNet: this Mac has no LAN address now (was {} on {}); System "
+             "Link waits for the network to come back",
+             ip_text(change.before.ip), change.before.interface_name);
+      return;
+    case Kind::kBack:
+      XELOGW("XNet: this Mac has a LAN address again: {} ({}){}",
+             ip_text(change.after.ip), change.after.interface_name,
+             change.previous_lan_ip
+                 ? fmt::format(", was {} before the network went away",
+                               ip_text(change.previous_lan_ip))
+                 : std::string(", the same as before"));
+      break;
+  }
+  if (change.previous_lan_ip && cvars::xnet_peer_hello) {
+    AnnounceAddressChange(change.previous_lan_ip, change.after.ip);
+  }
 }
 
 // A peer's hello (see kQosTypeHello): remember its XNADDR under the IN_ADDR
@@ -754,10 +969,29 @@ static void NotePeerHello(const uint8_t* msg, size_t length, uint32_t from_ip) {
   entry.xnaddr = peer;
   entry.xnkid = hello.xnkid;
   bool fresh;
+  // A peer whose address changed names the old one: what this copy sends to
+  // the old address goes to the new one from now on, and its packets from
+  // the new one keep the address the title knows it by.
+  const bool moved = cvars::xnet_follow_address_changes &&
+                     hello.has_v2_tail && hello.previous_ip &&
+                     hello.previous_ip != peer_ip &&
+                     !XNetLocalInstanceFromGuestAddr(in_addr);
   {
     std::lock_guard<std::mutex> lock(xnet_state_mutex);
     fresh = !xnet_hello_peers.contains(in_addr);
     xnet_hello_peers[in_addr] = entry;
+    if (moved) {
+      xnet_moved_hosts.Note(hello.previous_ip, peer_ip);
+      for (auto& [key, host_ip] : xnet_learned_hosts) {
+        if (host_ip == hello.previous_ip) {
+          host_ip = peer_ip;
+        }
+      }
+    }
+  }
+  if (moved) {
+    XELOGI("XNet: the macXenos at {} moved to {}; traffic for it follows",
+           Ipv4String(hello.previous_ip), Ipv4String(peer_ip));
   }
   const std::string label = PeerLabel(peer);
   const uint32_t our_version = XNetAdvertisedProtocolVersion();
@@ -983,11 +1217,6 @@ uint32_t XNetGameTagSender() {
 uint32_t XNetNextGameTagSequence() {
   static std::atomic<uint32_t> sequence{0};
   return sequence.fetch_add(1, std::memory_order_relaxed) + 1;
-}
-
-static std::string Ipv4String(uint32_t ip) {
-  return fmt::format("{}.{}.{}.{}", ip >> 24, (ip >> 16) & 0xFF,
-                     (ip >> 8) & 0xFF, ip & 0xFF);
 }
 
 
@@ -1236,6 +1465,7 @@ struct XNetAtExitGuard {
   ~XNetAtExitGuard() {
     CancelAndJoinAllQosLookups();
     StopQosResponder();
+    StopLanIdentityMonitor();
   }
 };
 static XNetAtExitGuard xnet_atexit_guard;
@@ -1254,7 +1484,8 @@ bool XNetResolveVirtualToHostIP(uint32_t guest_ip_host_order,
   std::lock_guard<std::mutex> lock(xnet_state_mutex);
   auto it = xnet_peers.find(guest_ip_host_order);
   if (it != xnet_peers.end()) {
-    const uint32_t peer_ip = ntohl(it->second.xnaddr.ina.s_addr);
+    const uint32_t peer_ip =
+        xnet_moved_hosts.Resolve(ntohl(it->second.xnaddr.ina.s_addr));
     if (host_ip_host_order) {
       *host_ip_host_order = peer_ip ? peer_ip : INADDR_LOOPBACK;
     }
@@ -1280,7 +1511,8 @@ bool XNetResolveHostToVirtualIP(uint32_t host_ip_host_order,
   {
     std::lock_guard<std::mutex> lock(xnet_state_mutex);
     for (const auto& kv : xnet_peers) {
-      const uint32_t peer_ip = ntohl(kv.second.xnaddr.ina.s_addr);
+      const uint32_t peer_ip =
+          xnet_moved_hosts.Resolve(ntohl(kv.second.xnaddr.ina.s_addr));
       if (peer_ip != 0 && peer_ip == host_ip_host_order) {
         if (guest_ip_host_order) {
           *guest_ip_host_order = kv.first;
@@ -1389,6 +1621,7 @@ dword_result_t NetDll_XNetCleanup_entry(dword_t caller, lpvoid_t params) {
   xnet_session_keys.Clear();
   xnet_peers.clear();
   xnet_learned_hosts.clear();
+  xnet_moved_hosts.Clear();
   xnet_hello_peers.clear();
   xnet_pending_hellos.clear();
   xnet_peer_versions.Reset();
@@ -1849,9 +2082,38 @@ static bool ParseMacString(const std::string& str, uint8_t out[6]) {
   return true;
 }
 
-static void DetectLanIdentity(uint32_t* out_ip_net_order, uint8_t out_mac[6]) {
+// The address an override names (--xnet_lan_ip, or the test file), host
+// order, else 0.
+static uint32_t LanIpOverride() {
+  in_addr parsed = {};
+  if (!cvars::xnet_lan_ip.empty() &&
+      inet_pton(AF_INET, cvars::xnet_lan_ip.c_str(), &parsed) == 1) {
+    return ntohl(parsed.s_addr);
+  }
+  if (!cvars::xnet_lan_ip_test_file.empty()) {
+    if (FILE* file = std::fopen(cvars::xnet_lan_ip_test_file.c_str(), "r")) {
+      char text[64] = {};
+      const size_t n = std::fread(text, 1, sizeof(text) - 1, file);
+      std::fclose(file);
+      text[n] = 0;
+      for (char& c : text) {
+        if (c == '\n' || c == '\r' || c == ' ' || c == '\t') {
+          c = 0;
+        }
+      }
+      if (inet_pton(AF_INET, text, &parsed) == 1) {
+        return ntohl(parsed.s_addr);
+      }
+    }
+  }
+  return 0;
+}
+
+static XNetLanIdentity DetectLanIdentityNow() {
   uint32_t ip_net = htonl(INADDR_LOOPBACK);
   uint8_t mac[6] = {0x00, 0x50, 0xF2, 0xCC, 0xCC, 0xCC};
+  std::string chosen_if;
+  const uint32_t override_ip = LanIpOverride();
 
 #ifndef XE_PLATFORM_WIN32
   // Prefer the kernel's actual default-route outbound IPv4 address so our
@@ -1884,7 +2146,6 @@ static void DetectLanIdentity(uint32_t* out_ip_net_order, uint8_t out_mac[6]) {
 
   struct ifaddrs* ifaddr = nullptr;
   if (getifaddrs(&ifaddr) == 0 && ifaddr) {
-    std::string chosen_if;
     int best_score = -1;
     for (auto* ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
       if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
@@ -1897,7 +2158,10 @@ static void DetectLanIdentity(uint32_t* out_ip_net_order, uint8_t out_mac[6]) {
       if ((host_ip >> 16) == 0xA9FEu) continue;  // skip 169.254.x.x link-local
       std::string name = ifa->ifa_name ? ifa->ifa_name : "";
       int score = 1;
-      if (route_ip_net && sin->sin_addr.s_addr == route_ip_net) {
+      if (override_ip) {
+        // An override names the address; its interface supplies the MAC.
+        score = host_ip == override_ip ? 1000 : -1;
+      } else if (route_ip_net && sin->sin_addr.s_addr == route_ip_net) {
         score = 100;
       } else if (name == "en0") {
         score = 10;
@@ -1939,6 +2203,15 @@ static void DetectLanIdentity(uint32_t* out_ip_net_order, uint8_t out_mac[6]) {
   }
 #endif
 
+  // An override wins even when no interface has that address (the address
+  // is applied before the MAC is derived from it, so the two agree).
+  if (override_ip) {
+    ip_net = htonl(override_ip);
+    if (chosen_if.empty()) {
+      chosen_if = "override";
+    }
+  }
+
   // If no real hardware MAC was available (or macOS redacted it), derive a
   // deterministic, unique locally-administered unicast MAC from the LAN IPv4
   // address (02:58:AA:BB:CC:DD) so distinct Macs never collide in XNADDR.abEnet.
@@ -1953,12 +2226,6 @@ static void DetectLanIdentity(uint32_t* out_ip_net_order, uint8_t out_mac[6]) {
     mac[5] = uint8_t(h & 0xFF);
   }
 
-  if (!cvars::xnet_lan_ip.empty()) {
-    in_addr parsed = {};
-    if (inet_pton(AF_INET, cvars::xnet_lan_ip.c_str(), &parsed) == 1) {
-      ip_net = parsed.s_addr;
-    }
-  }
   if (const uint32_t instance = XNetLocalInstance()) {
     // Same-Mac copies: 02:(57+N):<IPv4>, so a peer reading this XNADDR knows
     // which copy (and so which ports) it names. Copy 1 is the usual address.
@@ -1977,21 +2244,25 @@ static void DetectLanIdentity(uint32_t* out_ip_net_order, uint8_t out_mac[6]) {
     }
   }
 
-  *out_ip_net_order = ip_net;
-  std::memcpy(out_mac, mac, 6);
+  XNetLanIdentity identity;
+  identity.ip = ntohl(ip_net);
+  std::memcpy(identity.mac.data(), mac, 6);
+  identity.interface_name = chosen_if.empty() ? "none" : chosen_if;
+  return identity;
 }
 
 static void FillTitleXnAddrInternal(XNADDR* addr_ptr) {
-  uint32_t ip_net = htonl(INADDR_LOOPBACK);
-  uint8_t mac[6] = {0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
-  DetectLanIdentity(&ip_net, mac);
+  const XNetLanIdentity identity = CurrentLanIdentity();
+  const uint32_t ip_net = htonl(identity.ip);
+  const uint8_t* mac = identity.mac.data();
 
   static std::atomic<bool> logged_once{false};
   if (!logged_once.exchange(true)) {
-    const uint32_t h = ntohl(ip_net);
-    XELOGI("XNet identity: IP={}.{}.{}.{} MAC={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+    const uint32_t h = identity.ip;
+    XELOGI("XNet identity: IP={}.{}.{}.{} MAC={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} ({})",
            (h >> 24) & 0xFF, (h >> 16) & 0xFF, (h >> 8) & 0xFF, h & 0xFF,
-           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+           identity.interface_name);
     if (const uint32_t instance = XNetLocalInstance()) {
       XELOGI("XNet same-Mac copy {}: ports +{}", instance,
              XNetLocalPortOffset(instance));
@@ -2082,8 +2353,9 @@ dword_result_t NetDll_XNetXnAddrToInAddr_entry(dword_t caller,
   const uint32_t req_ip = ntohl(xn_addr->ina.s_addr);
   const uint32_t own_ip = ntohl(own.ina.s_addr);
   if (cvars::xnet_resolve_own_address &&
-      !std::memcmp(xn_addr->abEnet, own.abEnet, sizeof(own.abEnet)) &&
-      (req_ip == own_ip || req_ip == INADDR_LOOPBACK || req_ip == 0)) {
+      ((!std::memcmp(xn_addr->abEnet, own.abEnet, sizeof(own.abEnet)) &&
+        (req_ip == own_ip || req_ip == INADDR_LOOPBACK || req_ip == 0)) ||
+       (cvars::xnet_follow_address_changes && WasOwnIdentity(*xn_addr)))) {
     // Retail Xbox 360 maps its own XNADDR to 127.0.0.1 regardless of its LAN IP.
     xe::store_and_swap<uint32_t>(in_addr, INADDR_LOOPBACK);
     XELOGD("XNetXnAddrToInAddr: own ({}.{}.{}.{}) -> 127.0.0.1",
@@ -2538,7 +2810,11 @@ dword_result_t NetDll_XNetQosLookup_entry(
       }
 
       const auto& peer = targets[i];
-      const uint32_t peer_ip_host = ntohl(peer.xnaddr.ina.s_addr);
+      uint32_t peer_ip_host = ntohl(peer.xnaddr.ina.s_addr);
+      {
+        std::lock_guard<std::mutex> g(xnet_state_mutex);
+        peer_ip_host = xnet_moved_hosts.Resolve(peer_ip_host);
+      }
       const uint32_t data_guest = qos_guest + header_size + i * kMaxQosDataBytes;
       uint8_t* data_host = ks->memory()->TranslateVirtual(data_guest);
 

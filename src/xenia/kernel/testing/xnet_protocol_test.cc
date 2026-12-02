@@ -748,6 +748,101 @@ TEST_CASE("XNet versions 2 and 1 can't play together",
         std::string::npos);
 }
 
+namespace {
+xam::XNetLanIdentity Identity(uint32_t ip, uint8_t mac_tail,
+                              const char* name = "en0") {
+  xam::XNetLanIdentity identity;
+  identity.ip = ip;
+  identity.mac = {0x02, 0x58, 0xC0, 0xA8, 0x00, mac_tail};
+  identity.interface_name = name;
+  return identity;
+}
+}  // namespace
+
+TEST_CASE("XNet LAN identity: a DHCP address change is noticed",
+          "[kernel][xnet_protocol][xnet_identity]") {
+  using Kind = xam::XNetLanIdentityTracker::Change::Kind;
+  xam::XNetLanIdentityTracker tracker;
+  // First reading: recorded, nothing to report.
+  CHECK_FALSE(tracker.Update(Identity(0xC0A80059u, 0x59)));  // .89
+  CHECK(tracker.current().ip == 0xC0A80059u);
+  // The same address again (another interface name only): nothing.
+  CHECK_FALSE(tracker.Update(Identity(0xC0A80059u, 0x59, "en1")));
+  // The M4 Pro's rotating private Wi-Fi address: .89 -> .240.
+  auto change = tracker.Update(Identity(0xC0A800F0u, 0xF0));
+  REQUIRE(change);
+  CHECK(change->kind == Kind::kChanged);
+  CHECK(change->before.ip == 0xC0A80059u);
+  CHECK(change->after.ip == 0xC0A800F0u);
+  CHECK(change->previous_lan_ip == 0xC0A80059u);
+  // A title may still hold the old XNADDR: it is still this Mac's.
+  CHECK(tracker.WasOwn(0xC0A80059u, Identity(0xC0A80059u, 0x59).mac));
+  CHECK_FALSE(tracker.WasOwn(0xC0A80059u, Identity(0, 0xF0).mac));
+  CHECK_FALSE(tracker.WasOwn(0xC0A80069u, Identity(0, 0x69).mac));
+  // And back.
+  change = tracker.Update(Identity(0xC0A80059u, 0x59));
+  REQUIRE(change);
+  CHECK(change->previous_lan_ip == 0xC0A800F0u);
+}
+
+TEST_CASE("XNet LAN identity: the network goes away and comes back",
+          "[kernel][xnet_protocol][xnet_identity]") {
+  using Kind = xam::XNetLanIdentityTracker::Change::Kind;
+  xam::XNetLanIdentityTracker tracker;
+  tracker.Update(Identity(0xC0A80059u, 0x59));
+  // No interface: macXenos reports 127.0.0.1.
+  auto lost = tracker.Update(Identity(0x7F000001u, 0x01, "none"));
+  REQUIRE(lost);
+  CHECK(lost->kind == Kind::kLost);
+  CHECK(lost->previous_lan_ip == 0u);
+  // Still nothing: no second report.
+  CHECK_FALSE(tracker.Update(Identity(0x7F000001u, 0x01, "none")));
+  SECTION("back at the same address: nothing for peers to follow") {
+    auto back = tracker.Update(Identity(0xC0A80059u, 0x59));
+    REQUIRE(back);
+    CHECK(back->kind == Kind::kBack);
+    CHECK(back->previous_lan_ip == 0u);
+  }
+  SECTION("back at another address: peers follow it from the old one") {
+    auto back = tracker.Update(Identity(0xC0A800F0u, 0xF0));
+    REQUIRE(back);
+    CHECK(back->kind == Kind::kBack);
+    CHECK(back->previous_lan_ip == 0xC0A80059u);
+  }
+}
+
+TEST_CASE("XNet moved hosts: traffic follows a peer's new address",
+          "[kernel][xnet_protocol][xnet_identity]") {
+  xam::XNetMovedHosts moved;
+  CHECK(moved.Resolve(0xC0A80059u) == 0xC0A80059u);
+  moved.Note(0xC0A80059u, 0xC0A800F0u);  // .89 -> .240
+  CHECK(moved.Resolve(0xC0A80059u) == 0xC0A800F0u);
+  CHECK(moved.Resolve(0xC0A800F0u) == 0xC0A800F0u);
+  moved.Note(0xC0A800F0u, 0xC0A80077u);  // and on to .119
+  CHECK(moved.Resolve(0xC0A80059u) == 0xC0A80077u);
+  CHECK(moved.Resolve(0xC0A800F0u) == 0xC0A80077u);
+  // Back to .89: nothing resolves away from it, the others follow.
+  moved.Note(0xC0A80077u, 0xC0A80059u);
+  CHECK(moved.Resolve(0xC0A80059u) == 0xC0A80059u);
+  CHECK(moved.Resolve(0xC0A800F0u) == 0xC0A80059u);
+  CHECK(moved.Resolve(0xC0A80077u) == 0xC0A80059u);
+  moved.Note(0, 0xC0A80059u);  // ignored
+  moved.Clear();
+  CHECK(moved.empty());
+}
+
+TEST_CASE("XNet v2 hello carries the previous address",
+          "[kernel][xnet_protocol][xnet_identity]") {
+  XNetHello hello = SampleHello(true, 2);
+  hello.title_id = 0x4D5307E6u;
+  hello.previous_ip = 0xC0A80059u;
+  const auto msg = EncodeXNetHello(hello);
+  XNetHello back;
+  REQUIRE(DecodeXNetHello(msg.data(), msg.size(), &back));
+  CHECK(back.previous_ip == 0xC0A80059u);
+  CHECK(back.title_id == 0x4D5307E6u);
+}
+
 }  // namespace test
 }  // namespace kernel
 }  // namespace xe
