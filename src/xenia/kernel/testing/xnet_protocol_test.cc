@@ -744,8 +744,10 @@ TEST_CASE("XNet versions 2 and 1 can't play together",
       xam::XNetOlderPeerNoticeText("192.168.0.105", 0, 2);
   CHECK(older.find("v1 or earlier") != std::string::npos);
   CHECK(older.find("can't play together") != std::string::npos);
-  CHECK(xam::XNetOlderPeerNoticeText("192.168.0.105", 1, 2).find("v1;") !=
+  CHECK(older.find("uses an older System Link networking version") !=
         std::string::npos);
+  CHECK(xam::XNetOlderPeerNoticeText("192.168.0.105", 1, 2)
+            .find("uses System Link networking v1;") != std::string::npos);
 }
 
 namespace {

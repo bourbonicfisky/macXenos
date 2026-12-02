@@ -624,9 +624,13 @@ uint32_t XNetMovedHosts::Resolve(uint32_t ip) const {
 }
 
 namespace {
+// "uses System Link networking v1" / "uses an older System Link networking
+// version (v1 or earlier)".
 std::string OlderPeerVersionText(uint32_t peer_version) {
-  return peer_version ? fmt::format("v{}", peer_version)
-                      : std::string("an older version (v1 or earlier)");
+  return peer_version
+             ? fmt::format("System Link networking v{}", peer_version)
+             : std::string(
+                   "an older System Link networking version (v1 or earlier)");
 }
 }  // namespace
 
@@ -638,17 +642,15 @@ std::string XNetOlderPeerNoticeText(const std::string& peer,
                                     uint32_t peer_version,
                                     uint32_t our_version) {
   return fmt::format(
-      "The macXenos at {} uses System Link networking {};\nthis copy uses "
-      "v{}. These versions can't play together.\nUpdate both to the same "
-      "version.",
+      "The macXenos at {} uses {};\nthis copy uses v{}. These versions "
+      "can't play together.\nUpdate both to the same version.",
       peer, OlderPeerVersionText(peer_version), our_version);
 }
 
 std::string XNetOlderPeerLogLine(const std::string& peer,
                                  uint32_t peer_version, uint32_t our_version) {
   return fmt::format(
-      "XNet: the macXenos at {} uses System Link networking {}; this copy "
-      "uses v{}. Its game datagrams carry no game tag and are dropped here, "
+      "XNet: the macXenos at {} uses {}; this copy uses v{}. Its game datagrams carry no game tag and are dropped here, "
       "and this copy's tagged ones are garbage to it: these versions can't "
       "play together. Update both to the same version.",
       peer, OlderPeerVersionText(peer_version), our_version);
