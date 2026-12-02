@@ -123,6 +123,7 @@ DEFINE_bool(xnet_synthesize_peer_xnaddr, true,
 
 DECLARE_bool(xnet_trace_packets);
 DECLARE_string(xnet_trace_send_stack);
+DECLARE_bool(xnet_overlapped_status);
 
 DEFINE_bool(xnet_one_inaddr_per_peer, true,
             "XNetXnAddrToInAddr gives a console the same address whatever "
@@ -1904,6 +1905,21 @@ dword_result_t NetDll_WSAGetOverlappedResult_entry(
   bool ok = socket->GetOverlappedResult(
       overlapped_ptr.guest_address(), &bytes_transferred, wait != 0, &flags,
       &wsa_error);
+  // An OVERLAPPED the receive queue doesn't know (an overlapped WSASendTo,
+  // which completes at once): its status words say how it ended.
+  if (!ok && wsa_error == uint32_t(X_WSAError::X_WSAEINVAL) &&
+      cvars::xnet_overlapped_status) {
+    const uint32_t internal = overlapped_ptr->internal;
+    if (internal == XSocket::kStatusPending) {
+      wsa_error = uint32_t(X_WSAError::X_WSA_IO_INCOMPLETE);
+    } else if ((internal & 0xFFFF0000u) == 0x80070000u) {
+      wsa_error = internal & 0xFFFFu;
+    } else if (internal == 0) {
+      ok = true;
+      bytes_transferred = overlapped_ptr->internal_high;
+      flags = overlapped_ptr->offset.low;
+    }
+  }
   if (!ok) {
     XThread::SetLastError(wsa_error);
     return 0;
