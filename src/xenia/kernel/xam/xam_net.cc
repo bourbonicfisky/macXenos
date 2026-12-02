@@ -451,6 +451,11 @@ static std::mutex xnet_foreign_mutex;
 static std::set<std::pair<uint32_t, uint32_t>> xnet_foreign_logged;
 static std::set<uint32_t> xnet_older_peers_shown;
 static std::set<uint32_t> xnet_untagged_peers;
+// Discovery probes (XNetNoteGameBroadcast): when the last went out, and how
+// many did.
+static std::chrono::steady_clock::time_point xnet_discovery_probe_at;
+static uint32_t xnet_discovery_probes = 0;
+
 static void ShowOlderPeerNotice(uint32_t peer_ip, uint32_t peer_version);
 
 static std::string Ipv4String(uint32_t ip) {
@@ -1015,10 +1020,13 @@ static void NotePeerHello(const uint8_t* msg, size_t length, uint32_t from_ip) {
   if (XNetTitleIsolation() &&
       !XNetVersionsCanPlay(hello.versioned ? hello.protocol_version : 0,
                            our_version)) {
+    // Asked because it sent untagged game datagrams, or it answers a
+    // discovery probe (a hosting copy keeps its QoS port open).
     bool asked = false;
     {
       std::lock_guard<std::mutex> lock(xnet_foreign_mutex);
-      asked = xnet_untagged_peers.contains(in_addr);
+      asked = xnet_untagged_peers.contains(in_addr) ||
+              (xnet_discovery_probes && (hello.flags & kXNetHelloIsReply));
     }
     if (asked) {
       ShowOlderPeerNotice(peer_ip,
@@ -1252,6 +1260,33 @@ static void ShowOlderPeerNotice(uint32_t peer_ip, uint32_t peer_version) {
         XELOGI("XNet: notice shown: {}", title);
         new xe::ui::HostNotificationWindow(drawer, title, text, 0);
       });
+}
+
+void XNetNoteGameBroadcast() {
+  if (!XNetTitleIsolation() || !cvars::xnet_peer_hello ||
+      XNetLocalInstance()) {
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  {
+    std::lock_guard<std::mutex> lock(xnet_foreign_mutex);
+    if (xnet_discovery_probes >= 10 ||
+        (xnet_discovery_probes &&
+         now - xnet_discovery_probe_at < std::chrono::seconds(30))) {
+      return;
+    }
+    ++xnet_discovery_probes;
+    xnet_discovery_probe_at = now;
+  }
+  EnsureQosResponderStarted();
+  sockaddr_in to = {};
+#if XE_PLATFORM_MAC
+  to.sin_len = sizeof(sockaddr_in);
+#endif
+  to.sin_family = AF_INET;
+  to.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+  to.sin_port = htons(uint16_t(cvars::xnet_qos_port));
+  SendHelloTo(BuildPeerHello({}, kXNetHelloWantReply, 0), to, true);
 }
 
 void XNetNoteOtherTitleDatagram(uint32_t src, uint32_t title_id) {

@@ -76,6 +76,12 @@ uint32_t XNetNextGameTagSequence();
 // macXenos is asked for its version, and told about (once) when it is one.
 void XNetNoteUntaggedDatagram(uint32_t src_host_order, uint16_t src_port,
                               uint16_t own_port);
+// The title broadcast a System Link datagram (discovery). With
+// --xnet_title_isolation, at most every 30 s (10 times per process) this
+// asks every macXenos on the LAN for its version with a broadcast hello:
+// an older copy that answers (its QoS port is open, as on a hosting copy)
+// can't play with this one, and the player is told.
+void XNetNoteGameBroadcast();
 // A game socket dropped another title's datagram from `src`: logged once per
 // sender and title.
 void XNetNoteOtherTitleDatagram(uint32_t src_host_order, uint32_t title_id);

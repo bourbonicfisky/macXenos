@@ -1442,6 +1442,9 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
     ToNativeAddress(*to, &nto);
   }
 
+  if (to && uint32_t(to->sin_addr) == 0xFFFFFFFFu && type_ == SOCK_DGRAM) {
+    xam::XNetNoteGameBroadcast();
+  }
   if (to && uint32_t(to->sin_addr) == 0xFFFFFFFFu && xam::XNetLocalInstance()) {
     // Same-Mac copies listen at their own offsets: a broadcast goes to each.
     const uint16_t base_port = ntohs(nto.sin_port);
