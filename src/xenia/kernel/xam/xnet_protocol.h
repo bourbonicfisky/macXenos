@@ -436,6 +436,25 @@ class XNetMovedHosts {
   std::map<uint32_t, uint32_t> moved_;
 };
 
+// XNetGetConnectStatus. A console reports a peer CONNECTED once secure
+// traffic from it has arrived (the peer completed the key exchange), even
+// when the title never looked it up: Far Cry 2's host checks each joiner
+// this way before it answers the join request. Otherwise the looked-up
+// peer's own status, or LOST for an address XNet doesn't know (hardware
+// corpus xnet: "connect status of an unknown address" = 3).
+// --xnet_connect_status_from_traffic=false ignores `heard_from`.
+constexpr uint32_t kXNetConnectStatusIdle = 0;
+constexpr uint32_t kXNetConnectStatusPending = 1;
+constexpr uint32_t kXNetConnectStatusConnected = 2;
+constexpr uint32_t kXNetConnectStatusLost = 3;
+inline uint32_t XNetConnectStatusFor(bool looked_up, uint32_t looked_up_status,
+                                     bool heard_from, bool from_traffic) {
+  if (from_traffic && heard_from) {
+    return kXNetConnectStatusConnected;
+  }
+  return looked_up ? looked_up_status : kXNetConnectStatusLost;
+}
+
 // The log line and the notice for a version difference. When the two
 // versions can't play together (XNetVersionsCanPlay) they say so.
 std::string XNetVersionLogLine(const XNetPeerVersionTable::Notice& notice);

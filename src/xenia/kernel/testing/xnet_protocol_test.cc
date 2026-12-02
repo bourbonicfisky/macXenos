@@ -876,6 +876,32 @@ TEST_CASE("XNet duplicate filter drops a datagram's second copy",
   CHECK(filter.Seen(100 + xam::XNetDuplicateFilter::kMaxSenders - 1, 1));
 }
 
+TEST_CASE("XNet connect status: a peer heard from is connected",
+          "[kernel][xnet_protocol]") {
+  using xam::XNetConnectStatusFor;
+  // Hardware corpus: an address XNet doesn't know reads LOST, a looked-up
+  // peer before any connection IDLE.
+  CHECK(XNetConnectStatusFor(false, 0, false, true) ==
+        xam::kXNetConnectStatusLost);
+  CHECK(XNetConnectStatusFor(true, xam::kXNetConnectStatusIdle, false, true) ==
+        xam::kXNetConnectStatusIdle);
+  CHECK(XNetConnectStatusFor(true, xam::kXNetConnectStatusConnected, false,
+                             true) == xam::kXNetConnectStatusConnected);
+  // Secure traffic from the peer: connected, looked up or not (Far Cry 2's
+  // host checks a joiner it never looked up).
+  CHECK(XNetConnectStatusFor(false, 0, true, true) ==
+        xam::kXNetConnectStatusConnected);
+  CHECK(XNetConnectStatusFor(true, xam::kXNetConnectStatusIdle, true, true) ==
+        xam::kXNetConnectStatusConnected);
+  CHECK(XNetConnectStatusFor(true, xam::kXNetConnectStatusPending, true,
+                             true) == xam::kXNetConnectStatusConnected);
+  // --xnet_connect_status_from_traffic=false: traffic counts for nothing.
+  CHECK(XNetConnectStatusFor(false, 0, true, false) ==
+        xam::kXNetConnectStatusLost);
+  CHECK(XNetConnectStatusFor(true, xam::kXNetConnectStatusIdle, true, false) ==
+        xam::kXNetConnectStatusIdle);
+}
+
 }  // namespace test
 }  // namespace kernel
 }  // namespace xe

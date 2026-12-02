@@ -140,6 +140,14 @@ DEFINE_bool(xnet_session_keys, true,
             "keys from XNetRegisterKey count (the joiner hangs or fails).",
             "Network");
 
+DEFINE_bool(xnet_connect_status_from_traffic, true,
+            "XNetGetConnectStatus reports a peer CONNECTED once secure "
+            "traffic from it has arrived, as a console does, even if the "
+            "title never looked it up. Far Cry 2's host answers a join "
+            "request only then. false: such a peer reads LOST (never looked "
+            "up) or its lookup status.",
+            "Network");
+
 DEFINE_bool(xnet_peer_hello, true,
             "XNetConnect also tells the peer's macXenos this console's XNADDR "
             "(one datagram to its QoS port), the part of a console's key "
@@ -424,6 +432,9 @@ static std::map<std::array<uint8_t, 8>, std::array<uint8_t, 16>> xnet_keys;
 static XNetSessionKeys xnet_session_keys;
 static std::map<uint32_t, XNetPeerEntry> xnet_peers;
 static std::map<uint32_t, uint32_t> xnet_learned_hosts;
+// Secure (0.x.y.z) peers that sent this console a datagram: XNetGetConnectStatus
+// reports them CONNECTED (--xnet_connect_status_from_traffic).
+static std::set<uint32_t> xnet_heard_peers;
 // XNADDRs peers announced with a hello, by the IN_ADDR inbound packets from
 // that peer get (same keying as xnet_peers).
 static std::map<uint32_t, XNetPeerEntry> xnet_hello_peers;
@@ -1152,6 +1163,10 @@ static void ExpirePeerVersions() {
 }
 
 bool XNetFilterPeerDatagram(uint32_t guest_addr, bool outbound) {
+  if (!outbound) {
+    std::lock_guard<std::mutex> lock(xnet_state_mutex);
+    xnet_heard_peers.insert(guest_addr);
+  }
   if (!cvars::xnet_peer_hello) {
     return true;  // no hello, no versions: nothing to decide on
   }
@@ -1658,6 +1673,7 @@ dword_result_t NetDll_XNetCleanup_entry(dword_t caller, lpvoid_t params) {
   xnet_session_keys.Clear();
   xnet_peers.clear();
   xnet_learned_hosts.clear();
+  xnet_heard_peers.clear();
   xnet_moved_hosts.Clear();
   xnet_hello_peers.clear();
   xnet_pending_hellos.clear();
@@ -2620,6 +2636,7 @@ dword_result_t NetDll_XNetUnregisterInAddr_entry(dword_t caller,
     return uint32_t(X_WSAError::X_WSAEINVAL);
   }
   xnet_peers.erase(it);
+  xnet_heard_peers.erase(uint32_t(in_addr));
   return 0;
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetUnregisterInAddr, kNetworking, kImplemented);
@@ -2732,10 +2749,11 @@ dword_result_t NetDll_XNetGetConnectStatus_entry(dword_t caller,
                                                  dword_t in_addr) {
   std::lock_guard<std::mutex> lock(xnet_state_mutex);
   auto it = xnet_peers.find(uint32_t(in_addr));
-  if (it != xnet_peers.end()) {
-    return it->second.connect_status;
-  }
-  return 3;
+  const bool looked_up = it != xnet_peers.end();
+  return XNetConnectStatusFor(
+      looked_up, looked_up ? it->second.connect_status : 0,
+      xnet_heard_peers.contains(uint32_t(in_addr)),
+      cvars::xnet_connect_status_from_traffic);
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetGetConnectStatus, kNetworking, kImplemented);
 
