@@ -24,6 +24,13 @@
 DECLARE_int32(user_language);
 DECLARE_int32(user_country);
 
+DEFINE_bool(xam_privilege_require_live, false,
+            "Return ERROR_NOT_LOGGED_ON from XamUserCheckPrivilege for offline "
+            "profiles instead of ERROR_SUCCESS with allowed=0. false matches "
+            "an Xbox 360 offline profile and avoids aborting network init in "
+            "titles such as Ghost Recon Advanced Warfighter.",
+            "XAM");
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -423,6 +430,11 @@ DECLARE_XAM_EXPORT1(XamUserWriteProfileSettings, kUserProfiles, kImplemented);
 
 dword_result_t XamUserCheckPrivilege_entry(dword_t user_index, dword_t mask,
                                            lpdword_t out_value) {
+  if (!out_value) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  *out_value = 0;
+
   if (user_index == XUserIndexAny) {
     for (uint8_t i = 0; i < XUserMaxUserCount; ++i) {
       const auto result = XamUserCheckPrivilege_entry(i, mask, out_value);
@@ -431,7 +443,6 @@ dword_result_t XamUserCheckPrivilege_entry(dword_t user_index, dword_t mask,
         return result;
       }
     }
-    *out_value = 0;
     return X_ERROR_NO_SUCH_USER;
   }
 
@@ -443,13 +454,14 @@ dword_result_t XamUserCheckPrivilege_entry(dword_t user_index, dword_t mask,
     return X_ERROR_NO_SUCH_USER;
   }
 
-  if (kernel_state()->xam_state()->GetUserProfile(user_index)->signin_state() !=
-      static_cast<uint32_t>(SignInState::SignedInToLive)) {
-    *out_value = 0;
+  if (cvars::xam_privilege_require_live &&
+      kernel_state()->xam_state()->GetUserProfile(user_index)->signin_state() !=
+          static_cast<uint32_t>(SignInState::SignedInToLive)) {
     return X_ERROR_NOT_LOGGED_ON;
   }
 
-  // If we deny everything, games should hopefully not try to do stuff.
+  // Offline profiles on Xbox 360 answer allowed=0 with ERROR_SUCCESS rather
+  // than ERROR_NOT_LOGGED_ON.
   *out_value = 0;
   return X_ERROR_SUCCESS;
 }
