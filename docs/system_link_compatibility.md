@@ -36,6 +36,21 @@ lists the games we have tested it with and what happened.
 | Left 4 Dead 2 | 454108D4 | Campaign (co-op), Dead Center; also Versus, Survival and Scavenge | 2–4 Macs | Works | Dec 2, 2026 (1.2) | Mac mini and Mac Studio, each hosting the campaign in turn. Four Macs played the campaign together (Mac mini hosting; Mac Studio, M1 Max and M4 Pro joining), and three Macs with the M4 Pro (Wi-Fi) hosting. Versus (M1 Max hosting, Mac mini joining), Survival (Mac Studio hosting, Mac mini joining) and Scavenge (Mac mini hosting, Mac Studio joining) also started on both Macs. Survival can stay on its loading screen if another game was played earlier in the same session, with or without System Link: quit and reopen macXenos before hosting Survival (see below) |
 | Forza Motorsport 2 | 4D5307EA | Multiplayer, System Link race (Tsukuba Short) | 2–3 Macs | Works | Dec 2, 2026 (1.2) | Mac Studio hosting with the M1 Max joining, and Mac mini hosting with the M1 Max joining: both in the lobby, both ready, and the race starts on both with the other car on track. Three Macs: Mac Studio hosting with the Mac mini and the M1 Max joining, all three in the lobby and the race. Before a 1.2 fix (Dec 2) the joining Mac saw the race in the list but joining failed with "Game session is full or no longer available" |
 | Shadowrun | 4D5307D6 | Private Match, System Link | 2 Macs | Partial | Dec 2, 2026 (1.2) | The joining Mac gets into the host's lobby, but its Race and Ready options stay greyed out, and when the host launches, the match starts without it (Mac mini hosting with the Mac Studio joining; Mac Studio hosting with the Mac mini or the M1 Max joining). A profile that has never played Shadowrun's training is asked about it when it opens Private Match |
+| Far Cry 2 | 55530810 | LAN, Deathmatch on Dirty Work | 2–3 Macs | Works | Dec 2, 2026 (1.2) | Mac Studio and Mac mini, each hosting in turn; also M1 Max hosting with the Mac Studio or the Mac mini joining. Three Macs: Mac mini hosting, Mac Studio and M1 Max joining (see below). Needed a 1.2 fix: before it the joining Mac saw the match but got "Cannot join this match at this time" |
+| Project Gotham Racing 3 | 4D5307D1 | Playtime, Play Using System Link, Street Race in Tokyo | 2–3 Macs | Works | Dec 2, 2026 (1.2) | M1 Max and Mac mini, each hosting in turn. Three Macs: Mac Studio hosting, Mac mini and M1 Max joining (see below) |
+| Portal 2 | 45410912 | Play Cooperative Game, Play System Link (co-op) | 2 Macs | Works | Dec 2, 2026 (1.2) | Mac mini and M1 Max, each hosting in turn; also M1 Max hosting with the Mac Studio joining. Co-op is for two players |
+| Gears of War: Judgment | 4D530A26 | Versus, Private, Team Deathmatch on Gondola | 2 Macs | Works | Dec 2, 2026 (1.2) | Mac mini and M1 Max, each hosting in turn. A profile that has never played Judgment first answers "New to Gears of War?" and a brightness screen |
+| Enemy Territory: Quake Wars | 415607DF | System Link, Objective on Area 22 | 2 Macs | Works | Dec 2, 2026 (1.2) | Mac mini and M1 Max, each hosting in turn. Every player presses Ready Up before the host can start |
+| Frontlines: Fuel of War | 545107D8 | System Link, Frontlines on Gnaw | 2 Macs | Works | Dec 2, 2026 (1.2) | Mac mini and M1 Max, each hosting in turn. The host's game starts at once; a joining player arrives in the round in progress |
+| Crackdown | 4D5307DC | Campaign, Play Now - Co-op, Host/Join System Link Game | 2 Macs | Works | Dec 2, 2026 (1.2) | Mac mini and M1 Max, each hosting in turn; both agents play together in the Agency. Co-op is for two players. Needed a 1.2 fix: before it the host waited forever for the other player |
+| Blur | 41560845 | Multiplayer, System Link, Skirmish Racing | 2 Macs | Works | Dec 2, 2026 (1.2) | M1 Max hosting with the Mac mini joining; both raced at Brighton. Tested by hand only (once): our scripted route doesn't get through the game's start-up screens reliably yet |
+| Ghost Recon Advanced Warfighter | 555307D5 | Multiplayer, System Link | 2 Macs | Doesn't work | Dec 2, 2026 (1.2) | Each Mac goes straight to its own pregame lobby as host; the game never starts using the network, so the Macs don't see each other |
+| Crysis 2 | 454108E3 | Multiplayer | – | Can't test | Dec 2, 2026 (1.2) | Multiplayer asks you to sign in to Xbox LIVE first, so its System Link games can't be reached with an offline profile |
+| Full Auto | 534507D5 | Xbox LIVE | – | Can't test | Dec 2, 2026 (1.2) | The only network option asks you to sign in to Xbox LIVE first; Head-to-Head is split-screen on one Mac |
+| Halo 4 | 4D530919 | Infinity, War Games | – | Can't test | Dec 2, 2026 (1.2) | War Games needs the multiplayer content from Disc 2 installed first |
+| Ridge Racer 6 | 4E4D07D3 | – | – | No System Link | Dec 2, 2026 (1.2) | Online Battle needs Xbox LIVE; Multi Battle is split-screen on one Mac |
+| F.E.A.R. | 565507D9 | – | – | No System Link | Dec 2, 2026 (1.2) | The menu has Campaign, Instant Action and Xbox Live only |
+| Burnout Revenge | 454107DC | – | – | No System Link | Dec 2, 2026 (1.2) | The menu has World Tour, Xbox LIVE and a split-screen Multiplayer; no System Link option was found |
 
 ### More than two Macs, one Mac, and long matches
 
@@ -57,6 +72,13 @@ lists the games we have tested it with and what happened.
   players' names in the game (no computer-controlled teammates). Three Macs
   also played it, with the M4 Pro hosting and a Mac Studio and an M1 Max
   joining (Dec 2, 2026, 1.2).
+- **Three Macs, Far Cry 2:** a Mac mini hosted a Deathmatch with a Mac
+  Studio and an M1 Max joining; the match lobby listed all three players
+  and the match on Dirty Work started on all three, with a 3-player
+  scoreboard (Dec 2, 2026, 1.2).
+- **Three Macs, Project Gotham Racing 3:** a Mac Studio hosted a Street
+  Race with a Mac mini and an M1 Max joining; the lobby listed all three
+  and the race in Tokyo started on all three (Dec 2, 2026, 1.2).
 - **Two copies on one Mac, Halo 3:** on an M1 Max, the second copy listed
   only the first copy's game (not its own), joined it, and the Slayer match
   started in both (Dec 1, 2026, 1.2).
@@ -69,6 +91,9 @@ lists the games we have tested it with and what happened.
 - **Works:** both Macs reached the lobby and the match started.
 - **Partial:** it connects, but something goes wrong; the notes say what.
 - **Doesn't work:** the Macs can't find or join each other.
+- **Can't test:** the game has System Link, but it can't be reached
+  without Xbox LIVE or extra content; the notes say what.
+- **No System Link:** the game has no System Link option.
 
 ## Things to know
 
