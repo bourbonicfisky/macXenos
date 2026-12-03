@@ -184,16 +184,19 @@ void GuestProbe(PPCContext* ppc_context, void* arg0, void* arg1) {
                                           ppc_context->TranslateVirtual(back - 8)));
       sp = back;
     }
-    // XE_GUEST_PROBE_LOG_STRINGS=1: also r5/r6, and the text of any of
-    // r3-r6 that points at a printable C string (a title's disabled debug
+    // XE_GUEST_PROBE_LOG_STRINGS=1: also r5-r10, and the text of any of
+    // r3-r10 that points at a printable C string (a title's disabled debug
     // log: probe its logger and read the format string and arguments).
     static const bool s_log_strings =
         std::getenv("XE_GUEST_PROBE_LOG_STRINGS") != nullptr;
     std::string strings;
     if (s_log_strings) {
-      strings = fmt::format(" r5={:08X} r6={:08X}", uint32_t(ppc_context->r[5]),
-                            uint32_t(ppc_context->r[6]));
-      for (int reg = 3; reg <= 6; ++reg) {
+      strings = fmt::format(
+          " r5={:08X} r6={:08X} r7={:08X} r8={:08X} r9={:08X} r10={:08X}",
+          uint32_t(ppc_context->r[5]), uint32_t(ppc_context->r[6]),
+          uint32_t(ppc_context->r[7]), uint32_t(ppc_context->r[8]),
+          uint32_t(ppc_context->r[9]), uint32_t(ppc_context->r[10]));
+      for (int reg = 3; reg <= 10; ++reg) {
         const uint32_t ptr = uint32_t(ppc_context->r[reg]);
         if (ptr < 0x40000000u || ptr >= 0x90000000u) {
           continue;
