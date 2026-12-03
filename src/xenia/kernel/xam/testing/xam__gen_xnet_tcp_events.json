@@ -1,0 +1,862 @@
+{
+ "corpus": "xnet_tcp_events",
+ "source": "RGH Trinity, Aurora, 2026-12-03",
+ "steps": [
+  {
+   "scenario": "startup",
+   "name": "xnet startup",
+   "export": "NetDll_XNetStartup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "params",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "startup",
+   "name": "wsa startup",
+   "export": "NetDll_WSAStartup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 514
+    },
+    {
+     "pointer": "wsadata",
+     "offset": 16
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "create listener",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 1
+    },
+    {
+     "value": 6
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "create client",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 1
+    },
+    {
+     "value": 6
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "create ev_l",
+   "export": "NetDll_WSACreateEvent",
+   "args": []
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "create ev_s",
+   "export": "NetDll_WSACreateEvent",
+   "args": []
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "reuseaddr listener",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "lst"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4
+    },
+    {
+     "pointer": "one",
+     "offset": 0
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "lst fionbio",
+   "export": "NetDll_ioctlsocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "lst"
+    },
+    {
+     "value": 2147772030
+    },
+    {
+     "pointer": "one",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "cli fionbio",
+   "export": "NetDll_ioctlsocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "cli"
+    },
+    {
+     "value": 2147772030
+    },
+    {
+     "pointer": "one",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "bind listener",
+   "export": "NetDll_bind",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "lst"
+    },
+    {
+     "pointer": "lst_addr",
+     "offset": 8
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "listen",
+   "export": "NetDll_listen",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "lst"
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "store ev_l",
+   "export": "RtlFillMemoryUlong",
+   "args": [
+    {
+     "pointer": "ev_l_arr",
+     "offset": 24
+    },
+    {
+     "value": 4
+    },
+    {
+     "variable": "ev_l"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "store ev_s",
+   "export": "RtlFillMemoryUlong",
+   "args": [
+    {
+     "pointer": "ev_s_arr",
+     "offset": 32
+    },
+    {
+     "value": 4
+    },
+    {
+     "variable": "ev_s"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "signal ev_l before select",
+   "export": "NetDll_WSASetEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "ev_l"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "select FD_ACCEPT on idle listener",
+   "export": "NetDll_WSAEventSelect",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "lst"
+    },
+    {
+     "variable": "ev_l"
+    },
+    {
+     "value": 8
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "ev_l after select idle",
+   "export": "NetDll_WSAWaitForMultipleEvents",
+   "r3": "0000000000000102",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "ev_l_arr",
+     "offset": 24
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "reset ev_l",
+   "export": "NetDll_WSAResetEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "ev_l"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "connect client",
+   "export": "NetDll_connect",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "cli"
+    },
+    {
+     "pointer": "dst",
+     "offset": 40
+    },
+    {
+     "value": 16
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "connect err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002733",
+   "args": []
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "wait ev_l for FD_ACCEPT",
+   "export": "NetDll_WSAWaitForMultipleEvents",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "ev_l_arr",
+     "offset": 24
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 200
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "accept srv",
+   "export": "NetDll_accept",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "lst"
+    },
+    {
+     "pointer": "peer",
+     "offset": 56
+    },
+    {
+     "pointer": "peerlen",
+     "offset": 72
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "srv fionbio",
+   "export": "NetDll_ioctlsocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "srv"
+    },
+    {
+     "value": 2147772030
+    },
+    {
+     "pointer": "one",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "clear err before recv",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "idle tcp recv",
+   "export": "NetDll_recv",
+   "r3": "FFFFFFFFFFFFFFFF",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "srv"
+    },
+    {
+     "pointer": "rx",
+     "offset": 80
+    },
+    {
+     "value": 16
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "idle tcp recv err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000002733",
+   "args": []
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "signal ev_s before FD_READ",
+   "export": "NetDll_WSASetEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "ev_s"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "select FD_READ idle",
+   "export": "NetDll_WSAEventSelect",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "srv"
+    },
+    {
+     "variable": "ev_s"
+    },
+    {
+     "value": 1
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "ev_s after select FD_READ idle",
+   "export": "NetDll_WSAWaitForMultipleEvents",
+   "r3": "0000000000000102",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "ev_s_arr",
+     "offset": 32
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "reset ev_s",
+   "export": "NetDll_WSAResetEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "ev_s"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "client send 4B",
+   "export": "NetDll_send",
+   "r3": "0000000000000004",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "cli"
+    },
+    {
+     "pointer": "tx",
+     "offset": 96
+    },
+    {
+     "value": 4
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "wait ev_s for FD_READ",
+   "export": "NetDll_WSAWaitForMultipleEvents",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "ev_s_arr",
+     "offset": 32
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 200
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "recv 4B",
+   "export": "NetDll_recv",
+   "r3": "0000000000000004",
+   "capture": {
+    "rx[:0x4]": "43524b44"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "srv"
+    },
+    {
+     "pointer": "rx",
+     "offset": 80
+    },
+    {
+     "value": 16
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "ev_s after recv before reselect",
+   "export": "NetDll_WSAWaitForMultipleEvents",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "ev_s_arr",
+     "offset": 32
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "reselect FD_READ drained",
+   "export": "NetDll_WSAEventSelect",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "srv"
+    },
+    {
+     "variable": "ev_s"
+    },
+    {
+     "value": 1
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "ev_s after reselect FD_READ drained",
+   "export": "NetDll_WSAWaitForMultipleEvents",
+   "r3": "0000000000000102",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "ev_s_arr",
+     "offset": 32
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "reset ev_s before FD_WRITE",
+   "export": "NetDll_WSAResetEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "ev_s"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "select FD_WRITE",
+   "export": "NetDll_WSAEventSelect",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "srv"
+    },
+    {
+     "variable": "ev_s"
+    },
+    {
+     "value": 2
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "ev_s after select FD_WRITE",
+   "export": "NetDll_WSAWaitForMultipleEvents",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "ev_s_arr",
+     "offset": 32
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "reset ev_s before FD_CLOSE",
+   "export": "NetDll_WSAResetEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "ev_s"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "select FD_CLOSE",
+   "export": "NetDll_WSAEventSelect",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "srv"
+    },
+    {
+     "variable": "ev_s"
+    },
+    {
+     "value": 32
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "ev_s before client close",
+   "export": "NetDll_WSAWaitForMultipleEvents",
+   "r3": "0000000000000102",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "ev_s_arr",
+     "offset": 32
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "close client",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "cli"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "wait ev_s for FD_CLOSE",
+   "export": "NetDll_WSAWaitForMultipleEvents",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "ev_s_arr",
+     "offset": 32
+    },
+    {
+     "value": 0
+    },
+    {
+     "value": 200
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "recv after close (EOF)",
+   "export": "NetDll_recv",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "srv"
+    },
+    {
+     "pointer": "rx",
+     "offset": 80
+    },
+    {
+     "value": 16
+    },
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "close srv",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "srv"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "close lst",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "lst"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "close ev_l",
+   "export": "NetDll_WSACloseEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "ev_l"
+    }
+   ]
+  },
+  {
+   "scenario": "tcp event select and errors",
+   "name": "close ev_s",
+   "export": "NetDll_WSACloseEvent",
+   "r3": "0000000000000001",
+   "args": [
+    {
+     "variable": "ev_s"
+    }
+   ]
+  }
+ ]
+}

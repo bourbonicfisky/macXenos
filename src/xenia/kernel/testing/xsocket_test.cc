@@ -1247,6 +1247,64 @@ TEST_CASE("XSocket overlapped status words follow the console",
   CHECK(xe::load_and_swap<uint32_t>(ov + 0x4) == 16u);
 }
 
+TEST_CASE("XSocket SO_SNDBUF and SO_RCVBUF follow console clamping rules",
+          "[kernel][xsocket]") {
+  // Measured on Xbox 360 (tools/xamgen/corpus/xnet_sockbuf.py):
+  // defaults are 0x4000; SO_SNDBUF clamps to [1, 0xFC00] and SO_RCVBUF clamps
+  // to [0, 0xFC00]. Forza Motorsport 2 sets SO_SNDBUF=0.
+  auto sock = make_object<XSocket>(nullptr);
+  REQUIRE(sock->Initialize(kGuestAfInet, kGuestSockDgram,
+                           XSocket::Protocol::XE_IPPROTO_UDP) ==
+          X_STATUS_SUCCESS);
+
+  auto get_u32 = [&](uint32_t opt) {
+    uint32_t val_be = 0xCDCDCDCDu;
+    uint32_t len = sizeof(val_be);
+    REQUIRE(sock->GetOption(kGuestSolSocket, opt, &val_be, &len) ==
+            X_STATUS_SUCCESS);
+    REQUIRE(len == 4);
+    return xe::byte_swap<uint32_t>(val_be);
+  };
+  auto set_u32 = [&](uint32_t opt, uint32_t val) {
+    uint32_t val_be = xe::byte_swap<uint32_t>(val);
+    REQUIRE(sock->SetOption(kGuestSolSocket, opt, &val_be, sizeof(val_be)) ==
+            X_STATUS_SUCCESS);
+    CHECK(sock->last_wsa_error() == 0u);
+  };
+
+  CHECK(get_u32(kGuestSoSndBuf) == 0x4000u);
+  CHECK(get_u32(kGuestSoRcvBuf) == 0x4000u);
+
+  const struct {
+    uint32_t input;
+    uint32_t expected_snd;
+    uint32_t expected_rcv;
+  } cases[] = {
+      {0u, 1u, 0u},
+      {1u, 1u, 1u},
+      {0xFFFFFFFFu, 1u, 0u},
+      {0x80000000u, 1u, 0u},
+      {4096u, 4096u, 4096u},
+      {65536u, 0xFC00u, 0xFC00u},
+      {0x100000u, 0xFC00u, 0xFC00u},
+  };
+  for (const auto& c : cases) {
+    set_u32(kGuestSoSndBuf, c.input);
+    CHECK(get_u32(kGuestSoSndBuf) == c.expected_snd);
+    set_u32(kGuestSoRcvBuf, c.input);
+    CHECK(get_u32(kGuestSoRcvBuf) == c.expected_rcv);
+  }
+
+  // Setting SO_SNDBUF=0 must still allow sending normal UDP datagrams on macOS.
+  set_u32(kGuestSoSndBuf, 0u);
+  N_XSOCKADDR_IN dst = {};
+  dst.sin_family = uint16_t(kGuestAfInet);
+  dst.sin_port = uint16_t(13499);
+  dst.sin_addr = 0x7F000001u;
+  uint8_t payload[64] = {};
+  CHECK(sock->SendTo(payload, sizeof(payload), 0, &dst, sizeof(dst)) == 64);
+}
+
 }  // namespace test
 }  // namespace kernel
 }  // namespace xe

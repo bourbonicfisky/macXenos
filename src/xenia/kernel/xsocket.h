@@ -278,6 +278,8 @@ class XSocket : public XObject {
 
   bool broadcast_socket_ = false;
   bool vdp_plain_logged_ = false;
+  uint32_t guest_sndbuf_ = 0x4000;
+  uint32_t guest_rcvbuf_ = 0x4000;
   uint32_t last_wsa_error_ = 0;
   uint32_t event_select_handle_ = X_INVALID_HANDLE_VALUE;
   uint32_t event_select_mask_ = 0;

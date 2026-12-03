@@ -1,0 +1,2013 @@
+{
+ "corpus": "xnet_sockbuf",
+ "source": "RGH Trinity, Aurora, 2026-12-03",
+ "steps": [
+  {
+   "scenario": "startup",
+   "name": "xnet startup",
+   "export": "NetDll_XNetStartup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "pointer": "params",
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "scenario": "startup",
+   "name": "wsa startup",
+   "export": "NetDll_WSAStartup",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 514
+    },
+    {
+     "pointer": "wsadata",
+     "offset": 16
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x0: socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x0: get before",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00004000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock0"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x0: clear error",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x0: set",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock0"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "val0",
+     "offset": 16
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x0: set err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x0: get after",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000001",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock0"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x0: close",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock0"
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x1: socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x1: get before",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00004000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock1"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x1: clear error",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x1: set",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock1"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "val1",
+     "offset": 24
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x1: set err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x1: get after",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000001",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock1"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x1: close",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock1"
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0xffffffff: socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0xffffffff: get before",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00004000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock2"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0xffffffff: clear error",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0xffffffff: set",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock2"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "val2",
+     "offset": 32
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0xffffffff: set err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0xffffffff: get after",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000001",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock2"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0xffffffff: close",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock2"
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x80000000: socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x80000000: get before",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00004000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock3"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x80000000: clear error",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x80000000: set",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock3"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "val3",
+     "offset": 40
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x80000000: set err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x80000000: get after",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000001",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock3"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x80000000: close",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock3"
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x1000: socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x1000: get before",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00004000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock4"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x1000: clear error",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x1000: set",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock4"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "val4",
+     "offset": 48
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x1000: set err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x1000: get after",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00001000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock4"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x1000: close",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock4"
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x10000: socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x10000: get before",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00004000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock5"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x10000: clear error",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x10000: set",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock5"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "val5",
+     "offset": 56
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x10000: set err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x10000: get after",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "0000fc00",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock5"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x10000: close",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock5"
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x100000: socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x100000: get before",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00004000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock6"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x100000: clear error",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x100000: set",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock6"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "val6",
+     "offset": 64
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x100000: set err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x100000: get after",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "0000fc00",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock6"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4097
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_SNDBUF=0x100000: close",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock6"
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x0: socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x0: get before",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00004000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock7"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x0: clear error",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x0: set",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock7"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "val7",
+     "offset": 72
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x0: set err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x0: get after",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock7"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x0: close",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock7"
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x1: socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x1: get before",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00004000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock8"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x1: clear error",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x1: set",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock8"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "val8",
+     "offset": 80
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x1: set err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x1: get after",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000001",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock8"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x1: close",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock8"
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0xffffffff: socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0xffffffff: get before",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00004000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock9"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0xffffffff: clear error",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0xffffffff: set",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock9"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "val9",
+     "offset": 88
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0xffffffff: set err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0xffffffff: get after",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock9"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0xffffffff: close",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock9"
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x80000000: socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x80000000: get before",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00004000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock10"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x80000000: clear error",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x80000000: set",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock10"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "val10",
+     "offset": 96
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x80000000: set err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x80000000: get after",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00000000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock10"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x80000000: close",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock10"
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x1000: socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x1000: get before",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00004000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock11"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x1000: clear error",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x1000: set",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock11"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "val11",
+     "offset": 104
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x1000: set err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x1000: get after",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00001000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock11"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x1000: close",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock11"
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x10000: socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x10000: get before",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00004000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock12"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x10000: clear error",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x10000: set",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock12"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "val12",
+     "offset": 112
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x10000: set err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x10000: get after",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "0000fc00",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock12"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x10000: close",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock12"
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x100000: socket",
+   "export": "NetDll_socket",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 2
+    },
+    {
+     "value": 17
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x100000: get before",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "00004000",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock13"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x100000: clear error",
+   "export": "NetDll_WSASetLastError",
+   "args": [
+    {
+     "value": 0
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x100000: set",
+   "export": "NetDll_setsockopt",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock13"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "val13",
+     "offset": 120
+    },
+    {
+     "value": 4
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x100000: set err",
+   "export": "NetDll_WSAGetLastError",
+   "r3": "0000000000000000",
+   "args": []
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x100000: get after",
+   "export": "NetDll_getsockopt",
+   "r3": "0000000000000000",
+   "capture": {
+    "out[:0x4]": "0000fc00",
+    "optlen": "00000004"
+   },
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock13"
+    },
+    {
+     "value": 65535
+    },
+    {
+     "value": 4098
+    },
+    {
+     "pointer": "out",
+     "offset": 0
+    },
+    {
+     "pointer": "optlen",
+     "offset": 8
+    }
+   ]
+  },
+  {
+   "scenario": "buffer sizes",
+   "name": "SO_RCVBUF=0x100000: close",
+   "export": "NetDll_closesocket",
+   "r3": "0000000000000000",
+   "args": [
+    {
+     "value": 1
+    },
+    {
+     "variable": "sock13"
+    }
+   ]
+  }
+ ]
+}

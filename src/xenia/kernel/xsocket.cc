@@ -121,9 +121,10 @@ DEFINE_bool(xnet_overlapped_status, true,
             "An overlapped receive keeps the console's status in the title's "
             "OVERLAPPED: Internal reads STATUS_PENDING (0x103) from the post "
             "until it completes, then the result (0, or 0x8007xxxx for a "
-            "Winsock error) with InternalHigh the byte count, and posting "
-            "resets the event. Forza Motorsport 2 polls Internal instead of "
-            "waiting. false: the OVERLAPPED is never written, as before.",
+            "Winsock error) with InternalHigh the byte count (without "
+            "resetting a signaled event, as measured on an Xbox 360). Forza "
+            "Motorsport 2 polls Internal instead of waiting. false: the "
+            "OVERLAPPED is never written, as before.",
             "Network");
 
 DEFINE_bool(xnet_console_reuseaddr_rules, true,
@@ -131,6 +132,14 @@ DEFINE_bool(xnet_console_reuseaddr_rules, true,
             "turned it on fails with WSAEINVAL, as on an Xbox 360 (measured, "
             "tools/xamgen/corpus/xnet_sockopt_rules.py). false: it succeeds "
             "again, as before.",
+            "Network");
+
+DEFINE_bool(xnet_console_sockbuf_rules, true,
+            "Match an Xbox 360's SO_SNDBUF/SO_RCVBUF rules (measured, "
+            "tools/xamgen/corpus/xnet_sockbuf.py): default 0x4000, SO_SNDBUF "
+            "clamped to [1, 0xFC00] and SO_RCVBUF clamped to [0, 0xFC00], so "
+            "values like 0 (Forza Motorsport 2) succeed instead of failing "
+            "with WSAEINVAL on macOS. false: pass directly to the host.",
             "Network");
 
 DEFINE_bool(xnet_event_select_rearm, true,
@@ -571,6 +580,14 @@ X_STATUS XSocket::GetOption(uint32_t level, uint32_t optname, void* optval_ptr,
   int native_optname = is_sol_socket ? supported_socket_options.at(optname)
                                      : supported_tcp_options.at(optname);
 
+  if (is_int_opt && cvars::xnet_console_sockbuf_rules) {
+    const uint32_t guest_val =
+        (optname == 0x1001) ? guest_sndbuf_ : guest_rcvbuf_;
+    xe::store_and_swap<uint32_t>(optval_ptr, guest_val);
+    *optlen = 4;
+    return X_STATUS_SUCCESS;
+  }
+
   if (is_bool_opt || is_int_opt) {
     int host_val = 0;
     socklen_t host_len = sizeof(host_val);
@@ -726,6 +743,24 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
       cvars::xnet_console_reuseaddr_rules) {
     last_wsa_error_ = uint32_t(X_WSAError::X_WSAEINVAL);
     return X_STATUS_UNSUCCESSFUL;
+  }
+
+  const bool sockbuf_value =
+      level == 0xFFFF && (optname == 0x1001 || optname == 0x1002) &&
+      native_optval == &int_val;
+  if (sockbuf_value && cvars::xnet_console_sockbuf_rules) {
+    // Measured on Xbox 360 (tools/xamgen/corpus/xnet_sockbuf.py):
+    // SO_SNDBUF clamps signed input to [1, 0xFC00]; SO_RCVBUF clamps to
+    // [0, 0xFC00]. Keep the host buffer at least 0x4000 so macOS neither
+    // rejects <=0 with EINVAL nor rejects UDP sends with EMSGSIZE.
+    const int min_val = (optname == 0x1001) ? 1 : 0;
+    const int clamped = std::clamp(int_val, min_val, 0xFC00);
+    if (optname == 0x1001) {
+      guest_sndbuf_ = static_cast<uint32_t>(clamped);
+    } else {
+      guest_rcvbuf_ = static_cast<uint32_t>(clamped);
+    }
+    int_val = std::max(clamped, 0x4000);
   }
 
   int ret = setsockopt(native_handle_, native_level, native_optname,
@@ -1870,15 +1905,10 @@ X_STATUS XSocket::StartOverlappedRecvFrom(uint32_t ov_guest_addr,
   // A reused OVERLAPPED forgets what it held before.
   ov_done_.erase(std::remove_if(ov_done_.begin(), ov_done_.end(), same),
                  ov_done_.end());
-  // In progress from here: the event is reset and Internal reads pending
-  // until a datagram completes it.
+  // In progress from here: Internal reads pending until a datagram completes
+  // it. Measured on Xbox 360 (tools/xamgen/corpus/xnet_overlapped_status.py):
+  // posting does not reset an already-signaled hEvent.
   if (cvars::xnet_overlapped_status) {
-    if (event_handle && kernel_state_) {
-      if (auto ev = kernel_state_->object_table()->LookupObject<XEvent>(
-              event_handle)) {
-        ev->Reset();
-      }
-    }
     WriteOverlappedStatus(kernel_state_, ov_guest_addr, kStatusPending, 0, 0,
                           true);
   }
