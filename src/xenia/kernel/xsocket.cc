@@ -133,8 +133,38 @@ DEFINE_bool(xnet_console_reuseaddr_rules, true,
             "again, as before.",
             "Network");
 
+DEFINE_bool(xnet_event_select_rearm, true,
+            "WSAEventSelect clears the event unless a selected condition "
+            "(data, a connection, room to send) holds now, and "
+            "WSAWaitForMultipleEvents re-checks the selected sockets while it "
+            "waits, so the event follows the socket. Crackdown re-selects "
+            "before every wait and never resets the event; with the event "
+            "left set its System Link join spun on recv. false: the event is "
+            "only ever set, by the select itself.",
+            "Network");
+
+DEFINE_bool(xnet_stream_wsa_errors, true,
+            "recv and send on a TCP socket report the Winsock error when they "
+            "fail (WSAEWOULDBLOCK with nothing to read on a non-blocking "
+            "socket), as a console does. false: the previous call's error "
+            "(often 0) is reported.",
+            "Network");
+
+DEFINE_bool(xnet_stream_secure_peers, true,
+            "A TCP connection accepted on a secure socket names its peer by "
+            "its secure address (0.x.y.z), as datagrams from it do. false: "
+            "the peer's LAN address.",
+            "Network");
+
 namespace xe {
 namespace kernel {
+
+namespace {
+// Sockets with a WSAEventSelect event (socket handle -> event handle), for
+// WSAWaitForMultipleEvents (--xnet_event_select_rearm).
+std::mutex event_select_mutex;
+std::map<uint32_t, uint32_t> event_select_sockets;
+}  // namespace
 
 bool XSocketIsOwnBroadcast(uint32_t src_host_order, uint16_t src_port,
                            uint16_t own_port, bool broadcast_dst,
@@ -468,6 +498,10 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
 }
 
 X_STATUS XSocket::Close() {
+  if (handle()) {
+    std::lock_guard<std::mutex> lock(event_select_mutex);
+    event_select_sockets.erase(handle());
+  }
   CancelOverlappedIO();
   {
     std::unique_lock<std::mutex> lock(ov_mutex_);
@@ -804,36 +838,101 @@ X_STATUS XSocket::EventSelect(uint32_t event_handle, uint32_t network_events) {
 
   // Xbox 360 signals the event immediately when requested events (such as
   // FD_WRITE on a writable UDP socket or FD_READ when data is queued) are
-  // already ready at the time WSAEventSelect is called.
+  // already ready at the time WSAEventSelect is called; with
+  // --xnet_event_select_rearm it also clears an event nothing makes ready.
+  if (handle()) {
+    std::lock_guard<std::mutex> lock(event_select_mutex);
+    if (network_events && cvars::xnet_event_select_rearm) {
+      event_select_sockets[handle()] = event_handle;
+    } else {
+      event_select_sockets.erase(handle());
+    }
+  }
   if (network_events && kernel_state_) {
-    constexpr uint32_t kFdRead = 0x01;
-    constexpr uint32_t kFdWrite = 0x02;
-    bool ready = false;
+    UpdateEventSelect(cvars::xnet_event_select_rearm);
+  }
+  return X_STATUS_SUCCESS;
+}
+
+bool XSocket::EventSelectReady() {
+  const uint32_t mask = event_select_mask_;
 #ifndef XE_PLATFORM_WIN32
-    struct pollfd pfd = {};
-    pfd.fd = static_cast<int>(native_handle_);
-    if (network_events & kFdRead) pfd.events |= POLLIN;
-    if (network_events & kFdWrite) pfd.events |= POLLOUT;
-    if (pfd.events && poll(&pfd, 1, 0) > 0) {
-      if (((network_events & kFdRead) && (pfd.revents & POLLIN)) ||
-          ((network_events & kFdWrite) && (pfd.revents & POLLOUT))) {
-        ready = true;
+  struct pollfd pfd = {};
+  pfd.fd = static_cast<int>(native_handle_);
+  if (cvars::xnet_event_select_rearm) {
+    if (xam::XNetEventSelectWantsIn(mask)) pfd.events |= POLLIN;
+    if (xam::XNetEventSelectWantsOut(mask)) pfd.events |= POLLOUT;
+  } else {
+    if (mask & xam::kXNetFdRead) pfd.events |= POLLIN;
+    if (mask & xam::kXNetFdWrite) pfd.events |= POLLOUT;
+  }
+  if (!pfd.events || poll(&pfd, 1, 0) <= 0) {
+    return false;
+  }
+  if (!cvars::xnet_event_select_rearm) {
+    return ((mask & xam::kXNetFdRead) && (pfd.revents & POLLIN)) ||
+           ((mask & xam::kXNetFdWrite) && (pfd.revents & POLLOUT));
+  }
+  return xam::XNetEventSelectReady(mask, (pfd.revents & POLLIN) != 0,
+                                   (pfd.revents & POLLOUT) != 0,
+                                   (pfd.revents & (POLLHUP | POLLERR)) != 0);
+#else
+  return (mask & xam::kXNetFdWrite) && type_ == SOCK_DGRAM;
+#endif
+}
+
+bool XSocket::UpdateEventSelect(bool rearm) {
+  if (!kernel_state_ || !event_select_mask_ ||
+      event_select_handle_ == X_INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  const bool ready = EventSelectReady();
+  const auto action = xam::XNetEventSelectEventAction(rearm, ready);
+  if (action) {
+    auto ev =
+        kernel_state_->object_table()->LookupObject<XEvent>(event_select_handle_);
+    if (ev) {
+      if (*action) {
+        ev->Set(0, false);
+      } else {
+        ev->Reset();
       }
     }
-#else
-    if ((network_events & kFdWrite) && type_ == SOCK_DGRAM) {
-      ready = true;
+  }
+  return ready;
+}
+
+bool XSocket::PollEventSelectFor(KernelState* kernel_state,
+                                 const uint32_t* events, uint32_t count) {
+  std::vector<uint32_t> sockets;
+  {
+    std::lock_guard<std::mutex> lock(event_select_mutex);
+    for (const auto& [socket, event] : event_select_sockets) {
+      if (std::find(events, events + count, event) != events + count) {
+        sockets.push_back(socket);
+      }
     }
-#endif
-    if (ready) {
-      auto ev = kernel_state_->object_table()->LookupObject<XEvent>(
-          event_handle);
+  }
+  bool any = false;
+  for (const uint32_t socket_handle : sockets) {
+    auto socket =
+        kernel_state->object_table()->LookupObject<XSocket>(socket_handle);
+    if (!socket) {
+      std::lock_guard<std::mutex> lock(event_select_mutex);
+      event_select_sockets.erase(socket_handle);
+      continue;
+    }
+    any = true;
+    // Only sets: a wait never clears what the title has not seen yet.
+    if (socket->event_select_mask_ && socket->EventSelectReady()) {
+      auto ev = kernel_state->object_table()->LookupObject<XEvent>(
+          socket->event_select_handle_);
       if (ev) {
         ev->Set(0, false);
       }
     }
   }
-  return X_STATUS_SUCCESS;
+  return any;
 }
 
 X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
@@ -1005,7 +1104,8 @@ object_ref<XSocket> XSocket::Accept(N_XSOCKADDR* name, int* name_len) {
 
   if (n_sockaddr.sa_family == AF_INET) {
     N_XSOCKADDR_IN in;
-    FromNativeAddress(*reinterpret_cast<sockaddr_in*>(&n_sockaddr), &in);
+    FromNativeAddress(*reinterpret_cast<sockaddr_in*>(&n_sockaddr), &in,
+                      cvars::xnet_stream_secure_peers && secure_);
     name->address_family = 2;
     // sa_data: big-endian port, then the big-endian address.
     const uint16_t port = uint16_t(in.sin_port);
@@ -1040,7 +1140,12 @@ int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
     // A connected UDP socket: the same tag rules as recvfrom.
     return RecvFrom(buf, buf_len, flags, nullptr, nullptr);
   }
-  return recv(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags);
+  const int ret =
+      int(recv(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags));
+  if (ret < 0 && cvars::xnet_stream_wsa_errors) {
+    last_wsa_error_ = GetLastWSAError();
+  }
+  return ret;
 }
 
 int XSocket::ReceiveDatagram(uint8_t* buf, uint32_t buf_len, int flags,
@@ -1361,8 +1466,12 @@ int XSocket::Send(const uint8_t* buf, uint32_t buf_len, uint32_t flags) {
                              wire.size(), flags));
     return ret < 0 ? ret : int(buf_len);
   }
-  return send(native_handle_, reinterpret_cast<const char*>(buf), buf_len,
-              flags);
+  const int ret = int(send(native_handle_, reinterpret_cast<const char*>(buf),
+                           buf_len, flags));
+  if (ret < 0 && cvars::xnet_stream_wsa_errors) {
+    last_wsa_error_ = GetLastWSAError();
+  }
+  return ret;
 }
 
 bool XSocket::VdpGoesPlain(uint32_t to_addr, const uint8_t* buf,

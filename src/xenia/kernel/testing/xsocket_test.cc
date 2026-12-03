@@ -375,6 +375,67 @@ TEST_CASE("XSocket TCP loopback Connect, Accept, and GetPeerName",
   CHECK(uint16_t(acc_peer.sin_port) != 0);
 }
 
+TEST_CASE("XSocket TCP recv reports WSAEWOULDBLOCK, then 0 at the end",
+          "[kernel][xsocket]") {
+  auto srv = make_object<XSocket>(nullptr);
+  auto cli = make_object<XSocket>(nullptr);
+  REQUIRE(srv->Initialize(kGuestAfInet, kGuestSockStream,
+                          XSocket::Protocol::XE_IPPROTO_TCP) ==
+          X_STATUS_SUCCESS);
+  REQUIRE(cli->Initialize(kGuestAfInet, kGuestSockStream,
+                          XSocket::Protocol::XE_IPPROTO_TCP) ==
+          X_STATUS_SUCCESS);
+  N_XSOCKADDR_IN bind_addr = {};
+  bind_addr.sin_family = uint16_t(kGuestAfInet);
+  bind_addr.sin_port = uint16_t(0);
+  bind_addr.sin_addr = kLoopbackBe;
+  REQUIRE(srv->Bind(&bind_addr, sizeof(bind_addr)) == X_STATUS_SUCCESS);
+  REQUIRE(srv->Listen(4) == X_STATUS_SUCCESS);
+  XSOCKADDR_IN srv_guest = {};
+  int srv_len = sizeof(srv_guest);
+  REQUIRE(srv->GetSockName(reinterpret_cast<uint8_t*>(&srv_guest), &srv_len) ==
+          X_STATUS_SUCCESS);
+  const uint16_t srv_port = uint16_t(srv_guest.sin_port);
+  N_XSOCKADDR dst = {};
+  dst.address_family = uint16_t(kGuestAfInet);
+  dst.sa_data[0] = char(srv_port >> 8);
+  dst.sa_data[1] = char(srv_port & 0xFF);
+  dst.sa_data[2] = char(0x7F);
+  dst.sa_data[5] = 1;
+  REQUIRE(cli->Connect(&dst, sizeof(dst)) == X_STATUS_SUCCESS);
+  N_XSOCKADDR acc_addr = {};
+  int acc_len = sizeof(acc_addr);
+  object_ref<XSocket> acc = srv->Accept(&acc_addr, &acc_len);
+  REQUIRE(acc != nullptr);
+
+  // Non-blocking, nothing sent yet: SOCKET_ERROR with WSAEWOULDBLOCK (the
+  // stale error of the previous call before --xnet_stream_wsa_errors).
+  uint32_t one_be = xe::byte_swap<uint32_t>(1);
+  REQUIRE(acc->IOControl(kGuestFionbio, reinterpret_cast<uint8_t*>(&one_be)) ==
+          X_STATUS_SUCCESS);
+  uint8_t buf[64] = {};
+  CHECK(acc->Recv(buf, sizeof(buf), 0) == -1);
+  CHECK(acc->last_wsa_error() == uint32_t(X_WSAError::X_WSAEWOULDBLOCK));
+
+  const uint8_t hello[4] = {1, 2, 3, 4};
+  REQUIRE(cli->Send(hello, sizeof(hello), 0) == int(sizeof(hello)));
+  int got = -1;
+  for (int i = 0; i < 100 && got < 0; ++i) {
+    got = acc->Recv(buf, sizeof(buf), 0);
+    if (got < 0) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  CHECK(got == int(sizeof(hello)));
+
+  // The peer closes: recv returns 0 (end of stream), not an error.
+  REQUIRE(cli->Close() == X_STATUS_SUCCESS);
+  int end = -1;
+  for (int i = 0; i < 100 && end < 0; ++i) {
+    end = acc->Recv(buf, sizeof(buf), 0);
+    if (end < 0) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  CHECK(end == 0);
+}
+
 TEST_CASE("XSocket overlapped recvfrom completes on arrival and cancels cleanly",
           "[kernel][xsocket]") {
   auto rx = make_object<XSocket>(nullptr);

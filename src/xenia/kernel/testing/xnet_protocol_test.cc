@@ -902,6 +902,40 @@ TEST_CASE("XNet connect status: a peer heard from is connected",
         xam::kXNetConnectStatusIdle);
 }
 
+TEST_CASE("XNet WSAEventSelect: which conditions make a socket ready",
+          "[kernel][xnet_protocol]") {
+  using namespace xam;
+  CHECK(XNetEventSelectWantsIn(kXNetFdRead));
+  CHECK(XNetEventSelectWantsIn(kXNetFdAccept));
+  CHECK(XNetEventSelectWantsIn(kXNetFdClose));
+  CHECK_FALSE(XNetEventSelectWantsIn(kXNetFdWrite | kXNetFdConnect));
+  CHECK(XNetEventSelectWantsOut(kXNetFdWrite));
+  CHECK(XNetEventSelectWantsOut(kXNetFdConnect));
+  CHECK_FALSE(XNetEventSelectWantsOut(kXNetFdRead));
+  // FD_READ: data waiting, not merely writable (Crackdown's TCP socket is
+  // always writable).
+  CHECK(XNetEventSelectReady(kXNetFdRead, true, false, false));
+  CHECK_FALSE(XNetEventSelectReady(kXNetFdRead, false, true, false));
+  CHECK(XNetEventSelectReady(kXNetFdAccept, true, false, false));
+  CHECK(XNetEventSelectReady(kXNetFdWrite, false, true, false));
+  CHECK(XNetEventSelectReady(kXNetFdConnect, false, true, false));
+  CHECK(XNetEventSelectReady(kXNetFdClose, false, false, true));
+  CHECK_FALSE(XNetEventSelectReady(kXNetFdClose, true, false, false));
+  CHECK_FALSE(XNetEventSelectReady(0, true, true, true));
+}
+
+TEST_CASE("XNet WSAEventSelect: a select re-arms the event",
+          "[kernel][xnet_protocol]") {
+  using xam::XNetEventSelectEventAction;
+  // Ready: set, with or without re-arming.
+  CHECK(XNetEventSelectEventAction(true, true) == std::optional<bool>(true));
+  CHECK(XNetEventSelectEventAction(false, true) == std::optional<bool>(true));
+  // Not ready: cleared (console), or left alone (--xnet_event_select_rearm
+  // =false, the old behaviour that left Crackdown's event set for good).
+  CHECK(XNetEventSelectEventAction(true, false) == std::optional<bool>(false));
+  CHECK_FALSE(XNetEventSelectEventAction(false, false).has_value());
+}
+
 }  // namespace test
 }  // namespace kernel
 }  // namespace xe

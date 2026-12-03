@@ -160,6 +160,15 @@ class XSocket : public XObject {
                      uint32_t optlen);
   X_STATUS IOControl(uint32_t cmd, uint8_t* arg_ptr);
   X_STATUS EventSelect(uint32_t event_handle, uint32_t network_events);
+  // Whether a WSAEventSelect condition holds now; UpdateEventSelect sets the
+  // event when it does (and clears it otherwise with `rearm`).
+  bool EventSelectReady();
+  bool UpdateEventSelect(bool rearm);
+  // For WSAWaitForMultipleEvents: sets the events among `events` whose
+  // selected sockets are ready now. False when none of them belongs to a
+  // socket (--xnet_event_select_rearm).
+  static bool PollEventSelectFor(KernelState* kernel_state,
+                                 const uint32_t* events, uint32_t count);
 
   X_STATUS Connect(N_XSOCKADDR* name, int name_len);
   X_STATUS Bind(N_XSOCKADDR_IN* name, int name_len);

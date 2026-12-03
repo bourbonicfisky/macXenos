@@ -455,6 +455,44 @@ inline uint32_t XNetConnectStatusFor(bool looked_up, uint32_t looked_up_status,
   return looked_up ? looked_up_status : kXNetConnectStatusLost;
 }
 
+// WSAEventSelect network events (FD_*) and when a socket is ready for them.
+// A console's WSAEventSelect re-arms the event: Crackdown re-selects before
+// every WSAWaitForMultipleEvents and never calls WSAEnumNetworkEvents or
+// WSAResetEvent, so an event left set from earlier data made its join loop
+// spin on recv (inferred from the title; no console capture). With
+// --xnet_event_select_rearm a select clears the event unless a selected
+// condition holds now, and a wait on the event re-checks the socket.
+constexpr uint32_t kXNetFdRead = 0x01;
+constexpr uint32_t kXNetFdWrite = 0x02;
+constexpr uint32_t kXNetFdOob = 0x04;
+constexpr uint32_t kXNetFdAccept = 0x08;
+constexpr uint32_t kXNetFdConnect = 0x10;
+constexpr uint32_t kXNetFdClose = 0x20;
+inline bool XNetEventSelectWantsIn(uint32_t mask) {
+  return (mask & (kXNetFdRead | kXNetFdAccept | kXNetFdClose)) != 0;
+}
+inline bool XNetEventSelectWantsOut(uint32_t mask) {
+  return (mask & (kXNetFdWrite | kXNetFdConnect)) != 0;
+}
+// pollin/pollout/hangup: what poll() reported for the socket now.
+inline bool XNetEventSelectReady(uint32_t mask, bool pollin, bool pollout,
+                                 bool hangup) {
+  return ((mask & (kXNetFdRead | kXNetFdAccept)) && pollin) ||
+         (XNetEventSelectWantsOut(mask) && pollout) ||
+         ((mask & kXNetFdClose) && hangup);
+}
+// What a select does to the event object: true sets it, false clears it,
+// nullopt leaves it as it is (the old behaviour when nothing is ready).
+inline std::optional<bool> XNetEventSelectEventAction(bool rearm, bool ready) {
+  if (ready) {
+    return true;
+  }
+  if (rearm) {
+    return false;
+  }
+  return std::nullopt;
+}
+
 // The log line and the notice for a version difference. When the two
 // versions can't play together (XNetVersionsCanPlay) they say so.
 std::string XNetVersionLogLine(const XNetPeerVersionTable::Notice& notice);

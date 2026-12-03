@@ -122,6 +122,7 @@ DEFINE_bool(xnet_synthesize_peer_xnaddr, true,
             "Network");
 
 DECLARE_bool(xnet_trace_packets);
+DECLARE_bool(xnet_event_select_rearm);
 DECLARE_string(xnet_trace_send_stack);
 DECLARE_bool(xnet_overlapped_status);
 
@@ -2031,12 +2032,50 @@ dword_result_t NetDll_WSAWaitForMultipleEvents_entry(dword_t num_events,
   uint64_t timeout_wait = (uint64_t)timeout;
 
   X_STATUS result = 0;
-  do {
-    result = xboxkrnl::xeNtWaitForMultipleObjectsEx(
-        num_events, events,
-        wait_all ? X_KWAIT_REASON::WaitAll : X_KWAIT_REASON::WaitAny, 1,
-        alertable, timeout != -1 ? &timeout_wait : nullptr);
-  } while (result == X_STATUS_ALERTED);
+  // Events from WSAEventSelect follow their sockets while the title waits
+  // (--xnet_event_select_rearm): wait in short slices and re-check them.
+  std::vector<uint32_t> handles;
+  if (cvars::xnet_event_select_rearm && num_events) {
+    for (uint32_t i = 0; i < num_events; ++i) {
+      handles.push_back(events[i]);
+    }
+    if (!XSocket::PollEventSelectFor(kernel_state(), handles.data(),
+                                     uint32_t(handles.size()))) {
+      handles.clear();
+    }
+  }
+  if (!handles.empty()) {
+    constexpr uint64_t kSliceMs = 10;
+    const bool forever = timeout == uint32_t(-1);
+    uint64_t left = timeout;
+    for (;;) {
+      uint64_t slice = forever ? kSliceMs : std::min(left, kSliceMs);
+      do {
+        result = xboxkrnl::xeNtWaitForMultipleObjectsEx(
+            num_events, events,
+            wait_all ? X_KWAIT_REASON::WaitAll : X_KWAIT_REASON::WaitAny, 1,
+            alertable, &slice);
+      } while (result == X_STATUS_ALERTED);
+      if (result != X_STATUS_TIMEOUT) {
+        break;
+      }
+      if (!forever) {
+        left -= std::min(left, kSliceMs);
+        if (!left) {
+          break;
+        }
+      }
+      XSocket::PollEventSelectFor(kernel_state(), handles.data(),
+                                  uint32_t(handles.size()));
+    }
+  } else {
+    do {
+      result = xboxkrnl::xeNtWaitForMultipleObjectsEx(
+          num_events, events,
+          wait_all ? X_KWAIT_REASON::WaitAll : X_KWAIT_REASON::WaitAny, 1,
+          alertable, timeout != -1 ? &timeout_wait : nullptr);
+    } while (result == X_STATUS_ALERTED);
+  }
 
   if (XFAILED(result)) {
     uint32_t error = xboxkrnl::xeRtlNtStatusToDosError(result);
