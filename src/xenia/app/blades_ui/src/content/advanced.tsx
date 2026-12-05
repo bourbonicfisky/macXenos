@@ -30,6 +30,7 @@ const CATEGORY: Record<string, { label: string; glyph: GlyphName }> = {
   x64: { get label() { return t("advanced.cpuCodeIntel"); }, glyph: "chip" },
   Kernel: { get label() { return t("advanced.kernel"); }, glyph: "console" },
   Memory: { get label() { return t("advanced.memory"); }, glyph: "blocks" },
+  Network: { get label() { return t("advanced.network"); }, glyph: "globe" },
   Threading: { get label() { return t("advanced.threading"); }, glyph: "split" },
   APU: { get label() { return t("advanced.audio"); }, glyph: "sound" },
   HID: { get label() { return t("advanced.input"); }, glyph: "pad" },
