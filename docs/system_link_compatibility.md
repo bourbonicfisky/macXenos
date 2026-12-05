@@ -45,12 +45,19 @@ lists the games we have tested it with and what happened.
 | Crackdown | 4D5307DC | Campaign, Play Now - Co-op, Host/Join System Link Game | 2 Macs | Works | Dec 2, 2026 (1.2) | Mac mini and M1 Max, each hosting in turn; both agents play together in the Agency. Co-op is for two players. Needed a 1.2 fix: before it the host waited forever for the other player |
 | Blur | 41560845 | Multiplayer, System Link, Skirmish Racing | 2 Macs | Works | Dec 2, 2026 (1.2) | M1 Max hosting with the Mac mini joining; both raced at Brighton. Tested by hand only (once): our scripted route doesn't get through the game's start-up screens reliably yet |
 | Ghost Recon Advanced Warfighter | 555307D5 | Multiplayer, System Link, Team Elimination on Desert Gulch | 2 Macs | Works | Dec 4, 2026 (1.2) | Mac Studio and Mac mini, each hosting in turn: the joining Mac lists the host's game, joins the pregame lobby (2/8 players), and once both are ready the lobby counts down and the match starts on both. System Link is under Multiplayer, which restarts the game into its multiplayer program; then Identity Setup (A to join, A to continue) and the game list, where Y creates a game. The Dec 2 "Doesn't work" came from our test route, which picked Local Play after that restart, not from macXenos |
+| Call of Duty 3 | 415607E1 | Multiplayer, System Link, War on Merville | 2 Macs | Works | Dec 5, 2026 (1.2) | Mac Studio hosting with the M4 Pro joining; both in the match, each listed on the other's scoreboard. Tested by hand only (once, one direction). The joining Mac's match list rated the host 5 stars. Under Multiplayer › System Link, Select Players asks for Ready and Play Game before the System Link menu |
+| Call of Duty: Modern Warfare 3 | 415608CB | System Link, Team Deathmatch on Seatown | 2 Macs | Works | Dec 5, 2026 (1.2) | Mac Studio hosting with the M4 Pro joining; both on the scoreboard. Tested by hand only (once, one direction). As in Modern Warfare 2, the host's game is listed once its match has started (press Refresh) and the joining Mac drops into the match in progress |
+| Call of Duty: Black Ops II | 415608C3 | System Link, Team Deathmatch on Aftermath | 2 Macs | Works | Dec 5, 2026 (1.2) | Mac Studio hosting with the M4 Pro joining; both in the lobby (2 Players), then both in the match and on the scoreboard. Tested by hand only (once, one direction). Unlike Black Ops, the host's lobby is listed before the match starts |
+| Halo 3: ODST (Disc 2) | 4D5307E6 | Custom Games, Slayer on Last Resort | 2 Macs | Works | Dec 5, 2026 (1.2) | Disc 2 is Halo 3 Mythic and reports Halo 3's title ID. Mac Studio hosting with the M4 Pro joining: listed, joined the lobby (2 Players), both in the match. Tested by hand; a scripted re-run got the M4 Pro into the lobby, but the Mac Studio dropped off the network as the match started, so it doesn't count |
 | Crysis 2 | 454108E3 | Multiplayer | – | Can't test | Dec 2, 2026 (1.2) | Multiplayer asks you to sign in to Xbox LIVE first, so its System Link games can't be reached with an offline profile |
 | Full Auto | 534507D5 | Xbox LIVE | – | Can't test | Dec 2, 2026 (1.2) | The only network option asks you to sign in to Xbox LIVE first; Head-to-Head is split-screen on one Mac |
 | Halo 4 | 4D530919 | Infinity, War Games | – | Can't test | Dec 2, 2026 (1.2) | War Games needs the multiplayer content from Disc 2 installed first |
 | Ridge Racer 6 | 4E4D07D3 | – | – | No System Link | Dec 2, 2026 (1.2) | Online Battle needs Xbox LIVE; Multi Battle is split-screen on one Mac |
 | F.E.A.R. | 565507D9 | – | – | No System Link | Dec 2, 2026 (1.2) | The menu has Campaign, Instant Action and Xbox Live only |
 | Burnout Revenge | 454107DC | – | – | No System Link | Dec 2, 2026 (1.2) | The menu has World Tour, Xbox LIVE and a split-screen Multiplayer; no System Link option was found |
+| Lost Planet: Extreme Condition | 434307D3 | – | – | Can't test | Dec 5, 2026 (1.2) | Online Battle, the menu with its network games, is greyed out with an offline profile and can't be selected |
+| FlatOut: Ultimate Carnage | 454D07D2 | – | – | No System Link | Dec 5, 2026 (1.2) | The menu has Xbox LIVE (needs signing in to Xbox LIVE) and Party Mode (players take turns on one Mac); no System Link option |
+| Need for Speed: Carbon | 454107EC | – | – | No System Link | Dec 5, 2026 (1.2) | Custom Match and Quick Match need Xbox LIVE ("Cannot connect to Xbox Live!"); no System Link option |
 
 ### More than two Macs, one Mac, and long matches
 
@@ -130,8 +137,9 @@ lists the games we have tested it with and what happened.
   own game's traffic to the game, the way consoles keep games apart.
 - **A Mac on both Wi-Fi and Ethernet** shows up once in game lists, like
   any other Mac.
-- **Call of Duty (4, Modern Warfare 2, Black Ops):** the host's game appears
-  in the list once its match has started and the map has loaded. If the list
+- **Call of Duty (4, Modern Warfare 2, Modern Warfare 3, Black Ops):** the
+  host's game appears in the list once its match has started and the map has
+  loaded. Black Ops II lists the host's lobby before the match. If the list
   is empty, press Refresh. The joining Mac joins the match in progress.
 - **Left 4 Dead 2:** System Link games are under Play Campaign (or Play
   Versus, Play Survival, Play Scavenge) › Play With Friends. That screen lists
