@@ -53,6 +53,12 @@ function FolderSetting({ name, title, fallback, pickerTitle }: {
   );
 }
 
+/** System Settings > Privacy & Security. macOS has no link to its Local
+    Network pane (checked on macOS 27: Privacy_Microphone opens its pane,
+    Privacy_LocalNetwork only Privacy & Security), so the text names it. The
+    page's navigation policy (blades_overlay_mac.mm) hands this to macOS. */
+const PRIVACY_SECURITY_SETTINGS = "x-apple.systempreferences:com.apple.preference.security";
+
 const folderValue = (v: unknown) => (String(v) ? t("folder.custom") : t("folder.default"));
 
 export function system(state: NativeState): BladeDef {
@@ -156,6 +162,25 @@ export function system(state: NativeState): BladeDef {
               {t("system.resetConsoleSettings")}
             </PaneAction>
             <ConsoleLockNote />
+          </>
+        )
+      },
+      {
+        id: "system-link",
+        label: t("system.systemLink"),
+        glyph: "plug",
+        heading: t("system.systemLink"),
+        detail: (
+          <>
+            <p>{t("system.systemLink.detail")}</p>
+            <p>{t("system.systemLink.localNetwork")}</p>
+            <PaneAction
+              onSelect={() => {
+                window.location.href = PRIVACY_SECURITY_SETTINGS;
+              }}
+            >
+              {t("system.openPrivacySecurity")}
+            </PaneAction>
           </>
         )
       },

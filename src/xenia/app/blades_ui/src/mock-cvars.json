@@ -368,6 +368,15 @@
 "description": "Wait for presentation queue idle before each frame to prevent semaphore reuse. May fix rendering issues but causes significant performance loss.",
 "changed": false
 },
+"vfs_create_content_parents": {
+"name": "vfs_create_content_parents",
+"category": "Content",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Create missing folders when a title creates a file in the hard drive's content tree (Partition1\\Content). Forza Motorsport 4's Disc 2 install writes its packages there without making the folders first and showed a disc read error at 0%. false restores OBJECT_PATH_NOT_FOUND.",
+"changed": false
+},
 "honor_package_licenses": {
 "name": "honor_package_licenses",
 "category": "Content",
@@ -1509,6 +1518,15 @@
 "value": true,
 "defaultValue": true,
 "description": "Mark only the EDRAM tile rows a draw's scissor covers as written by the render target, so a resolve copies those rows back instead of the whole target. Performance only (F.E.A.R. 52 fewer resolve copies a frame); turn off only to troubleshoot a rendering problem. XE_METAL_MARK_DRAW_ROWS=0/1 overrides this setting.",
+"changed": false
+},
+"metal_rt_compressible": {
+"name": "metal_rt_compressible",
+"category": "GPU",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Create single-sample colour render targets without shader-write access so Apple GPUs keep them losslessly compressed. Performance only (Crysis 2 +20% at 2x on an M4); a few titles run faster with it off on some Macs (Lost Planet: Colonies +13% on an M1 Max), which their built-in game configs set. XE_METAL_RT_COMPRESSIBLE=0/1 overrides this setting.",
 "changed": false
 },
 "metal_resolve_span_coalesce": {
@@ -2726,6 +2744,33 @@
 "description": "Decoder version used to process XMA audio.\nUse: [fake, master, old, new]\n fake: \n  No audio will be decoded.\n master: \n  Version of decoder exactly like on base version of Xenia.\n old: \n  Decoder based on master version of decoder with few improvements.\n new: \n  New version of decoder. Provides highest stability, but isn't yet finished.",
 "changed": false
 },
+"xma_decode_subframe": {
+"name": "xma_decode_subframe",
+"category": "APU",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Start an XMA context's first frame at the subframe in context DWORD1 bits 24-26, as the console does for a sample-accurate start. False reads those bits as output headroom, the old behavior: the first frame then decodes in full and the context hands out up to 7 subframes more than the sound has (GTA V froze in its prologue, GitHub issue 16).",
+"changed": false
+},
+"xma_frame_trim": {
+"name": "xma_frame_trim",
+"category": "APU",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Leave out the leading and trailing samples an XMA frame header marks as encoder delay and padding, in whole 128-sample subframes. Without it every sound starts with 384 samples of silence and ends with padding, so a sound the title loops by queueing its buffer again has a 13-22 ms gap at each pass (OutRun Online Arcade's engine clicked, GitHub issue 25).",
+"changed": false
+},
+"xma_frame_trim_keep_counts": {
+"name": "xma_frame_trim_keep_counts",
+"category": "APU",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "With xma_frame_trim, hand the title as many output blocks per sound as the console does (whole frames): the blocks the trims leave out come back as silence after the sound's last frame, which is not trimmed. Trims also skip contexts whose output ring can't hold two decode passes and ignore a trim field FFmpeg carries over a context clear. Titles count the blocks: Crash: Mind over Mutant held its logos for 100 s waiting for 4 more, The Darkness stayed on a white screen. False trims as 1.1 did.",
+"changed": false
+},
 "mute": {
 "name": "mute",
 "category": "APU",
@@ -3167,6 +3212,141 @@
 "description": "PC sampler frequency in Hz when --jit_sampler is set (clamped 1..4000). Lower it if the sampler perturbs the measurement.",
 "changed": false
 },
+"xnet_trace_packets": {
+"name": "xnet_trace_packets",
+"category": "Network",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Log every datagram a title sends or receives: guest and host address and port, length, result. For diagnosing System Link.",
+"changed": false
+},
+"xnet_trace_send_stack": {
+"name": "xnet_trace_send_stack",
+"category": "Network",
+"type": "string",
+"value": "",
+"defaultValue": "",
+"description": "Diagnostic: when a datagram a title sends starts with these hex bytes (e.g. 8802), log the guest return addresses of the send (link register and the stack back chain), to find the title code that built it. Command line only.",
+"changed": false
+},
+"xnet_overlapped_recv_queue": {
+"name": "xnet_overlapped_recv_queue",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "A socket keeps every overlapped WSARecvFrom a title posts and completes them in order, one datagram each, as the console does (Forza Motorsport 2 posts two). false: one per socket, a new one cancels the one still pending.",
+"changed": false
+},
+"xnet_overlapped_secure_from": {
+"name": "xnet_overlapped_secure_from",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "An overlapped WSARecvFrom names the sender as RecvFrom does: a peer the title has a key for but never looked up shows its secure 0.x.y.z address, as on a console (Halo Wars hosts read joins this way). false: always the sender's LAN address.",
+"changed": false
+},
+"xnet_vdp_insecure_plain": {
+"name": "xnet_vdp_insecure_plain",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "A VDP socket's datagram to a plain LAN address (not a System Link peer: a title answering a broadcast) goes without the 2-byte game-data length, as a plain UDP payload. Call of Duty 4 needs it to list System Link games. false: sent as the title wrote it.",
+"changed": false
+},
+"xnet_local_ephemeral_ports": {
+"name": "xnet_local_ephemeral_ports",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "With --xnet_local_instance: a socket the game binds to port 0, or sends or connects from unbound, gets a port from this copy's own range, so the other copy knows which copy it came from; and a reply from a port this copy sent to names the copy it sent to. false: the OS picks the port and such packets show this Mac's own address.",
+"changed": false
+},
+"xnet_drop_own_broadcasts": {
+"name": "xnet_drop_own_broadcasts",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "A socket never receives the broadcasts it sent itself, as on an Xbox 360 (macOS loops each broadcast back to the sender). Other copies of macXenos on this Mac still get them. false: the title hears its own broadcasts, as before.",
+"changed": false
+},
+"xnet_drop_duplicate_datagrams": {
+"name": "xnet_drop_duplicate_datagrams",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "With --xnet_title_isolation: a socket drops a second copy of a game datagram it already delivered (same sender and sequence in its game tag). A Mac on the LAN through Wi-Fi and Ethernet receives every broadcast once per interface, and games listed it twice. false: every copy reaches the game.",
+"changed": false
+},
+"xnet_drop_unmapped_secure_sends": {
+"name": "xnet_drop_unmapped_secure_sends",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "A datagram to a secure 0.x.y.z address that no longer maps to a peer (it just left) is dropped quietly and reported as sent. false: it goes out to the 0.x.y.z address itself and fails with EHOSTUNREACH.",
+"changed": false
+},
+"xnet_overlapped_status": {
+"name": "xnet_overlapped_status",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "An overlapped receive keeps the console's status in the title's OVERLAPPED: Internal reads STATUS_PENDING (0x103) from the post until it completes, then the result (0, or 0x8007xxxx for a Winsock error) with InternalHigh the byte count (without resetting a signaled event, as measured on an Xbox 360). Forza Motorsport 2 polls Internal instead of waiting. false: the OVERLAPPED is never written, as before.",
+"changed": false
+},
+"xnet_console_reuseaddr_rules": {
+"name": "xnet_console_reuseaddr_rules",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "setsockopt(SO_REUSEADDR) on a socket where the title already turned it on fails with WSAEINVAL, as on an Xbox 360 (measured, tools/xamgen/corpus/xnet_sockopt_rules.py). false: it succeeds again, as before.",
+"changed": false
+},
+"xnet_console_sockbuf_rules": {
+"name": "xnet_console_sockbuf_rules",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Match an Xbox 360's SO_SNDBUF/SO_RCVBUF rules (measured, tools/xamgen/corpus/xnet_sockbuf.py): default 0x4000, SO_SNDBUF clamped to [1, 0xFC00] and SO_RCVBUF clamped to [0, 0xFC00], so values like 0 (Forza Motorsport 2) succeed instead of failing with WSAEINVAL on macOS. false: pass directly to the host.",
+"changed": false
+},
+"xnet_event_select_rearm": {
+"name": "xnet_event_select_rearm",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "WSAEventSelect clears the event unless a selected condition (data, a connection, room to send) holds now, and WSAWaitForMultipleEvents re-checks the selected sockets while it waits, so the event follows the socket. Crackdown re-selects before every wait and never resets the event; with the event left set its System Link join spun on recv. false: the event is only ever set, by the select itself.",
+"changed": false
+},
+"xnet_stream_wsa_errors": {
+"name": "xnet_stream_wsa_errors",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "recv and send on a TCP socket report the Winsock error when they fail (WSAEWOULDBLOCK with nothing to read on a non-blocking socket), as a console does. false: the previous call's error (often 0) is reported.",
+"changed": false
+},
+"xnet_stream_secure_peers": {
+"name": "xnet_stream_secure_peers",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "A TCP connection accepted on a secure socket names its peer by its secure address (0.x.y.z), as datagrams from it do. false: the peer's LAN address.",
+"changed": false
+},
 "strict_handle_lookup": {
 "name": "strict_handle_lookup",
 "category": "Kernel",
@@ -3219,6 +3399,15 @@
 "value": false,
 "defaultValue": false,
 "description": "Diagnostic (default off): async-I/O completion ledger for the DOA5 load-stall hunt. Logs NtCreateFile opens and NtReadFile issues (path, offset, length, sync, event, APC routine/context, io_status_block, thid/LR, bytes/status), tracks completion-APC queued-vs-delivered, and on the spin detector dumps outstanding (queued-but-undelivered) completion APCs older than a threshold. Goal: find an issued read whose completion is never delivered, or prove all I/O completed (then the queue waits on a non-I/O job). Revert before any fix.",
+"changed": false
+},
+"log_file_io": {
+"name": "log_file_io",
+"category": "Kernel",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Diagnostic: log every NtCreateFile (path, status, guest lr) and every failed or short NtReadFile.",
 "changed": false
 },
 "log_string_format_kernel_calls": {
@@ -3311,6 +3500,42 @@
 "description": "Enable PIX.",
 "changed": false
 },
+"xam_privilege_require_live": {
+"name": "xam_privilege_require_live",
+"category": "XAM",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Return ERROR_NOT_LOGGED_ON from XamUserCheckPrivilege for offline profiles instead of ERROR_SUCCESS with allowed=0. false matches an Xbox 360 offline profile and avoids aborting network init in titles such as Ghost Recon Advanced Warfighter.",
+"changed": false
+},
+"log_input_census": {
+"name": "log_input_census",
+"category": "HID",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Log each distinct input/notification API call tuple (api, arguments, result, guest caller) once, and call counts every 5 seconds. Diagnostics for titles that ignore input.",
+"changed": false
+},
+"content_open_file": {
+"name": "content_open_file",
+"category": "Content",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "XamContentOpenFile mounts the content package stored in a file (the Family Games demo disc opens its demos this way). Off restores the old stub, which reports every file as missing.",
+"changed": false
+},
+"swap_disc_restore_launch_disc": {
+"name": "swap_disc_restore_launch_disc",
+"category": "Content",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "When a title swaps back to the disc it was launched from, point game: and d: back at that disc (they stay on the other disc image otherwise).",
+"changed": false
+},
 "license_mask": {
 "name": "license_mask",
 "category": "Content",
@@ -3383,6 +3608,24 @@
 "description": "Enable Avatar Initialization\nOnly set true when testing Avatar games. Certain games may crash due to requirement of full avatar implementation.",
 "changed": false
 },
+"xnet_version_mismatch": {
+"name": "xnet_version_mismatch",
+"category": "Network",
+"type": "string",
+"value": "warn",
+"defaultValue": "warn",
+"description": "What to do with a System Link peer whose macXenos uses a different networking version (docs/dev/system_link_protocol.md). \"warn\": log it, and tell the user once a game joins that peer; play goes on. \"refuse\": no game traffic with that peer (a version 0 peer included): joins fail, and the user is told why.",
+"changed": false
+},
+"xnet_title_isolation": {
+"name": "xnet_title_isolation",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Each System Link datagram carries a small macXenos tag with the game's title ID (System Link networking v2), and a copy hands a game only datagrams from the same game, as a console's per-title encryption does: different games sharing a port (Halo 3 and Halo Wars both use 1001) no longer hear each other. false: datagrams go untagged, exactly as networking v1, and every game on the network hears every other on shared ports.",
+"changed": false
+},
 "xnet_resolve_own_address": {
 "name": "xnet_resolve_own_address",
 "category": "Network",
@@ -3399,6 +3642,105 @@
 "value": true,
 "defaultValue": true,
 "description": "Report the network the way a wired Xbox 360 does (measured on the console, tools/xamgen/corpus/xnet.py): XNetGetTitleXnAddr returns DHCP|GATEWAY|DNS (0x68), XNetGetEthernetLinkStatus an active 100 Mbit full-duplex link (0x0B), and a new live listener is not told the link went down. Otherwise EA's DirtySock (Madden NFL 06) never sees a usable link and polls XNetGetTitleXnAddr on every tick. false restores the old static-address, no-link reports.",
+"changed": false
+},
+"xnet_lan_ip": {
+"name": "xnet_lan_ip",
+"category": "Network",
+"type": "string",
+"value": "",
+"defaultValue": "",
+"description": "Override IPv4 address reported by XNetGetTitleXnAddr (empty = auto-detect active LAN interface, fallback 127.0.0.1).",
+"changed": false
+},
+"xnet_follow_address_changes": {
+"name": "xnet_follow_address_changes",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Follow this Mac's LAN address while running (a DHCP lease renewed to another address, as a rotating private Wi-Fi address does; the network going away and coming back): log the change, report the new address from then on, and tell known macXenos peers, which then send to the new address. A session in progress may drop. false: no watching and no telling peers (the address is still read when a game asks for it).",
+"changed": false
+},
+"xnet_mac_address": {
+"name": "xnet_mac_address",
+"category": "Network",
+"type": "string",
+"value": "",
+"defaultValue": "",
+"description": "Override 6-byte MAC address (XX:XX:XX:XX:XX:XX) reported in XNADDR.abEnet (empty = auto-detect active LAN interface MAC).",
+"changed": false
+},
+"xnet_synthesize_peer_xnaddr": {
+"name": "xnet_synthesize_peer_xnaddr",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "XNetInAddrToXnAddr answers for a peer this copy has only received from (no XNetXnAddrToInAddr of its own yet) with the XNADDR that peer reports: its LAN address and the MAC macXenos derives for it. A console learns it from the key exchange; Halo: Reach refuses a System Link join when the lookup fails. false restores WSAEINVAL for such peers.",
+"changed": false
+},
+"xnet_one_inaddr_per_peer": {
+"name": "xnet_one_inaddr_per_peer",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "XNetXnAddrToInAddr gives a console the same address whatever key it is mapped with (Halo Wars maps its host with the party key and then the game key). false: a new address per key.",
+"changed": false
+},
+"xnet_session_keys": {
+"name": "xnet_session_keys",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "A System Link session's key exchange key from XSessionCreate counts as registered with XNet, as on a console: a title that never calls XNetRegisterKey can still map the host (XNetXnAddrToInAddr with the session ID) and listen for QoS. Gears of War 2 and 3 and Shadowrun need it to join. false: only keys from XNetRegisterKey count (the joiner hangs or fails).",
+"changed": false
+},
+"xnet_connect_status_from_traffic": {
+"name": "xnet_connect_status_from_traffic",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "XNetGetConnectStatus reports a peer CONNECTED once secure traffic from it has arrived, as a console does, even if the title never looked it up. Far Cry 2's host answers a join request only then. false: such a peer reads LOST (never looked up) or its lookup status.",
+"changed": false
+},
+"xnet_peer_hello": {
+"name": "xnet_peer_hello",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "XNetConnect also tells the peer's macXenos this console's XNADDR (one datagram to its QoS port), the part of a console's key exchange a title can see: the peer's XNetInAddrToXnAddr then knows this console before its own lookup. The hello also carries this copy's System Link networking version, so copies notice a peer running a different version. false: no hello and no version check.",
+"changed": false
+},
+"xnet_qos_port": {
+"name": "xnet_qos_port",
+"category": "Network",
+"type": "uint",
+"value": 3075,
+"defaultValue": 3075,
+"description": "UDP port for macXenos LAN XNetQosListen / XNetQosLookup discovery and RTT probing.",
+"changed": false
+},
+"xnet_local_network_notice": {
+"name": "xnet_local_network_notice",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "When a System Link send fails because macOS Local Network access is off for macXenos (System Settings > Privacy & Security > Local Network), log it and tell the player once per session. Checked only after a title's LAN send fails, and only the system's own answer counts (a Mac without a network, or a peer that went away, gets no notice). false: no check.",
+"changed": false
+},
+"xnet_local_instance": {
+"name": "xnet_local_instance",
+"category": "Network",
+"type": "uint",
+"value": 0,
+"defaultValue": 0,
+"description": "System Link between copies of macXenos on one Mac. 0 (default): one copy per Mac. 1-4: this copy's number; give every copy its own. Copies share the Mac's address, so copy N binds the game's ports (N-1)*100 above the usual ones, reports a MAC address that carries N, and sends System Link broadcasts to every copy's ports. Copy 1 keeps the usual ports.",
 "changed": false
 },
 "avpack": {
@@ -3437,6 +3779,15 @@
 "description": "Serve the content packages a multi-disc title installs from one of its discs (the launched image or a \"(Disc N)\" image beside it) when the content root has no copy.",
 "changed": false
 },
+"content_thumbnail_beside_header": {
+"name": "content_thumbnail_beside_header",
+"category": "Content",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Keep a content package's thumbnail beside its header (Headers/<type>/<name>.thumbnail.png), not as __thumbnail.png inside the package, and hide a __thumbnail.png that earlier builds left in a package from the title. Titles that list their save folder took that file for their save (Ridge Racer 6: \"Game Data is corrupted\"). Off restores the old layout.",
+"changed": false
+},
 "logged_profile_slot_0_xuid": {
 "name": "logged_profile_slot_0_xuid",
 "category": "Profiles",
@@ -3471,6 +3822,15 @@
 "value": "",
 "defaultValue": "",
 "description": "XUID of the profile to load on boot in slot 3",
+"changed": false
+},
+"xgi_session_modify": {
+"name": "xgi_session_modify",
+"category": "Network",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "XSessionModify (XGI message 0x000B0018) succeeds. Left 4 Dead 2 sends it on both sides right after creating its System Link session. false restores the old behaviour: the message is unimplemented and fails.",
 "changed": false
 },
 "imgui_debug": {

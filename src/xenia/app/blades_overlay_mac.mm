@@ -250,7 +250,8 @@ NSString* MimeTypeFor(NSString* extension) {
 }
 // The page lives on its own xenia-blades:// scheme; a link out of it (the
 // website on About macXenos) opens in the Mac's browser rather than
-// replacing the dashboard.
+// replacing the dashboard, and a System Settings link (System Link's Local
+// Network button) opens System Settings.
 - (void)webView:(WKWebView*)webView
     decidePolicyForNavigationAction:(WKNavigationAction*)action
                     decisionHandler:
@@ -258,7 +259,8 @@ NSString* MimeTypeFor(NSString* extension) {
   NSURL* url = action.request.URL;
   NSString* scheme = url.scheme.lowercaseString;
   if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"] ||
-      [scheme isEqualToString:@"mailto"]) {
+      [scheme isEqualToString:@"mailto"] ||
+      [scheme isEqualToString:@"x-apple.systempreferences"]) {
     [[NSWorkspace sharedWorkspace] openURL:url];
     decisionHandler(WKNavigationActionPolicyCancel);
     return;
