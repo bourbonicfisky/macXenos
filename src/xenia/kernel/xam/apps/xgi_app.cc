@@ -26,6 +26,14 @@ DEFINE_bool(xgi_session_modify, true,
             "unimplemented and fails.",
             "Network");
 
+DEFINE_bool(xgi_read_stats_empty_results, true,
+            "XUserReadStats (XGI message 0x000B0021), which fails without "
+            "Xbox LIVE, also leaves the title's results buffer empty (no "
+            "views). Left 4 Dead 2 parses it anyway; stale contents kept "
+            "Survival on its loading screen after another map. false: the "
+            "buffer is left as it was.",
+            "Kernel");
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -381,6 +389,28 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
         xe::be<uint32_t> results_guest_address;
       }* data = reinterpret_cast<XUserReadStats*>(buffer);
 
+      // No Xbox LIVE here, so the read fails. Leave the caller's results
+      // buffer as an empty result (no views) rather than as whatever it held:
+      // titles allocate it uninitialized and may parse it whatever the read
+      // returned. Left 4 Dead 2's matchmaking does, on every Survival load,
+      // once the overlapped stops reading ERROR_IO_INCOMPLETE; with a reused
+      // heap block it walked freed-heap words as thousands of leaderboard
+      // rows and never finished loading (a fresh session's zeroed block hid
+      // it).
+      if (cvars::xgi_read_stats_empty_results && data &&
+          buffer_length >= sizeof(XUserReadStats)) {
+        const uint32_t results = data->results_guest_address;
+        const uint32_t results_size = data->results_size;
+        auto* heap = results ? memory_->LookupHeap(results) : nullptr;
+        if (heap && results_size && results_size <= 0x1000000 &&
+            heap == memory_->LookupHeap(results + results_size - 1)) {
+          memory_->Zero(results, results_size);
+          XELOGI("XUserReadStats: {} XUIDs, {} views; results {:08X} ({:X} "
+                 "bytes) left empty",
+                 data->xuids_count.get(), data->specs_count.get(), results,
+                 results_size);
+        }
+      }
       return 0x80151802;  // X_ONLINE_E_LOGON_NOT_LOGGED_ON
     }
     case 0x000B0036: {

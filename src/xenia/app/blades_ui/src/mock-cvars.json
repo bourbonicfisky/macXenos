@@ -3833,6 +3833,15 @@
 "description": "XSessionModify (XGI message 0x000B0018) succeeds. Left 4 Dead 2 sends it on both sides right after creating its System Link session. false restores the old behaviour: the message is unimplemented and fails.",
 "changed": false
 },
+"xgi_read_stats_empty_results": {
+"name": "xgi_read_stats_empty_results",
+"category": "Kernel",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "XUserReadStats (XGI message 0x000B0021), which fails without Xbox LIVE, also leaves the title's results buffer empty (no views). Left 4 Dead 2 parses it anyway; stale contents kept Survival on its loading screen after another map. false: the buffer is left as it was.",
+"changed": false
+},
 "imgui_debug": {
 "name": "imgui_debug",
 "category": "UI",
