@@ -28,6 +28,7 @@ export type GlyphName =
   | "theme"
   | "motion"
   | "sound"
+  | "mic"
   | "keys"
   | "bell"
   | "question"
@@ -309,6 +310,18 @@ const shapes: Record<GlyphName, ReactNode> = {
         d="M2.8 12h18.4M12 2.8c-3.3 3.4-3.3 15 0 18.4M12 2.8c3.3 3.4 3.3 15 0 18.4M4.4 7h15.2M4.4 17h15.2"
         fill="none"
         strokeWidth="1.3"
+      />
+    </>
+  ),
+  mic: (
+    <>
+      <rect x="8.8" y="3" width="6.4" height="10.4" rx="3.2" />
+      <path
+        className="glyph-line"
+        d="M6.2 11.4a5.8 5.8 0 0 0 11.6 0M12 17.2v3.6M8.8 20.8h6.4"
+        fill="none"
+        strokeWidth="2"
+        strokeLinecap="round"
       />
     </>
   )

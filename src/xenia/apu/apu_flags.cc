@@ -14,3 +14,19 @@ DEFINE_int32(volume, 100,
              "Game sound volume, in percent (0 to 100). Applied on top of the "
              "game's own volume, without touching the host's.",
              "APU");
+DEFINE_string(
+    mic_input_device, "auto",
+    "Host audio input device for USB microphone games (e.g. Rock Band, Guitar "
+    "Hero).\n"
+    "Use: [auto, none, default, <device name>]\n"
+    " auto: Automatically uses a connected Xbox 360 / Rock Band / Guitar Hero "
+    "USB microphone.\n"
+    " none: Disable microphone input.\n"
+    " default: Use your Mac's current system default input device.\n"
+    " <device name>: Use a specific audio input device by name.",
+    "APU");
+DEFINE_string(
+    mic_input_device_2, "auto",
+    "Host audio input device for the second USB microphone slot.\n"
+    "Use: [auto, none, default, <device name>]",
+    "APU");

@@ -77,10 +77,12 @@ class BladesModel {
   PlayedTitles CollectPlayedTitles();
   void WriteTitles(StateWriter& w, const PlayedTitles& played);
   void WriteMusicPlayer(StateWriter& w);
+  void WriteAudioInputs(StateWriter& w);
   void WriteProfiles(StateWriter& w);
   void WriteApp(StateWriter& w);
 
   std::string ControllersFingerprint();
+  std::string AudioInputsFingerprint();
 
   // A profile's games, gamerscore and achievements, as its gamercard shows
   // them. Read from the profile while it is signed in, and remembered
@@ -112,6 +114,7 @@ class BladesModel {
   std::string capturing_output_;
   int capturing_slot_ = -1;
   std::string last_controllers_;
+  std::string last_audio_inputs_;
   std::function<void()> deferred_;
 };
 

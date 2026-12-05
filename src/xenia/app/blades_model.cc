@@ -36,7 +36,10 @@
 #include "xenia/app/gamer_pictures_mac.h"
 #include "xenia/ui/updater_mac.h"
 #endif
+#include "xenia/apu/audio_input_device.h"
 #include "xenia/apu/audio_media_player.h"
+#include "xenia/apu/audio_system.h"
+#include "xenia/apu/sdl/sdl_audio_input.h"
 #include "xenia/base/string_util.h"
 #include "xenia/base/system.h"
 #include "xenia/kernel/xam/profile_manager.h"
@@ -881,6 +884,28 @@ void BladesModel::WriteMusicPlayer(StateWriter& w) {
   w.EndObject();
 }
 
+void BladesModel::WriteAudioInputs(StateWriter& w) {
+  Emulator* emulator = window_.emulator();
+  apu::AudioSystem* audio = emulator ? emulator->audio_system() : nullptr;
+  std::vector<apu::AudioInputDeviceInfo> inputs =
+      (audio && audio->name() == "SDL")
+          ? audio->EnumerateInputDevices()
+          : apu::sdl::EnumerateSDLAudioInputDevices();
+  w.Key("audioInputs");
+  w.StartArray();
+  for (const auto& input : inputs) {
+    w.StartObject();
+    w.Key("name");
+    w.String(input.name.c_str());
+    w.Key("isDefault");
+    w.Bool(input.is_default);
+    w.Key("isUsbMic");
+    w.Bool(input.is_usb_mic);
+    w.EndObject();
+  }
+  w.EndArray();
+}
+
 void BladesModel::WriteProfiles(StateWriter& w) {
   Emulator* emulator = window_.emulator();
   kernel::KernelState* kernel = emulator ? emulator->kernel_state() : nullptr;
@@ -1183,10 +1208,12 @@ std::string BladesModel::BuildStateJson() {
   WriteConsole(w);
   WriteTitles(w, CollectPlayedTitles());
   WriteMusicPlayer(w);
+  WriteAudioInputs(w);
   WriteProfiles(w);
   WriteApp(w);
   w.EndObject();
   last_controllers_ = ControllersFingerprint();
+  last_audio_inputs_ = AudioInputsFingerprint();
   std::string json = buffer.GetString();
   // XE_BLADES_STATE_DUMP=<file>: keep the latest state the page was given,
   // to compare two builds' output or to capture the real app's state as a
@@ -1714,6 +1741,23 @@ std::string BladesModel::ControllersFingerprint() {
   return out;
 }
 
+std::string BladesModel::AudioInputsFingerprint() {
+  Emulator* emulator = window_.emulator();
+  apu::AudioSystem* audio = emulator ? emulator->audio_system() : nullptr;
+  std::vector<apu::AudioInputDeviceInfo> inputs =
+      (audio && audio->name() == "SDL")
+          ? audio->EnumerateInputDevices()
+          : apu::sdl::EnumerateSDLAudioInputDevices();
+  std::string out;
+  for (const auto& input : inputs) {
+    out += input.name;
+    out.push_back(input.is_default ? 'D' : 'd');
+    out.push_back(input.is_usb_mic ? 'U' : 'u');
+    out.push_back('|');
+  }
+  return out;
+}
+
 bool BladesModel::Poll() {
   Emulator* emulator = window_.emulator();
   hid::InputSystem* input = emulator ? emulator->input_system() : nullptr;
@@ -1730,6 +1774,9 @@ bool BladesModel::Poll() {
     }
   }
   if (ControllersFingerprint() != last_controllers_) {
+    push = true;
+  }
+  if (AudioInputsFingerprint() != last_audio_inputs_) {
     push = true;
   }
 #if XE_PLATFORM_MAC

@@ -102,6 +102,10 @@ export function mockState(): NativeState {
     ],
     gameFolders: { folders: ["/Volumes/Plex/Emulation/Xbox 360 Decompressed"], scanning: false, found: 0, checked: 0, total: 0 },
     musicPlayer: { available: false, state: "idle", volume: 1 },
+    audioInputs: [
+      { name: "MacBook Pro Microphone", isDefault: true, isUsbMic: false },
+      { name: "Logitech USB Microphone", isDefault: false, isUsbMic: true }
+    ],
     // In the browser the sounds come from public/dash-sounds if a developer
     // put them there (never committed).
     dashSounds: {

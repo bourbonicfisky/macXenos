@@ -98,6 +98,7 @@ KernelState::KernelState(Emulator* emulator)
   smc_ = std::make_unique<SystemManagementController>();
   xconfig_ =
       std::make_unique<XConfig>(emulator->storage_root() / "xconfig.settings");
+  mic_manager_ = std::make_unique<MicManager>(this);
 
   InitializeKernelGuestGlobals();
   kernel_version_ = KernelVersion(cvars::kernel_build_version);
@@ -126,6 +127,10 @@ KernelState::~KernelState() {
   }
 
   SetExecutableModule(nullptr);
+
+  if (mic_manager_) {
+    mic_manager_->Reset();
+  }
 
   if (dispatch_thread_running_) {
     dispatch_thread_running_ = false;
@@ -964,6 +969,9 @@ void KernelState::InitXmpVolumePatch() {
 void KernelState::TerminateTitle() {
   XELOGD("KernelState::TerminateTitle");
   xmp_volume_patch_.reset();
+  if (mic_manager_) {
+    mic_manager_->Reset();
+  }
   auto global_lock = global_critical_region_.Acquire();
 
   // Call terminate routines.

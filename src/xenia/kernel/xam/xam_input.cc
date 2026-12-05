@@ -367,7 +367,15 @@ X_HRESULT_result_t XamUserGetDeviceContext_entry(dword_t user_index,
   *out_ptr = 0;
   if (kernel_state()->xam_state()->IsUserSignedIn(user_index) ||
       (user_index & XUserIndexAny) == XUserIndexAny) {
-    if (device_type == 4 && cvars::allow_mic_initialization) {  // Microphone
+    const uint32_t mic_slot =
+        (user_index & XUserIndexAny) == XUserIndexAny
+            ? 0u
+            : static_cast<uint32_t>(user_index);
+    const bool mic_connected =
+        cvars::allow_mic_initialization ||
+        (kernel_state()->mic_manager() &&
+         kernel_state()->mic_manager()->IsMicrophoneConnected(mic_slot));
+    if (device_type == 4 && mic_connected) {  // Microphone
       *out_ptr = 6 << 28;
     } else {
       *out_ptr = (uint32_t)user_index;

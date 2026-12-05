@@ -1211,6 +1211,9 @@ void Emulator::Pause() {
   // Don't hold the lock on this (so any waits follow through)
   graphics_system_->Pause();
   audio_system_->Pause();
+  if (kernel_state_ && kernel_state_->mic_manager()) {
+    kernel_state_->mic_manager()->Pause();
+  }
 
   auto lock = global_critical_region::AcquireDirect();
   auto threads =
@@ -1242,6 +1245,9 @@ void Emulator::Resume() {
 
   graphics_system_->Resume();
   audio_system_->Resume();
+  if (kernel_state_ && kernel_state_->mic_manager()) {
+    kernel_state_->mic_manager()->Resume();
+  }
 
   auto threads =
       kernel_state()->object_table()->GetObjectsByType<kernel::XThread>(

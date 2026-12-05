@@ -52,6 +52,11 @@
 	     Without this string the prompt has no explanation. -->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>macXenos uses your local network for System Link, so games can find and join each other on Macs and other devices on your network.</string>
+	<!-- USB microphone games (Rock Band, Guitar Hero, etc.): games capture
+	     live vocals from a plugged-in USB microphone or another Mac audio
+	     input device, which macOS gates behind the Microphone permission. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>macXenos uses your microphone for games that support a USB microphone, such as Rock Band and Guitar Hero.</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.games</string>
 </dict>

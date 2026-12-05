@@ -86,6 +86,12 @@ export type MusicPlayer = {
   volume: number;
 };
 
+export type AudioInput = {
+  name: string;
+  isDefault: boolean;
+  isUsbMic: boolean;
+};
+
 export type Profile = {
   /** 16 hex digits; too wide for a JavaScript number. */
   xuid: string;
@@ -183,6 +189,7 @@ export type NativeState = {
   allGames: RecentTitle[];
   gameFolders: GameFolders;
   musicPlayer: MusicPlayer;
+  audioInputs: AudioInput[];
   profiles: Profile[];
   dashSounds: DashSounds;
   gamerPictures: GamerPictures;
@@ -368,6 +375,7 @@ function emptyState(): NativeState {
     allGames: [],
     gameFolders: { folders: [], scanning: false, found: 0, checked: 0, total: 0 },
     musicPlayer: { available: false, state: "idle", volume: 1 },
+    audioInputs: [],
     profiles: [],
     dashSounds: { status: "unavailable", error: "", asked: true },
     gamerPictures: { status: "unavailable", error: "", pictures: 0, titles: 0, bytes: 0, received: 0, total: 0 },

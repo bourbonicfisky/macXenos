@@ -34,6 +34,10 @@ class SDLAudioSystem : public AudioSystem {
                             bool need_format_conversion) override;
   void DestroyDriver(AudioDriver* driver) override;
 
+  std::vector<AudioInputDeviceInfo> EnumerateInputDevices() override;
+  std::unique_ptr<AudioInputCapture> CreateInputCapture(
+      uint32_t device_id, const std::string& device_name) override;
+
  protected:
   void Initialize() override;
 };
