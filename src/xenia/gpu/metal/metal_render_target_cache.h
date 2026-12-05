@@ -158,12 +158,18 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // does not bind it.
   static bool ClearLoadEnabled();
   bool HasPendingClearLoad(uint32_t color_index) const;
+  bool HasPendingDepthClearLoad() const;
   // The clear colour (RGBA, host attachment units) for colour attachment
-  // `color_index`, or false when no clear load is pending for it.
-  bool TakePendingClearLoad(uint32_t color_index, double clear_color[4]);
+  // `color_index`, or false when no clear load is pending for it. When
+  // `is_overwrite_out` is non-null, receives true if the deferral came from a
+  // provable full-overwrite draw (the pass may open with DontCare instead of
+  // Clear).
+  bool TakePendingClearLoad(uint32_t color_index, double clear_color[4],
+                            bool* is_overwrite_out = nullptr);
   // The depth / stencil clear for the depth attachment (both planes must be
   // bound by the pass), or false when none is pending.
-  bool TakePendingDepthClearLoad(double* clear_depth, uint32_t* clear_stencil);
+  bool TakePendingDepthClearLoad(double* clear_depth, uint32_t* clear_stencil,
+                                 bool* is_overwrite_out = nullptr);
   // Encodes the deferred materializes of every pending slot the pass does not
   // bind: colour slot i unless bit i of `bound_color_mask`, depth unless
   // `depth_bound` (both planes).
@@ -1104,6 +1110,9 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     // loads flushed back to a materialize (unbound attachment).
     uint64_t clear_loads = 0, clear_load_tiles = 0, clear_load_flushes = 0;
     uint64_t overwrite_skips = 0, overwrite_skip_tiles = 0;
+    uint64_t overwrite_packs_skipped = 0;
+    uint64_t lazy_clears_deferred = 0, lazy_clears_flushed = 0;
+    uint64_t attachment_clears_deferred = 0;
     // Materialize fate: raster-view tiles materialized from canonical, by
     // what the first draw touching them did. read = it could see the old
     // content (depth/stencil test, blending, partial write mask, pixel
@@ -1128,19 +1137,34 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // draw has written since (census only).
   std::array<uint8_t, xenos::kEdramTileCount> census_clear_tiles_ = {};
   // Per EDRAM tile: canonical holds an untouched whole-tile resolve clear of
-  // (lo, hi) (production state behind the clear load action).
+  // (lo, hi) (production state behind the clear load action). When
+  // `canonical_dirty` is 1, the clear has not yet been written to
+  // `canonical_edram_` (lazy canonical clear, XE_METAL_LAZY_CANONICAL_CLEAR=0
+  // rolls back): FlushLazyCanonicalClears materializes it into canonical_edram_
+  // before any canonical reader touches those tiles.
   struct TileClear {
     uint32_t lo = 0;
     uint32_t hi = 0;
     uint8_t uniform = 0;
+    uint8_t canonical_dirty = 0;
   };
   std::array<TileClear, xenos::kEdramTileCount> tile_clear_{};
   void SetTileClear(uint32_t start_tiles, uint32_t end_tiles, bool uniform,
-                    uint32_t lo, uint32_t hi);
+                    uint32_t lo, uint32_t hi, bool canonical_dirty = false);
   void ResetTileClears() { tile_clear_.fill(TileClear{}); }
+  bool HasLazyCanonicalClears(uint32_t start_tiles, uint32_t end_tiles) const;
+  bool FlushLazyCanonicalClears(const void* command_buffer,
+                                uint32_t start_tiles, uint32_t end_tiles);
+  bool AttachmentHasTilesOutside(
+      MetalEdramAuthorityTracker::AttachmentId attachment,
+      uint32_t rt_base_tiles, uint32_t rt_tex_end_tiles, uint32_t start_tiles,
+      uint32_t end_tiles) const;
   struct PendingClearLoad {
     bool valid = false;
+    bool is_overwrite = false;
     uint64_t attachment = 0;
+    uint32_t start_tiles = 0;
+    uint32_t end_tiles = 0;
     double color[4] = {0, 0, 0, 0};
     double depth = 0;
     uint32_t stencil = 0;
@@ -1262,6 +1286,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   void* direct_depth_fused_fwd_pipelines_[2] = {};
   void* EnsureDirectDepthStencilView();
   void* canonical_resolve_clear_pipeline_ = nullptr;
+  void* canonical_clear_tiles_pipeline_ = nullptr;
   void* canonical_color_msaa_pack_pipeline_ = nullptr;
   void* canonical_color64_msaa_pack_pipeline_ = nullptr;
   void* canonical_color_raw_msaa_pack_pipeline_ = nullptr;

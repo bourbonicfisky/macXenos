@@ -2980,6 +2980,30 @@ kernel void resolve_canonical_clear(
     canonical[(idx + 1u) % p.surface.words] = p.clear_hi;
   }
 }
+
+struct ClearTilesRangeParams {
+  uint start_tile;
+  uint tile_count;
+  uint clear_lo;
+  uint clear_hi;
+  uint words;
+};
+kernel void clear_canonical_tiles_range(
+    device uint* canonical [[buffer(0)]],
+    constant ClearTilesRangeParams& p [[buffer(1)]],
+    uint gid [[thread_position_in_grid]]) {
+  const uint words_per_tile =
+      XE_EDRAM_TILE_WIDTH_SAMPLES * XE_EDRAM_TILE_HEIGHT_SAMPLES;
+  const uint total_pairs = (p.tile_count * words_per_tile) >> 1u;
+  if (gid >= total_pairs) {
+    return;
+  }
+  const uint idx = p.start_tile * words_per_tile + (gid << 1u);
+  if (idx + 1u < p.words) {
+    canonical[idx] = p.clear_lo;
+    canonical[idx + 1u] = p.clear_hi;
+  }
+}
 )MSL";
 
 }  // namespace metal

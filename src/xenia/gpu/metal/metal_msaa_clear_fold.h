@@ -143,9 +143,124 @@ inline bool MsaaClearFoldColourFormatIsExact(
   switch (format) {
     case xenos::ColorRenderTargetFormat::k_8_8_8_8:
     case xenos::ColorRenderTargetFormat::k_2_10_10_10:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
     case xenos::ColorRenderTargetFormat::k_32_FLOAT:
     case xenos::ColorRenderTargetFormat::k_32_32_FLOAT:
       return true;
+    default:
+      return false;
+  }
+}
+
+// Formats whose host container has more precision than the guest EDRAM format
+// (so general colours quantize on pack/materialize), but where specific
+// constant clear colours (such as 0.0 / 1.0 / exact 7e3 / fixed-16 / finite
+// IEEE half) round-trip bit-exactly.
+inline bool MsaaClearFoldColourFormatSupportsValueCheck(
+    xenos::ColorRenderTargetFormat format) {
+  switch (format) {
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
+    case xenos::ColorRenderTargetFormat::k_16_16:
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16:
+    case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
+      return true;
+    default:
+      return false;
+  }
+}
+
+inline bool MsaaClearFold7e3Exact(float v) {
+  if (!std::isfinite(v) || v < 0.0f || v > 31.875f) {
+    return false;
+  }
+  if (v == 0.0f) {
+    return true;
+  }
+  // Exact 7e3: unsigned float with 7-bit mantissa, 3-bit exponent bias 3
+  // (min normal 2^-2 = 0.25, subnormal step 2^-9).
+  uint32_t bits = 0;
+  std::memcpy(&bits, &v, sizeof(bits));
+  if (bits & 0x80000000u) {
+    return false;
+  }
+  int exp = int((bits >> 23u) & 0xFFu) - 127;
+  uint32_t mant = bits & 0x7FFFFFu;
+  if (exp >= -2) {
+    return exp <= 4 && (mant & 0xFFFFu) == 0u;
+  }
+  // Subnormal 7e3: multiples of 2^-9 in (0, 2^-2).
+  if (exp < -9) {
+    return false;
+  }
+  const uint32_t shift = uint32_t(-2 - exp);  // 1..7
+  return (mant & ((1u << (16u + shift)) - 1u)) == 0u;
+}
+
+inline bool MsaaClearFoldHalfExact(float v) {
+  if (!std::isfinite(v) || std::fabs(v) > 65504.0f) {
+    return false;
+  }
+  if (v == 0.0f) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    return (bits & 0x80000000u) == 0u;
+  }
+  uint32_t bits = 0;
+  std::memcpy(&bits, &v, sizeof(bits));
+  int exp = int((bits >> 23u) & 0xFFu) - 127;
+  uint32_t mant = bits & 0x7FFFFFu;
+  if (exp >= -14) {
+    return exp <= 15 && (mant & 0x1FFFu) == 0u;
+  }
+  if (exp < -24) {
+    return false;
+  }
+  const uint32_t shift = uint32_t(-14 - exp);  // 1..10
+  return (mant & ((1u << (13u + shift)) - 1u)) == 0u;
+}
+
+inline bool MsaaClearFoldFixed16Exact(float v) {
+  if (!std::isfinite(v) || v < -32.0f || v > 32767.0f / 1024.0f) {
+    return false;
+  }
+  const float scaled = v * 1024.0f;
+  return scaled == std::floor(scaled);
+}
+
+inline bool MsaaClearFoldColourValueIsExact(
+    xenos::ColorRenderTargetFormat format, int32_t exp_bias,
+    const float colour[4]) {
+  if (MsaaClearFoldColourFormatIsExact(format)) {
+    return true;
+  }
+  if (exp_bias != 0) {
+    return false;
+  }
+  switch (format) {
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
+      return MsaaClearFold7e3Exact(colour[0]) &&
+             MsaaClearFold7e3Exact(colour[1]) &&
+             MsaaClearFold7e3Exact(colour[2]) &&
+             (colour[3] == 0.0f || colour[3] == 1.0f);
+    case xenos::ColorRenderTargetFormat::k_16_16:
+      return MsaaClearFoldFixed16Exact(colour[0]) &&
+             MsaaClearFoldFixed16Exact(colour[1]);
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16:
+      return MsaaClearFoldFixed16Exact(colour[0]) &&
+             MsaaClearFoldFixed16Exact(colour[1]) &&
+             MsaaClearFoldFixed16Exact(colour[2]) &&
+             MsaaClearFoldFixed16Exact(colour[3]);
+    case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
+      return MsaaClearFoldHalfExact(colour[0]) &&
+             MsaaClearFoldHalfExact(colour[1]);
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
+      return MsaaClearFoldHalfExact(colour[0]) &&
+             MsaaClearFoldHalfExact(colour[1]) &&
+             MsaaClearFoldHalfExact(colour[2]) &&
+             MsaaClearFoldHalfExact(colour[3]);
     default:
       return false;
   }
@@ -167,15 +282,23 @@ inline MsaaClearFoldDecision QualifyMsaaClearFold(
     const RegisterFile& regs, uint64_t vertex_shader_hash,
     uint64_t pixel_shader_hash, xenos::PrimitiveType primitive_type,
     uint32_t index_count, reg::RB_DEPTHCONTROL normalized_depth_control,
-    uint32_t normalized_color_mask) {
+    uint32_t normalized_color_mask, bool allow_expanded = false) {
   MsaaClearFoldDecision decision;
-  if (vertex_shader_hash != kMsaaClearFoldVertexShader ||
-      pixel_shader_hash != kMsaaClearFoldPixelShader) {
+  const bool pair_a = vertex_shader_hash == kMsaaClearFoldVertexShader &&
+                      pixel_shader_hash == kMsaaClearFoldPixelShader;
+  const bool pair_b = allow_expanded &&
+                      vertex_shader_hash == kMsaaClearFoldVertexShaderB &&
+                      pixel_shader_hash == kMsaaClearFoldPixelShaderB;
+  if (!pair_a && !pair_b) {
     decision.refusal = MsaaClearFoldRefusal::kShaderPair;
     return decision;
   }
-  if (primitive_type != xenos::PrimitiveType::kRectangleList ||
-      index_count != 3) {
+  const bool prim_ok =
+      primitive_type == xenos::PrimitiveType::kRectangleList &&
+      (index_count == 3 ||
+       (allow_expanded && index_count >= 3 && (index_count % 3u) == 0u &&
+        index_count <= 96u));
+  if (!prim_ok) {
     decision.refusal = MsaaClearFoldRefusal::kPrimitive;
     return decision;
   }
@@ -238,10 +361,13 @@ inline MsaaClearFoldDecision QualifyMsaaClearFold(
         decision.refusal = MsaaClearFoldRefusal::kBlending;
         return decision;
       }
-      if (!MsaaClearFoldColourFormatIsExact(
-              regs.Get<reg::RB_COLOR_INFO>(
-                      reg::RB_COLOR_INFO::rt_register_indices[i])
-                  .color_format)) {
+      const auto color_format =
+          regs.Get<reg::RB_COLOR_INFO>(
+                  reg::RB_COLOR_INFO::rt_register_indices[i])
+              .color_format;
+      if (!MsaaClearFoldColourFormatIsExact(color_format) &&
+          !(allow_expanded &&
+            MsaaClearFoldColourFormatSupportsValueCheck(color_format))) {
         decision.refusal = MsaaClearFoldRefusal::kColourFormat;
         return decision;
       }
@@ -412,8 +538,10 @@ inline bool MsaaClearFoldColour8888Word(const float colour[4],
 // shared ShaderInterpreter (the same CPU execution DrawExtentEstimator uses
 // for screen-space draws).
 struct MsaaClearFoldVertices {
-  float position[3][4] = {};
-  float interpolator0[3][4] = {};
+  static constexpr uint32_t kMaxVertices = 96;
+  uint32_t count = 3;
+  float position[kMaxVertices][4] = {};
+  float interpolator0[kMaxVertices][4] = {};
   bool has_interpolator0 = false;
 };
 
@@ -453,8 +581,10 @@ class MsaaClearFoldExportSink : public ShaderInterpreter::ExportSink {
 inline bool EvaluateMsaaClearFoldVertices(const RegisterFile& regs,
                                           ShaderInterpreter& interpreter,
                                           const Shader& vertex_shader,
-                                          MsaaClearFoldVertices& out) {
-  if (!ShaderInterpreter::CanInterpretShader(vertex_shader)) {
+                                          MsaaClearFoldVertices& out,
+                                          uint32_t index_count = 3) {
+  if (!ShaderInterpreter::CanInterpretShader(vertex_shader) || !index_count ||
+      index_count > MsaaClearFoldVertices::kMaxVertices) {
     return false;
   }
   auto draw_initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
@@ -468,8 +598,9 @@ inline bool EvaluateMsaaClearFoldVertices(const RegisterFile& regs,
   MsaaClearFoldExportSink sink;
   interpreter.SetExportSink(&sink);
   bool ok = true;
+  out.count = index_count;
   out.has_interpolator0 = true;
-  for (uint32_t i = 0; i < 3 && ok; ++i) {
+  for (uint32_t i = 0; i < index_count && ok; ++i) {
     uint32_t vertex_index =
         std::min(max_index, std::max(min_index, (i + index_offset) & 0xFFFFFF));
     sink.Reset();
@@ -507,12 +638,16 @@ inline MsaaClearFoldValueRefusal CheckMsaaClearFoldValues(
     const RegisterFile& regs, const MsaaClearFoldVertices& v,
     bool colour_written, bool half_pixel_offset_enabled) {
   auto vte = regs.Get<reg::PA_CL_VTE_CNTL>();
-  for (uint32_t i = 0; i < 3; ++i) {
+  const uint32_t count = std::min(v.count, MsaaClearFoldVertices::kMaxVertices);
+  if (!count) {
+    return MsaaClearFoldValueRefusal::kVertexEvaluation;
+  }
+  for (uint32_t i = 0; i < count; ++i) {
     if (!vte.vtx_xy_fmt && v.position[i][3] != 1.0f) {
       return MsaaClearFoldValueRefusal::kHomogeneousW;
     }
   }
-  for (uint32_t i = 1; i < 3; ++i) {
+  for (uint32_t i = 1; i < count; ++i) {
     if (std::memcmp(&v.position[i][2], &v.position[0][2], sizeof(float))) {
       return MsaaClearFoldValueRefusal::kDepthVaries;
     }
@@ -535,7 +670,7 @@ inline MsaaClearFoldValueRefusal CheckMsaaClearFoldValues(
     offset_x += 0.5f;
     offset_y += 0.5f;
   }
-  for (uint32_t i = 0; i < 3; ++i) {
+  for (uint32_t i = 0; i < count; ++i) {
     float x = v.position[i][0] + offset_x;
     float y = v.position[i][1] + offset_y;
     if (x != std::floor(x) || y != std::floor(y)) {

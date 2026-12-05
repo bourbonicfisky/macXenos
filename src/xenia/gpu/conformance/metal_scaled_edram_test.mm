@@ -1193,6 +1193,102 @@ TEST_CASE("Tight materialize pass preserves rows below misaligned work_height",
   }
 }
 
+TEST_CASE("Scaled canonical EDRAM: lazy tile-range clear matches resolve_canonical_clear",
+          "[metal][scaled_edram][lazy_clear]") {
+  const uint32_t scales[][2] = {{1, 1}, {2, 2}, {3, 3}};
+  for (const auto& sc : scales) {
+    const uint32_t sx = sc[0], sy = sc[1];
+    ScaledMsl msl;
+    if (!msl.Init(sx, sy)) {
+      WARN("No Metal device available");
+      return;
+    }
+    id<MTLFunction> fn_ref =
+        [msl.library newFunctionWithName:@"resolve_canonical_clear"];
+    id<MTLFunction> fn_fast =
+        [msl.library newFunctionWithName:@"clear_canonical_tiles_range"];
+    REQUIRE(fn_ref != nil);
+    REQUIRE(fn_fast != nil);
+    NSError* err = nil;
+    id<MTLComputePipelineState> pso_ref =
+        [msl.device newComputePipelineStateWithFunction:fn_ref error:&err];
+    REQUIRE(pso_ref != nil);
+    id<MTLComputePipelineState> pso_fast =
+        [msl.device newComputePipelineStateWithFunction:fn_fast error:&err];
+    REQUIRE(pso_fast != nil);
+
+    const uint32_t words_per_tile = 80u * 16u * sx * sy;
+    const uint32_t total_tiles = 12u;
+    const uint32_t total_words = total_tiles * words_per_tile;
+    const size_t buf_bytes = size_t(total_words) * sizeof(uint32_t);
+    id<MTLBuffer> buf_ref =
+        [msl.device newBufferWithLength:buf_bytes
+                                options:MTLResourceStorageModeShared];
+    id<MTLBuffer> buf_fast =
+        [msl.device newBufferWithLength:buf_bytes
+                                options:MTLResourceStorageModeShared];
+    REQUIRE(buf_ref != nil);
+    REQUIRE(buf_fast != nil);
+
+    struct Case {
+      uint32_t msaa;
+      uint32_t is_depth;
+      uint32_t fmt_log2;
+      uint32_t lo;
+      uint32_t hi;
+    };
+    const Case cases[] = {
+        {0u, 0u, 0u, 0xA1B2C3D4u, 0xA1B2C3D4u},  // 1x 32bpp color
+        {2u, 1u, 0u, 0x7F80005Au, 0x7F80005Au},  // 4x depth+stencil
+        {1u, 0u, 1u, 0x11223344u, 0x55667788u},  // 2x 64bpp color
+    };
+    for (const auto& c : cases) {
+      std::memset(buf_ref.contents, 0xCC, buf_bytes);
+      std::memset(buf_fast.contents, 0xCC, buf_bytes);
+      const uint32_t base_tile = 2u;
+      const uint32_t pitch_tiles = 3u;
+      const uint32_t rows_tiles = 2u;
+      const uint32_t tile_w = (80u >> c.fmt_log2) >> (c.msaa >= 2u ? 1u : 0u);
+      const uint32_t tile_h = 16u >> (c.msaa >= 1u ? 1u : 0u);
+      const uint32_t width = pitch_tiles * tile_w;
+      const uint32_t height = rows_tiles * tile_h;
+      struct RefParams {
+        uint32_t base, pitch, msaa, is_depth, fmt_log2, words;
+        uint32_t source_x, source_y, width, height, clear_lo, clear_hi;
+      } ref_p{base_tile, pitch_tiles, c.msaa, c.is_depth, c.fmt_log2,
+              total_words, 0u, 0u, width, height, c.lo, c.hi};
+      struct FastParams {
+        uint32_t start_tile, tile_count, clear_lo, clear_hi, words;
+      } fast_p{base_tile, pitch_tiles * rows_tiles, c.lo, c.hi, total_words};
+
+      id<MTLCommandBuffer> cb = [msl.queue commandBuffer];
+      id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+      [enc setComputePipelineState:pso_ref];
+      [enc setBuffer:buf_ref offset:0 atIndex:0];
+      [enc setBytes:&ref_p length:sizeof(ref_p) atIndex:1];
+      [enc dispatchThreadgroups:MTLSizeMake((width * sx + 7u) / 8u,
+                                            (height * sy + 7u) / 8u,
+                                            1u << c.msaa)
+          threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+      [enc setComputePipelineState:pso_fast];
+      [enc setBuffer:buf_fast offset:0 atIndex:0];
+      [enc setBytes:&fast_p length:sizeof(fast_p) atIndex:1];
+      const uint32_t total_pairs =
+          (fast_p.tile_count * words_per_tile) >> 1u;
+      [enc dispatchThreads:MTLSizeMake(total_pairs, 1, 1)
+          threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+      [enc endEncoding];
+      [cb commit];
+      [cb waitUntilCompleted];
+      REQUIRE(cb.error == nil);
+
+      INFO("scale=" << sx << "x" << sy << " msaa=" << c.msaa
+                    << " depth=" << c.is_depth << " fmt_log2=" << c.fmt_log2);
+      CHECK(std::memcmp(buf_ref.contents, buf_fast.contents, buf_bytes) == 0);
+    }
+  }
+}
+
 }  // namespace test
 }  // namespace gpu
 }  // namespace xe

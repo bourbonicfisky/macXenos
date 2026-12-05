@@ -396,10 +396,14 @@ class MetalCommandProcessor : public CommandProcessor {
   // XE_METAL_PASS_CENSUS=1 (exact-1, default OFF): observational draw-pass
   // census (reduce-metal-draw-pass-traffic task 0.1).
   static bool PassCensusEnabled();
+  // Whether the draw opening the current pass writes every sample of the
+  // attachment `texture` in `slot` (0 depth/stencil, 1 + i colour i) over its
+  // whole texture (XE_METAL_FIRST_DRAW_LOAD_SKIP=0 rolls back).
+  bool FirstDrawOverwritesAttachment(uint32_t slot, void* texture) const;
   // Materialize overwrite skip (XE_METAL_OVERWRITE_SKIP): for a single guest
-  // rectangle, the render target slots (bit 0 depth and stencil, 1 + i colour
-  // i) whose every sample it writes, and the guest pixel rectangle it covers
-  // (the vertex shader runs on the CPU for its 3 vertices).
+  // rectangle / fullscreen primitive, the render target slots (bit 0 depth and
+  // stencil, 1 + i colour i) whose every sample it writes, and the guest pixel
+  // rectangle it covers.
   uint32_t ComputeDrawOverwrite(xenos::PrimitiveType prim_type,
                                 const Shader* vertex_shader,
                                 const Shader* pixel_shader,
@@ -805,6 +809,12 @@ class MetalCommandProcessor : public CommandProcessor {
   // attachment-less pass (renderTargetWidth/Height = 1) instead of requiring
   // bound render targets.
   bool memexport_pass_ = false;
+  // First-draw load skip (XE_METAL_FIRST_DRAW_LOAD_SKIP=0 rolls back): the
+  // overwrite slots and guest pixel rectangle of the draw that is about to
+  // open a pass (ComputeDrawOverwrite), set by IssueDraw around
+  // BeginFrameEncoder only.
+  uint32_t pass_first_draw_overwrite_slots_ = 0;
+  float pass_first_draw_overwrite_rect_[4] = {};
   // Set while encoding a pixel-shader memexport draw that binds no render
   // target: BeginFrameEncoder attaches only a scratch depth of
   // pixel_export_extent_ (guest scissor, power-of-two bucketed).

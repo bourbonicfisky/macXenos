@@ -661,6 +661,7 @@ void MetalRenderTargetCache::Shutdown() {
     release_compute_pipeline(direct_depth_fused_fwd_pipelines_[i]);
   }
   release_compute_pipeline(canonical_resolve_clear_pipeline_);
+  release_compute_pipeline(canonical_clear_tiles_pipeline_);
   if (canonical_color_msaa_pack_pipeline_) {
     id<MTLComputePipelineState> released =
         (__bridge_transfer id<MTLComputePipelineState>)
@@ -1691,6 +1692,9 @@ bool MetalRenderTargetCache::EncodeCanonicalAuthorityOperation(
   if (!materialize) {
     // A pack rewrites canonical: no longer an untouched clear.
     SetTileClear(operation.start_tiles, operation.end_tiles, false, 0, 0);
+  } else if (!FlushLazyCanonicalClears(command_buffer, operation.start_tiles,
+                                       operation.end_tiles)) {
+    return false;
   }
   if (MetalCommandProcessor::PassCensusEnabled()) {
     const uint32_t r = uint32_t(sync_requester_);
@@ -1854,18 +1858,30 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
             operations.size(), materialize_first, why, a, b);
       }
     };
-    const bool clear_load_format =
-        render_target->key().is_depth
-            ? slot == 0
-            : (slot != 0 &&
-               (render_target->key().GetColorFormat() ==
-                    xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
-                render_target->key().GetColorFormat() ==
-                    xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA));
-    if (ClearLoadEnabled() && materialize_first < operations.size() &&
-        !clear_load_format) {
-      clear_load_decline("format", 0, 0);
-    }
+    const bool clear_load_slot_ok =
+        render_target->key().is_depth ? (slot == 0) : (slot != 0);
+    // Guard against MTLLoadActionClear / DontCare clobbering live rows owned
+    // by this attachment outside [start_tiles, end_tiles).
+    const RenderTargetKey& rt_key = render_target->key();
+    const uint32_t rt_pitch = rt_key.GetPitchTiles();
+    const uint32_t rt_tile_height_host =
+        (xenos::kEdramTileHeightSamples >>
+         uint32_t(rt_key.msaa_samples >= xenos::MsaaSamples::k2X)) *
+        draw_resolution_scale_y();
+    const uint32_t rt_tex_height =
+        static_cast<MetalRenderTarget*>(render_target)->texture_height();
+    const uint32_t rt_tex_tile_rows =
+        rt_tile_height_host
+            ? (rt_tex_height + rt_tile_height_host - 1u) / rt_tile_height_host
+            : 0u;
+    const uint32_t rt_tex_end_tiles =
+        rt_pitch ? std::min<uint32_t>(rt_base_tiles + rt_tex_tile_rows * rt_pitch,
+                                      xenos::kEdramTileCount)
+                 : end_tiles;
+    const bool safe_clear_load_texture =
+        !aliased_depth_slot &&
+        !AttachmentHasTilesOutside(attachment, rt_base_tiles, rt_tex_end_tiles,
+                                   start_tiles, end_tiles);
     // Overwrite skip: this draw writes every sample of the whole span, so the
     // materialized content is never observed (any format: the clear value is
     // arbitrary).
@@ -1873,21 +1889,20 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
     if (((draw_overwrite_slots_ >> slot) & 1) &&
         materialize_first < operations.size() && end_tiles > start_tiles &&
         end_tiles <= xenos::kEdramTileCount) {
-      const RenderTargetKey& rt_key = render_target->key();
-      const uint32_t pitch = rt_key.GetPitchTiles();
       const uint32_t tile_width =
           xenos::kEdramTileWidthSamples >>
           uint32_t(rt_key.msaa_samples >= xenos::MsaaSamples::k4X);
       const uint32_t tile_height =
           xenos::kEdramTileHeightSamples >>
           uint32_t(rt_key.msaa_samples >= xenos::MsaaSamples::k2X);
-      if (pitch && start_tiles >= rt_base_tiles) {
+      if (rt_pitch && start_tiles >= rt_base_tiles) {
         const float y0 =
-            float((start_tiles - rt_base_tiles) / pitch * tile_height);
+            float((start_tiles - rt_base_tiles) / rt_pitch * tile_height);
         const float y1 = float(
-            (end_tiles - rt_base_tiles + pitch - 1) / pitch * tile_height);
+            (end_tiles - rt_base_tiles + rt_pitch - 1) / rt_pitch *
+            tile_height);
         overwrite = draw_overwrite_rect_[0] <= 0.0f &&
-                    draw_overwrite_rect_[2] >= float(pitch * tile_width) &&
+                    draw_overwrite_rect_[2] >= float(rt_pitch * tile_width) &&
                     draw_overwrite_rect_[1] <= y0 &&
                     draw_overwrite_rect_[3] >= y1;
         static const bool s_ow_log =
@@ -1899,30 +1914,18 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
                  "w={} rows=[{},{}) msaa={} ops={} first_mat={}",
                  slot, overwrite ? "COVERED" : "short", draw_overwrite_rect_[0],
                  draw_overwrite_rect_[2], draw_overwrite_rect_[1],
-                 draw_overwrite_rect_[3], pitch * tile_width, y0, y1,
+                 draw_overwrite_rect_[3], rt_pitch * tile_width, y0, y1,
                  uint32_t(rt_key.msaa_samples), operations.size(),
                  materialize_first);
         }
       }
     }
     PendingClearLoad defer_value;
-    if (((ClearLoadEnabled() && clear_load_format) || overwrite) &&
-        materialize_first < operations.size() && end_tiles > start_tiles &&
-        end_tiles <= xenos::kEdramTileCount) {
-      // Encode the packs (they precede the materializes), then judge.
-      for (size_t i = 0; i < materialize_first; ++i) {
-        if (!command_buffer) {
-          command_buffer = (__bridge id<MTLCommandBuffer>)
-              command_processor_.PrepareTransferCommandBuffer(uint32_t(MetalTransferSite::kRasterViews));
-        }
-        if (!command_buffer ||
-            !EncodeCanonicalAuthorityOperation((__bridge const void*)command_buffer,
-                                               operations[i])) {
-          canonical_authority_.ResetUnknown();
-          ResetTileClears();
-          return false;
-        }
-      }
+    bool defer_is_overwrite = false;
+    size_t defer_op_begin = materialize_first;
+    if (((ClearLoadEnabled() && clear_load_slot_ok) || overwrite) &&
+        safe_clear_load_texture && materialize_first < operations.size() &&
+        end_tiles > start_tiles && end_tiles <= xenos::kEdramTileCount) {
       // Coverage: the materializes must tile [start, end) exactly, in order.
       uint32_t cursor = start_tiles;
       bool covered = true;
@@ -1937,45 +1940,97 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
         cursor = op.end_tiles;
       }
       covered = covered && cursor == end_tiles;
-      if (!covered) {
-        clear_load_decline("coverage", cursor,
-                           uint32_t(operations.size() - materialize_first));
+      // Pre-overwrite dead-pack skip (XE_METAL_OVERWRITE_SKIP_PACK=0 rolls
+      // back): when this draw provably overwrites 100% of [start_tiles,
+      // end_tiles), packing previous owners of those exact tiles into canonical
+      // EDRAM only writes bytes that are immediately invalidated. Defer both
+      // the packs and the materializes into pending_clear_load_[slot]; if the
+      // pass opens on this attachment, all of them are discarded and the
+      // attachment becomes authoritative; if flushed, all run in order.
+      static const bool s_overwrite_skip_pack = ParseMetalEnvironmentFlag(
+          std::getenv("XE_METAL_OVERWRITE_SKIP_PACK"), true);
+      bool can_defer_packs =
+          s_overwrite_skip_pack && covered && overwrite && materialize_first > 0;
+      for (size_t i = 0; i < materialize_first && can_defer_packs; ++i) {
+        const auto& op = operations[i];
+        if (op.kind != MetalEdramAuthorityTracker::SyncKind::kPackToCanonical ||
+            op.start_tiles < start_tiles || op.end_tiles > end_tiles) {
+          can_defer_packs = false;
+          break;
+        }
+        for (uint32_t other = 0; other <= xenos::kMaxColorRenderTargets;
+             ++other) {
+          if (other != slot && used[other] &&
+              GetCanonicalAttachmentId(used[other]) == op.attachment) {
+            can_defer_packs = false;
+            break;
+          }
+        }
       }
-      if (covered && overwrite) {
+      if (can_defer_packs) {
         defer_value = PendingClearLoad{};
         defer_clear = true;
+        defer_is_overwrite = true;
+        defer_op_begin = 0;
         ++pack_census_.overwrite_skips;
         pack_census_.overwrite_skip_tiles += end_tiles - start_tiles;
-      } else if (covered && !(ClearLoadEnabled() && clear_load_format)) {
-        // Overwrite-only candidate whose materializes are not one clean run.
-      } else if (covered) {
-        const TileClear& first = tile_clear_[start_tiles];
-        bool uniform = first.uniform != 0;
-        uint32_t first_bad = start_tiles;
-        for (uint32_t t = start_tiles + 1; t < end_tiles && uniform; ++t) {
-          const TileClear& tc = tile_clear_[t];
-          uniform = tc.uniform && tc.lo == first.lo && tc.hi == first.hi;
-          if (!uniform) {
-            first_bad = t;
+        pack_census_.overwrite_packs_skipped += materialize_first;
+      } else {
+        // Encode the packs (they precede the materializes), then judge.
+        for (size_t i = 0; i < materialize_first; ++i) {
+          if (!command_buffer) {
+            command_buffer = (__bridge id<MTLCommandBuffer>)
+                command_processor_.PrepareTransferCommandBuffer(uint32_t(MetalTransferSite::kRasterViews));
+          }
+          if (!command_buffer ||
+              !EncodeCanonicalAuthorityOperation((__bridge const void*)command_buffer,
+                                                 operations[i])) {
+            canonical_authority_.ResetUnknown();
+            ResetTileClears();
+            return false;
           }
         }
-        if (uniform) {
-          if (ComputeClearLoadValue(render_target->key(), first.lo, first.hi,
-                                    &defer_value)) {
-            defer_clear = true;
-            defer_lo = first.lo;
-            defer_hi = first.hi;
+        if (!covered) {
+          clear_load_decline("coverage", cursor,
+                             uint32_t(operations.size() - materialize_first));
+        }
+        if (covered && overwrite) {
+          defer_value = PendingClearLoad{};
+          defer_clear = true;
+          defer_is_overwrite = true;
+          ++pack_census_.overwrite_skips;
+          pack_census_.overwrite_skip_tiles += end_tiles - start_tiles;
+        } else if (covered && !(ClearLoadEnabled() && clear_load_slot_ok)) {
+          // Overwrite-only candidate whose materializes are not one clean run.
+        } else if (covered) {
+          const TileClear& first = tile_clear_[start_tiles];
+          bool uniform = first.uniform != 0;
+          uint32_t first_bad = start_tiles;
+          for (uint32_t t = start_tiles + 1; t < end_tiles && uniform; ++t) {
+            const TileClear& tc = tile_clear_[t];
+            uniform = tc.uniform && tc.lo == first.lo && tc.hi == first.hi;
+            if (!uniform) {
+              first_bad = t;
+            }
+          }
+          if (uniform) {
+            if (ComputeClearLoadValue(render_target->key(), first.lo, first.hi,
+                                      &defer_value)) {
+              defer_clear = true;
+              defer_lo = first.lo;
+              defer_hi = first.hi;
+            } else {
+              clear_load_decline("value", first.lo, first.hi);
+            }
           } else {
-            clear_load_decline("value", first.lo, first.hi);
+            clear_load_decline("uniform", first_bad, first.uniform);
           }
-        } else {
-          clear_load_decline("uniform", first_bad, first.uniform);
         }
-      }
-      if (!defer_clear) {
-        // Fall through to the ordinary encode of the materializes.
-        operations.erase(operations.begin(),
-                         operations.begin() + ptrdiff_t(materialize_first));
+        if (!defer_clear) {
+          // Fall through to the ordinary encode of the materializes.
+          operations.erase(operations.begin(),
+                           operations.begin() + ptrdiff_t(materialize_first));
+        }
       }
     }
     if (defer_clear) {
@@ -1988,7 +2043,10 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
       }
       PendingClearLoad& pending = pending_clear_load_[slot];
       pending.valid = true;
+      pending.is_overwrite = defer_is_overwrite;
       pending.attachment = attachment;
+      pending.start_tiles = start_tiles;
+      pending.end_tiles = end_tiles;
       for (uint32_t c = 0; c < 4; ++c) {
         pending.color[c] = defer_value.color[c];
       }
@@ -1996,7 +2054,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
       pending.stencil = defer_value.stencil;
       (void)defer_lo;
       (void)defer_hi;
-      pending.operations.assign(operations.begin() + ptrdiff_t(materialize_first),
+      pending.operations.assign(operations.begin() + ptrdiff_t(defer_op_begin),
                                 operations.end());
       // The clear needs a NEW pass: close the open render encoder exactly as
       // a materialize transfer would have.
@@ -2059,13 +2117,21 @@ bool MetalRenderTargetCache::PrepareCanonicalEdramForReadback() {
   }
   auto operations = canonical_authority_.SynchronizeCanonical(
       0, xenos::kEdramTileCount, ++canonical_authority_order_);
-  if (operations.empty()) {
+  const bool has_lazy = HasLazyCanonicalClears(0, xenos::kEdramTileCount);
+  if (operations.empty() && !has_lazy) {
     return true;
   }
   sync_requester_ = CanonicalSyncRequester::kReadback;
   id<MTLCommandBuffer> command_buffer = (__bridge id<MTLCommandBuffer>)
       command_processor_.PrepareTransferCommandBuffer(uint32_t(MetalTransferSite::kCanonicalReadback));
   if (!command_buffer) {
+    canonical_authority_.ResetUnknown();
+    ResetTileClears();
+    return false;
+  }
+  if (has_lazy &&
+      !FlushLazyCanonicalClears((__bridge const void*)command_buffer, 0,
+                                xenos::kEdramTileCount)) {
     canonical_authority_.ResetUnknown();
     ResetTileClears();
     return false;
@@ -2078,7 +2144,7 @@ bool MetalRenderTargetCache::PrepareCanonicalEdramForReadback() {
           "attachment {:016X}, tiles [{},{})",
           operation.attachment, operation.start_tiles, operation.end_tiles);
       canonical_authority_.ResetUnknown();
-    ResetTileClears();
+      ResetTileClears();
       return false;
     }
   }
@@ -2110,7 +2176,20 @@ bool MetalRenderTargetCache::PrepareCanonicalEdramForResolve(
             operation.attachment, operation.start_tiles,
             operation.end_tiles);
         canonical_authority_.ResetUnknown();
-    ResetTileClears();
+        ResetTileClears();
+        return false;
+      }
+    }
+    if (HasLazyCanonicalClears(start, end)) {
+      if (!command_buffer) {
+        command_buffer = (__bridge id<MTLCommandBuffer>)
+            command_processor_.PrepareTransferCommandBuffer(uint32_t(MetalTransferSite::kCanonicalResolve));
+      }
+      if (!command_buffer ||
+          !FlushLazyCanonicalClears((__bridge const void*)command_buffer, start,
+                                    end)) {
+        canonical_authority_.ResetUnknown();
+        ResetTileClears();
         return false;
       }
     }
@@ -2230,6 +2309,7 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
     pack_census_.mark_tiles += mark_end - mark_start;
     canonical_authority_.MarkAttachment(attachment, mark_start, mark_end,
                                         ++canonical_authority_order_);
+    SetTileClear(mark_start, mark_end, false, 0, 0);
     if (census) {
       // Census: a lower bound on pack redundancy. Behind the memo: a draw
       // whose slot memo matched re-dirtied the same tiles, and the walk
@@ -2485,6 +2565,16 @@ std::string MetalRenderTargetCache::FormatPackCensus(bool reset) {
   out += fmt::format(" | overwrite-skip: {:.2f}/frame ({:.0f} tiles/frame)",
                      double(c.overwrite_skips) / frames,
                      double(c.overwrite_skip_tiles) / frames);
+  if (c.overwrite_packs_skipped || c.lazy_clears_deferred ||
+      c.lazy_clears_flushed || c.attachment_clears_deferred) {
+    out += fmt::format(
+        " | wave1: ow_packs_skipped {:.2f}/frame lazy_clears {:.2f}/{:.2f} "
+        "att_clears_def {:.2f}/frame",
+        double(c.overwrite_packs_skipped) / frames,
+        double(c.lazy_clears_deferred) / frames,
+        double(c.lazy_clears_flushed) / frames,
+        double(c.attachment_clears_deferred) / frames);
+  }
   if (c.fate_tiles) {
     out += fmt::format(
         " | materialize fate: tiles/frame {:.0f} read {:.1f}% overwritten "
@@ -6788,41 +6878,54 @@ bool MetalRenderTargetCache::PerformCanonicalResolveClear(
       span_base == ((base_tiles + (source_y / clear_tile_h) * surface_pitch_tiles +
                      (source_x / clear_tile_w)) &
                     (xenos::kEdramTileCount - 1u));
+  // Lazy whole-tile canonical clear (XE_METAL_LAZY_CANONICAL_CLEAR=0 rolls
+  // back): when every word of every span tile is overwritten uniformly with
+  // (clear_lo, eff_hi), defer writing canonical_edram_. If the next draw
+  // consumes the tiles via ClearLoad / overwrite-skip, the canonical clear
+  // kernel never runs at all; any canonical reader flushes them first via
+  // clear_canonical_tiles_range.
+  static const bool s_lazy_clear = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_LAZY_CANONICAL_CLEAR"), true);
+  const bool defer_lazy_clear = s_lazy_clear && overwrites_all_span_tiles;
   if (!overwrites_all_span_tiles &&
       !PrepareCanonicalEdramForResolve(span_base, row_length_used, rows,
                                        span_pitch)) {
     return false;
   }
-  EdramSurfaceParams surface{
-      base_tiles, surface_pitch_tiles, msaa_samples, uint32_t(is_depth),
-      uint32_t(!is_depth && is_64bpp),
-      canonical_edram_size() / uint32_t(sizeof(uint32_t))};
-  struct ClearParams {
-    EdramSurfaceParams surface;
-    uint32_t source_x, source_y, width, height, clear_lo, clear_hi;
-  } params{surface, source_x, source_y, width, height, clear_lo, clear_hi};
-  static_assert(sizeof(ClearParams) == 12u * sizeof(uint32_t));
-  id<MTLCommandBuffer> command =
-      (__bridge id<MTLCommandBuffer>)command_buffer;
-  id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
-  encoder.label = is_depth ? @"rtcache:canonical-resolve-clear-depth"
-                           : @"rtcache:canonical-resolve-clear-color";
-  id<MTLComputePipelineState> pipeline =
-      (__bridge id<MTLComputePipelineState>)canonical_resolve_clear_pipeline_;
-  [encoder setComputePipelineState:pipeline];
-  [encoder setBuffer:(__bridge id<MTLBuffer>)canonical_edram_
-              offset:0
-             atIndex:0];
-  [encoder setBytes:&params length:sizeof(params) atIndex:1];
-  // The kernel clears every host pixel of the guest rectangle at the draw
-  // resolution scale.
-  uint32_t host_width = width * draw_resolution_scale_x();
-  uint32_t host_height = height * draw_resolution_scale_y();
-  MTLSize threads = MTLSizeMake(8, 8, 1);
-  MTLSize groups = MTLSizeMake((host_width + 7u) / 8u,
-                               (host_height + 7u) / 8u, 1u << msaa_samples);
-  [encoder dispatchThreadgroups:groups threadsPerThreadgroup:threads];
-  [encoder endEncoding];
+  if (defer_lazy_clear) {
+    ++pack_census_.lazy_clears_deferred;
+  } else {
+    EdramSurfaceParams surface{
+        base_tiles, surface_pitch_tiles, msaa_samples, uint32_t(is_depth),
+        uint32_t(!is_depth && is_64bpp),
+        canonical_edram_size() / uint32_t(sizeof(uint32_t))};
+    struct ClearParams {
+      EdramSurfaceParams surface;
+      uint32_t source_x, source_y, width, height, clear_lo, clear_hi;
+    } params{surface, source_x, source_y, width, height, clear_lo, clear_hi};
+    static_assert(sizeof(ClearParams) == 12u * sizeof(uint32_t));
+    id<MTLCommandBuffer> command =
+        (__bridge id<MTLCommandBuffer>)command_buffer;
+    id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+    encoder.label = is_depth ? @"rtcache:canonical-resolve-clear-depth"
+                             : @"rtcache:canonical-resolve-clear-color";
+    id<MTLComputePipelineState> pipeline =
+        (__bridge id<MTLComputePipelineState>)canonical_resolve_clear_pipeline_;
+    [encoder setComputePipelineState:pipeline];
+    [encoder setBuffer:(__bridge id<MTLBuffer>)canonical_edram_
+                offset:0
+               atIndex:0];
+    [encoder setBytes:&params length:sizeof(params) atIndex:1];
+    // The kernel clears every host pixel of the guest rectangle at the draw
+    // resolution scale.
+    uint32_t host_width = width * draw_resolution_scale_x();
+    uint32_t host_height = height * draw_resolution_scale_y();
+    MTLSize threads = MTLSizeMake(8, 8, 1);
+    MTLSize groups = MTLSizeMake((host_width + 7u) / 8u,
+                                 (host_height + 7u) / 8u, 1u << msaa_samples);
+    [encoder dispatchThreadgroups:groups threadsPerThreadgroup:threads];
+    [encoder endEncoding];
+  }
   // SynchronizeCanonical intentionally keeps the attachment it packed as a
   // clean cache. The clear is a new canonical producer, so invalidate every
   // cached attachment over the exact (possibly wrapped) resolve rows. Without
@@ -6849,9 +6952,13 @@ bool MetalRenderTargetCache::PerformCanonicalResolveClear(
   }
   {
     // Whole-tile clears leave every covered tile uniformly (clear_lo,
-    // clear_hi) in canonical; a partial clear leaves mixed content.
+    // eff_hi) in canonical; a partial clear leaves mixed content.
     const uint32_t tile_h = msaa_samples ? 8u : 16u;
-    const uint32_t tile_w = msaa_samples >= 2 ? 40u : 80u;
+    const uint32_t tile_w =
+        (is_64bpp ? (xenos::kEdramTileWidthSamples >> 1u)
+                  : xenos::kEdramTileWidthSamples) >>
+        uint32_t(msaa_samples >= 2u);
+    const uint32_t eff_hi = (!is_depth && is_64bpp) ? clear_hi : clear_lo;
     // Whole tile rows from x = 0 reaching into the last tile column of the
     // span: the surface's own pixels are then uniform. A surface narrower
     // than its pitch (FEAR: 768 px over 10 tiles = 800) leaves the pitch
@@ -6861,27 +6968,28 @@ bool MetalRenderTargetCache::PerformCanonicalResolveClear(
     // the surface the guest sees. A clear that starts past x = 0, skips tile
     // columns or covers partial rows leaves mixed content.
     const bool whole_tiles =
-        source_x == 0 && !(source_y % tile_h) && !(height % tile_h) &&
-        width + tile_w > row_length_used * tile_w;
+        defer_lazy_clear ||
+        (source_x == 0 && !(source_y % tile_h) && !(height % tile_h) &&
+         width + tile_w > row_length_used * tile_w);
     static const bool s_clear_log = std::getenv("XE_METAL_CLEAR_LOAD_LOG") != nullptr;
     static uint32_t s_clear_logs = 0;
     if (s_clear_log && s_clear_logs++ < 64) {
       XELOGW("MetalClearLoad clear span_base={} rows={} len={} pitch={} depth={} "
-             "msaa={} rect=({},{} {}x{}) whole={} value={:08X}:{:08X}",
+             "msaa={} rect=({},{} {}x{}) whole={} lazy={} value={:08X}:{:08X}",
              span_base, rows, row_length_used, span_pitch, is_depth ? 1 : 0,
-             msaa_samples, source_x, source_y, width, height, whole_tiles ? 1 : 0,
-             clear_lo, clear_hi);
+             msaa_samples, source_x, source_y, width, height,
+             whole_tiles ? 1 : 0, defer_lazy_clear ? 1 : 0, clear_lo, eff_hi);
     }
     for (uint32_t row = 0; row < rows; ++row) {
       uint32_t start =
           (span_base + row * span_pitch) & (xenos::kEdramTileCount - 1u);
       uint32_t first_length =
           std::min(row_length_used, xenos::kEdramTileCount - start);
-      SetTileClear(start, start + first_length, whole_tiles, clear_lo,
-                   clear_hi);
+      SetTileClear(start, start + first_length, whole_tiles, clear_lo, eff_hi,
+                   defer_lazy_clear);
       if (first_length < row_length_used) {
-        SetTileClear(0u, row_length_used - first_length, whole_tiles,
-                     clear_lo, clear_hi);
+        SetTileClear(0u, row_length_used - first_length, whole_tiles, clear_lo,
+                     eff_hi, defer_lazy_clear);
       }
     }
   }
@@ -6902,11 +7010,135 @@ bool MetalRenderTargetCache::PerformCanonicalResolveClear(
 
 void MetalRenderTargetCache::SetTileClear(uint32_t start_tiles,
                                           uint32_t end_tiles, bool uniform,
-                                          uint32_t lo, uint32_t hi) {
+                                          uint32_t lo, uint32_t hi,
+                                          bool canonical_dirty) {
   end_tiles = std::min(end_tiles, uint32_t(xenos::kEdramTileCount));
   for (uint32_t t = start_tiles; t < end_tiles; ++t) {
-    tile_clear_[t] = TileClear{lo, hi, uint8_t(uniform ? 1u : 0u)};
+    tile_clear_[t] =
+        TileClear{lo, hi, uint8_t(uniform ? 1u : 0u),
+                  uint8_t(canonical_dirty ? 1u : 0u)};
   }
+}
+
+bool MetalRenderTargetCache::HasLazyCanonicalClears(uint32_t start_tiles,
+                                                    uint32_t end_tiles) const {
+  end_tiles = std::min(end_tiles, uint32_t(xenos::kEdramTileCount));
+  for (uint32_t t = start_tiles; t < end_tiles; ++t) {
+    if (tile_clear_[t].canonical_dirty) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MetalRenderTargetCache::FlushLazyCanonicalClears(
+    const void* command_buffer, uint32_t start_tiles, uint32_t end_tiles) {
+  end_tiles = std::min(end_tiles, uint32_t(xenos::kEdramTileCount));
+  if (!HasLazyCanonicalClears(start_tiles, end_tiles)) {
+    return true;
+  }
+  if (!command_buffer || !canonical_edram_ ||
+      !EnsureCanonicalMaterializePipeline()) {
+    return false;
+  }
+  if (!canonical_clear_tiles_pipeline_) {
+    id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+    id<MTLLibrary> library =
+        (__bridge id<MTLLibrary>)canonical_materialize_library_;
+    id<MTLFunction> function =
+        [library newFunctionWithName:@"clear_canonical_tiles_range"];
+    NSError* error = nil;
+    id<MTLComputePipelineState> pipeline =
+        function ? [device newComputePipelineStateWithFunction:function
+                                                         error:&error]
+                 : nil;
+    if (!pipeline) {
+      XELOGE("MetalRenderTargetCache: clear_canonical_tiles_range pipeline "
+             "failed: {}",
+             error ? error.localizedDescription.UTF8String : "no function");
+      return false;
+    }
+    canonical_clear_tiles_pipeline_ = (__bridge_retained void*)pipeline;
+  }
+  id<MTLCommandBuffer> command =
+      (__bridge id<MTLCommandBuffer>)command_buffer;
+  id<MTLComputePipelineState> pipeline =
+      (__bridge id<MTLComputePipelineState>)canonical_clear_tiles_pipeline_;
+  id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+  encoder.label = @"rtcache:flush-lazy-canonical-clears";
+  [encoder setComputePipelineState:pipeline];
+  [encoder setBuffer:(__bridge id<MTLBuffer>)canonical_edram_
+              offset:0
+             atIndex:0];
+  const uint32_t words_per_tile =
+      edram_tile_width_samples() * edram_tile_height_samples();
+  const uint32_t total_words =
+      canonical_edram_size() / uint32_t(sizeof(uint32_t));
+  const NSUInteger threads =
+      std::min<NSUInteger>(pipeline.maxTotalThreadsPerThreadgroup, 256u);
+  uint32_t t = start_tiles;
+  while (t < end_tiles) {
+    if (!tile_clear_[t].canonical_dirty) {
+      ++t;
+      continue;
+    }
+    const uint32_t lo = tile_clear_[t].lo;
+    const uint32_t hi = tile_clear_[t].hi;
+    const uint32_t run_start = t;
+    while (t < end_tiles && tile_clear_[t].canonical_dirty &&
+           tile_clear_[t].lo == lo && tile_clear_[t].hi == hi) {
+      tile_clear_[t].canonical_dirty = 0;
+      ++t;
+    }
+    const uint32_t tile_count = t - run_start;
+    struct ClearTilesRangeParams {
+      uint32_t start_tile;
+      uint32_t tile_count;
+      uint32_t clear_lo;
+      uint32_t clear_hi;
+      uint32_t words;
+    } params{run_start, tile_count, lo, hi, total_words};
+    [encoder setBytes:&params length:sizeof(params) atIndex:1];
+    const uint32_t total_pairs = (tile_count * words_per_tile) >> 1u;
+    [encoder dispatchThreads:MTLSizeMake(total_pairs, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+    ++pack_census_.lazy_clears_flushed;
+  }
+  [encoder endEncoding];
+  return true;
+}
+
+bool MetalRenderTargetCache::AttachmentHasTilesOutside(
+    MetalEdramAuthorityTracker::AttachmentId attachment, uint32_t rt_base_tiles,
+    uint32_t rt_tex_end_tiles, uint32_t start_tiles, uint32_t end_tiles) const {
+  if (!attachment || rt_tex_end_tiles <= rt_base_tiles) {
+    return false;
+  }
+  rt_tex_end_tiles =
+      std::min(rt_tex_end_tiles, uint32_t(xenos::kEdramTileCount));
+  auto owned_by_attachment = [&](uint32_t t) {
+    const auto& state = canonical_authority_.tile(t);
+    if (state.location == MetalEdramAuthorityTracker::Location::kAttachment) {
+      return state.authority_attachment == attachment;
+    }
+    if (state.location == MetalEdramAuthorityTracker::Location::kCanonical) {
+      return state.clean_attachment == attachment;
+    }
+    return false;
+  };
+  for (uint32_t t = rt_base_tiles; t < start_tiles && t < rt_tex_end_tiles;
+       ++t) {
+    if (owned_by_attachment(t)) {
+      return true;
+    }
+  }
+  for (uint32_t t = std::max(rt_base_tiles, end_tiles); t < rt_tex_end_tiles;
+       ++t) {
+    if (owned_by_attachment(t)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool MetalRenderTargetCache::ClearLoadEnabled() {
@@ -6973,6 +7205,54 @@ float F20E4ToF32(uint32_t f24) {
   std::memcpy(&f, &bits, sizeof(f));
   return f;
 }
+// Mirrors xe_7e3_to_f32 (metal_edram_msl.h). Every 7e3 value is exact in IEEE
+// float16 and float32.
+float F7E3ToF32(uint32_t value) {
+  value &= 0x3FFu;
+  if (value == 0u) {
+    return 0.0f;
+  }
+  uint32_t mantissa = value & 0x7Fu;
+  uint32_t exponent = value >> 7u;
+  if (exponent == 0u) {
+    uint32_t lz = uint32_t(__builtin_clz(mantissa)) - 24u;
+    exponent = 1u - lz;
+    mantissa = (mantissa << lz) & 0x7Fu;
+  }
+  const uint32_t bits = ((exponent + 124u) << 23u) | (mantissa << 16u);
+  float f;
+  std::memcpy(&f, &bits, sizeof(f));
+  return f;
+}
+// Finite IEEE float16 (excluding exponent 31 and -0.0) -> exact float32.
+bool F16FiniteToF32(uint32_t h, float* out) {
+  h &= 0xFFFFu;
+  if ((h & 0x7C00u) == 0x7C00u || h == 0x8000u) {
+    return false;
+  }
+  if (h == 0u) {
+    *out = 0.0f;
+    return true;
+  }
+  const uint32_t sign = (h & 0x8000u) << 16u;
+  uint32_t exp = (h >> 10u) & 0x1Fu;
+  uint32_t mant = h & 0x3FFu;
+  if (exp == 0u) {
+    uint32_t lz = uint32_t(__builtin_clz(mant)) - 21u;
+    exp = 1u - lz;
+    mant = (mant << lz) & 0x3FFu;
+  }
+  const uint32_t bits = sign | ((exp + 112u) << 23u) | (mant << 13u);
+  std::memcpy(out, &bits, sizeof(bits));
+  return true;
+}
+bool F32FiniteNonNegZero(uint32_t bits, float* out) {
+  if ((bits & 0x7F800000u) == 0x7F800000u || bits == 0x80000000u) {
+    return false;
+  }
+  std::memcpy(out, &bits, sizeof(bits));
+  return true;
+}
 }  // namespace
 
 bool MetalRenderTargetCache::ComputeClearLoadValue(const RenderTargetKey& key,
@@ -6991,6 +7271,8 @@ bool MetalRenderTargetCache::ComputeClearLoadValue(const RenderTargetKey& key,
     out->stencil = lo & 0xFFu;
     return true;
   }
+  static const bool s_all_formats = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_CLEAR_LOAD_ALL_FORMATS"), true);
   switch (key.GetColorFormat()) {
     case xenos::ColorRenderTargetFormat::k_8_8_8_8: {
       // xe_unpack_8888 into RGBA8Unorm: byte / 255, exact.
@@ -7011,6 +7293,108 @@ bool MetalRenderTargetCache::ComputeClearLoadValue(const RenderTargetKey& key,
       out->color[3] = double(lo >> 24) / 255.0;
       return true;
     }
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10: {
+      if (!s_all_formats) {
+        return false;
+      }
+      out->color[0] = double(lo & 0x3FFu) / 1023.0;
+      out->color[1] = double((lo >> 10u) & 0x3FFu) / 1023.0;
+      out->color[2] = double((lo >> 20u) & 0x3FFu) / 1023.0;
+      out->color[3] = double(lo >> 30u) / 3.0;
+      return true;
+    }
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16: {
+      if (!s_all_formats) {
+        return false;
+      }
+      out->color[0] = double(F7E3ToF32(lo));
+      out->color[1] = double(F7E3ToF32(lo >> 10u));
+      out->color[2] = double(F7E3ToF32(lo >> 20u));
+      out->color[3] = double(float(lo >> 30u) / 3.0f);
+      return true;
+    }
+    case xenos::ColorRenderTargetFormat::k_16_16: {
+      if (!s_all_formats) {
+        return false;
+      }
+      out->color[0] =
+          double(float(int16_t(lo & 0xFFFFu)) * (1.0f / 1024.0f));
+      out->color[1] = double(float(int16_t(lo >> 16u)) * (1.0f / 1024.0f));
+      out->color[2] = 0.0;
+      out->color[3] = 1.0;
+      return true;
+    }
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16: {
+      if (!s_all_formats) {
+        return false;
+      }
+      out->color[0] =
+          double(float(int16_t(lo & 0xFFFFu)) * (1.0f / 1024.0f));
+      out->color[1] = double(float(int16_t(lo >> 16u)) * (1.0f / 1024.0f));
+      out->color[2] =
+          double(float(int16_t(hi & 0xFFFFu)) * (1.0f / 1024.0f));
+      out->color[3] = double(float(int16_t(hi >> 16u)) * (1.0f / 1024.0f));
+      return true;
+    }
+    case xenos::ColorRenderTargetFormat::k_16_16_FLOAT: {
+      if (!s_all_formats) {
+        return false;
+      }
+      float r, g;
+      if (!F16FiniteToF32(lo, &r) || !F16FiniteToF32(lo >> 16u, &g)) {
+        return false;
+      }
+      out->color[0] = double(r);
+      out->color[1] = double(g);
+      out->color[2] = 0.0;
+      out->color[3] = 0.0;
+      return true;
+    }
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT: {
+      if (!s_all_formats) {
+        return false;
+      }
+      float r, g, b, a;
+      if (!F16FiniteToF32(lo, &r) || !F16FiniteToF32(lo >> 16u, &g) ||
+          !F16FiniteToF32(hi, &b) || !F16FiniteToF32(hi >> 16u, &a)) {
+        return false;
+      }
+      out->color[0] = double(r);
+      out->color[1] = double(g);
+      out->color[2] = double(b);
+      out->color[3] = double(a);
+      return true;
+    }
+    case xenos::ColorRenderTargetFormat::k_32_FLOAT: {
+      if (!s_all_formats) {
+        return false;
+      }
+      float r;
+      if (!F32FiniteNonNegZero(lo, &r)) {
+        return false;
+      }
+      out->color[0] = double(r);
+      out->color[1] = 0.0;
+      out->color[2] = 0.0;
+      out->color[3] = 0.0;
+      return true;
+    }
+    case xenos::ColorRenderTargetFormat::k_32_32_FLOAT: {
+      if (!s_all_formats) {
+        return false;
+      }
+      float r, g;
+      if (!F32FiniteNonNegZero(lo, &r) || !F32FiniteNonNegZero(hi, &g)) {
+        return false;
+      }
+      out->color[0] = double(r);
+      out->color[1] = double(g);
+      out->color[2] = 0.0;
+      out->color[3] = 0.0;
+      return true;
+    }
     default:
       return false;
   }
@@ -7021,8 +7405,13 @@ bool MetalRenderTargetCache::HasPendingClearLoad(uint32_t color_index) const {
          pending_clear_load_[color_index + 1u].valid;
 }
 
+bool MetalRenderTargetCache::HasPendingDepthClearLoad() const {
+  return pending_clear_load_[0].valid;
+}
+
 bool MetalRenderTargetCache::TakePendingClearLoad(uint32_t color_index,
-                                                  double clear_color[4]) {
+                                                  double clear_color[4],
+                                                  bool* is_overwrite_out) {
   if (color_index >= xenos::kMaxColorRenderTargets) {
     return false;
   }
@@ -7038,17 +7427,32 @@ bool MetalRenderTargetCache::TakePendingClearLoad(uint32_t color_index,
   for (uint32_t c = 0; c < 4; ++c) {
     clear_color[c] = pending.color[c];
   }
+  if (is_overwrite_out) {
+    *is_overwrite_out = pending.is_overwrite;
+  }
+  if (pending.is_overwrite && pending.end_tiles > pending.start_tiles) {
+    // Skipped packs + materializes: this attachment becomes sole authority.
+    canonical_authority_.MarkAttachment(pending.attachment, pending.start_tiles,
+                                        pending.end_tiles,
+                                        ++canonical_authority_order_);
+    SetTileClear(pending.start_tiles, pending.end_tiles, false, 0, 0);
+  }
   for (const auto& operation : pending.operations) {
-    pack_census_.clear_load_tiles += operation.end_tiles - operation.start_tiles;
+    if (operation.kind ==
+        MetalEdramAuthorityTracker::SyncKind::kMaterializeFromCanonical) {
+      pack_census_.clear_load_tiles +=
+          operation.end_tiles - operation.start_tiles;
+    }
   }
   ++pack_census_.clear_loads;
   pending.valid = false;
+  pending.is_overwrite = false;
   pending.operations.clear();
   return true;
 }
 
-bool MetalRenderTargetCache::TakePendingDepthClearLoad(double* clear_depth,
-                                                       uint32_t* clear_stencil) {
+bool MetalRenderTargetCache::TakePendingDepthClearLoad(
+    double* clear_depth, uint32_t* clear_stencil, bool* is_overwrite_out) {
   PendingClearLoad& pending = pending_clear_load_[0];
   if (!pending.valid) {
     return false;
@@ -7059,16 +7463,30 @@ bool MetalRenderTargetCache::TakePendingDepthClearLoad(double* clear_depth,
   }
   *clear_depth = pending.depth;
   *clear_stencil = pending.stencil;
+  if (is_overwrite_out) {
+    *is_overwrite_out = pending.is_overwrite;
+  }
+  if (pending.is_overwrite && pending.end_tiles > pending.start_tiles) {
+    canonical_authority_.MarkAttachment(pending.attachment, pending.start_tiles,
+                                        pending.end_tiles,
+                                        ++canonical_authority_order_);
+    SetTileClear(pending.start_tiles, pending.end_tiles, false, 0, 0);
+  }
   // The pass opens on this clear: a pack since the deferral may have cached
   // the stencil it replaces.
   InvalidateMsaaStencilCache(
       static_cast<MetalRenderTarget*>(used[0])->msaa_texture(),
       kMsaaStencilClearLoad);
   for (const auto& operation : pending.operations) {
-    pack_census_.clear_load_tiles += operation.end_tiles - operation.start_tiles;
+    if (operation.kind ==
+        MetalEdramAuthorityTracker::SyncKind::kMaterializeFromCanonical) {
+      pack_census_.clear_load_tiles +=
+          operation.end_tiles - operation.start_tiles;
+    }
   }
   ++pack_census_.clear_loads;
   pending.valid = false;
+  pending.is_overwrite = false;
   pending.operations.clear();
   return true;
 }
@@ -7196,6 +7614,58 @@ bool MetalRenderTargetCache::PerformAttachmentColorResolveClear(
   if (uint64_t(x0) + w > texture.width || uint64_t(y0) + h > texture.height) {
     return false;
   }
+  // Compressible / MSAA whole-tile attachment clear deferral
+  // (XE_METAL_ATTACHMENT_CLEAR_LOAD=0 rolls back): when the attachment has no
+  // ShaderWrite (compressible 1x or MSAA) and this clear covers whole tiles of
+  // the entire owned span with a ClearLoad-exact value, falling back to
+  // PerformCanonicalResolveClear records a zero-GPU-cost lazy clear so the
+  // next draw pass opens with MTLLoadActionClear instead of running a separate
+  // Load+Draw+Store clear pass.
+  static const bool s_attachment_clear_load = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_ATTACHMENT_CLEAR_LOAD"), true);
+  static const bool s_lazy_clear_for_att = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_LAZY_CANONICAL_CLEAR"), true);
+  static const bool s_skip_whole_pack_for_att = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_RESOLVE_CLEAR_SKIP_PACK"), true);
+  PendingClearLoad clear_load_val;
+  const bool clear_load_exact =
+      ComputeClearLoadValue(key, clear_lo, clear_hi, &clear_load_val);
+  if (s_attachment_clear_load && s_lazy_clear_for_att &&
+      s_skip_whole_pack_for_att && ClearLoadEnabled() && clear_load_exact &&
+      (ms || !(texture.usage & MTLTextureUsageShaderWrite)) &&
+      row_length_used == span_pitch && span_pitch == surface_pitch_tiles) {
+    const uint32_t clear_tile_w =
+        (is_64bpp ? (xenos::kEdramTileWidthSamples >> 1u)
+                  : xenos::kEdramTileWidthSamples) >>
+        uint32_t(msaa_samples >= uint32_t(xenos::MsaaSamples::k4X));
+    const uint32_t clear_tile_h =
+        xenos::kEdramTileHeightSamples >>
+        uint32_t(msaa_samples >= uint32_t(xenos::MsaaSamples::k2X));
+    const uint32_t span_end = span_base + rows * span_pitch;
+    const uint32_t tile_h_host = clear_tile_h * draw_resolution_scale_y();
+    const uint32_t tex_tile_rows =
+        tile_h_host ? (uint32_t(texture.height) + tile_h_host - 1u) / tile_h_host
+                    : 0u;
+    const uint32_t rt_tex_end = std::min<uint32_t>(
+        base_tiles + tex_tile_rows * surface_pitch_tiles,
+        xenos::kEdramTileCount);
+    const bool whole_span =
+        clear_tile_w && clear_tile_h && (source_x % clear_tile_w) == 0 &&
+        (width % clear_tile_w) == 0 && (source_y % clear_tile_h) == 0 &&
+        (height % clear_tile_h) == 0 &&
+        (width / clear_tile_w) == row_length_used &&
+        (height / clear_tile_h) == rows &&
+        span_base == ((base_tiles +
+                       (source_y / clear_tile_h) * surface_pitch_tiles +
+                       (source_x / clear_tile_w)) &
+                      (xenos::kEdramTileCount - 1u)) &&
+        !AttachmentHasTilesOutside(attachment, base_tiles, rt_tex_end,
+                                   span_base, span_end);
+    if (whole_span) {
+      ++pack_census_.attachment_clears_deferred;
+      return false;
+    }
+  }
   const uint32_t clear[4] = {clear_lo, clear_hi, uint32_t(color_format),
                              uint32_t(is_64bpp)};
   id<MTLCommandBuffer> command =
@@ -7209,6 +7679,7 @@ bool MetalRenderTargetCache::PerformAttachmentColorResolveClear(
       canonical_authority_.MarkAttachment(attachment, start,
                                           start + row_length_used,
                                           ++canonical_authority_order_);
+      SetTileClear(start, start + row_length_used, false, 0, 0);
     }
     ++s_taken;
     if ((s_taken & (s_taken - 1)) == 0) {
@@ -7261,6 +7732,26 @@ bool MetalRenderTargetCache::PerformAttachmentColorResolveClear(
     mark_cleared();
     return true;
   }
+  // Full-texture clear with an exact ClearLoad value: open with
+  // MTLLoadActionClear and no draw (eliminates the full-texture DRAM Load).
+  if (x0 == 0 && y0 == 0 && w == texture.width && h == texture.height &&
+      clear_load_exact) {
+    MTLRenderPassDescriptor* pass =
+        [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = texture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(
+        clear_load_val.color[0], clear_load_val.color[1],
+        clear_load_val.color[2], clear_load_val.color[3]);
+    id<MTLRenderCommandEncoder> encoder = [command
+        renderCommandEncoderWithDescriptor:metal::MetalApplyXenosSamplePositions(
+                                               pass)];
+    encoder.label = @"rtcache:attachment-resolve-clear-color-load";
+    [encoder endEncoding];
+    mark_cleared();
+    return true;
+  }
   const uint64_t pipeline_key =
       uint64_t(texture.pixelFormat) | (uint64_t(texture.sampleCount) << 32u);
   void*& pipeline_slot = attachment_clear_pipelines_[pipeline_key];
@@ -7290,6 +7781,8 @@ bool MetalRenderTargetCache::PerformAttachmentColorResolveClear(
   }
   MTLRenderPassDescriptor* pass =
       [MTLRenderPassDescriptor renderPassDescriptor];
+  pass.renderTargetWidth = texture.width;
+  pass.renderTargetHeight = std::min<NSUInteger>(texture.height, y0 + h);
   pass.colorAttachments[0].texture = texture;
   pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
   pass.colorAttachments[0].storeAction = MTLStoreActionStore;
@@ -9497,6 +9990,10 @@ bool MetalRenderTargetCache::DumpCanonicalEdram(
       return false;
     }
     id<MTLCommandBuffer> command_buffer = [queue commandBuffer];
+    if (!FlushLazyCanonicalClears((__bridge const void*)command_buffer, 0,
+                                  xenos::kEdramTileCount)) {
+      return false;
+    }
     id<MTLBlitCommandEncoder> blit = [command_buffer blitCommandEncoder];
     blit.label = @"rtcache:canonical-dump";
     [blit copyFromBuffer:canonical
