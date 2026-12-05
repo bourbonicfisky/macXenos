@@ -1631,6 +1631,50 @@ TEST_CASE("Wave 2: direct host-to-host depth/color transfer and in-pass MRT isol
   }
 }
 
+TEST_CASE(
+    "Wave 3 MTLResidencySet heap coalescing makes suballocated textures resident",
+    "[metal][scaled_edram][wave3_residency_heap]") {
+  if (@available(macOS 15.0, *)) {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (!device) {
+      WARN("No Metal device available");
+      return;
+    }
+    MTLHeapDescriptor* hd = [[MTLHeapDescriptor alloc] init];
+    hd.size = 4u * 1024u * 1024u;
+    hd.storageMode = MTLStorageModePrivate;
+    hd.type = MTLHeapTypeAutomatic;
+    id<MTLHeap> heap = [device newHeapWithDescriptor:hd];
+    REQUIRE(heap != nil);
+
+    MTLTextureDescriptor* td = [MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                     width:64
+                                    height:64
+                                 mipmapped:NO];
+    td.storageMode = MTLStorageModePrivate;
+    td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget |
+               MTLTextureUsagePixelFormatView;
+    id<MTLTexture> tex = [heap newTextureWithDescriptor:td];
+    REQUIRE(tex != nil);
+    CHECK(tex.heap == heap);
+    id<MTLTexture> view =
+        [tex newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+    REQUIRE(view != nil);
+    CHECK(view.heap == heap);
+
+    MTLResidencySetDescriptor* rsd = [[MTLResidencySetDescriptor alloc] init];
+    rsd.initialCapacity = 8;
+    NSError* err = nil;
+    id<MTLResidencySet> set = [device newResidencySetWithDescriptor:rsd
+                                                              error:&err];
+    REQUIRE(set != nil);
+    [set addAllocation:heap];
+    [set commit];
+    CHECK(set.allocationCount == 1);
+  }
+}
+
 }  // namespace test
 }  // namespace gpu
 }  // namespace xe

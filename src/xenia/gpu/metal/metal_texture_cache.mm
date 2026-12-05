@@ -562,6 +562,7 @@ MetalTextureCache::~MetalTextureCache() {
     }
   }
   scaled_assemblies_.clear();
+  ++registry_epoch_;
   // Heap textures retain their heap; these are the cache's own references.
   for (uint32_t h = 0; h < heap_count_.load(); ++h) {
     id<MTLHeap> released = (__bridge_transfer id<MTLHeap>)heaps_[h];
@@ -646,6 +647,9 @@ bool MetalTextureCache::RetireResolvedTargetsNaming(void* texture) {
     } else {
       ++it;
     }
+  }
+  if (named) {
+    ++registry_epoch_;
   }
   return named;
 }
@@ -3509,6 +3513,16 @@ void MetalTextureCache::AppendAllTextures(std::vector<void*>& out) const {
       }
     }
   }
+  for (const auto& pair : scaled_assemblies_) {
+    if (pair.second.texture) {
+      out.push_back(pair.second.texture);
+    }
+    for (const auto& sv : pair.second.swizzle_views) {
+      if (sv.second.view) {
+        out.push_back(sv.second.view);
+      }
+    }
+  }
 }
 
 void MetalTextureCache::BindExternalSlot(uint32_t slot, void* texture_bridge) {
@@ -3906,6 +3920,7 @@ uint32_t MetalTextureCache::InvalidateRange(uint32_t base, uint32_t length,
           it->second.extent_start, it->second.extent_length);
       if (extent && invalidation->Overlaps(*extent)) {
         RetireScaledAssembly(it->second);
+        ++registry_epoch_;
         it = scaled_assemblies_.erase(it);
         ++evicted;
       } else {

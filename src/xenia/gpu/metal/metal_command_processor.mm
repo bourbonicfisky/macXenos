@@ -2575,6 +2575,7 @@ void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
     const uint32_t slot = (index - kFetchBase) / 6u;
     fetch_constant_dirty_mask_ |= 1u << slot;
     fetch_plain_known_mask_ &= ~(1u << slot);
+    fetch_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
     bind_memo_fetch_written_ |= 1u << slot;
   }
   CommandProcessor::WriteRegister(index, value);
@@ -2595,6 +2596,7 @@ void MetalCommandProcessor::OnRegistersRestoredRaw(uint32_t first_register,
        slot <= (end - 1u - kFetchBase) / 6u; ++slot) {
     fetch_constant_dirty_mask_ |= 1u << slot;
     fetch_plain_known_mask_ &= ~(1u << slot);
+    fetch_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
     bind_memo_fetch_written_ |= 1u << slot;
   }
 }
@@ -2654,6 +2656,7 @@ void MetalCommandProcessor::CommitSideCommandBuffer(uint64_t submission,
                             submit_epoch});
     }
   }];
+  FlushResidencySet();
   [command_buffer commit];
 }
 
@@ -4779,12 +4782,11 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   // faults). Textures created after this sweep are covered by the per-draw
   // loop as before.
   if (residency_set_) {
-    if (residency_set_dirty_) {
-      if (@available(macOS 15.0, *)) {
-        [(__bridge id<MTLResidencySet>)residency_set_ commit];
-      }
-      residency_set_dirty_ = false;
-      ++residency_commits_;
+    static const bool s_residency_heap_coalesce =
+        metal::ParseMetalEnvironmentFlag(
+            std::getenv("XE_METAL_RESIDENCY_HEAP_COALESCE"), true);
+    if (!s_residency_heap_coalesce) {
+      FlushResidencySet();
     }
   } else if (!deferred_pass && texture_cache_ &&
              ResidentSweepEnabled(encoder.device)) {
@@ -7342,6 +7344,7 @@ void MetalCommandProcessor::EndFrameEncoder(metal::SeamBoundaryReason reason) {
   EncodeDiscreteMirrorReadback((__bridge void*)command_buffer, submission);
   // Side loads first: the queue runs command buffers in commit order, and
   // the frame's draws read what they loaded.
+  FlushResidencySet();
   CommitSideCommandBuffer(submission, submit_epoch);
   [command_buffer commit];
   if (lazy_rearm_needed_.exchange(false, std::memory_order_acq_rel)) {
@@ -12670,6 +12673,82 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   // (a routed prep during capture would add page-granular shared-memory
   // upload records the CPU path never emits). Replays re-engage the route
   // from restored RAM.
+  static const bool s_tex_route_cache = metal::ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_TEX_ROUTE_CACHE"), true);
+  static const std::vector<uint32_t> s_skip_any_route = [] {
+    std::vector<uint32_t> v;
+    if (const char* e = std::getenv("XE_METAL_TEX_ROUTE_SKIP_ANY")) {
+      for (const char* c = e; *c;) {
+        char* end = nullptr;
+        uint32_t b = uint32_t(strtoul(c, &end, 16));
+        if (end == c) break;
+        v.push_back(b);
+        c = (*end == ',') ? end + 1 : end;
+      }
+    }
+    return v;
+  }();
+  auto get_fetch_route = [&](uint32_t fc,
+                             bool is_signed) -> const FetchRouteCacheEntry& {
+    const uint32_t cache_idx = (fc << 1u) | uint32_t(is_signed);
+    const uint64_t cache_bit = uint64_t(1u) << cache_idx;
+    if (texture_cache_) {
+      const uint64_t reg_epoch = texture_cache_->registry_epoch();
+      if (!s_tex_route_cache || fetch_route_epoch_ != reg_epoch) {
+        fetch_route_valid_mask_ = 0;
+        fetch_route_epoch_ = reg_epoch;
+      }
+    } else if (!s_tex_route_cache) {
+      fetch_route_valid_mask_ = 0;
+    }
+    if (s_tex_route_cache && (fetch_route_valid_mask_ & cache_bit)) {
+      return fetch_route_cache_[cache_idx];
+    }
+    FetchRouteCacheEntry& entry = fetch_route_cache_[cache_idx];
+    entry = FetchRouteCacheEntry{};
+    auto fetch = regs.GetTextureFetch(fc);
+    const bool servable = IsTextureFetchConstantServable(
+        fetch.type, cvars::gpu_allow_invalid_fetch_constants);
+    entry.servable = servable ? 1 : 0;
+    const uint32_t fetch_width = fetch_width_serve(fetch);
+    const uint32_t fetch_height = fetch_height_serve(fetch);
+    const uint32_t fetch_pitch_texels = fetch.pitch
+                                            ? (uint32_t(fetch.pitch) << 5)
+                                            : ((fetch_width + 31u) & ~31u);
+    bool corridor_required = false;
+    const bool shared_eligible =
+        SharedRouteEligible(fetch, is_signed, fetch_width, fetch_height,
+                            fetch_pitch_texels, &corridor_required);
+    entry.shared_eligible = shared_eligible ? 1 : 0;
+    entry.corridor_required = corridor_required ? 1 : 0;
+    const uint32_t fetch_base = uint32_t(fetch.base_address << 12);
+    const bool skip_any =
+        !s_skip_any_route.empty() &&
+        std::find(s_skip_any_route.begin(), s_skip_any_route.end(),
+                  fetch_base) != s_skip_any_route.end();
+    entry.skip_any = skip_any ? 1 : 0;
+    ResolvedFetchService svc = ResolvedFetchService::kNotResolveBacked;
+    if (texture_cache_ && fetch_base) {
+      svc = texture_cache_->ClassifyFetchService(fetch, is_signed);
+    }
+    entry.service = uint8_t(svc);
+    entry.needs_snapshot_fit =
+        (fetch_base && svc != ResolvedFetchService::kNotResolveBacked) ? 1 : 0;
+    entry.route_service_ok = RouteServiceOk(svc, fetch_base) ? 1 : 0;
+    const bool scaled =
+        draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1;
+    entry.snapshot_at_scale =
+        (scaled && texture_cache_ &&
+         (svc == ResolvedFetchService::kBridgeSnapshot ||
+          svc == ResolvedFetchService::kExactCoverSnapshot ||
+          svc == ResolvedFetchService::kScaledCoverSnapshot))
+            ? 1
+            : 0;
+    if (s_tex_route_cache) {
+      fetch_route_valid_mask_ |= cache_bit;
+    }
+    return entry;
+  };
   if (s_tex_route_enabled && shared_texture_cache_ && texture_cache_ &&
       !trace_writer_.is_open()) {
     uint32_t route_signed_mask = 0;
@@ -12677,118 +12756,82 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       if (!shader) {
         return;
       }
+      static const bool s_route_signed = [] {
+        const char* v = std::getenv("XE_METAL_TEX_ROUTE_SIGNED");
+        return !(v && v[0] == '0' && !v[1]);
+      }();
+      static const bool s_route_all_log =
+          std::getenv("XE_METAL_ROUTE_ALL_LOG") != nullptr;
+      static const bool s_route_log =
+          std::getenv("XE_METAL_TEX_ROUTE_LOG") != nullptr;
       for (const auto& binding : shader->GetTextureBindingsAfterTranslation()) {
         if (binding.fetch_constant >= xenos::kTextureFetchConstantCount ||
             (draw_shared_route_mask_ & (1u << binding.fetch_constant))) {
           continue;
         }
-        auto fetch = regs.GetTextureFetch(binding.fetch_constant);
-        if (!IsTextureFetchConstantServable(
-                fetch.type, cvars::gpu_allow_invalid_fetch_constants)) {
+        const FetchRouteCacheEntry& route =
+            get_fetch_route(binding.fetch_constant, binding.is_signed);
+        if (!route.servable || !route.shared_eligible || route.skip_any ||
+            !route.route_service_ok) {
           continue;
         }
-        // Per-dimension size (1D and 3D pack their sizes differently).
-        uint32_t fetch_width = fetch_width_serve(fetch);
-        uint32_t fetch_height = fetch_height_serve(fetch);
-        uint32_t fetch_pitch_texels = fetch.pitch
-                                          ? (uint32_t(fetch.pitch) << 5)
-                                          : ((fetch_width + 31u) & ~31u);
-        // Two mutually exclusive strict classes: the single-mip predicate keeps
-        // deciding its own class unchanged, and the mipped sibling decides the
-        // chain-bearing one. A SIGNED binding routes through its own sibling
-        // predicate and is served as an RGBA8Snorm view of the same bytes.
-        // XE_METAL_TEX_ROUTE_SIGNED=0: micro-drift bisect lever — signed
-        // bindings stay on the legacy path.
-        static const bool s_route_signed = [] {
-          const char* v = std::getenv("XE_METAL_TEX_ROUTE_SIGNED");
-          return !(v && v[0] == '0' && !v[1]);
-        }();
-        bool corridor_required = false;
-        if (!SharedRouteEligible(fetch, binding.is_signed, fetch_width,
-                                 fetch_height, fetch_pitch_texels,
-                                 &corridor_required)) {
-          continue;
-        }
-        if (binding.is_signed &&
-            (!s_route_signed ||
-             (corridor_required && !FetchOverlapsPendingGpuCurrent(fetch)))) {
-          continue;
-        }
-        // Bisect lever (any format, any service): XE_METAL_TEX_ROUTE_SKIP_ANY=
-        // <hex base,...> keeps the named fetch bases on the legacy path.
-        {
-          static const std::vector<uint32_t> s_skip_any = [] {
-            std::vector<uint32_t> v;
-            if (const char* e = std::getenv("XE_METAL_TEX_ROUTE_SKIP_ANY")) {
-              for (const char* c = e; *c;) {
-                char* end = nullptr;
-                uint32_t b = uint32_t(strtoul(c, &end, 16));
-                if (end == c) break;
-                v.push_back(b);
-                c = (*end == ',') ? end + 1 : end;
-              }
-            }
-            return v;
-          }();
-          if (!s_skip_any.empty() &&
-              std::find(s_skip_any.begin(), s_skip_any.end(),
-                        uint32_t(fetch.base_address << 12)) != s_skip_any.end()) {
+        if (binding.is_signed) {
+          if (!s_route_signed) {
             continue;
           }
-        }
-        {
-          const ResolvedFetchService mask_service =
-              texture_cache_->ClassifyFetchService(fetch, binding.is_signed);
-          if (!RouteServiceOk(mask_service, fetch.base_address << 12)) {
-            continue;
-          }
-          if (mask_service == ResolvedFetchService::kNotResolveBacked) {
-            // Route-all bisect (SF4 10395 oracle): XE_METAL_ROUTE_SKIP_BASE=
-            // <hex,...> keeps the named not-resolve-backed bases on the legacy
-            // path; XE_METAL_ROUTE_ALL_LOG=1 names every routed one (bounded,
-            // unique by base).
-            static const bool s_route_all_log =
-                std::getenv("XE_METAL_ROUTE_ALL_LOG") != nullptr;
-            const uint32_t fetch_base = fetch.base_address << 12;
-            const bool skip = false;  // skips never reach here (RouteServiceOk)
-            if (s_route_all_log) {
-              static std::set<uint32_t> s_seen;
-              if (s_seen.size() < 128 && s_seen.insert(fetch_base).second) {
-                XELOGI(
-                    "MetalRouteAll base={:08X} fmt={} {}x{} pitch={} mips={}-{} "
-                    "mip_addr={:08X} signed={} signs={}{}{}{} endian={} "
-                    "tiled={} skip={}",
-                    fetch_base, uint32_t(fetch.format), fetch_width,
-                    fetch_height, fetch_pitch_texels, fetch.mip_min_level,
-                    fetch.mip_max_level, fetch.mip_address << 12,
-                    binding.is_signed ? 1 : 0, uint32_t(fetch.sign_x),
-                    uint32_t(fetch.sign_y), uint32_t(fetch.sign_z),
-                    uint32_t(fetch.sign_w), uint32_t(fetch.endianness),
-                    uint32_t(fetch.tiled), skip ? 1 : 0);
-              }
+          if (route.corridor_required) {
+            auto fetch = regs.GetTextureFetch(binding.fetch_constant);
+            if (!FetchOverlapsPendingGpuCurrent(fetch)) {
+              continue;
             }
-            (void)skip;
           }
         }
-        // Alias-class census (micro-drift bisect, XE_METAL_TEX_ROUTE_LOG=1):
-        // the fields of every masked fmt-50 fetch, bounded.
-        static const bool s_route_log =
-            std::getenv("XE_METAL_TEX_ROUTE_LOG") != nullptr;
-        if (s_route_log &&
-            fetch.format == xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16) {
-          static uint32_t s_alias_logs = 0;
-          if (s_alias_logs++ < 16) {
+        if (s_route_all_log &&
+            ResolvedFetchService(route.service) ==
+                ResolvedFetchService::kNotResolveBacked) {
+          auto fetch = regs.GetTextureFetch(binding.fetch_constant);
+          const uint32_t fetch_base = fetch.base_address << 12;
+          static std::set<uint32_t> s_seen;
+          if (s_seen.size() < 128 && s_seen.insert(fetch_base).second) {
+            const uint32_t fetch_width = fetch_width_serve(fetch);
+            const uint32_t fetch_height = fetch_height_serve(fetch);
+            const uint32_t fetch_pitch_texels =
+                fetch.pitch ? (uint32_t(fetch.pitch) << 5)
+                            : ((fetch_width + 31u) & ~31u);
             XELOGI(
-                "MetalTexRouteAlias base={:08X} {}x{} pitch={} endian={} "
-                "signs={}{}{}{} signed={} mips={}-{} mip_addr={:08X} "
-                "packed={} swizzle={:03X}",
-                fetch.base_address << 12, fetch_width, fetch_height,
-                fetch_pitch_texels, uint32_t(fetch.endianness),
+                "MetalRouteAll base={:08X} fmt={} {}x{} pitch={} mips={}-{} "
+                "mip_addr={:08X} signed={} signs={}{}{}{} endian={} "
+                "tiled={} skip=0",
+                fetch_base, uint32_t(fetch.format), fetch_width, fetch_height,
+                fetch_pitch_texels, fetch.mip_min_level, fetch.mip_max_level,
+                fetch.mip_address << 12, binding.is_signed ? 1 : 0,
                 uint32_t(fetch.sign_x), uint32_t(fetch.sign_y),
                 uint32_t(fetch.sign_z), uint32_t(fetch.sign_w),
-                binding.is_signed ? 1 : 0, fetch.mip_min_level,
-                fetch.mip_max_level, fetch.mip_address << 12,
-                uint32_t(fetch.packed_mips), uint32_t(fetch.swizzle));
+                uint32_t(fetch.endianness), uint32_t(fetch.tiled));
+          }
+        }
+        if (s_route_log) {
+          auto fetch = regs.GetTextureFetch(binding.fetch_constant);
+          if (fetch.format == xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16) {
+            static uint32_t s_alias_logs = 0;
+            if (s_alias_logs++ < 16) {
+              const uint32_t fetch_width = fetch_width_serve(fetch);
+              const uint32_t fetch_height = fetch_height_serve(fetch);
+              const uint32_t fetch_pitch_texels =
+                  fetch.pitch ? (uint32_t(fetch.pitch) << 5)
+                              : ((fetch_width + 31u) & ~31u);
+              XELOGI(
+                  "MetalTexRouteAlias base={:08X} {}x{} pitch={} endian={} "
+                  "signs={}{}{}{} signed={} mips={}-{} mip_addr={:08X} "
+                  "packed={} swizzle={:03X}",
+                  fetch.base_address << 12, fetch_width, fetch_height,
+                  fetch_pitch_texels, uint32_t(fetch.endianness),
+                  uint32_t(fetch.sign_x), uint32_t(fetch.sign_y),
+                  uint32_t(fetch.sign_z), uint32_t(fetch.sign_w),
+                  binding.is_signed ? 1 : 0, fetch.mip_min_level,
+                  fetch.mip_max_level, fetch.mip_address << 12,
+                  uint32_t(fetch.packed_mips), uint32_t(fetch.swizzle));
+            }
           }
         }
         draw_shared_route_mask_ |= 1u << binding.fetch_constant;
@@ -13186,6 +13229,13 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       for (const auto& binding : shader->GetTextureBindingsAfterTranslation()) {
         if (binding.fetch_constant >= xenos::kTextureFetchConstantCount) {
           continue;
+        }
+        if (s_tex_route_cache) {
+          const FetchRouteCacheEntry& route =
+              get_fetch_route(binding.fetch_constant, binding.is_signed);
+          if (!route.needs_snapshot_fit) {
+            continue;
+          }
         }
         auto f = regs.GetTextureFetch(binding.fetch_constant);
         if (!(f.base_address << 12)) continue;
@@ -14364,33 +14414,23 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           // A signed binding may share a mask bit with its unsigned twin;
           // the corridor test at serve keeps ordinary signed content on the
           // byte-exact legacy path (see FetchOverlapsPendingGpuCurrent).
-          bool serve_corridor_required = false;
-          SharedRouteEligible(fetch, binding.is_signed, fetch_width_serve(fetch),
-                              fetch_height_serve(fetch),
-                              fetch_pitch_serve(fetch),
-                              &serve_corridor_required);
-          // Draw resolution scaling: the route mask is per fetch constant, so
-          // a snapshot-served binding (bridge, exact or scaled cover) can share
-          // a bit with a RAM-content twin (its signed variant). At 1x the two
-          // hold the same content; at scale only the snapshot is scaled, so it
-          // is served from the snapshot, GPU-ordered, never from the shared
-          // cache's 1x RAM load.
-          bool snapshot_binding_at_scale = false;
-          if ((draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) &&
-              texture_cache_) {
-            ResolvedFetchService binding_service =
-                texture_cache_->ClassifyFetchService(fetch, binding.is_signed);
-            snapshot_binding_at_scale =
-                binding_service == ResolvedFetchService::kBridgeSnapshot ||
-                binding_service == ResolvedFetchService::kExactCoverSnapshot ||
-                binding_service == ResolvedFetchService::kScaledCoverSnapshot;
+          // Draw resolution scaling: a snapshot-served binding (bridge, exact
+          // or scaled cover) can share a bit with a RAM-content twin; at scale
+          // only the snapshot is scaled, so it serves from the snapshot, never
+          // from the shared cache's 1x RAM load. Both properties come from
+          // get_fetch_route (per-slot cached on unchanged fetch + epoch).
+          bool route_masked = false;
+          if (shared_texture_cache_ &&
+              binding.fetch_constant < xenos::kTextureFetchConstantCount &&
+              (draw_shared_route_mask_ & (1u << binding.fetch_constant))) {
+            const FetchRouteCacheEntry& route =
+                get_fetch_route(binding.fetch_constant, binding.is_signed);
+            route_masked =
+                !route.snapshot_at_scale &&
+                (!binding.is_signed ||
+                 (s_serve_signed && (!route.corridor_required ||
+                                     FetchOverlapsPendingGpuCurrent(fetch))));
           }
-          const bool route_masked =
-              shared_texture_cache_ && !snapshot_binding_at_scale &&
-              (!binding.is_signed ||
-               (s_serve_signed && (!serve_corridor_required ||
-                                   FetchOverlapsPendingGpuCurrent(fetch)))) &&
-              (draw_shared_route_mask_ & (1u << binding.fetch_constant));
           if (route_masked) {
             routed_slot = shared_texture_cache_->GetServedSlot(
                 binding.fetch_constant, binding.is_signed);
@@ -22548,25 +22588,54 @@ void MetalCommandProcessor::InitializeResidencySet(void* device_ptr,
     }
     [queue addResidencySet:set];
     residency_set_ = (__bridge_retained void*)set;
+    // Heap coalescing (XE_METAL_RESIDENCY_HEAP_COALESCE=0 rolls back): any
+    // texture suballocated from an MTLHeap (all texture-cache, shared-cache,
+    // snapshot, and fitted textures, plus their texture views) becomes
+    // permanently resident when its owning MTLHeap is added once to the
+    // residency set. This eliminates per-frame add/remove/commit thrashing
+    // and IOGPUResourceGroupUpdateResources kernel traps (~12-28 ms/f on SR4).
+    static const bool s_residency_heap_coalesce =
+        metal::ParseMetalEnvironmentFlag(
+            std::getenv("XE_METAL_RESIDENCY_HEAP_COALESCE"), true);
+    auto residency_key = [](void* texture_bridge) -> void* {
+      if (!texture_bridge) {
+        return nullptr;
+      }
+      if (s_residency_heap_coalesce) {
+        id<MTLTexture> tex = (__bridge id<MTLTexture>)texture_bridge;
+        id<MTLHeap> heap = tex.heap;
+        if (heap) {
+          return (__bridge void*)heap;
+        }
+      }
+      return texture_bridge;
+    };
     texture_cache_->SetResidencyHooks(
-        [this](void* texture_bridge) {
-          if (!residency_members_.insert(texture_bridge).second) {
+        [this, residency_key](void* texture_bridge) {
+          void* key = residency_key(texture_bridge);
+          if (!key || !residency_members_.insert(key).second) {
             return;
           }
           if (@available(macOS 15.0, *)) {
             [(__bridge id<MTLResidencySet>)residency_set_
-                addAllocation:(__bridge id<MTLTexture>)texture_bridge];
+                addAllocation:(__bridge id<MTLAllocation>)key];
           }
           residency_set_dirty_ = true;
           ++residency_adds_;
         },
-        [this](void* texture_bridge) {
+        [this, residency_key](void* texture_bridge) {
+          if (s_residency_heap_coalesce && texture_bridge) {
+            id<MTLTexture> tex = (__bridge id<MTLTexture>)texture_bridge;
+            if (tex.heap) {
+              return;  // Owning MTLHeap stays resident until Shutdown.
+            }
+          }
           if (!residency_members_.erase(texture_bridge)) {
             return;
           }
           if (@available(macOS 15.0, *)) {
             [(__bridge id<MTLResidencySet>)residency_set_
-                removeAllocation:(__bridge id<MTLTexture>)texture_bridge];
+                removeAllocation:(__bridge id<MTLAllocation>)texture_bridge];
           }
           residency_set_dirty_ = true;
           ++residency_removes_;
@@ -22575,33 +22644,68 @@ void MetalCommandProcessor::InitializeResidencySet(void* device_ptr,
     resident_sweep_scratch_.clear();
     texture_cache_->AppendAllTextures(resident_sweep_scratch_);
     for (void* t : resident_sweep_scratch_) {
-      if (residency_members_.insert(t).second) {
-        [set addAllocation:(__bridge id<MTLTexture>)t];
+      void* key = residency_key(t);
+      if (key && residency_members_.insert(key).second) {
+        [set addAllocation:(__bridge id<MTLAllocation>)key];
         residency_set_dirty_ = true;
       }
     }
     XELOGI("MetalResidencySet: attached to the command queue (per-encoder "
-           "texture sweep off)");
+           "texture sweep off, heap_coalesce={})",
+           s_residency_heap_coalesce ? 1 : 0);
   }
+}
+
+void MetalCommandProcessor::FlushResidencySet() {
+  if (!residency_set_ || !residency_set_dirty_) {
+    return;
+  }
+  if (@available(macOS 15.0, *)) {
+    [(__bridge id<MTLResidencySet>)residency_set_ commit];
+  }
+  residency_set_dirty_ = false;
+  ++residency_commits_;
 }
 
 void MetalCommandProcessor::ReconcileResidencySet() {
   if (!residency_set_ || !texture_cache_) {
     return;
   }
+  static const bool s_residency_heap_coalesce =
+      metal::ParseMetalEnvironmentFlag(
+          std::getenv("XE_METAL_RESIDENCY_HEAP_COALESCE"), true);
   resident_sweep_scratch_.clear();
   texture_cache_->AppendAllTextures(resident_sweep_scratch_);
   texture_cache_->AppendRetiredTextures(resident_sweep_scratch_);
   if (shared_texture_cache_) {
     shared_texture_cache_->AppendAllTextures(resident_sweep_scratch_);
   }
-  std::unordered_set<void*> reachable(resident_sweep_scratch_.begin(),
-                                      resident_sweep_scratch_.end());
+  std::unordered_set<void*> reachable;
+  reachable.reserve(resident_sweep_scratch_.size() + 16);
+  if (s_residency_heap_coalesce && texture_cache_->texture_heaps_enabled()) {
+    const uint32_t heap_count = texture_cache_->texture_heap_count();
+    for (uint32_t h = 0; h < heap_count; ++h) {
+      if (void* hp = texture_cache_->texture_heap(h)) {
+        reachable.insert(hp);
+      }
+    }
+  }
   if (@available(macOS 15.0, *)) {
     id<MTLResidencySet> set = (__bridge id<MTLResidencySet>)residency_set_;
     for (void* t : resident_sweep_scratch_) {
-      if (residency_members_.insert(t).second) {
-        [set addAllocation:(__bridge id<MTLTexture>)t];
+      void* key = t;
+      if (s_residency_heap_coalesce && t) {
+        id<MTLHeap> heap = ((__bridge id<MTLTexture>)t).heap;
+        if (heap) {
+          key = (__bridge void*)heap;
+        }
+      }
+      if (!key) {
+        continue;
+      }
+      reachable.insert(key);
+      if (residency_members_.insert(key).second) {
+        [set addAllocation:(__bridge id<MTLAllocation>)key];
         residency_set_dirty_ = true;
         ++residency_adds_;
       }
@@ -22612,16 +22716,12 @@ void MetalCommandProcessor::ReconcileResidencySet() {
         ++it;
         continue;
       }
-      [set removeAllocation:(__bridge id<MTLTexture>)*it];
+      [set removeAllocation:(__bridge id<MTLAllocation>)*it];
       it = residency_members_.erase(it);
       residency_set_dirty_ = true;
       ++residency_reconcile_removes_;
     }
-    if (residency_set_dirty_) {
-      [set commit];
-      residency_set_dirty_ = false;
-      ++residency_commits_;
-    }
+    FlushResidencySet();
   }
 }
 

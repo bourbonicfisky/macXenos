@@ -654,6 +654,26 @@ class MetalCommandProcessor : public CommandProcessor {
   uint32_t fetch_plain_mask_ = 0;
   Shader::FetchStaticInfo fetch_static_info_[32] = {};
   uint32_t fetch_plain_known_mask_ = 0;
+  // Per (fetch_constant, is_signed) routing & service classification cache
+  // (XE_METAL_TEX_ROUTE_CACHE=0 rolls back). Invalidated per-slot in
+  // WriteRegister / OnRegistersRestoredRaw and bulk-invalidated whenever
+  // texture_cache_->registry_epoch() advances. Avoids repeated
+  // SharedRouteEligible + ClassifyFetchService + PrepareSnapshotFit hash
+  // lookups across the three per-binding loops inside IssueDraw.
+  struct FetchRouteCacheEntry {
+    uint8_t servable : 1;
+    uint8_t shared_eligible : 1;
+    uint8_t corridor_required : 1;
+    uint8_t skip_any : 1;
+    uint8_t route_service_ok : 1;
+    uint8_t snapshot_at_scale : 1;
+    uint8_t needs_snapshot_fit : 1;
+    uint8_t pad : 1;
+    uint8_t service;
+  };
+  FetchRouteCacheEntry fetch_route_cache_[64] = {};
+  uint64_t fetch_route_valid_mask_ = 0;
+  uint64_t fetch_route_epoch_ = ~uint64_t(0);
   // Per pixel shader (ucode hash): the fetch constants its bindings sample.
   std::unordered_map<uint64_t, uint32_t> pixel_shader_fetch_masks_;
   void WriteRegister(uint32_t index, uint32_t value) override;
@@ -1720,6 +1740,7 @@ class MetalCommandProcessor : public CommandProcessor {
            residency_commits_ = 0;
   void InitializeResidencySet(void* device_ptr, void* queue_ptr);
   void ShutdownResidencySet(void* queue_ptr);
+  void FlushResidencySet();
   // Once per swap: drop members no longer reachable (cache, parked, resolved
   // targets, shared-route views, retired-in-flight). Texture views released
   // outside the legacy drain (the shared route's binding views) would

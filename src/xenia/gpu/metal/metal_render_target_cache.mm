@@ -1839,6 +1839,15 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
   // color owner (marking it written would make it pack over the owner).
   const bool sync_aliased_depth = aliased_depth_sync_.valid;
   aliased_depth_sync_.valid = false;
+  static const bool s_memo_expand = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_RASTER_SYNC_MEMO_EXPAND"), true);
+  const uint64_t pre_sync_version = canonical_authority_.version();
+  struct SyncedSlotSpan {
+    uint32_t slot;
+    uint32_t start_tiles;
+    uint32_t end_tiles;
+  } synced_spans[1 + xenos::kMaxColorRenderTargets];
+  uint32_t synced_span_count = 0;
   for (uint32_t slot = 0; slot <= xenos::kMaxColorRenderTargets; ++slot) {
     RenderTarget* render_target = used[slot];
     const bool aliased_depth_slot = slot == 0 && sync_aliased_depth &&
@@ -1860,9 +1869,18 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
         MetalSwitchEnabled(cvars::metal_raster_sync_skip,
                            std::getenv("XE_METAL_RASTER_SYNC_SKIP"));
     RasterSyncMemo& memo = raster_sync_memo_[slot];
+    const bool has_pending_load =
+        pending_clear_load_[slot].valid || pending_in_pass_mat_[slot].valid;
+    const bool memo_range_ok =
+        (s_memo_expand && !has_pending_load)
+            ? (start_tiles >= memo.start_tiles && end_tiles <= memo.end_tiles)
+            : (memo.start_tiles == start_tiles && memo.end_tiles == end_tiles);
     if (s_sync_skip && memo.valid && memo.attachment == attachment &&
-        memo.start_tiles == start_tiles && memo.end_tiles == end_tiles &&
-        memo.version == canonical_authority_.version()) {
+        memo_range_ok && memo.version == canonical_authority_.version()) {
+      if (!aliased_depth_slot) {
+        synced_spans[synced_span_count++] = {slot, memo.start_tiles,
+                                             memo.end_tiles};
+      }
       continue;
     }
     // A deferral left by a pass that never opened: materialize it now, the
@@ -2110,17 +2128,46 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
       // Drain().
       memo = {attachment, start_tiles, end_tiles, canonical_authority_.version(),
               true};
+      if (!aliased_depth_slot) {
+        synced_spans[synced_span_count++] = {slot, start_tiles, end_tiles};
+      }
       continue;
+    }
+    // Check whether the materialize tail is a single contiguous sub-range
+    // [mat_start, mat_end) inside [start_tiles, end_tiles) (always true when
+    // `covered`, and also true for single-interval partial materializes).
+    uint32_t mat_start = start_tiles;
+    uint32_t mat_end = end_tiles;
+    bool mat_single_range = false;
+    if (materialize_first < operations.size() && end_tiles > start_tiles &&
+        end_tiles <= xenos::kEdramTileCount) {
+      mat_start = operations[materialize_first].start_tiles;
+      uint32_t mat_cursor = mat_start;
+      mat_single_range = (mat_start >= start_tiles);
+      for (size_t i = materialize_first;
+           i < operations.size() && mat_single_range; ++i) {
+        const auto& op = operations[i];
+        if (op.kind != MetalEdramAuthorityTracker::SyncKind::
+                           kMaterializeFromCanonical ||
+            op.attachment != attachment || op.start_tiles != mat_cursor ||
+            op.end_tiles <= op.start_tiles || op.end_tiles > end_tiles) {
+          mat_single_range = false;
+          break;
+        }
+        mat_cursor = op.end_tiles;
+      }
+      mat_end = mat_cursor;
     }
     // Priority 3 (Wave 2.1): Direct host-to-host cross-MSAA / same-format
     // transfer (XE_METAL_DIRECT_CROSS_MSAA=0 rolls back). Skips pack,
-    // canonical_edram_, and host_depth_lane_ completely!
-    if (DirectCrossMsaaEnabled() && !aliased_depth_slot && covered &&
+    // canonical_edram_, and host_depth_lane_ completely! Supports both
+    // full-span (`covered`) and single-interval partial sub-ranges.
+    if (DirectCrossMsaaEnabled() && !aliased_depth_slot && mat_single_range &&
         materialize_first == 1 &&
         operations[0].kind ==
             MetalEdramAuthorityTracker::SyncKind::kPackToCanonical &&
-        operations[0].start_tiles == start_tiles &&
-        operations[0].end_tiles == end_tiles) {
+        operations[0].start_tiles == mat_start &&
+        operations[0].end_tiles == mat_end) {
       RenderTarget* src_rt = FindCanonicalAttachment(operations[0].attachment);
       if (DirectTransferCompatible(src_rt, render_target)) {
         auto* dst_mrt = static_cast<MetalRenderTarget*>(render_target);
@@ -2137,18 +2184,18 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
         if (can_inpass) {
           const NSUInteger work_h = GetCanonicalRangeTextureHeight(
               rt_base_tiles, rt_pitch, uint32_t(rt_key.msaa_samples),
-              start_tiles, end_tiles, dst_tex.height,
+              mat_start, mat_end, dst_tex.height,
               draw_resolution_scale_y());
           if (work_h) {
             const NSUInteger rstart = GetCanonicalRangeTextureRowStart(
                 rt_base_tiles, rt_pitch, uint32_t(rt_key.msaa_samples),
-                start_tiles, work_h, dst_tex.height,
+                mat_start, work_h, dst_tex.height,
                 draw_resolution_scale_y());
             const bool fcover =
-                safe_clear_load_texture &&
+                covered && safe_clear_load_texture &&
                 CanonicalRangeCoversWorkArea(
                     rt_base_tiles, rt_pitch, uint32_t(rt_key.msaa_samples),
-                    start_tiles, end_tiles, work_h, dst_tex.height,
+                    mat_start, mat_end, work_h, dst_tex.height,
                     draw_resolution_scale_y()) &&
                 work_h == dst_tex.height && rstart == 0;
             PendingInPassMaterialize& pm = pending_in_pass_mat_[slot];
@@ -2158,8 +2205,8 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
             pm.full_cover = fcover;
             pm.dst_attachment = attachment;
             pm.src_attachment = operations[0].attachment;
-            pm.start_tiles = start_tiles;
-            pm.end_tiles = end_tiles;
+            pm.start_tiles = mat_start;
+            pm.end_tiles = mat_end;
             pm.row_start = uint32_t(rstart);
             pm.work_height = uint32_t(work_h);
             pm.tex_width = uint32_t(dst_tex.width);
@@ -2168,6 +2215,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
             pm.fallback_operations = std::move(operations);
             memo = {attachment, start_tiles, end_tiles,
                     canonical_authority_.version(), true};
+            synced_spans[synced_span_count++] = {slot, start_tiles, end_tiles};
             continue;
           }
         }
@@ -2180,15 +2228,16 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
         }
         if (command_buffer &&
             EncodeDirectHostTransfer((__bridge const void*)command_buffer,
-                                     src_rt, render_target, start_tiles,
-                                     end_tiles)) {
-          canonical_authority_.MarkAttachment(attachment, start_tiles,
-                                              end_tiles,
+                                     src_rt, render_target, mat_start,
+                                     mat_end)) {
+          canonical_authority_.MarkAttachment(attachment, mat_start,
+                                              mat_end,
                                               ++canonical_authority_order_);
-          SetTileClear(start_tiles, end_tiles, false, 0, 0);
+          SetTileClear(mat_start, mat_end, false, 0, 0);
           ++pack_census_.direct_transfers_outpass;
           memo = {attachment, start_tiles, end_tiles,
                   canonical_authority_.version(), true};
+          synced_spans[synced_span_count++] = {slot, start_tiles, end_tiles};
           continue;
         }
       }
@@ -2196,7 +2245,9 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
     // Priority 4 (Wave 2.2): In-pass canonical fragment materialize
     // (XE_METAL_IN_PASS_MATERIALIZE=0 rolls back). Packs (if any) encode first,
     // then the materialize itself runs as Draw 0 inside the game's render pass.
-    if (InPassMaterializeEnabled() && !aliased_depth_slot && covered) {
+    // Supports both full-span (`covered`) and single-interval partial sub-ranges
+    // (as well as 1x ShaderWrite non-raw-view color targets).
+    if (InPassMaterializeEnabled() && !aliased_depth_slot && mat_single_range) {
       auto* dst_mrt = static_cast<MetalRenderTarget*>(render_target);
       const bool dst_ms = rt_key.msaa_samples != xenos::MsaaSamples::k1X;
       id<MTLTexture> dst_tex =
@@ -2215,7 +2266,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
               sp && sp->mat_depth_sten_range != nullptr;
           if (stencil_export) {
             two_source_for_inpass = MetalSelectTwoSourceIntersections(
-                two_source_records_, rt_key.key, start_tiles, end_tiles);
+                two_source_records_, rt_key.key, mat_start, mat_end);
             if (HostLaneMode(/*materialize=*/true) == 0u) {
               two_source_for_inpass.clear();
             }
@@ -2223,8 +2274,8 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
               canon_inpass_ok = true;
               canon_hl_mode = 0;
             } else if (two_source_for_inpass.size() == 1 &&
-                       two_source_for_inpass[0].start_tiles <= start_tiles &&
-                       two_source_for_inpass[0].end_tiles >= end_tiles &&
+                       two_source_for_inpass[0].start_tiles <= mat_start &&
+                       two_source_for_inpass[0].end_tiles >= mat_end &&
                        !canonical_restore_self_check_enabled_) {
               canon_inpass_ok = true;
               canon_hl_mode = HostLaneMode(/*materialize=*/true);
@@ -2233,8 +2284,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
         } else if (!rt_key.is_depth && slot != 0) {
           const auto cf = rt_key.GetColorFormat();
           if (IsCanonicalColorFormatSupported(cf) &&
-              !IsCanonicalColorRawViewFormat(cf) &&
-              (dst_ms || !(dst_tex.usage & MTLTextureUsageShaderWrite))) {
+              !IsCanonicalColorRawViewFormat(cf)) {
             canon_inpass_ok = true;
           }
         }
@@ -2242,7 +2292,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
       if (canon_inpass_ok) {
         const NSUInteger work_h = GetCanonicalRangeTextureHeight(
             rt_base_tiles, rt_pitch, uint32_t(rt_key.msaa_samples),
-            start_tiles, end_tiles, dst_tex.height, draw_resolution_scale_y());
+            mat_start, mat_end, dst_tex.height, draw_resolution_scale_y());
         if (work_h) {
           // Encode any preceding packs first.
           for (size_t i = 0; i < materialize_first; ++i) {
@@ -2259,8 +2309,8 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
               return false;
             }
           }
-          // Flush any lazy canonical clears on [start_tiles, end_tiles).
-          if (HasLazyCanonicalClears(start_tiles, end_tiles)) {
+          // Flush any lazy canonical clears on [mat_start, mat_end).
+          if (HasLazyCanonicalClears(mat_start, mat_end)) {
             if (!command_buffer) {
               command_buffer = (__bridge id<MTLCommandBuffer>)
                   command_processor_.PrepareTransferCommandBuffer(
@@ -2268,7 +2318,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
             }
             if (!command_buffer ||
                 !FlushLazyCanonicalClears((__bridge const void*)command_buffer,
-                                          start_tiles, end_tiles)) {
+                                          mat_start, mat_end)) {
               canonical_authority_.ResetUnknown();
               ResetTileClears();
               return false;
@@ -2292,12 +2342,12 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
           }
           const NSUInteger rstart = GetCanonicalRangeTextureRowStart(
               rt_base_tiles, rt_pitch, uint32_t(rt_key.msaa_samples),
-              start_tiles, work_h, dst_tex.height, draw_resolution_scale_y());
+              mat_start, work_h, dst_tex.height, draw_resolution_scale_y());
           const bool fcover =
-              safe_clear_load_texture &&
+              covered && safe_clear_load_texture &&
               CanonicalRangeCoversWorkArea(
                   rt_base_tiles, rt_pitch, uint32_t(rt_key.msaa_samples),
-                  start_tiles, end_tiles, work_h, dst_tex.height,
+                  mat_start, mat_end, work_h, dst_tex.height,
                   draw_resolution_scale_y()) &&
               work_h == dst_tex.height && rstart == 0;
           PendingInPassMaterialize& pm = pending_in_pass_mat_[slot];
@@ -2307,8 +2357,8 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
           pm.full_cover = fcover;
           pm.dst_attachment = attachment;
           pm.src_attachment = 0;
-          pm.start_tiles = start_tiles;
-          pm.end_tiles = end_tiles;
+          pm.start_tiles = mat_start;
+          pm.end_tiles = mat_end;
           pm.row_start = uint32_t(rstart);
           pm.work_height = uint32_t(work_h);
           pm.tex_width = uint32_t(dst_tex.width);
@@ -2318,10 +2368,11 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
               operations.begin() + ptrdiff_t(materialize_first),
               operations.end());
           if (MetalCommandProcessor::PassCensusEnabled()) {
-            NoteMaterializeFate(slot, attachment, start_tiles, end_tiles);
+            NoteMaterializeFate(slot, attachment, mat_start, mat_end);
           }
           memo = {attachment, start_tiles, end_tiles,
                   canonical_authority_.version(), true};
+          synced_spans[synced_span_count++] = {slot, start_tiles, end_tiles};
           continue;
         }
       }
@@ -2365,6 +2416,31 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
     }
     memo = {attachment, start_tiles, end_tiles, canonical_authority_.version(),
             true};
+    if (!aliased_depth_slot) {
+      synced_spans[synced_span_count++] = {slot, start_tiles, end_tiles};
+    }
+  }
+  // Refresh memo versions across pairwise-disjoint synced slots so Draw 2 of
+  // a multi-slot pass hits every slot's memo in O(1) instead of rescanning
+  // canonical_authority_.tiles_ because a sibling slot bumped version_.
+  if (s_memo_expand && synced_span_count > 1 &&
+      canonical_authority_.version() != pre_sync_version) {
+    bool disjoint = true;
+    for (uint32_t i = 0; i < synced_span_count && disjoint; ++i) {
+      for (uint32_t j = i + 1; j < synced_span_count; ++j) {
+        if (synced_spans[i].start_tiles < synced_spans[j].end_tiles &&
+            synced_spans[j].start_tiles < synced_spans[i].end_tiles) {
+          disjoint = false;
+          break;
+        }
+      }
+    }
+    if (disjoint) {
+      const uint64_t final_version = canonical_authority_.version();
+      for (uint32_t i = 0; i < synced_span_count; ++i) {
+        raster_sync_memo_[synced_spans[i].slot].version = final_version;
+      }
+    }
   }
   draw_overwrite_slots_ = 0;
   return true;
@@ -2521,6 +2597,16 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
   const uint32_t* lengths = last_update_used_render_target_lengths_tiles();
   const uint32_t* starts = last_update_used_render_target_starts_tiles();
   const bool census = MetalCommandProcessor::PassCensusEnabled();
+  static const bool s_memo_expand = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_RASTER_SYNC_MEMO_EXPAND"), true);
+  const uint64_t pre_mark_version = canonical_authority_.version();
+  struct WrittenSlotSpan {
+    uint32_t slot;
+    uint64_t attachment;
+    uint32_t start_tiles;
+    uint32_t end_tiles;
+  } written_spans[1 + xenos::kMaxColorRenderTargets];
+  uint32_t written_span_count = 0;
   ++pack_census_.mark_calls;
   for (uint32_t slot = 0; slot <= xenos::kMaxColorRenderTargets; ++slot) {
     bool written = slot == 0 ? depth_or_stencil_written
@@ -2608,6 +2694,50 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
     }
     memo = {attachment, mark_start, mark_end, canonical_authority_.version(),
             true};
+    written_spans[written_span_count++] = {slot, attachment, mark_start,
+                                           mark_end};
+  }
+  // When MarkAttachment transitioned tiles from kCanonical(clean=A) to
+  // kAttachment(auth=A) on pairwise-disjoint slots, neither slot invalidated
+  // the other's raster sync memo (or its own). Advance matching memo versions
+  // so the next draw hits O(1) memo skip instead of rescanning tiles_.
+  if (s_memo_expand && written_span_count > 0 &&
+      canonical_authority_.version() != pre_mark_version) {
+    bool disjoint = true;
+    for (uint32_t i = 0; i < written_span_count && disjoint; ++i) {
+      for (uint32_t j = i + 1; j < written_span_count; ++j) {
+        if (written_spans[i].start_tiles < written_spans[j].end_tiles &&
+            written_spans[j].start_tiles < written_spans[i].end_tiles) {
+          disjoint = false;
+          break;
+        }
+      }
+    }
+    if (disjoint) {
+      const uint64_t final_version = canonical_authority_.version();
+      for (uint32_t i = 0; i < written_span_count; ++i) {
+        raster_mark_memo_[written_spans[i].slot].version = final_version;
+      }
+      for (uint32_t s = 0; s <= xenos::kMaxColorRenderTargets; ++s) {
+        RasterSyncMemo& sm = raster_sync_memo_[s];
+        if (!sm.valid || sm.version != pre_mark_version) {
+          continue;
+        }
+        bool compatible = true;
+        for (uint32_t i = 0; i < written_span_count; ++i) {
+          const WrittenSlotSpan& w = written_spans[i];
+          if (w.start_tiles < sm.end_tiles && sm.start_tiles < w.end_tiles) {
+            if (w.attachment != sm.attachment) {
+              compatible = false;
+              break;
+            }
+          }
+        }
+        if (compatible) {
+          sm.version = final_version;
+        }
+      }
+    }
   }
 }
 
@@ -2915,11 +3045,21 @@ void MetalRenderTargetCache::PerformTransfers(
     return;
   }
   // Transfers are encoded as standalone blits at a pass boundary before the
-  // draw's encoder opens.
-  id<MTLCommandBuffer> cb = (__bridge id<MTLCommandBuffer>)
-      command_processor_.PrepareTransferCommandBuffer(uint32_t(MetalTransferSite::kOwnershipTransfer));
-  if (!cb) {
-    return;
+  // draw's encoder opens. Acquire the transfer command buffer lazily when a
+  // transfer actually falls past the canonical scheduler path so canonical-only
+  // ownership flips (which are handled by PrepareCurrentRasterViews, often
+  // in-pass via Wave 2) do not force an unnecessary render-pass close and
+  // MetalEncodeStream::Drain() (XE_METAL_LAZY_XFER_CB=0 rolls back).
+  static const bool s_lazy_xfer_cb = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_LAZY_XFER_CB"), true);
+  id<MTLCommandBuffer> cb = nil;
+  if (!s_lazy_xfer_cb) {
+    cb = (__bridge id<MTLCommandBuffer>)
+        command_processor_.PrepareTransferCommandBuffer(
+            uint32_t(MetalTransferSite::kOwnershipTransfer));
+    if (!cb) {
+      return;
+    }
   }
   id<MTLBlitCommandEncoder> blit = nil;
   for (uint32_t i = 0; i <= xenos::kMaxColorRenderTargets; ++i) {
@@ -2979,6 +3119,14 @@ void MetalRenderTargetCache::PerformTransfers(
           blit = nil;
         }
         continue;
+      }
+      if (!cb) {
+        cb = (__bridge id<MTLCommandBuffer>)
+            command_processor_.PrepareTransferCommandBuffer(
+                uint32_t(MetalTransferSite::kOwnershipTransfer));
+        if (!cb) {
+          return;
+        }
       }
       if (source->pixel_format() == dest->pixel_format() && sxs == dxs &&
           sys == dys) {
@@ -8673,6 +8821,8 @@ bool MetalRenderTargetCache::PerformAttachmentColorResolveClear(
   }
   // Full-texture clear with an exact ClearLoad value: open with
   // MTLLoadActionClear and no draw (eliminates the full-texture DRAM Load).
+  // Note: Apple Silicon Metal MTLLoadActionClear clears the entire texture
+  // regardless of renderTargetWidth/Height, so require exact texture dimensions.
   if (x0 == 0 && y0 == 0 && w == texture.width && h == texture.height &&
       clear_load_exact) {
     MTLRenderPassDescriptor* pass =
