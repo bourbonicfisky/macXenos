@@ -2,7 +2,8 @@
 
 System Link lets two or more Macs running macXenos on the same local network
 play together, the way Xbox 360 consoles did over a network cable. This page
-lists the games we have tested it with and what happened.
+lists the games we have tested it with and what happened. For how each game
+runs on its own, see the [game compatibility list](compatibility.md).
 
 ## How these games are tested
 
@@ -33,7 +34,7 @@ lists the games we have tested it with and what happened.
 | Call of Duty: Modern Warfare 2 | 41560817 | Team Deathmatch, Afghan | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac Studio and M4 Pro (Wi-Fi), each hosting in turn; also Mac mini hosting with the M4 Pro joining. The joining Mac drops into the match in progress. Re-tested with games kept apart: M4 Pro hosting with the Mac Studio joining (Dec 1, 2026) |
 | Call of Duty: Black Ops | 41560855 | Team Deathmatch, Array | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac mini and Mac Studio, each hosting in turn; also M4 Pro (Wi-Fi) hosting with the Mac mini joining. The host's game shows in the list once its match has started; the joining Mac drops into the match in progress. Re-tested with games kept apart: Mac mini hosting with the M4 Pro joining (Dec 1, 2026) |
 | Perfect Dark Zero | 4D5307D3 | Combat Arena, Deathmatch | 2 Macs | Works | Dec 1, 2026 (1.2) | Mac Studio and Mac mini, each hosting in turn; also Mac mini hosting with the M4 Pro (Wi-Fi) joining. Re-tested with games kept apart: M4 Pro hosting with the Mac mini joining (Dec 1, 2026) |
-| Left 4 Dead 2 | 454108D4 | Campaign (co-op), Dead Center; also Versus, Survival and Scavenge | 2–4 Macs | Works | Dec 2, 2026 (1.2) | Mac mini and Mac Studio, each hosting the campaign in turn. Four Macs played the campaign together (Mac mini hosting; Mac Studio, M1 Max and M4 Pro joining), and three Macs with the M4 Pro (Wi-Fi) hosting. Versus (M1 Max hosting, Mac mini joining), Survival (Mac Studio hosting, Mac mini joining) and Scavenge (Mac mini hosting, Mac Studio joining) also started on both Macs. Survival can stay on its loading screen if another game was played earlier in the same session, with or without System Link: quit and reopen macXenos before hosting Survival (see below) |
+| Left 4 Dead 2 | 454108D4 | Campaign (co-op), Dead Center; also Versus, Survival and Scavenge | 2–4 Macs | Works | Dec 2, 2026 (1.2) | Mac mini and Mac Studio, each hosting the campaign in turn. Four Macs played the campaign together (Mac mini hosting; Mac Studio, M1 Max and M4 Pro joining), and three Macs with the M4 Pro (Wi-Fi) hosting. Versus (M1 Max hosting, Mac mini joining), Survival (Mac Studio hosting, Mac mini joining) and Scavenge (Mac mini hosting, Mac Studio joining) also started on both Macs. Survival after another map in the same session stayed on its loading screen until a 1.2 fix (Dec 4, 2026); it now loads every time |
 | Forza Motorsport 2 | 4D5307EA | Multiplayer, System Link race (Tsukuba Short) | 2–3 Macs | Works | Dec 2, 2026 (1.2) | Mac Studio hosting with the M1 Max joining, and Mac mini hosting with the M1 Max joining: both in the lobby, both ready, and the race starts on both with the other car on track. Three Macs: Mac Studio hosting with the Mac mini and the M1 Max joining, all three in the lobby and the race. Before a 1.2 fix (Dec 2) the joining Mac saw the race in the list but joining failed with "Game session is full or no longer available" |
 | Shadowrun | 4D5307D6 | Private Match, System Link | 2 Macs | Partial | Dec 2, 2026 (1.2) | The joining Mac gets into the host's lobby, but its Race and Ready options stay greyed out, and when the host launches, the match starts without it (Mac mini hosting with the Mac Studio joining; Mac Studio hosting with the Mac mini or the M1 Max joining). A profile that has never played Shadowrun's training is asked about it when it opens Private Match |
 | Far Cry 2 | 55530810 | LAN, Deathmatch on Dirty Work | 2–3 Macs | Works | Dec 2, 2026 (1.2) | Mac Studio and Mac mini, each hosting in turn; also M1 Max hosting with the Mac Studio or the Mac mini joining. Three Macs: Mac mini hosting, Mac Studio and M1 Max joining (see below). Needed a 1.2 fix: before it the joining Mac saw the match but got "Cannot join this match at this time" |
@@ -146,10 +147,7 @@ lists the games we have tested it with and what happened.
   the System Link lobbies on your network and updates on its own; press X
   to create a new lobby instead. A lobby holds 4 players (8 in Versus and
   Scavenge), and computer-controlled teammates fill any empty places. Only
-  the lobby leader can start the game. If a Survival game stays on its
-  loading screen, quit macXenos, open it again and host Survival before
-  playing anything else: a Survival map loaded after another game in the
-  same session can stop loading, even in a lobby with no other players.
+  the lobby leader can start the game.
 - **Forza Motorsport 2:** System Link races are under Multiplayer › System
   Link › System Link Game. The host presses Y to create a match; a joining
   Mac presses X (Search Again) until the host's race is listed, joins it,
