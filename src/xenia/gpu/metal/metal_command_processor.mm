@@ -22602,10 +22602,14 @@ void MetalCommandProcessor::InitializeResidencySet(void* device_ptr,
         return nullptr;
       }
       if (s_residency_heap_coalesce) {
-        id<MTLTexture> tex = (__bridge id<MTLTexture>)texture_bridge;
-        id<MTLHeap> heap = tex.heap;
-        if (heap) {
-          return (__bridge void*)heap;
+        __unsafe_unretained id<MTLTexture> tex =
+            (__bridge id<MTLTexture>)texture_bridge;
+        for (uint32_t depth = 0; tex && depth < 4; ++depth) {
+          id<MTLHeap> heap = tex.heap;
+          if (heap) {
+            return (__bridge void*)heap;
+          }
+          tex = tex.parentTexture;
         }
       }
       return texture_bridge;
@@ -22625,8 +22629,7 @@ void MetalCommandProcessor::InitializeResidencySet(void* device_ptr,
         },
         [this, residency_key](void* texture_bridge) {
           if (s_residency_heap_coalesce && texture_bridge) {
-            id<MTLTexture> tex = (__bridge id<MTLTexture>)texture_bridge;
-            if (tex.heap) {
+            if (residency_key(texture_bridge) != texture_bridge) {
               return;  // Owning MTLHeap stays resident until Shutdown.
             }
           }
@@ -22695,9 +22698,14 @@ void MetalCommandProcessor::ReconcileResidencySet() {
     for (void* t : resident_sweep_scratch_) {
       void* key = t;
       if (s_residency_heap_coalesce && t) {
-        id<MTLHeap> heap = ((__bridge id<MTLTexture>)t).heap;
-        if (heap) {
-          key = (__bridge void*)heap;
+        __unsafe_unretained id<MTLTexture> mt = (__bridge id<MTLTexture>)t;
+        for (uint32_t depth = 0; mt && depth < 4; ++depth) {
+          id<MTLHeap> heap = mt.heap;
+          if (heap) {
+            key = (__bridge void*)heap;
+            break;
+          }
+          mt = mt.parentTexture;
         }
       }
       if (!key) {
