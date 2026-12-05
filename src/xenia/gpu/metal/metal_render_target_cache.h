@@ -32,6 +32,7 @@ class TraceWriter;
 namespace metal {
 
 class MetalCommandProcessor;
+class MetalEncodeStream;
 
 // Metal implementation of the shared copy-based EDRAM ownership model. The
 // base class owns the EDRAM 80x16-tile ownership ranges and computes the
@@ -159,6 +160,14 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   static bool ClearLoadEnabled();
   bool HasPendingClearLoad(uint32_t color_index) const;
   bool HasPendingDepthClearLoad() const;
+  // True when any slot has a pending clear load OR in-pass materialize that
+  // requires opening a fresh render pass (BeginFrameEncoder must not reuse an
+  // existing encoder).
+  bool HasAnyPendingPassLoad() const;
+  // True when slot 0 (depth+stencil) has a pending clear load or in-pass
+  // materialize (BeginFrameEncoder binds both depth and stencil planes so it
+  // runs in-pass instead of flushing).
+  bool HasPendingDepthPassLoad() const;
   // The clear colour (RGBA, host attachment units) for colour attachment
   // `color_index`, or false when no clear load is pending for it. When
   // `is_overwrite_out` is non-null, receives true if the deferral came from a
@@ -175,6 +184,37 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // `depth_bound` (both planes).
   bool FlushPendingClearLoads(const void* command_buffer,
                               uint32_t bound_color_mask, bool depth_bound);
+  // Wave 2 in-pass fragment materialize / direct cross-MSAA transfer hooks
+  // for BeginFrameEncoder:
+  // 1) HasPendingInPassMaterializesToFlush: true if any pending in-pass
+  //    materialize cannot run inside this pass (unbound, size mismatch, or
+  //    source aliases a bound attachment) and must flush out-of-pass first.
+  bool HasPendingInPassMaterializesToFlush(uint32_t bound_color_mask,
+                                           bool depth_both_planes,
+                                           uint32_t pass_width,
+                                           uint32_t pass_height,
+                                           const void* const bound_textures[5]) const;
+  // 2) FlushPendingInPassMaterializesOutside: flushes any pending in-pass
+  //    materialize that cannot run inside this pass.
+  bool FlushPendingInPassMaterializesOutside(
+      const void* command_buffer, uint32_t bound_color_mask,
+      bool depth_both_planes, uint32_t pass_width, uint32_t pass_height,
+      const void* const bound_textures[5]);
+  // 3) PendingInPassMaterializeAllowsDontCare: true when slot (0=depth,
+  //    1..4=color) has a pending in-pass materialize whose full_cover covers
+  //    the entire attachment & pass extent so loadAction may be DontCare.
+  bool PendingInPassMaterializeAllowsDontCare(uint32_t slot,
+                                              uint32_t pass_width,
+                                              uint32_t pass_height) const;
+  // 4) EncodePendingInPassMaterializes: emits Draw 0 (direct host-to-host
+  //    transfer or canonical fragment materialize) inside the newly opened
+  //    render pass via `stream`. Returns true if any draw was emitted.
+  bool EncodePendingInPassMaterializes(MetalEncodeStream& stream,
+                                       uint32_t sample_count,
+                                       const uint64_t color_pixel_formats[4],
+                                       bool has_depth, bool has_stencil,
+                                       uint32_t pass_width,
+                                       uint32_t pass_height);
   // Whether FlushPendingClearLoads with these arguments would encode anything.
   bool HasPendingClearLoadsOutside(uint32_t bound_color_mask,
                                    bool depth_bound) const {
@@ -737,6 +777,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       void* old_texture = texture_;
       texture_ = texture;
       texture_height_ = height;
+      RetireStencilView(stencil_view_);
       return old_texture;
     }
     // Optional real MSAA attachment (sample-accurate path, gated). When set,
@@ -753,10 +794,15 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       msaa_texture_ = texture;
       sample_count_ = sample_count;
       msaa_texture_height_ = height;
+      RetireStencilView(msaa_stencil_view_);
       return old_texture;
     }
+    // Cached MTLPixelFormatX32_Stencil8 view of texture_ (msaa=false) or
+    // msaa_texture_ (msaa=true). Non-owning pointer; retired on grow/destroy.
+    void* EnsureStencilView(bool msaa);
 
    private:
+    void RetireStencilView(void*& view);
     MetalRenderTargetCache& cache_;
     void* texture_;
     uint64_t pixel_format_;
@@ -764,6 +810,8 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     void* msaa_texture_ = nullptr;  // id<MTLTexture>, retained when set.
     uint32_t sample_count_ = 1;
     uint32_t msaa_texture_height_ = 0;
+    void* stencil_view_ = nullptr;       // id<MTLTexture>, retained.
+    void* msaa_stencil_view_ = nullptr;  // id<MTLTexture>, retained.
   };
 
   // Clears a freshly created texture to zero (color) / the far value (depth)
@@ -1113,6 +1161,8 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint64_t overwrite_packs_skipped = 0;
     uint64_t lazy_clears_deferred = 0, lazy_clears_flushed = 0;
     uint64_t attachment_clears_deferred = 0;
+    uint64_t direct_transfers_inpass = 0, direct_transfers_outpass = 0;
+    uint64_t canonical_mat_inpass = 0, inpass_mat_flushed = 0;
     // Materialize fate: raster-view tiles materialized from canonical, by
     // what the first draw touching them did. read = it could see the old
     // content (depth/stencil test, blending, partial write mask, pixel
@@ -1180,6 +1230,66 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   std::array<PendingClearLoad, xenos::kMaxColorRenderTargets + 1>
       pending_clear_load_{};
   bool FlushPendingClearLoad(uint32_t slot, const void* command_buffer);
+
+  // Wave 2: Pending in-pass fragment materializes (both W2.1 direct host-to-host
+  // cross-MSAA/same-format transfers and W2.2 canonical fragment materializes).
+  struct PendingInPassMaterialize {
+    bool valid = false;
+    bool is_direct = false;
+    bool is_depth = false;
+    bool full_cover = false;
+    uint64_t dst_attachment = 0;
+    uint64_t src_attachment = 0;
+    uint32_t start_tiles = 0;
+    uint32_t end_tiles = 0;
+    uint32_t row_start = 0;
+    uint32_t work_height = 0;
+    uint32_t tex_width = 0;
+    uint32_t tex_height = 0;
+    uint32_t hl_mode = 0;
+    std::vector<MetalEdramAuthorityTracker::SyncOperation> fallback_operations;
+  };
+  std::array<PendingInPassMaterialize, xenos::kMaxColorRenderTargets + 1>
+      pending_in_pass_mat_{};
+  bool DirectTransferCompatible(const RenderTarget* src,
+                                const RenderTarget* dst) const;
+  bool EncodeDirectHostTransfer(const void* command_buffer,
+                                RenderTarget* src_rt, RenderTarget* dst_rt,
+                                uint32_t start_tiles, uint32_t end_tiles);
+  bool FlushPendingInPassMaterialize(uint32_t slot, const void* command_buffer);
+  bool FlushAllPendingPassLoads(const void* command_buffer);
+  struct InPassMatPsoKey {
+    uint8_t fn_id = 0;
+    uint8_t target_slot = 0;
+    uint8_t sample_count = 1;
+    uint8_t flags = 0;  // bit 0 = has_depth, bit 1 = has_stencil
+    uint32_t color_fmts[4] = {};
+    bool operator==(const InPassMatPsoKey& o) const {
+      return fn_id == o.fn_id && target_slot == o.target_slot &&
+             sample_count == o.sample_count && flags == o.flags &&
+             color_fmts[0] == o.color_fmts[0] &&
+             color_fmts[1] == o.color_fmts[1] &&
+             color_fmts[2] == o.color_fmts[2] &&
+             color_fmts[3] == o.color_fmts[3];
+    }
+  };
+  struct InPassMatPsoKeyHash {
+    size_t operator()(const InPassMatPsoKey& k) const {
+      size_t h = size_t(k.fn_id) | (size_t(k.target_slot) << 8) |
+                 (size_t(k.sample_count) << 16) | (size_t(k.flags) << 24);
+      for (uint32_t i = 0; i < 4; ++i) {
+        h = h * 1000003u ^ size_t(k.color_fmts[i]);
+      }
+      return h;
+    }
+  };
+  std::unordered_map<InPassMatPsoKey, void*, InPassMatPsoKeyHash>
+      inpass_mat_pipelines_;
+  std::unordered_map<uint64_t, void*> direct_raw_color_pipelines_;
+  void* inpass_color_no_depth_state_ = nullptr;
+  void* inpass_depth_write_state_ = nullptr;
+  void* EnsureInPassMatPipeline(const InPassMatPsoKey& key);
+  bool EnsureInPassDepthStencilStates();
   void NotePackCensusFrame() { ++pack_census_.frames; }
  public:
   void NotePackCensusSwap() { ++pack_census_.frames; }

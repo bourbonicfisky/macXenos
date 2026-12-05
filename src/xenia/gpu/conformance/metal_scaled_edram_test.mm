@@ -1289,6 +1289,348 @@ TEST_CASE("Scaled canonical EDRAM: lazy tile-range clear matches resolve_canonic
   }
 }
 
+TEST_CASE("Wave 2: direct host-to-host depth/color transfer and in-pass MRT isolation",
+          "[metal][scaled_edram][wave2_direct]") {
+  const uint32_t scales[][2] = {{1, 1}, {2, 2}, {3, 3}};
+  for (const auto& sc : scales) {
+    const uint32_t sx = sc[0], sy = sc[1];
+    ScaledMsl msl;
+    if (!msl.Init(sx, sy)) {
+      WARN("No Metal device available");
+      return;
+    }
+    id<MTLFunction> vs = [msl.library newFunctionWithName:@"xe_color_vs"];
+    id<MTLFunction> fs_d_1to4 = [msl.library
+        newFunctionWithName:@"direct_transfer_depth_sten_1x_to_ms_fs"];
+    id<MTLFunction> fs_d_4to1 = [msl.library
+        newFunctionWithName:@"direct_transfer_depth_sten_ms_to_1x_fs"];
+    id<MTLFunction> fs_c_1to4 = [msl.library
+        newFunctionWithName:@"direct_transfer_color_1x_to_ms_fs"];
+    id<MTLFunction> fs_c_4to1 = [msl.library
+        newFunctionWithName:@"direct_transfer_color_ms_to_1x_fs"];
+    id<MTLFunction> fs_inpass_c =
+        [msl.library newFunctionWithName:@"inpass_materialize_color_1x_fs"];
+    REQUIRE(vs != nil);
+    REQUIRE(fs_d_1to4 != nil);
+    REQUIRE(fs_d_4to1 != nil);
+    REQUIRE(fs_c_1to4 != nil);
+    REQUIRE(fs_c_4to1 != nil);
+    REQUIRE(fs_inpass_c != nil);
+
+    // Build 1x -> 4x -> 1x round-trip pipelines for depth+stencil and color.
+    auto make_depth_pso = [&](id<MTLFunction> fs, NSUInteger samples,
+                              bool with_mrt_colors) {
+      MTLRenderPipelineDescriptor* rpd =
+          [[MTLRenderPipelineDescriptor alloc] init];
+      rpd.vertexFunction = vs;
+      rpd.fragmentFunction = fs;
+      rpd.rasterSampleCount = samples;
+      rpd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+      rpd.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+      if (with_mrt_colors) {
+        rpd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+        rpd.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+        rpd.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+        rpd.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
+      }
+      NSError* err = nil;
+      id<MTLRenderPipelineState> pso =
+          [msl.device newRenderPipelineStateWithDescriptor:rpd error:&err];
+      REQUIRE(pso != nil);
+      return pso;
+    };
+    auto make_color_pso = [&](id<MTLFunction> fs, NSUInteger samples,
+                              bool with_mrt) {
+      MTLRenderPipelineDescriptor* rpd =
+          [[MTLRenderPipelineDescriptor alloc] init];
+      rpd.vertexFunction = vs;
+      rpd.fragmentFunction = fs;
+      rpd.rasterSampleCount = samples;
+      rpd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+      rpd.colorAttachments[0].writeMask = MTLColorWriteMaskAll;
+      if (with_mrt) {
+        rpd.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA8Unorm;
+        rpd.colorAttachments[1].writeMask = MTLColorWriteMaskNone;
+        rpd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+        rpd.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+      }
+      NSError* err = nil;
+      id<MTLRenderPipelineState> pso =
+          [msl.device newRenderPipelineStateWithDescriptor:rpd error:&err];
+      REQUIRE(pso != nil);
+      return pso;
+    };
+
+    id<MTLRenderPipelineState> pso_d_1to4 = make_depth_pso(fs_d_1to4, 4, false);
+    id<MTLRenderPipelineState> pso_d_4to1_mrt =
+        make_depth_pso(fs_d_4to1, 1, true);
+    id<MTLRenderPipelineState> pso_c_1to4 = make_color_pso(fs_c_1to4, 4, false);
+    id<MTLRenderPipelineState> pso_c_4to1_mrt =
+        make_color_pso(fs_c_4to1, 1, true);
+
+    MTLDepthStencilDescriptor* dsd_w = [[MTLDepthStencilDescriptor alloc] init];
+    dsd_w.depthCompareFunction = MTLCompareFunctionAlways;
+    dsd_w.depthWriteEnabled = YES;
+    MTLStencilDescriptor* sd_w = [[MTLStencilDescriptor alloc] init];
+    sd_w.stencilCompareFunction = MTLCompareFunctionAlways;
+    sd_w.depthStencilPassOperation = MTLStencilOperationReplace;
+    sd_w.writeMask = 0xFF;
+    dsd_w.frontFaceStencil = sd_w;
+    dsd_w.backFaceStencil = sd_w;
+    id<MTLDepthStencilState> ds_write =
+        [msl.device newDepthStencilStateWithDescriptor:dsd_w];
+
+    MTLDepthStencilDescriptor* dsd_no =
+        [[MTLDepthStencilDescriptor alloc] init];
+    dsd_no.depthCompareFunction = MTLCompareFunctionAlways;
+    dsd_no.depthWriteEnabled = NO;
+    MTLStencilDescriptor* sd_no = [[MTLStencilDescriptor alloc] init];
+    sd_no.stencilCompareFunction = MTLCompareFunctionAlways;
+    sd_no.writeMask = 0x00;
+    dsd_no.frontFaceStencil = sd_no;
+    dsd_no.backFaceStencil = sd_no;
+    id<MTLDepthStencilState> ds_none =
+        [msl.device newDepthStencilStateWithDescriptor:dsd_no];
+
+    // 2x2 tiles: 1x is 160*sx x 32*sy, 4x is 80*sx x 16*sy.
+    const uint32_t pitch = 2u;
+    const uint32_t w1 = 80u * pitch * sx;
+    const uint32_t h1 = 16u * 2u * sy;
+    const uint32_t w4 = w1 / 2u;
+    const uint32_t h4 = h1 / 2u;
+
+    auto new_tex = [&](MTLPixelFormat fmt, uint32_t w, uint32_t h,
+                       NSUInteger samples, MTLTextureUsage usage) {
+      MTLTextureDescriptor* d = [[MTLTextureDescriptor alloc] init];
+      d.textureType = samples > 1 ? MTLTextureType2DMultisample
+                                  : MTLTextureType2D;
+      d.pixelFormat = fmt;
+      d.width = w;
+      d.height = h;
+      d.sampleCount = samples;
+      d.usage = usage;
+      d.storageMode = MTLStorageModePrivate;
+      id<MTLTexture> t = [msl.device newTextureWithDescriptor:d];
+      REQUIRE(t != nil);
+      return t;
+    };
+
+    const MTLTextureUsage d_usage = MTLTextureUsageRenderTarget |
+                                    MTLTextureUsageShaderRead |
+                                    MTLTextureUsagePixelFormatView;
+    const MTLTextureUsage c_usage =
+        MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    id<MTLTexture> d_src_1x =
+        new_tex(MTLPixelFormatDepth32Float_Stencil8, w1, h1, 1, d_usage);
+    id<MTLTexture> d_mid_4x =
+        new_tex(MTLPixelFormatDepth32Float_Stencil8, w4, h4, 4, d_usage);
+    id<MTLTexture> d_dst_1x =
+        new_tex(MTLPixelFormatDepth32Float_Stencil8, w1, h1, 1, d_usage);
+    id<MTLTexture> c_src_1x =
+        new_tex(MTLPixelFormatRGBA8Unorm, w1, h1, 1, c_usage);
+    id<MTLTexture> c_mid_4x =
+        new_tex(MTLPixelFormatRGBA8Unorm, w4, h4, 4, c_usage);
+    id<MTLTexture> c_dst_1x =
+        new_tex(MTLPixelFormatRGBA8Unorm, w1, h1, 1, c_usage);
+    id<MTLTexture> c_guard_1x =
+        new_tex(MTLPixelFormatRGBA8Unorm, w1, h1, 1, c_usage);
+
+    // Seed d_src_1x (depth=0.25, stencil=0x5A) and c_src_1x (0.2, 0.4, 0.6,
+    // 0.8), and c_guard_1x with sentinel (1.0, 0.0, 1.0, 1.0).
+    id<MTLCommandBuffer> cb = [msl.queue commandBuffer];
+    {
+      MTLRenderPassDescriptor* rp =
+          [MTLRenderPassDescriptor renderPassDescriptor];
+      rp.depthAttachment.texture = d_src_1x;
+      rp.depthAttachment.loadAction = MTLLoadActionClear;
+      rp.depthAttachment.storeAction = MTLStoreActionStore;
+      rp.depthAttachment.clearDepth = 0.25;
+      rp.stencilAttachment.texture = d_src_1x;
+      rp.stencilAttachment.loadAction = MTLLoadActionClear;
+      rp.stencilAttachment.storeAction = MTLStoreActionStore;
+      rp.stencilAttachment.clearStencil = 0x5A;
+      rp.colorAttachments[0].texture = c_src_1x;
+      rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+      rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+      rp.colorAttachments[0].clearColor =
+          MTLClearColorMake(51.0 / 255.0, 102.0 / 255.0, 153.0 / 255.0, 1.0);
+      rp.colorAttachments[1].texture = c_guard_1x;
+      rp.colorAttachments[1].loadAction = MTLLoadActionClear;
+      rp.colorAttachments[1].storeAction = MTLStoreActionStore;
+      rp.colorAttachments[1].clearColor = MTLClearColorMake(1.0, 0.0, 1.0, 1.0);
+      id<MTLRenderCommandEncoder> enc =
+          [cb renderCommandEncoderWithDescriptor:rp];
+      [enc endEncoding];
+    }
+
+    struct DirectParams {
+      uint32_t dst_base, dst_pitch, dst_msaa;
+      uint32_t src_base, src_pitch, src_msaa;
+      uint32_t start_tiles, end_tiles;
+      uint32_t format, fmt_log2;
+    };
+    id<MTLTexture> d_src_sten =
+        [d_src_1x newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
+    id<MTLTexture> d_mid_sten =
+        [d_mid_4x newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
+    REQUIRE(d_src_sten != nil);
+    REQUIRE(d_mid_sten != nil);
+
+    // Step 1: Direct 1x -> 4x (depth+stencil and color).
+    {
+      DirectParams dp{0, pitch, 2, 0, pitch, 0, 0, 4, 1, 0};
+      MTLRenderPassDescriptor* rp =
+          [MTLRenderPassDescriptor renderPassDescriptor];
+      rp.depthAttachment.texture = d_mid_4x;
+      rp.depthAttachment.loadAction = MTLLoadActionDontCare;
+      rp.depthAttachment.storeAction = MTLStoreActionStore;
+      rp.stencilAttachment.texture = d_mid_4x;
+      rp.stencilAttachment.loadAction = MTLLoadActionDontCare;
+      rp.stencilAttachment.storeAction = MTLStoreActionStore;
+      id<MTLRenderCommandEncoder> enc =
+          [cb renderCommandEncoderWithDescriptor:rp];
+      [enc setRenderPipelineState:pso_d_1to4];
+      [enc setDepthStencilState:ds_write];
+      [enc setStencilReferenceValue:0];
+      [enc setFragmentTexture:d_src_1x atIndex:0];
+      [enc setFragmentTexture:d_src_sten atIndex:1];
+      [enc setFragmentBytes:&dp length:sizeof(dp) atIndex:0];
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc endEncoding];
+    }
+    {
+      DirectParams cp{0, pitch, 2, 0, pitch, 0, 0, 4, 0, 0};
+      MTLRenderPassDescriptor* rp =
+          [MTLRenderPassDescriptor renderPassDescriptor];
+      rp.colorAttachments[0].texture = c_mid_4x;
+      rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+      rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+      id<MTLRenderCommandEncoder> enc =
+          [cb renderCommandEncoderWithDescriptor:rp];
+      [enc setRenderPipelineState:pso_c_1to4];
+      [enc setFragmentTexture:c_src_1x atIndex:0];
+      [enc setFragmentBytes:&cp length:sizeof(cp) atIndex:0];
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc endEncoding];
+    }
+    // Step 2: In-pass MRT 4x -> 1x: depth into d_dst_1x, color into c_dst_1x,
+    // while c_guard_1x is ALSO bound as color[1] and must stay untouched!
+    {
+      DirectParams dp{0, pitch, 0, 0, pitch, 2, 0, 4, 1, 0};
+      DirectParams cp{0, pitch, 0, 0, pitch, 2, 0, 4, 0, 0};
+      MTLRenderPassDescriptor* rp =
+          [MTLRenderPassDescriptor renderPassDescriptor];
+      rp.depthAttachment.texture = d_dst_1x;
+      rp.depthAttachment.loadAction = MTLLoadActionDontCare;
+      rp.depthAttachment.storeAction = MTLStoreActionStore;
+      rp.stencilAttachment.texture = d_dst_1x;
+      rp.stencilAttachment.loadAction = MTLLoadActionDontCare;
+      rp.stencilAttachment.storeAction = MTLStoreActionStore;
+      rp.colorAttachments[0].texture = c_dst_1x;
+      rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+      rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+      rp.colorAttachments[1].texture = c_guard_1x;
+      rp.colorAttachments[1].loadAction = MTLLoadActionLoad;
+      rp.colorAttachments[1].storeAction = MTLStoreActionStore;
+      id<MTLRenderCommandEncoder> enc =
+          [cb renderCommandEncoderWithDescriptor:rp];
+      // Draw 0: depth+stencil 4x -> 1x (color0 & color1 masked out).
+      [enc setRenderPipelineState:pso_d_4to1_mrt];
+      [enc setDepthStencilState:ds_write];
+      [enc setStencilReferenceValue:0];
+      [enc setFragmentTexture:d_mid_4x atIndex:0];
+      [enc setFragmentTexture:d_mid_sten atIndex:1];
+      [enc setFragmentBytes:&dp length:sizeof(dp) atIndex:0];
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      // Draw 1: color0 4x -> 1x (color1 & depth/stencil masked out).
+      [enc setRenderPipelineState:pso_c_4to1_mrt];
+      [enc setDepthStencilState:ds_none];
+      [enc setFragmentTexture:c_mid_4x atIndex:0];
+      [enc setFragmentBytes:&cp length:sizeof(cp) atIndex:0];
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc endEncoding];
+    }
+
+    const size_t px_count = size_t(w1) * h1;
+    id<MTLBuffer> rb_d =
+        [msl.device newBufferWithLength:px_count * sizeof(float)
+                                options:MTLResourceStorageModeShared];
+    id<MTLBuffer> rb_s =
+        [msl.device newBufferWithLength:px_count
+                                options:MTLResourceStorageModeShared];
+    id<MTLBuffer> rb_c =
+        [msl.device newBufferWithLength:px_count * sizeof(uint32_t)
+                                options:MTLResourceStorageModeShared];
+    id<MTLBuffer> rb_g =
+        [msl.device newBufferWithLength:px_count * sizeof(uint32_t)
+                                options:MTLResourceStorageModeShared];
+    {
+      id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+      [blit copyFromTexture:d_dst_1x
+                sourceSlice:0
+                sourceLevel:0
+               sourceOrigin:MTLOriginMake(0, 0, 0)
+                 sourceSize:MTLSizeMake(w1, h1, 1)
+                   toBuffer:rb_d
+          destinationOffset:0
+     destinationBytesPerRow:w1 * sizeof(float)
+   destinationBytesPerImage:px_count * sizeof(float)
+                    options:MTLBlitOptionDepthFromDepthStencil];
+      [blit copyFromTexture:d_dst_1x
+                sourceSlice:0
+                sourceLevel:0
+               sourceOrigin:MTLOriginMake(0, 0, 0)
+                 sourceSize:MTLSizeMake(w1, h1, 1)
+                   toBuffer:rb_s
+          destinationOffset:0
+     destinationBytesPerRow:w1
+   destinationBytesPerImage:px_count
+                    options:MTLBlitOptionStencilFromDepthStencil];
+      [blit copyFromTexture:c_dst_1x
+                sourceSlice:0
+                sourceLevel:0
+               sourceOrigin:MTLOriginMake(0, 0, 0)
+                 sourceSize:MTLSizeMake(w1, h1, 1)
+                   toBuffer:rb_c
+          destinationOffset:0
+     destinationBytesPerRow:w1 * sizeof(uint32_t)
+   destinationBytesPerImage:px_count * sizeof(uint32_t)];
+      [blit copyFromTexture:c_guard_1x
+                sourceSlice:0
+                sourceLevel:0
+               sourceOrigin:MTLOriginMake(0, 0, 0)
+                 sourceSize:MTLSizeMake(w1, h1, 1)
+                   toBuffer:rb_g
+          destinationOffset:0
+     destinationBytesPerRow:w1 * sizeof(uint32_t)
+   destinationBytesPerImage:px_count * sizeof(uint32_t)];
+      [blit endEncoding];
+    }
+    [cb commit];
+    [cb waitUntilCompleted];
+    REQUIRE(cb.error == nil);
+
+    const auto* d_out = static_cast<const float*>(rb_d.contents);
+    const auto* s_out = static_cast<const uint8_t*>(rb_s.contents);
+    const auto* c_out = static_cast<const uint32_t*>(rb_c.contents);
+    const auto* g_out = static_cast<const uint32_t*>(rb_g.contents);
+    uint32_t d_bad = 0, s_bad = 0, c_bad = 0, g_bad = 0;
+    const uint32_t expect_c = 0xFF996633u;  // (51, 102, 153, 255)
+    const uint32_t expect_g = 0xFFFF00FFu;  // (255, 0, 255, 255)
+    for (size_t i = 0; i < px_count; ++i) {
+      if (std::abs(d_out[i] - 0.25f) > 1e-6f) ++d_bad;
+      if (s_out[i] != 0x5Au) ++s_bad;
+      if (c_out[i] != expect_c) ++c_bad;
+      if (g_out[i] != expect_g) ++g_bad;
+    }
+    INFO("scale=" << sx << "x" << sy);
+    CHECK(d_bad == 0);
+    CHECK(s_bad == 0);
+    CHECK(c_bad == 0);
+    CHECK(g_bad == 0);
+  }
+}
+
 }  // namespace test
 }  // namespace gpu
 }  // namespace xe

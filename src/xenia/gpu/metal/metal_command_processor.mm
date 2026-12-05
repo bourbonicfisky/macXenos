@@ -4232,7 +4232,9 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   const bool attachments_covered =
       !by_use || (want_bound & ~encoder_bound_attachments_) == 0;
   bool reuse_encoder = frame_open_ && encoder_attachment_key_ == want_key &&
-                       attachments_covered;
+                       attachments_covered &&
+                       (scratch_only_pass ||
+                        !render_target_cache_->HasAnyPendingPassLoad());
   bool zpd_rebuild = false;
   if (reuse_encoder && ZPDSegmentPending()) {
     // A report can open, and a closed segment can become pending again, while
@@ -4327,7 +4329,7 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
       std::getenv("XE_METAL_DEPTH_CLEAR_BIND_STENCIL"), true);
   if (s_depth_clear_bind_stencil && depth && bind_depth_plane &&
       !bind_stencil_plane && !scratch_only_pass &&
-      render_target_cache_->HasPendingDepthClearLoad()) {
+      render_target_cache_->HasPendingDepthPassLoad()) {
     bind_stencil_plane = true;
   }
   if (depth && !bind_depth_plane && !bind_stencil_plane) {
@@ -4358,25 +4360,60 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   // drawn over the composited front buffer after its resolve) keeps working,
   // while distinct targets no longer bleed into each other through a shared
   // texture (each has its own now).
+  uint32_t pass_min_width = 0, pass_min_height = 0;
   if (!scratch_only_pass) {
-    // A deferred clear load whose attachment this pass does not bind must
-    // materialize after all (compute, ahead of the render pass).
+    // A deferred clear load or in-pass materialize whose attachment this pass
+    // does not bind (or whose extent exceeds the pass's minimum attachment
+    // dimensions, or whose source aliases a bound attachment) must flush
+    // out-of-pass before this render pass opens.
     uint32_t bound_color_mask = 0;
+    const void* bound_textures[5] = {};
+    auto note_bound_tex = [&](void* tex_opaque) {
+      if (!tex_opaque) {
+        return;
+      }
+      id<MTLTexture> t = (__bridge id<MTLTexture>)tex_opaque;
+      pass_min_width = pass_min_width
+                           ? std::min<uint32_t>(pass_min_width, uint32_t(t.width))
+                           : uint32_t(t.width);
+      pass_min_height =
+          pass_min_height
+              ? std::min<uint32_t>(pass_min_height, uint32_t(t.height))
+              : uint32_t(t.height);
+    };
+    if (depth && (bind_depth_plane || bind_stencil_plane)) {
+      bound_textures[0] = depth;
+      note_bound_tex(depth);
+    }
     for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
       if (color_targets[i]) {
         bound_color_mask |= 1u << i;
+        bound_textures[1u + i] = color_targets[i];
+        note_bound_tex(color_targets[i]);
       }
     }
     const bool depth_both_planes =
         depth != nullptr && bind_depth_plane && bind_stencil_plane;
-    if (pass_end_undrained_ &&
+    const bool need_flush_clear =
         render_target_cache_->HasPendingClearLoadsOutside(bound_color_mask,
-                                                          depth_both_planes)) {
+                                                          depth_both_planes);
+    const bool need_flush_inpass =
+        render_target_cache_->HasPendingInPassMaterializesToFlush(
+            bound_color_mask, depth_both_planes, pass_min_width,
+            pass_min_height, bound_textures);
+    if (pass_end_undrained_ && (need_flush_clear || need_flush_inpass)) {
       DrainUndrainedPassEnd();
     }
     if (!render_target_cache_->FlushPendingClearLoads(
             (__bridge const void*)command_buffer, bound_color_mask,
             depth_both_planes)) {
+      return nullptr;
+    }
+    if (need_flush_inpass &&
+        !render_target_cache_->FlushPendingInPassMaterializesOutside(
+            (__bridge const void*)command_buffer, bound_color_mask,
+            depth_both_planes, pass_min_width, pass_min_height,
+            bound_textures)) {
       return nullptr;
     }
   }
@@ -4512,6 +4549,9 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
         pass.colorAttachments[i].clearColor = MTLClearColorMake(
             clear_color[0], clear_color[1], clear_color[2], clear_color[3]);
       }
+    } else if (render_target_cache_->PendingInPassMaterializeAllowsDontCare(
+                   1u + i, pass_min_width, pass_min_height)) {
+      pass.colorAttachments[i].loadAction = MTLLoadActionDontCare;
     } else if (FirstDrawOverwritesAttachment(1 + i, color_targets[i])) {
       pass.colorAttachments[i].loadAction = MTLLoadActionDontCare;
       NoteFirstDrawLoadSkip((__bridge id<MTLTexture>)color_targets[i]);
@@ -4535,9 +4575,13 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
       depth && bind_depth_plane && bind_stencil_plane &&
       render_target_cache_->TakePendingDepthClearLoad(
           &depth_clear_value, &stencil_clear_value, &depth_is_overwrite);
+  const bool depth_inpass_dontcare =
+      depth && bind_depth_plane && bind_stencil_plane && !depth_clear_load &&
+      render_target_cache_->PendingInPassMaterializeAllowsDontCare(
+          0, pass_min_width, pass_min_height);
   const bool depth_first_draw_overwrite =
       depth && bind_depth_plane && bind_stencil_plane && !depth_clear_load &&
-      FirstDrawOverwritesAttachment(0, depth);
+      !depth_inpass_dontcare && FirstDrawOverwritesAttachment(0, depth);
   if (depth && bind_depth_plane) {
     pass.depthAttachment.texture = (__bridge id<MTLTexture>)depth;
     pass.depthAttachment.loadAction = probe_load;
@@ -4548,6 +4592,8 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
         pass.depthAttachment.loadAction = MTLLoadActionClear;
         pass.depthAttachment.clearDepth = depth_clear_value;
       }
+    } else if (depth_inpass_dontcare) {
+      pass.depthAttachment.loadAction = MTLLoadActionDontCare;
     } else if (depth_first_draw_overwrite) {
       pass.depthAttachment.loadAction = MTLLoadActionDontCare;
       NoteFirstDrawLoadSkip((__bridge id<MTLTexture>)depth);
@@ -4572,7 +4618,7 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
         pass.stencilAttachment.loadAction = MTLLoadActionClear;
         pass.stencilAttachment.clearStencil = stencil_clear_value;
       }
-    } else if (depth_first_draw_overwrite) {
+    } else if (depth_inpass_dontcare || depth_first_draw_overwrite) {
       pass.stencilAttachment.loadAction = MTLLoadActionDontCare;
     }
     if (ms_resolve_store) {
@@ -4768,6 +4814,20 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   } else {
     frame_render_encoder_ = (__bridge_retained void*)encoder;
     encode_stream_->SetEncoder(encoder);
+  }
+  if (!scratch_only_pass && pass_min_width && pass_min_height) {
+    uint64_t pass_color_fmts[xenos::kMaxColorRenderTargets] = {};
+    for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+      if (pass.colorAttachments[i].texture) {
+        pass_color_fmts[i] =
+            uint64_t(pass.colorAttachments[i].texture.pixelFormat);
+      }
+    }
+    const bool pass_has_depth = pass.depthAttachment.texture != nil;
+    const bool pass_has_stencil = pass.stencilAttachment.texture != nil;
+    render_target_cache_->EncodePendingInPassMaterializes(
+        *encode_stream_, raster_sample_count, pass_color_fmts, pass_has_depth,
+        pass_has_stencil, pass_min_width, pass_min_height);
   }
   frame_encoder_deferred_ = deferred_pass;
   frame_open_ = true;
