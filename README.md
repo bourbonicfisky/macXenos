@@ -101,7 +101,9 @@ graphics settings and more.
 Many games run well, and some do not run at all yet. The
 [compatibility list](docs/compatibility.md) shows the games macXenos is
 tested with regularly, how far each test goes and the frame rate on an M4
-Mac mini. The community
+Mac mini. The [System Link compatibility list](docs/system_link_compatibility.md)
+shows the games tested playing together between Macs on a local network.
+The community
 [compatibility list](https://xenia-manager.github.io/compatibility) tracks
 Xenia as a whole; results on the Mac can differ.
 
