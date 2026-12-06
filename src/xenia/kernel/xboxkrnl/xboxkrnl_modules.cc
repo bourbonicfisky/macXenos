@@ -156,7 +156,7 @@ dword_result_t xeXexLoadImage(
     if (user_module && user_module->xex_module() &&
         (user_module->xex_module()->xex_header()->module_flags &
          XEX_MODULE_TITLE) &&
-        !(module_flags & TITLE_PROCESS)) {
+        !(module_flags & XEX_MODULE_TITLE)) {
       kernel_state()->UnloadUserModule(user_module, false);
       *hmodule_ptr = 0;
       return X_STATUS_ACCESS_DENIED;
