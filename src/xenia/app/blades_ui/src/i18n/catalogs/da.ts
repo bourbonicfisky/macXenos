@@ -669,6 +669,7 @@ export default {
   "settings.empty": "(tom)",
   "settings.recommendedValue": "Anbefalet: {value}",
   "settings.nextLaunchRunning": "Træder i kraft, når spillet genstarter. Bjælken nedenfor genstarter det nu.",
+  "settings.nextLaunchRestart": "Træder i kraft, når spillet genstarter.",
   "settings.nextLaunch": "Træder i kraft, næste gang du starter et spil.",
   "settings.resetDefault": "Nulstil til standard",
   "console.saved": "Konsolindstilling gemt",

@@ -221,6 +221,7 @@ export function system(state: NativeState): BladeDef {
               pickerTitle={t("saves.pickerTitle")}
             />
             <Aside>{t("saves.note")}</Aside>
+            <NextLaunchNote names={["save_root"]} whenChanged />
           </>
         )
       },
@@ -240,6 +241,7 @@ export function system(state: NativeState): BladeDef {
               pickerTitle={t("installs.pickerTitle")}
             />
             <Aside>{t("installs.note")}</Aside>
+            <NextLaunchNote names={["install_root"]} whenChanged />
           </>
         )
       },

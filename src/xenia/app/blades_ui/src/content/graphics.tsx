@@ -340,7 +340,7 @@ export function graphics(state: NativeState): BladeDef {
           <Check name="hide_cursor_on_idle" label={t("graphics.screen.hideCursor")} />
           <p className="pref-group">{t("graphics.windowSize.heading")}</p>
           <Options name="window_guest_resolution_mode" title={t("graphics.windowSize")} options={WINDOW_SIZING} />
-          <NextLaunchNote names={["window_guest_resolution_mode"]} />
+          <NextLaunchNote names={["fullscreen", "window_guest_resolution_mode"]} />
         </>
       )
     }
@@ -409,7 +409,7 @@ export function graphics(state: NativeState): BladeDef {
         <p>{t("graphics.qos.body")}</p>
         <Options name="guest_thread_qos" title={t("graphics.qos.label")} options={qosPolicies} />
         <Aside>{t("graphics.qos.aside")}</Aside>
-        <NextLaunchNote names={["guest_thread_qos"]} />
+        <NextLaunchNote names={["guest_thread_qos"]} whenChanged />
       </>
     )
   });
@@ -465,7 +465,6 @@ export function graphics(state: NativeState): BladeDef {
             "metal_raster_mark_skip",
             "metal_fsr_half_precision",
             "metal_memexport_raster_mode",
-            "metal_completion_wait_exports",
             "mvk_config_defaults"
           ]}
         />

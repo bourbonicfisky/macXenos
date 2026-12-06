@@ -669,6 +669,7 @@ export default {
   "settings.empty": "(tom)",
   "settings.recommendedValue": "Rekommenderat: {value}",
   "settings.nextLaunchRunning": "Gäller när spelet startar om. Fältet nedan startar om det nu.",
+  "settings.nextLaunchRestart": "Gäller när spelet startar om.",
   "settings.nextLaunch": "Gäller nästa gång du startar ett spel.",
   "settings.resetDefault": "Återställ standard",
   "console.saved": "Konsolinställningen sparad",

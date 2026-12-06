@@ -148,6 +148,7 @@ export function cpu(_state: NativeState): BladeDef {
               names={[
                 "ignore_trap_instructions",
                 "disable_context_promotion",
+                "disable_prefetch_and_cachecontrol",
                 "clock_no_scaling",
                 "clock_source_raw"
               ]}

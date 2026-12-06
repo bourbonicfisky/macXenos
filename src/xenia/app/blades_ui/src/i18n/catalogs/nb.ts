@@ -669,6 +669,7 @@ export default {
   "settings.empty": "(tom)",
   "settings.recommendedValue": "Anbefalt: {value}",
   "settings.nextLaunchRunning": "Trer i kraft når spillet starter på nytt. Feltet nedenfor starter det på nytt nå.",
+  "settings.nextLaunchRestart": "Trer i kraft når spillet starter på nytt.",
   "settings.nextLaunch": "Trer i kraft neste gang du starter et spill.",
   "settings.resetDefault": "Tilbakestill",
   "console.saved": "Konsollinnstillingen er lagret",

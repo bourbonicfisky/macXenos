@@ -669,6 +669,7 @@ export default {
   "settings.empty": "(비어 있음)",
   "settings.recommendedValue": "권장: {value}",
   "settings.nextLaunchRunning": "게임을 재시작하면 적용됩니다. 아래 패널에서 지금 재시작할 수 있습니다.",
+  "settings.nextLaunchRestart": "게임을 재시작하면 적용됩니다.",
   "settings.nextLaunch": "다음에 게임을 시작할 때 적용됩니다.",
   "settings.resetDefault": "기본값으로 재설정",
   "console.saved": "콘솔 설정 저장됨",

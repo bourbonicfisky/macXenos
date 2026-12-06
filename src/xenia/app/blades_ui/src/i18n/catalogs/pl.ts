@@ -669,6 +669,7 @@ export default {
   "settings.empty": "(puste)",
   "settings.recommendedValue": "Zalecane: {value}",
   "settings.nextLaunchRunning": "Zadziała po ponownym uruchomieniu gry. Pasek poniżej uruchamia ją ponownie od razu.",
+  "settings.nextLaunchRestart": "Zadziała po ponownym uruchomieniu gry.",
   "settings.nextLaunch": "Zadziała przy następnym uruchomieniu gry.",
   "settings.resetDefault": "Przywróć domyślne",
   "console.saved": "Zapisano ustawienie konsoli",

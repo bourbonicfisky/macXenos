@@ -669,6 +669,7 @@ export default {
   "settings.empty": "(vide)",
   "settings.recommendedValue": "Recommandé : {value}",
   "settings.nextLaunchRunning": "Prend effet au redémarrage du jeu. Le bandeau ci-dessous le redémarre maintenant.",
+  "settings.nextLaunchRestart": "Prend effet au redémarrage du jeu.",
   "settings.nextLaunch": "Prend effet au prochain lancement d’un jeu.",
   "settings.resetDefault": "Rétablir par défaut",
   "console.saved": "Réglage de la console enregistré",

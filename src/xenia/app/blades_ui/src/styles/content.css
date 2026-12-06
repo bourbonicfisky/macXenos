@@ -323,6 +323,11 @@
   letter-spacing: 0.02em;
 }
 
+.menu-note[data-pending] {
+  color: var(--b-ink);
+  font-weight: 500;
+}
+
 /* --- Tray ------------------------------------------------------------------
    The "Open Tray" pill: a long translucent capsule with a round button at its
    head, sitting just above the legend.

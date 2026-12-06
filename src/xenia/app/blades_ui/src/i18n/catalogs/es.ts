@@ -669,6 +669,7 @@ export default {
   "settings.empty": "(vacío)",
   "settings.recommendedValue": "Recomendado: {value}",
   "settings.nextLaunchRunning": "Se aplica cuando el juego se reinicia. El panel inferior permite reiniciarlo ahora.",
+  "settings.nextLaunchRestart": "Se aplica cuando el juego se reinicia.",
   "settings.nextLaunch": "Se aplica la próxima vez que inicies un juego.",
   "settings.resetDefault": "Restablecer predeterminado",
   "console.saved": "Ajuste de la consola guardado",

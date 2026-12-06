@@ -670,6 +670,7 @@ export const en = {
   "settings.empty": "(empty)",
   "settings.recommendedValue": "Recommended {value}",
   "settings.nextLaunchRunning": "Takes effect when the game restarts. The tray below restarts it now.",
+  "settings.nextLaunchRestart": "Takes effect when the game restarts.",
   "settings.nextLaunch": "Takes effect when you next start a game.",
   "settings.resetDefault": "Reset to default",
   "console.saved": "Console setting saved",

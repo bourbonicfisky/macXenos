@@ -669,6 +669,7 @@ export default {
   "settings.empty": "(leer)",
   "settings.recommendedValue": "Empfohlen: {value}",
   "settings.nextLaunchRunning": "Wirkt beim Neustart des Spiels. Die Leiste unten startet es jetzt neu.",
+  "settings.nextLaunchRestart": "Wirkt beim Neustart des Spiels.",
   "settings.nextLaunch": "Wirkt beim nächsten Spielstart.",
   "settings.resetDefault": "Auf Standard zurücksetzen",
   "console.saved": "Konsoleneinstellung gespeichert",

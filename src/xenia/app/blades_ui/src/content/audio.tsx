@@ -278,6 +278,7 @@ export function audio(state: NativeState): BladeDef {
               options={micOptions}
               current={micCurrent}
             />
+            <NextLaunchNote names={["mic_input_device"]} />
             {micChannels > 1 ? (
               <>
                 <p className="pref-group">{t("audio.microphone.channel")}</p>

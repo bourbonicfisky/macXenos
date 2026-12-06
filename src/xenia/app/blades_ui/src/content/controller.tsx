@@ -458,6 +458,7 @@ export function controller(_state: NativeState): BladeDef {
             <p>{t("controller.input.detail")}</p>
             <Options name="hid" title={t("controller.inputSystem")} options={INPUT_SYSTEMS} />
             <Aside>{t("controller.input.nextLaunch")}</Aside>
+            <NextLaunchNote names={["hid"]} whenChanged />
           </>
         )
       }

@@ -669,6 +669,7 @@ export default {
   "settings.empty": "(tyhjä)",
   "settings.recommendedValue": "Suositus: {value}",
   "settings.nextLaunchRunning": "Tulee voimaan, kun peli käynnistyy uudelleen. Alla oleva palkki käynnistää sen nyt.",
+  "settings.nextLaunchRestart": "Tulee voimaan, kun peli käynnistyy uudelleen.",
   "settings.nextLaunch": "Tulee voimaan, kun seuraavan kerran käynnistät pelin.",
   "settings.resetDefault": "Palauta oletus",
   "console.saved": "Konsoliasetus tallennettu",

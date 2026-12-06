@@ -33,6 +33,7 @@ export const NEXT_LAUNCH = new Set([
   "draw_resolution_scale_x",
   "draw_resolution_scale_y",
   "anisotropic_override",
+  "fullscreen",
   "window_guest_resolution_mode",
   "metal_msaa_clear_fold",
   "metal_memexport_raster_mode",
@@ -44,6 +45,8 @@ export const NEXT_LAUNCH = new Set([
   "mvk_config_defaults",
   "apu",
   "audio_output_device",
+  "mic_input_device",
+  "mic_input_device_2",
   "hid",
   "xma_decoder",
   "use_dedicated_xma_thread",
@@ -55,6 +58,7 @@ export const NEXT_LAUNCH = new Set([
   "ignore_thread_affinities",
   "ignore_trap_instructions",
   "disable_context_promotion",
+  "disable_prefetch_and_cachecontrol",
   "clock_no_scaling",
   "clock_source_raw",
   "apply_patches",
@@ -76,8 +80,13 @@ export const NEXT_LAUNCH = new Set([
 ]);
 
 /** "Setting saved — VSync: On", the site's achievement-style toast. */
-export function announceSetting(name: string, valueLabel: string) {
-  const later = NEXT_LAUNCH.has(name) ? t("settings.nextLaunchSuffix") : "";
+export function announceSetting(
+  name: string,
+  valueLabel: string,
+  cvarName?: CvarName | CvarName[]
+) {
+  const keys = Array.isArray(cvarName) ? cvarName : cvarName ? [cvarName] : [name];
+  const later = keys.some((k) => NEXT_LAUNCH.has(k)) ? t("settings.nextLaunchSuffix") : "";
   showToast(t("toast.preferenceSaved"), t("settings.savedValue", { name, value: valueLabel, later }));
 }
 
@@ -118,7 +127,7 @@ export function Options({
     if (same(chosen, option.value)) return;
     if (onChoose) onChoose(option.value);
     else setCvar(name, option.value);
-    announceSetting(title, option.label);
+    announceSetting(title, option.label, name);
   };
   // Too many to lay out as sheets: a drop-down.
   if ((dropdown || options.length > 8) && options.every((o) => typeof o.value !== "boolean")) {
@@ -211,7 +220,7 @@ export function Slider({
     const rounded = Number(snapped.toFixed(4));
     if (same(valueRef.current, rounded)) return;
     setCvar(name, rounded);
-    announceSetting(title, format(rounded));
+    announceSetting(title, format(rounded), name);
   };
 
   useEffect(() => {
@@ -310,7 +319,7 @@ export function TextField({
       value = parsed;
     }
     setCvar(name, value);
-    announceSetting(title, String(value) || t("settings.empty"));
+    announceSetting(title, String(value) || t("settings.empty"), name);
   };
 
   return (
@@ -369,7 +378,11 @@ export function Check({
         onChange={(event) => {
           const next = invert ? !event.target.checked : event.target.checked;
           setCvar(name, next);
-          announceSetting(typeof label === "string" ? label : name, event.target.checked ? t("common.on") : t("common.off"));
+          announceSetting(
+            typeof label === "string" ? label : name,
+            event.target.checked ? t("common.on") : t("common.off"),
+            name
+          );
         }}
       />
       <span className="grid">
@@ -398,7 +411,7 @@ export function UseRecommended({ names, title }: { names: CvarName[]; title: str
       className="pane-button rounded-row mt-[0.3em] inline-flex min-h-[2.2em] cursor-pointer items-center justify-self-start px-[0.9em]"
       onClick={() => {
         for (const name of differing) send({ op: "reset", name });
-        announceSetting(title, t("settings.recommended"));
+        announceSetting(title, t("settings.recommended"), differing);
       }}
     >
       {t("settings.useRecommended")}
@@ -429,15 +442,30 @@ export function Value({
   return <>{String(cvar.value) || t("settings.defaults")}</>;
 }
 
-/** Shown under a pane once one of its settings waits for the next launch. */
-export function NextLaunchNote({ names }: { names: CvarName[] }) {
+/** Shown under a pane whose settings take effect on the next launch or game
+    restart. Visible upfront so players know before changing a setting, and
+    upgrades to point at the restart tray once changed while a game is running.
+    Set `whenChanged` when the pane already has a static next-launch aside. */
+export function NextLaunchNote({
+  names,
+  whenChanged = false
+}: {
+  names: CvarName[];
+  whenChanged?: boolean;
+}) {
   const { cvars, titleOpen } = useNative();
+  if (!names.some((n) => NEXT_LAUNCH.has(n))) return null;
   const waiting = names.some((n) => NEXT_LAUNCH.has(n) && cvars[n]?.changed);
-  if (!waiting) return null;
+  if (whenChanged && !(waiting && titleOpen)) return null;
   return (
-    <p className="menu-note m-0 text-[0.78em]">
+    <p
+      className="menu-note m-0 text-[0.78em]"
+      data-pending={(waiting && titleOpen) || undefined}
+    >
       {titleOpen
-        ? t("settings.nextLaunchRunning")
+        ? waiting
+          ? t("settings.nextLaunchRunning")
+          : t("settings.nextLaunchRestart")
         : t("settings.nextLaunch")}
     </p>
   );
@@ -460,7 +488,7 @@ export function ResetGroup({ names, title }: { names: CvarName[]; title: string 
       onClick={() => {
         if (!changed.length) return;
         for (const name of changed) send({ op: "reset", name });
-        announceSetting(title, t("settings.defaults"));
+        announceSetting(title, t("settings.defaults"), changed);
       }}
     >
       {t("settings.resetDefaults")}
@@ -477,7 +505,7 @@ export function ResetButton({ name, title }: { name: CvarName; title: string }) 
       className="pane-button rounded-row mt-[0.3em] inline-flex min-h-[2.2em] cursor-pointer items-center justify-self-start px-[0.9em]"
       onClick={() => {
         send({ op: "reset", name });
-        announceSetting(title, t("settings.defaults"));
+        announceSetting(title, t("settings.defaults"), name);
       }}
     >
       {t("settings.resetDefault")}

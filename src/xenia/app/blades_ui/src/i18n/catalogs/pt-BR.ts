@@ -669,6 +669,7 @@ export default {
   "settings.empty": "(vazio)",
   "settings.recommendedValue": "Recomendado: {value}",
   "settings.nextLaunchRunning": "Entra em vigor quando o jogo reiniciar. O painel abaixo permite reiniciá-lo agora.",
+  "settings.nextLaunchRestart": "Entra em vigor quando o jogo reiniciar.",
   "settings.nextLaunch": "Entra em vigor quando você iniciar um jogo.",
   "settings.resetDefault": "Restaurar padrão",
   "console.saved": "Ajuste do console salvo",

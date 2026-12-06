@@ -669,6 +669,7 @@ export default {
   "settings.empty": "（空）",
   "settings.recommendedValue": "推荐：{value}",
   "settings.nextLaunchRunning": "游戏重新启动后生效。可通过下方的面板立即重新启动。",
+  "settings.nextLaunchRestart": "游戏重新启动后生效。",
   "settings.nextLaunch": "下次启动游戏时生效。",
   "settings.resetDefault": "恢复默认",
   "console.saved": "主机设置已保存",

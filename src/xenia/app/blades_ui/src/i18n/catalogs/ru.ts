@@ -649,6 +649,7 @@ export default {
   "settings.empty": "(пусто)",
   "settings.recommendedValue": "Рекомендуется: {value}",
   "settings.nextLaunchRunning": "Вступит в силу после перезапуска игры. Кнопка внизу перезапускает её сразу.",
+  "settings.nextLaunchRestart": "Вступит в силу после перезапуска игры.",
   "settings.nextLaunch": "Вступит в силу при следующем запуске игры.",
   "settings.resetDefault": "Сбросить значение",
   "console.saved": "Настройка консоли сохранена",

@@ -669,6 +669,7 @@ export default {
   "settings.empty": "(leeg)",
   "settings.recommendedValue": "Aanbevolen: {value}",
   "settings.nextLaunchRunning": "Werkt als de game opnieuw start. De balk hieronder herstart hem nu.",
+  "settings.nextLaunchRestart": "Werkt als de game opnieuw start.",
   "settings.nextLaunch": "Werkt vanaf de volgende keer dat je een game start.",
   "settings.resetDefault": "Herstel standaard",
   "console.saved": "Console-instelling bewaard",

@@ -669,6 +669,7 @@ export default {
   "settings.empty": "（空）",
   "settings.recommendedValue": "推奨：{value}",
   "settings.nextLaunchRunning": "ゲームを再起動すると有効になります。下のパネルから今すぐ再起動できます。",
+  "settings.nextLaunchRestart": "ゲームを再起動すると有効になります。",
   "settings.nextLaunch": "次にゲームを起動したときに有効になります。",
   "settings.resetDefault": "デフォルトに戻す",
   "console.saved": "本体設定を保存しました",

@@ -669,6 +669,7 @@ export default {
   "settings.empty": "(vuoto)",
   "settings.recommendedValue": "Consigliato: {value}",
   "settings.nextLaunchRunning": "Ha effetto al riavvio del gioco. Il pannello qui sotto lo riavvia subito.",
+  "settings.nextLaunchRestart": "Ha effetto al riavvio del gioco.",
   "settings.nextLaunch": "Ha effetto al prossimo avvio di un gioco.",
   "settings.resetDefault": "Ripristina predefinito",
   "console.saved": "Impostazione console salvata",
