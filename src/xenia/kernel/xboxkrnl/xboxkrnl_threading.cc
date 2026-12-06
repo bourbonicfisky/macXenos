@@ -2204,6 +2204,7 @@ void xeKfLowerIrql(PPCContext* ctx, unsigned char new_irql) {
   if (new_irql < 2) {
     // the called function does a ton of other stuff including changing the
     // irql and interrupt_related
+    kernel_state()->RunQueuedDpcs(ctx);
   }
 }
 // irql is supposed to be per thread afaik...
@@ -2626,81 +2627,39 @@ void KeInitializeDpc_entry(pointer_t<XDPC> dpc, lpvoid_t routine,
 DECLARE_XBOXKRNL_EXPORT2(KeInitializeDpc, kThreading, kImplemented, kSketchy);
 
 uint32_t xeKeInsertQueueDpc(XDPC* dpc, uint32_t dpc_address, uint32_t arg1,
-                          uint32_t arg2) {
-  uint32_t list_entry_ptr = dpc_address + offsetof(XDPC, list_entry);
-
-  // Lock dispatcher.
-  auto global_lock = xe::global_critical_region::AcquireDirect();
-  auto dpc_list = kernel_state()->dpc_list();
-  if (dpc_list->IsQueued(list_entry_ptr)) {
-    return 0;
-  }
-
-  // Prep DPC.
-  dpc->arg1 = (uint32_t)arg1;
-  dpc->arg2 = (uint32_t)arg2;
-
-  dpc_list->Insert(list_entry_ptr);
-
-  // Dispatch the DPC inline on the calling thread.  On real hardware DPCs
-  // are deferred to DISPATCH_IRQL on the target processor, but DPC routines
-  // access per-CPU state via r13 (KPCR) so they must run on a thread whose
-  // KPCR is valid for the target CPU.  The calling thread's KPCR satisfies
-  // this for the common case (desired_cpu_number == 0, meaning current CPU).
-  // Inline dispatch also avoids latency issues with shared work queues.
-  uint32_t routine = dpc->routine;
-  if (routine) {
+                            uint32_t arg2, PPCContext* ppc_context = nullptr) {
+  if (!ppc_context) {
     auto thread = XThread::GetCurrentThread();
     if (thread) {
-      // A DPC is no longer queued once execution begins. In particular,
-      // completion must not leave a stale entry that prevents its next use.
-      dpc_list->Remove(list_entry_ptr);
-      auto thread_state = thread->thread_state();
-      auto ppc_context = thread_state->context();
-      auto kpcr = ppc_context->TranslateVirtualGPR<X_KPCR*>(ppc_context->r[13]);
-
-      // If we're already inside a DPC (reentrant KeInsertQueueDpc from a DPC
-      // routine), skip the impersonation — we're already at DISPATCH_IRQL.
-      bool already_in_dpc = kpcr->prcb_data.dpc_active != 0;
-
-      DPCImpersonationScope dpc_scope{};
-      if (!already_in_dpc) {
-        kernel_state()->BeginDPCImpersonation(ppc_context, dpc_scope);
-      }
-
-      uint64_t args[] = {dpc_address, (uint64_t)dpc->context,
-                         (uint64_t)arg1, (uint64_t)arg2};
-      kernel_state()->processor()->Execute(thread_state, routine, args,
-                                           xe::countof(args));
-
-      if (!already_in_dpc) {
-        kernel_state()->EndDPCImpersonation(ppc_context, dpc_scope);
-      }
+      ppc_context = thread->thread_state()->context();
     }
   }
 
+  uint32_t pcr = ppc_context ? static_cast<uint32_t>(ppc_context->r[13]) : 0;
+  if (!kernel_state()->QueueDpc(pcr, dpc_address)) {
+    return 0;
+  }
+
+  dpc->arg1 = arg1;
+  dpc->arg2 = arg2;
+
+  // DPC routines use the KPCR, so they run on the thread that queued them, at
+  // once below DISPATCH_LEVEL or else once its IRQL drops.
+  if (ppc_context) {
+    kernel_state()->RunQueuedDpcs(ppc_context);
+  }
   return 1;
 }
 
 dword_result_t KeInsertQueueDpc_entry(pointer_t<XDPC> dpc, dword_t arg1,
-                                     dword_t arg2) {
-  return xeKeInsertQueueDpc(dpc, dpc.guest_address(), arg1, arg2);
+                                      dword_t arg2,
+                                      const ppc_context_t& ppc_context) {
+  return xeKeInsertQueueDpc(dpc, dpc.guest_address(), arg1, arg2, ppc_context);
 }
 DECLARE_XBOXKRNL_EXPORT2(KeInsertQueueDpc, kThreading, kImplemented, kSketchy);
 
 dword_result_t KeRemoveQueueDpc_entry(pointer_t<XDPC> dpc) {
-  bool result = false;
-
-  uint32_t list_entry_ptr = dpc.guest_address() + 4;
-
-  auto global_lock = xe::global_critical_region::AcquireDirect();
-  auto dpc_list = kernel_state()->dpc_list();
-  if (dpc_list->IsQueued(list_entry_ptr)) {
-    dpc_list->Remove(list_entry_ptr);
-    result = true;
-  }
-
-  return result ? 1 : 0;
+  return kernel_state()->DequeueDpc(dpc.guest_address()) ? 1 : 0;
 }
 DECLARE_XBOXKRNL_EXPORT1(KeRemoveQueueDpc, kThreading, kImplemented);
 
