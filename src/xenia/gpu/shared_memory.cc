@@ -724,9 +724,15 @@ std::pair<uint32_t, uint32_t> SharedMemory::MemoryInvalidationCallback(
 
   auto global_lock = global_critical_region_.Acquire();
 
+  static const bool s_widen_invalidate = [] {
+    const char* v = std::getenv("XE_SHARED_MEM_WIDEN_INVALIDATE");
+    return v && v[0] == '1';
+  }();
   const bool watch_only_barrier =
       WatchOnlyWidenBarrierEnabled() && !system_page_flags_watch_only_.empty();
-  if (!exact_range) {
+  // Edge dc137beae: invalidate only the written pages by default so CPU writes
+  // adjacent to valid textures don't trigger mass texture reloads every frame.
+  if (s_widen_invalidate && !exact_range) {
     // Check if a somewhat wider range (up to 256 KB with 4 KB pages) can be
     // invalidated - if no GPU-written data nearby that was not intended to be
     // invalidated since it's not in sync with CPU memory and can't be
