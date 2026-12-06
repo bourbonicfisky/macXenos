@@ -33,6 +33,12 @@ namespace xe {
 namespace kernel {
 namespace xam {
 
+struct XONLINE_SCHEMA_DATA {
+  xe::be<uint32_t> schema_ptr;
+  xe::be<uint32_t> schema_size;
+};
+static_assert_size(XONLINE_SCHEMA_DATA, 0x8);
+
 class XamState {
  public:
   XamState(Emulator* emulator, KernelState* kernel_state);
@@ -60,6 +66,8 @@ class XamState {
 
   bool IsUIActive() const { return is_xam_dialog_present_.load(); }
 
+  uint32_t GetOnlineSchemaAddress() const { return online_schema_data_address_; }
+
   uint32_t GetLanguageFallbackAddress(uint32_t index) const {
     return language_fallback_address_[index];
   }
@@ -74,6 +82,7 @@ class XamState {
   std::atomic<bool> is_xam_dialog_present_ = false;
 
  private:
+  void LoadOnlineSchema();
   void LoadLanguageLocaleFallback();
   void LoadIptvServiceName();
 
@@ -88,6 +97,7 @@ class XamState {
   std::unique_ptr<SpaInfo> spa_info_;
 
   // Custom XAM stuff
+  uint32_t online_schema_data_address_{};
   std::array<uint32_t, 0x12> language_fallback_address_{};
   uint32_t iptv_name_address_{};
 };
