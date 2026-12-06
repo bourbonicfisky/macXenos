@@ -40,6 +40,9 @@ class ObjectTable {
   X_STATUS ReleaseHandle(X_HANDLE handle);
   X_STATUS ReleaseHandleInLock(X_HANDLE handle);
   X_STATUS RemoveHandle(X_HANDLE handle);
+  // Writes the object's handles, and the references held on them, into its
+  // object header.
+  void UpdateNativeCountsInLock(XObject* object);
 
   bool Save(ByteStream* stream);
   bool Restore(ByteStream* stream);

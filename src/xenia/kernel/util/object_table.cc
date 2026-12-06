@@ -158,6 +158,7 @@ X_STATUS ObjectTable::AddHandle(XObject* object, X_HANDLE* out_handle) {
         handle += XObject::kHandleHostBase;
       }
       object->handles().push_back(handle);
+      UpdateNativeCountsInLock(object);
 
       // Retain so long as the object is in the table.
       object->Retain();
@@ -199,6 +200,7 @@ X_STATUS ObjectTable::RetainHandle(X_HANDLE handle) {
   }
 
   entry->handle_ref_count++;
+  UpdateNativeCountsInLock(entry->object);
   return X_STATUS_SUCCESS;
 }
 
@@ -217,6 +219,7 @@ X_STATUS ObjectTable::ReleaseHandleInLock(X_HANDLE handle) {
     // No more references. Remove it from the table.
     return RemoveHandle(handle);
   }
+  UpdateNativeCountsInLock(entry->object);
 
   // FIXME: Return a status code telling the caller it wasn't released
   // (but not a failure code)
@@ -249,6 +252,7 @@ X_STATUS ObjectTable::RemoveHandle(X_HANDLE handle) {
       object->handles().erase(handle_entry);
     }
     object->OnHandleRemoved(handle);
+    UpdateNativeCountsInLock(object);
 
     XELOGD("Removed handle:{:08X} for {}", handle, typeid(*object).name());
 
@@ -272,6 +276,18 @@ X_STATUS ObjectTable::RemoveHandle(X_HANDLE handle) {
   }
 
   return X_STATUS_SUCCESS;
+}
+
+void ObjectTable::UpdateNativeCountsInLock(XObject* object) {
+  int32_t pointer_count = 0;
+  for (X_HANDLE handle : object->handles()) {
+    const ObjectTableEntry* entry = LookupTableInLock(handle);
+    if (entry && entry->object == object) {
+      pointer_count += entry->handle_ref_count;
+    }
+  }
+  object->SetNativeCounts(pointer_count,
+                          static_cast<int32_t>(object->handles().size()));
 }
 
 std::vector<object_ref<XObject>> ObjectTable::GetAllObjects() {
