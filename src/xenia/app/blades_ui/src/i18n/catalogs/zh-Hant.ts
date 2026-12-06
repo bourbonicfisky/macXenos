@@ -415,6 +415,8 @@ export default {
   "audio.gameSound": "遊戲聲音",
   "audio.muted": "靜音",
   "audio.output": "音訊輸出",
+  "audio.output.device": "輸出裝置",
+  "audio.output.disconnected": "此輸出裝置目前未連線。請重新連線或選擇其他裝置；在此之前將使用 Mac 的預設輸出。",
   "audio.microphone": "麥克風",
   "audio.microphone.default": "系統預設",
   "audio.microphone.detail": "為支援 USB 麥克風的遊戲（例如 Rock Band 與 Guitar Hero）選擇輸入裝置。「自動」會在接上 USB 麥克風時自動使用。",

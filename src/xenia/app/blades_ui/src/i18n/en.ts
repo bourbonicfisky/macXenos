@@ -416,6 +416,8 @@ export const en = {
   "audio.gameSound": "Game sound",
   "audio.muted": "Muted",
   "audio.output": "Audio output",
+  "audio.output.device": "Output device",
+  "audio.output.disconnected": "This output isn’t connected right now. Reconnect it or choose another one; until then, your Mac’s default output is used.",
   "audio.microphone": "Microphone",
   "audio.microphone.default": "System default",
   "audio.microphone.detail": "Choose an input for games that use a USB microphone, such as Rock Band and Guitar Hero. Automatic uses a connected USB microphone when plugged in.",

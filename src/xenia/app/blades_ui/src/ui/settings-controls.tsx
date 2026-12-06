@@ -43,6 +43,7 @@ export const NEXT_LAUNCH = new Set([
   "metal_fsr_half_precision",
   "mvk_config_defaults",
   "apu",
+  "audio_output_device",
   "hid",
   "xma_decoder",
   "use_dedicated_xma_thread",

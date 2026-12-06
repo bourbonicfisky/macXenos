@@ -415,6 +415,8 @@ export default {
   "audio.gameSound": "Pelin ääni",
   "audio.muted": "Mykistetty",
   "audio.output": "Äänen ulostulo",
+  "audio.output.device": "Lähtölaite",
+  "audio.output.disconnected": "Tämä lähtö ei ole juuri nyt yhdistettynä. Yhdistä se uudelleen tai valitse toinen; siihen asti käytetään Macin oletuslähtöä.",
   "audio.microphone": "Mikrofoni",
   "audio.microphone.default": "Järjestelmän oletus",
   "audio.microphone.detail": "Valitse äänitulo USB-mikrofonia käyttäville peleille, kuten Rock Band ja Guitar Hero. Automaattinen käyttää liitettyä USB-mikrofonia.",

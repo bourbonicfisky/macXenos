@@ -15,6 +15,7 @@
 #include <mutex>
 #include <queue>
 #include <stack>
+#include <string>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -24,6 +25,15 @@
 namespace xe {
 namespace apu {
 namespace sdl {
+
+struct AudioOutputDeviceInfo {
+  uint32_t id = 0;
+  std::string name;
+  bool is_default = false;
+};
+
+// Enumerates currently connected SDL3 audio playback devices.
+std::vector<AudioOutputDeviceInfo> EnumerateSDLAudioOutputDevices();
 
 class SDLAudioDriver : public AudioDriver {
  public:

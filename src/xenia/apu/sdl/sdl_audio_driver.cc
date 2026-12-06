@@ -16,6 +16,7 @@
 #include <string>
 
 #include "xenia/apu/apu_flags.h"
+#include "xenia/apu/audio_input_device.h"
 #include "xenia/apu/conversion.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/logging.h"
@@ -25,6 +26,126 @@
 namespace xe {
 namespace apu {
 namespace sdl {
+
+namespace {
+
+bool EnsureSDLAudioReadyForEnum() {
+  if (SDL_WasInit(SDL_INIT_AUDIO)) {
+    return true;
+  }
+  static std::mutex init_mutex;
+  std::lock_guard<std::mutex> lock(init_mutex);
+  if (SDL_WasInit(SDL_INIT_AUDIO)) {
+    return true;
+  }
+  if (!xe::helper::sdl::SDLHelper::Prepare()) {
+    return false;
+  }
+  if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+    XELOGW("SDLAudioOutput: SDL_InitSubSystem(SDL_INIT_AUDIO) failed: {}",
+           SDL_GetError());
+    return false;
+  }
+  return true;
+}
+
+SDL_AudioDeviceID ResolveOutputDeviceId(const std::string& selector,
+                                        std::string* out_name) {
+  const std::string lower = ToLowerAscii(selector);
+  if (lower.empty() || lower == "default") {
+    if (out_name) {
+      const char* def = SDL_GetAudioDeviceName(
+          SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
+      *out_name = def ? def : "System default";
+    }
+    return SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+  }
+
+  int count = 0;
+  SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&count);
+  SDL_AudioDeviceID matched_id = 0;
+  std::string matched_name;
+  if (ids) {
+    for (int i = 0; i < count; ++i) {
+      const char* name_cstr = SDL_GetAudioDeviceName(ids[i]);
+      if (!name_cstr || !*name_cstr) {
+        continue;
+      }
+      if (selector == name_cstr) {
+        matched_id = ids[i];
+        matched_name = name_cstr;
+        break;
+      }
+      if (!matched_id && ToLowerAscii(name_cstr) == lower) {
+        matched_id = ids[i];
+        matched_name = name_cstr;
+      }
+    }
+    SDL_free(ids);
+  }
+
+  if (matched_id) {
+    if (out_name) {
+      *out_name = matched_name;
+    }
+    return matched_id;
+  }
+
+  XELOGW("SDLAudioDriver: preferred output device '{}' not found; falling back "
+         "to system default",
+         selector);
+  if (out_name) {
+    const char* def = SDL_GetAudioDeviceName(
+        SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
+    *out_name = def ? def : "System default";
+  }
+  return SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+}
+
+}  // namespace
+
+std::vector<AudioOutputDeviceInfo> EnumerateSDLAudioOutputDevices() {
+  std::vector<AudioOutputDeviceInfo> result;
+  if (!EnsureSDLAudioReadyForEnum()) {
+    return result;
+  }
+
+  std::string default_name;
+  if (const char* def = SDL_GetAudioDeviceName(
+          SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK)) {
+    default_name = def;
+  }
+
+  int count = 0;
+  SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&count);
+  if (!ids) {
+    return result;
+  }
+
+  result.reserve(static_cast<size_t>(std::max(count, 0)));
+  bool matched_default = false;
+  for (int i = 0; i < count; ++i) {
+    const char* name_cstr = SDL_GetAudioDeviceName(ids[i]);
+    if (!name_cstr || !*name_cstr) {
+      continue;
+    }
+    AudioOutputDeviceInfo info;
+    info.id = static_cast<uint32_t>(ids[i]);
+    info.name = name_cstr;
+    if (!matched_default && !default_name.empty() &&
+        info.name == default_name) {
+      info.is_default = true;
+      matched_default = true;
+    }
+    result.push_back(std::move(info));
+  }
+  SDL_free(ids);
+
+  if (!matched_default && !result.empty()) {
+    result.front().is_default = true;
+  }
+  return result;
+}
 
 SDLAudioDriver::SDLAudioDriver(xe::threading::Semaphore* semaphore,
                                uint32_t frequency, uint32_t channels,
@@ -62,13 +183,17 @@ bool SDLAudioDriver::Initialize() {
   }
   sdl_initialized_ = true;
 
-  // What the default output device is: stereo gets the driver's own 5.1 to
+  std::string output_name;
+  SDL_AudioDeviceID target_device =
+      ResolveOutputDeviceId(cvars::audio_output_device, &output_name);
+
+  // What the target output device is: stereo gets the driver's own 5.1 to
   // stereo fold, anything else is handed 5.1 (SDL converts a 4.0 or 7.1
   // layout itself, as before). A stereo guest stream stays stereo.
   SDL_AudioSpec device_spec = {};
   int device_frames = 0;
-  const bool have_device_format = SDL_GetAudioDeviceFormat(
-      SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &device_spec, &device_frames);
+  const bool have_device_format =
+      SDL_GetAudioDeviceFormat(target_device, &device_spec, &device_frames);
   sdl_device_channels_ =
       (frame_channels_ == 2 || (have_device_format && device_spec.channels == 2))
           ? 2
@@ -85,13 +210,26 @@ bool SDLAudioDriver::Initialize() {
   spec.channels = sdl_device_channels_;
   spec.freq = int(frame_frequency_);
   frame_out_.assign(size_t(channel_samples_) * sdl_device_channels_, 0.0f);
-  sdl_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
-                                          &spec, SDLCallback, this);
+  sdl_stream_ =
+      SDL_OpenAudioDeviceStream(target_device, &spec, SDLCallback, this);
+  if (!sdl_stream_ && target_device != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) {
+    XELOGW("SDL_OpenAudioDeviceStream('{}') failed: {}; falling back to system "
+           "default",
+           output_name, SDL_GetError());
+    target_device = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+    if (const char* def = SDL_GetAudioDeviceName(target_device)) {
+      output_name = def;
+    }
+    sdl_stream_ =
+        SDL_OpenAudioDeviceStream(target_device, &spec, SDLCallback, this);
+  }
   if (!sdl_stream_) {
     XELOGE("SDL_OpenAudioDeviceStream() failed: {}", SDL_GetError());
     return false;
   }
   sdl_device_id_ = uint32_t(SDL_GetAudioStreamDevice(sdl_stream_));
+  XELOGI("SDLAudioDriver: opened output '{}' ({} Hz x {}ch)", output_name,
+         spec.freq, sdl_device_channels_);
 
   stats_enabled_ = std::getenv("XE_APU_STATS") != nullptr;
   if (stats_enabled_) {

@@ -39,6 +39,7 @@
 #include "xenia/apu/audio_input_device.h"
 #include "xenia/apu/audio_media_player.h"
 #include "xenia/apu/audio_system.h"
+#include "xenia/apu/sdl/sdl_audio_driver.h"
 #include "xenia/apu/sdl/sdl_audio_input.h"
 #include "xenia/base/string_util.h"
 #include "xenia/base/system.h"
@@ -884,6 +885,22 @@ void BladesModel::WriteMusicPlayer(StateWriter& w) {
   w.EndObject();
 }
 
+void BladesModel::WriteAudioOutputs(StateWriter& w) {
+  std::vector<apu::sdl::AudioOutputDeviceInfo> outputs =
+      apu::sdl::EnumerateSDLAudioOutputDevices();
+  w.Key("audioOutputs");
+  w.StartArray();
+  for (const auto& output : outputs) {
+    w.StartObject();
+    w.Key("name");
+    w.String(output.name.c_str());
+    w.Key("isDefault");
+    w.Bool(output.is_default);
+    w.EndObject();
+  }
+  w.EndArray();
+}
+
 void BladesModel::WriteAudioInputs(StateWriter& w) {
   Emulator* emulator = window_.emulator();
   apu::AudioSystem* audio = emulator ? emulator->audio_system() : nullptr;
@@ -1208,11 +1225,13 @@ std::string BladesModel::BuildStateJson() {
   WriteConsole(w);
   WriteTitles(w, CollectPlayedTitles());
   WriteMusicPlayer(w);
+  WriteAudioOutputs(w);
   WriteAudioInputs(w);
   WriteProfiles(w);
   WriteApp(w);
   w.EndObject();
   last_controllers_ = ControllersFingerprint();
+  last_audio_outputs_ = AudioOutputsFingerprint();
   last_audio_inputs_ = AudioInputsFingerprint();
   std::string json = buffer.GetString();
   // XE_BLADES_STATE_DUMP=<file>: keep the latest state the page was given,
@@ -1741,6 +1760,18 @@ std::string BladesModel::ControllersFingerprint() {
   return out;
 }
 
+std::string BladesModel::AudioOutputsFingerprint() {
+  std::vector<apu::sdl::AudioOutputDeviceInfo> outputs =
+      apu::sdl::EnumerateSDLAudioOutputDevices();
+  std::string out;
+  for (const auto& output : outputs) {
+    out += output.name;
+    out.push_back(output.is_default ? 'D' : 'd');
+    out.push_back('|');
+  }
+  return out;
+}
+
 std::string BladesModel::AudioInputsFingerprint() {
   Emulator* emulator = window_.emulator();
   apu::AudioSystem* audio = emulator ? emulator->audio_system() : nullptr;
@@ -1774,6 +1805,9 @@ bool BladesModel::Poll() {
     }
   }
   if (ControllersFingerprint() != last_controllers_) {
+    push = true;
+  }
+  if (AudioOutputsFingerprint() != last_audio_outputs_) {
     push = true;
   }
   if (AudioInputsFingerprint() != last_audio_inputs_) {

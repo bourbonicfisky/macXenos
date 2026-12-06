@@ -15,6 +15,13 @@ DEFINE_int32(volume, 100,
              "game's own volume, without touching the host's.",
              "APU");
 DEFINE_string(
+    audio_output_device, "default",
+    "Host audio output device for game sound.\n"
+    "Use: [default, <device name>]\n"
+    " default: Use your Mac's current system default output device.\n"
+    " <device name>: Use a specific audio output device by name.",
+    "APU");
+DEFINE_string(
     mic_input_device, "auto",
     "Host audio input device for USB microphone games (e.g. Rock Band, Guitar "
     "Hero).\n"

@@ -86,6 +86,11 @@ export type MusicPlayer = {
   volume: number;
 };
 
+export type AudioOutput = {
+  name: string;
+  isDefault: boolean;
+};
+
 export type AudioInput = {
   name: string;
   isDefault: boolean;
@@ -189,6 +194,7 @@ export type NativeState = {
   allGames: RecentTitle[];
   gameFolders: GameFolders;
   musicPlayer: MusicPlayer;
+  audioOutputs: AudioOutput[];
   audioInputs: AudioInput[];
   profiles: Profile[];
   dashSounds: DashSounds;
@@ -375,6 +381,7 @@ function emptyState(): NativeState {
     allGames: [],
     gameFolders: { folders: [], scanning: false, found: 0, checked: 0, total: 0 },
     musicPlayer: { available: false, state: "idle", volume: 1 },
+    audioOutputs: [],
     audioInputs: [],
     profiles: [],
     dashSounds: { status: "unavailable", error: "", asked: true },

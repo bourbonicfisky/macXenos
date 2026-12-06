@@ -415,6 +415,8 @@ export default {
   "audio.gameSound": "Spillyd",
   "audio.muted": "Lyd av",
   "audio.output": "Lydutgang",
+  "audio.output.device": "Utgangsenhet",
+  "audio.output.disconnected": "Denne utgangen er ikke koblet til akkurat nå. Koble den til igjen eller velg en annen; inntil videre brukes Macens standardutgang.",
   "audio.microphone": "Mikrofon",
   "audio.microphone.default": "Systemstandard",
   "audio.microphone.detail": "Velg en inngang for spill som bruker USB-mikrofon, som Rock Band og Guitar Hero. Automatisk bruker en tilkoblet USB-mikrofon.",

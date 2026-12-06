@@ -415,6 +415,8 @@ export default {
   "audio.gameSound": "Spielton",
   "audio.muted": "Stumm",
   "audio.output": "Audioausgabe",
+  "audio.output.device": "Ausgabegerät",
+  "audio.output.disconnected": "Dieses Ausgabegerät ist gerade nicht verbunden. Verbinde es erneut oder wähle ein anderes; bis dahin wird die Standardausgabe deines Mac verwendet.",
   "audio.microphone": "Mikrofon",
   "audio.microphone.default": "Systemstandard",
   "audio.microphone.detail": "Wähle einen Eingang für Spiele mit USB-Mikrofon wie Rock Band und Guitar Hero. Automatisch verwendet ein angeschlossenes USB-Mikrofon.",
