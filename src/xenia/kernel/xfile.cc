@@ -332,6 +332,72 @@ X_STATUS XFile::Write(uint32_t buffer_guest_address, uint32_t buffer_length,
   return result;
 }
 
+X_STATUS XFile::WriteGather(uint32_t segments_guest_address, uint32_t length,
+                            uint64_t byte_offset, uint32_t* out_bytes_written,
+                            uint32_t apc_context) {
+  std::lock_guard<std::mutex> lock(file_lock_);
+
+  if (byte_offset == uint64_t(-1)) {
+    // Write from current position.
+    byte_offset = position_;
+  }
+
+  // Like ReadScatter, the segments are FILE_SEGMENT_ELEMENTs that each point
+  // at one 4 KiB page, and only the last one may be partly used.
+  auto segments = reinterpret_cast<xe::be<uint32_t>*>(
+      memory()->TranslateVirtual(segments_guest_address));
+  constexpr uint32_t page_size = 4096;
+
+  X_STATUS result = X_STATUS_SUCCESS;
+  uint32_t written_total = 0;
+
+  while (written_total < length) {
+    uint32_t write_length = std::min(length - written_total, page_size);
+    uint32_t seg_guest_addr = *segments;
+
+    // Publish and lift any GPU read watch on the segment before write(2) reads
+    // through the virtual view (same guard as XFile::Write).
+    BaseHeap* seg_heap = memory()->LookupHeap(seg_guest_addr);
+    if (seg_heap && seg_heap->heap_type() == HeapType::kGuestPhysical) {
+      static_cast<PhysicalHeap*>(seg_heap)->TriggerCallbacks(
+          xe::global_critical_region::AcquireDirect(), seg_guest_addr,
+          write_length, false, true);
+    }
+
+    size_t bytes_written = 0;
+    result = file_->WriteSync(
+        std::span<uint8_t>(memory()->TranslateVirtual(seg_guest_addr),
+                           write_length),
+        size_t(byte_offset + written_total), &bytes_written);
+
+    if (XFAILED(result)) {
+      break;
+    }
+
+    written_total += uint32_t(bytes_written);
+    position_ = byte_offset + written_total;
+
+    if (bytes_written != write_length) {
+      break;
+    }
+
+    segments++;
+  }
+
+  if (out_bytes_written) {
+    *out_bytes_written = written_total;
+  }
+
+  XIOCompletion::IONotification notify;
+  notify.apc_context = apc_context;
+  notify.num_bytes = written_total;
+  notify.status = result;
+  NotifyIOCompletionPorts(notify);
+
+  async_event_->Set();
+  return result;
+}
+
 X_STATUS XFile::SetLength(size_t length) {
   std::lock_guard<std::mutex> lock(file_lock_);
   return file_->SetLength(length);
