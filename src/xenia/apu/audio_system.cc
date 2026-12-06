@@ -499,5 +499,14 @@ void AudioSystem::Resume() {
   xma_decoder_->Resume();
 }
 
+std::vector<AudioInputDeviceInfo> AudioSystem::EnumerateInputDevices() {
+  return {};
+}
+
+std::unique_ptr<AudioInputCapture> AudioSystem::CreateInputCapture(
+    uint32_t /*device_id*/, const std::string& /*device_name*/) {
+  return nullptr;
+}
+
 }  // namespace apu
 }  // namespace xe

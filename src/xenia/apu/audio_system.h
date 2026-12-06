@@ -11,9 +11,13 @@
 #define XENIA_APU_AUDIO_SYSTEM_H_
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <queue>
+#include <string>
+#include <vector>
 
+#include "xenia/apu/audio_input_device.h"
 #include "xenia/base/mutex.h"
 #include "xenia/base/threading.h"
 #include "xenia/cpu/processor.h"
@@ -56,6 +60,12 @@ class AudioSystem {
   virtual AudioDriver* CreateDriver(xe::threading::Semaphore* semaphore,
                                     uint32_t frequency, uint32_t channels,
                                     bool need_format_conversion) = 0;
+
+  // Audio input (microphone) enumeration and capture. Backends without
+  // capture support inherit empty/null defaults.
+  virtual std::vector<AudioInputDeviceInfo> EnumerateInputDevices();
+  virtual std::unique_ptr<AudioInputCapture> CreateInputCapture(
+      uint32_t device_id, const std::string& device_name);
 
   bool Save(ByteStream* stream);
   bool Restore(ByteStream* stream);

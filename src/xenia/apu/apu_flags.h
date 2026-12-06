@@ -13,5 +13,7 @@
 #include "xenia/base/cvar.h"
 DECLARE_bool(mute)
 DECLARE_int32(volume)
+DECLARE_string(mic_input_device)
+DECLARE_string(mic_input_device_2)
 
 #endif  // XENIA_APU_APU_FLAGS_H_

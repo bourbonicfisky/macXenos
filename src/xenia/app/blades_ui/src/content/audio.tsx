@@ -70,8 +70,56 @@ const DECODERS: Option[] = [
   { value: "fake", get label() { return t("audio.silent"); }, get short() { return t("audio.silent"); } }
 ];
 
+function MicrophoneStatus({ current, state }: { current: string; state: NativeState }) {
+  const lower = current.toLowerCase();
+  if (lower === "none" || lower === "off") return null;
+  if (lower === "" || lower === "auto") {
+    const usb = state.audioInputs.find((d) => d.isUsbMic);
+    if (usb) {
+      return <Aside>{t("audio.microphone.autoDetected", { name: usb.name })}</Aside>;
+    }
+    return <Aside>{t("audio.microphone.autoNone")}</Aside>;
+  }
+  if (lower === "default") {
+    const def = state.audioInputs.find((d) => d.isDefault) ?? state.audioInputs[0];
+    if (def) {
+      return <Aside>{t("audio.microphone.autoDetected", { name: def.name })}</Aside>;
+    }
+    return <Aside>{t("audio.microphone.disconnected")}</Aside>;
+  }
+  const present = state.audioInputs.some((d) => d.name.toLowerCase() === lower);
+  if (!present) {
+    return <Aside>{t("audio.microphone.disconnected")}</Aside>;
+  }
+  return null;
+}
+
 export function audio(state: NativeState): BladeDef {
   const output = String(state.cvars.apu?.value ?? "any") === "nop" ? "nop" : "sdl";
+  const micRaw = String(state.cvars.mic_input_device?.value ?? "auto");
+  const micLower = micRaw.toLowerCase();
+  const micCurrent =
+    micLower === "" || micLower === "auto"
+      ? "auto"
+      : micLower === "none" || micLower === "off"
+        ? "none"
+        : micLower === "default"
+          ? "default"
+          : micRaw;
+  const micOptions: Option[] = [
+    { value: "auto", label: t("controller.automatic"), short: t("controller.automatic"), recommended: true },
+    { value: "default", label: t("audio.microphone.default"), short: t("audio.microphone.default") },
+    { value: "none", label: t("common.off"), short: t("common.off") },
+    ...state.audioInputs.map((d) => ({ value: d.name, label: d.name, short: d.name }))
+  ];
+  if (
+    micCurrent !== "auto" &&
+    micCurrent !== "default" &&
+    micCurrent !== "none" &&
+    !state.audioInputs.some((d) => d.name === micCurrent)
+  ) {
+    micOptions.push({ value: micCurrent, label: micCurrent, short: micCurrent });
+  }
   return {
     id: "audio",
     label: t("audio.tab"),
@@ -122,6 +170,25 @@ export function audio(state: NativeState): BladeDef {
             <p>{t("audio.output.detail")}</p>
             <Options name="apu" title={t("audio.output")} options={OUTPUTS} current={output} />
             <NextLaunchNote names={["apu"]} />
+          </>
+        )
+      },
+      {
+        id: "microphone",
+        label: t("audio.microphone"),
+        glyph: "mic",
+        value: <Value name="mic_input_device" options={micOptions} current={micCurrent} />,
+        heading: t("audio.microphone"),
+        detail: (
+          <>
+            <p>{t("audio.microphone.detail")}</p>
+            <Options
+              name="mic_input_device"
+              title={t("audio.microphone")}
+              options={micOptions}
+              current={micCurrent}
+            />
+            <MicrophoneStatus current={micCurrent} state={state} />
           </>
         )
       },

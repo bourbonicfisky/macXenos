@@ -26,6 +26,7 @@
 #include "xenia/kernel/kernel.h"
 #include "xenia/kernel/smc.h"
 #include "xenia/kernel/util/kernel_fwd.h"
+#include "xenia/kernel/util/mic_manager.h"
 #include "xenia/kernel/util/native_list.h"
 #include "xenia/kernel/util/object_table.h"
 #include "xenia/kernel/util/xmp_volume_patch.h"
@@ -201,6 +202,8 @@ class KernelState {
 
   XmpVolumePatch* xmp_volume_patch() const { return xmp_volume_patch_.get(); }
   void InitXmpVolumePatch();
+
+  MicManager* mic_manager() const { return mic_manager_.get(); }
 
   XConfig* xconfig() const { return xconfig_.get(); }
 
@@ -403,6 +406,7 @@ class KernelState {
   std::unique_ptr<SystemManagementController> smc_;
   std::unique_ptr<XmpVolumePatch> xmp_volume_patch_;
   std::unique_ptr<XConfig> xconfig_;
+  std::unique_ptr<MicManager> mic_manager_;
 
   KernelVersion kernel_version_;
 

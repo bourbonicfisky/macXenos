@@ -12,6 +12,7 @@
 #include "xenia/apu/apu_flags.h"
 #include "xenia/apu/nop/nop_audio_driver.h"
 #include "xenia/apu/sdl/sdl_audio_driver.h"
+#include "xenia/apu/sdl/sdl_audio_input.h"
 #include "xenia/base/logging.h"
 
 namespace xe {
@@ -65,6 +66,15 @@ void SDLAudioSystem::DestroyDriver(AudioDriver* driver) {
   // The silent fallback (CreateDriver) is an AudioDriver of another type.
   driver->Shutdown();
   delete driver;
+}
+
+std::vector<AudioInputDeviceInfo> SDLAudioSystem::EnumerateInputDevices() {
+  return EnumerateSDLAudioInputDevices();
+}
+
+std::unique_ptr<AudioInputCapture> SDLAudioSystem::CreateInputCapture(
+    uint32_t device_id, const std::string& device_name) {
+  return std::make_unique<SDLAudioInputCapture>(device_id, device_name);
 }
 
 }  // namespace sdl
