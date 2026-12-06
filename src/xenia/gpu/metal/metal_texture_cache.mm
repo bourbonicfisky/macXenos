@@ -417,19 +417,34 @@ void MetalTextureCache::EnableTextureHeaps() {
   if (!device) {
     return;
   }
-  // Default: dedicated GPUs only (no unified memory, not an Apple GPU).
+  // Default ON on discrete GPUs (eliminates per-draw useResource) and on
+  // Apple Silicon macOS 15+ (allows MTLResidencySet to coalesce all private
+  // textures & resolve snapshots onto their owning MTLHeap, eliminating
+  // per-frame IOGPUResourceGroupUpdateResources commit traps).
+  // XE_METAL_TEXTURE_HEAPS=0 restores standalone device allocations.
   bool enabled = !device.hasUnifiedMemory &&
                  ![device supportsFamily:MTLGPUFamilyApple7];
+  if (@available(macOS 15.0, *)) {
+    if ([device supportsFamily:MTLGPUFamilyApple7]) {
+      enabled = true;
+    }
+  }
   if (const char* v = std::getenv("XE_METAL_TEXTURE_HEAPS")) {
     enabled = v[0] == '1';
   }
   if (!enabled) {
     return;
   }
-  // Half the working set, at most 8 GiB; past it textures come from the
-  // device and are declared per draw as before.
-  heap_budget_ = std::min<uint64_t>(device.recommendedMaxWorkingSetSize / 2,
-                                    uint64_t(8) << 30);
+  // Discrete GPUs: half the working set, max 8 GiB.
+  // Unified-memory Apple Silicon: quarter of working set, max 4 GiB, with
+  // smaller 64 MiB heap chunks to minimize tail slack on 16-24 GB machines.
+  if (device.hasUnifiedMemory) {
+    heap_budget_ = std::min<uint64_t>(device.recommendedMaxWorkingSetSize / 4,
+                                      uint64_t(4) << 30);
+  } else {
+    heap_budget_ = std::min<uint64_t>(device.recommendedMaxWorkingSetSize / 2,
+                                      uint64_t(8) << 30);
+  }
   heaps_enabled_ = true;
   XELOGI("MetalTextureHeaps: enabled, budget {} MiB", heap_budget_ >> 20);
 }
@@ -463,7 +478,8 @@ void* MetalTextureCache::NewHeapTexture(void* descriptor) {
   if (count >= kMaxTextureHeaps) {
     return nullptr;
   }
-  constexpr uint64_t kHeapBytes = uint64_t(256) << 20;
+  const uint64_t kHeapBytes =
+      device.hasUnifiedMemory ? (uint64_t(64) << 20) : (uint64_t(256) << 20);
   constexpr uint64_t kMiB = uint64_t(1) << 20;
   const uint64_t heap_size = std::max<uint64_t>(
       kHeapBytes, (uint64_t(size_align.size) + kMiB - 1) & ~(kMiB - 1));
@@ -562,6 +578,7 @@ MetalTextureCache::~MetalTextureCache() {
     }
   }
   scaled_assemblies_.clear();
+  ++registry_epoch_;
   // Heap textures retain their heap; these are the cache's own references.
   for (uint32_t h = 0; h < heap_count_.load(); ++h) {
     id<MTLHeap> released = (__bridge_transfer id<MTLHeap>)heaps_[h];
@@ -646,6 +663,9 @@ bool MetalTextureCache::RetireResolvedTargetsNaming(void* texture) {
     } else {
       ++it;
     }
+  }
+  if (named) {
+    ++registry_epoch_;
   }
   return named;
 }
@@ -3509,6 +3529,16 @@ void MetalTextureCache::AppendAllTextures(std::vector<void*>& out) const {
       }
     }
   }
+  for (const auto& pair : scaled_assemblies_) {
+    if (pair.second.texture) {
+      out.push_back(pair.second.texture);
+    }
+    for (const auto& sv : pair.second.swizzle_views) {
+      if (sv.second.view) {
+        out.push_back(sv.second.view);
+      }
+    }
+  }
 }
 
 void MetalTextureCache::BindExternalSlot(uint32_t slot, void* texture_bridge) {
@@ -3906,6 +3936,7 @@ uint32_t MetalTextureCache::InvalidateRange(uint32_t base, uint32_t length,
           it->second.extent_start, it->second.extent_length);
       if (extent && invalidation->Overlaps(*extent)) {
         RetireScaledAssembly(it->second);
+        ++registry_epoch_;
         it = scaled_assemblies_.erase(it);
         ++evicted;
       } else {

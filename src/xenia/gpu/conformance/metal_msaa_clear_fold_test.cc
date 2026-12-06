@@ -346,6 +346,73 @@ TEST_CASE("MSAA depth clear colour fold: depth and colour words",
   CHECK(!metal::MsaaClearFoldColour8888Word(half, word));
 }
 
+TEST_CASE("MSAA clear fold: expanded pair B, multi-rect, and exact HDR/half/fixed colours",
+          "[metal][msaa_clear_fold]") {
+  // Pair B qualifies under expanded mode, refused under baseline mode.
+  {
+    ClearState c(xenos::MsaaSamples::k4X, 640);
+    c.vs = metal::kMsaaClearFoldVertexShaderB;
+    c.ps = metal::kMsaaClearFoldPixelShaderB;
+    CHECK(c.Qualify().refusal == MsaaClearFoldRefusal::kShaderPair);
+    CHECK(metal::QualifyMsaaClearFold(*c.regs, c.vs, c.ps, c.primitive,
+                                      c.index_count, c.depth, c.color_mask,
+                                      true)
+              .fold());
+  }
+  // Multi-rect kRectangleList (index_count = 6) qualifies under expanded mode.
+  {
+    ClearState c(xenos::MsaaSamples::k4X, 640);
+    c.index_count = 6;
+    CHECK(metal::QualifyMsaaClearFold(*c.regs, c.vs, c.ps, c.primitive,
+                                      c.index_count, c.depth, c.color_mask,
+                                      true)
+              .fold());
+    // Non-multiple of 3 still refuses.
+    CHECK(metal::QualifyMsaaClearFold(*c.regs, c.vs, c.ps, c.primitive, 4,
+                                      c.depth, c.color_mask, true)
+              .refusal == MsaaClearFoldRefusal::kPrimitive);
+  }
+  // Value-checked colour formats: qualify at register level in expanded mode,
+  // then accept exact round-trip clear values and reject quantizing ones.
+  {
+    ClearState c(xenos::MsaaSamples::k4X, 640);
+    c.color_mask = 0xF;
+    reg::RB_COLOR_INFO ci{};
+    ci.color_format = xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT;
+    c.regs->values[reg::RB_COLOR_INFO::rt_register_indices[0]] = ci.value;
+    CHECK(metal::QualifyMsaaClearFold(*c.regs, c.vs, c.ps, c.primitive, 3,
+                                      c.depth, c.color_mask, true)
+              .fold());
+    const float exact_7e3[4] = {0.0f, 0.5f, 1.0f, 1.0f};
+    const float non_exact_7e3[4] = {0.1f, 0.0f, 0.0f, 1.0f};
+    const float bad_alpha_7e3[4] = {0.0f, 0.0f, 0.0f, 0.5f};
+    CHECK(metal::MsaaClearFoldColourValueIsExact(ci.color_format, 0,
+                                                 exact_7e3));
+    CHECK(!metal::MsaaClearFoldColourValueIsExact(ci.color_format, 0,
+                                                  non_exact_7e3));
+    CHECK(!metal::MsaaClearFoldColourValueIsExact(ci.color_format, 0,
+                                                  bad_alpha_7e3));
+    CHECK(!metal::MsaaClearFoldColourValueIsExact(ci.color_format, 1,
+                                                  exact_7e3));
+    const float exact_fixed16[4] = {-1.0f, 0.25f, 0.0f, 1.0f};
+    const float non_exact_fixed16[4] = {0.1f, 0.0f, 0.0f, 1.0f};
+    CHECK(metal::MsaaClearFoldColourValueIsExact(
+        xenos::ColorRenderTargetFormat::k_16_16_16_16, 0, exact_fixed16));
+    CHECK(!metal::MsaaClearFoldColourValueIsExact(
+        xenos::ColorRenderTargetFormat::k_16_16_16_16, 0, non_exact_fixed16));
+    const float exact_half[4] = {0.0f, 1.0f, -0.5f, 2.0f};
+    const float non_exact_half[4] = {0.1f, 0.0f, 0.0f, 1.0f};
+    CHECK(metal::MsaaClearFoldColourValueIsExact(
+        xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT, 0, exact_half));
+    CHECK(!metal::MsaaClearFoldColourValueIsExact(
+        xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT, 0,
+        non_exact_half));
+    // Gamma stays refused (0.0 -> 0.5/1023.0 is not a fixed point).
+    CHECK(!metal::MsaaClearFoldColourValueIsExact(
+        xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA, 0, exact_7e3));
+  }
+}
+
 }  // namespace test
 }  // namespace gpu
 }  // namespace xe

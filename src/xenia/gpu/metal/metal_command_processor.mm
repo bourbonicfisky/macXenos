@@ -2575,6 +2575,7 @@ void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
     const uint32_t slot = (index - kFetchBase) / 6u;
     fetch_constant_dirty_mask_ |= 1u << slot;
     fetch_plain_known_mask_ &= ~(1u << slot);
+    fetch_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
     bind_memo_fetch_written_ |= 1u << slot;
   }
   CommandProcessor::WriteRegister(index, value);
@@ -2595,6 +2596,7 @@ void MetalCommandProcessor::OnRegistersRestoredRaw(uint32_t first_register,
        slot <= (end - 1u - kFetchBase) / 6u; ++slot) {
     fetch_constant_dirty_mask_ |= 1u << slot;
     fetch_plain_known_mask_ &= ~(1u << slot);
+    fetch_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
     bind_memo_fetch_written_ |= 1u << slot;
   }
 }
@@ -2654,6 +2656,7 @@ void MetalCommandProcessor::CommitSideCommandBuffer(uint64_t submission,
                             submit_epoch});
     }
   }];
+  FlushResidencySet();
   [command_buffer commit];
 }
 
@@ -4165,6 +4168,48 @@ std::string PassTimingReport(uint32_t swaps, uint64_t count) {
 }
 }  // namespace
 
+namespace {
+// XE_METAL_FIRST_DRAW_LOAD_SKIP=0 rolls back (default on): a pass whose first
+// draw provably writes every sample of an attachment (ComputeDrawOverwrite)
+// over the attachment's WHOLE texture opens that attachment with DontCare
+// instead of loading what the draw overwrites. A pending clear load keeps
+// priority.
+bool FirstDrawLoadSkipEnabled() {
+  static const bool enabled = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_FIRST_DRAW_LOAD_SKIP"), true);
+  return enabled;
+}
+void NoteFirstDrawLoadSkip(id<MTLTexture> texture) {
+  static uint64_t s_skips = 0;
+  static double s_mb = 0.0;
+  ++s_skips;
+  s_mb += double(texture.width) * double(texture.height) *
+          double(std::max<NSUInteger>(texture.sampleCount, 1)) *
+          double(AttachmentBytesPerPixel(texture.pixelFormat)) /
+          (1024.0 * 1024.0);
+  if ((s_skips & (s_skips - 1)) == 0 || (s_skips & 1023) == 0) {
+    XELOGI("MetalFirstDrawLoadSkip: {} attachments opened without a load, "
+           "{:.0f} MB not loaded",
+           s_skips, s_mb);
+  }
+}
+}  // namespace
+
+bool MetalCommandProcessor::FirstDrawOverwritesAttachment(uint32_t slot,
+                                                          void* texture) const {
+  if (!FirstDrawLoadSkipEnabled() || !texture ||
+      !((pass_first_draw_overwrite_slots_ >> slot) & 1)) {
+    return false;
+  }
+  id<MTLTexture> t = (__bridge id<MTLTexture>)texture;
+  const float* r = pass_first_draw_overwrite_rect_;
+  const float guest_w =
+      float(t.width) / float(std::max(draw_resolution_scale_x_, 1u));
+  const float guest_h =
+      float(t.height) / float(std::max(draw_resolution_scale_y_, 1u));
+  return r[0] <= 0.0f && r[1] <= 0.0f && r[2] >= guest_w && r[3] >= guest_h;
+}
+
 void* MetalCommandProcessor::BeginFrameEncoder() {
   // Attach whatever the RT cache accumulated for the current draw (Update()
   // ran in IssueDraw). The attachment key detects guest pass changes.
@@ -4190,7 +4235,9 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   const bool attachments_covered =
       !by_use || (want_bound & ~encoder_bound_attachments_) == 0;
   bool reuse_encoder = frame_open_ && encoder_attachment_key_ == want_key &&
-                       attachments_covered;
+                       attachments_covered &&
+                       (scratch_only_pass ||
+                        !render_target_cache_->HasAnyPendingPassLoad());
   bool zpd_rebuild = false;
   if (reuse_encoder && ZPDSegmentPending()) {
     // A report can open, and a closed segment can become pending again, while
@@ -4273,8 +4320,21 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   // independently; a stencil-less pass skips the stencil plane's traffic.
   const bool bind_depth_plane =
       !by_use || (want_bound & metal::kMetalPassAttachmentDepth) != 0;
-  const bool bind_stencil_plane =
+  bool bind_stencil_plane =
       !by_use || (want_bound & metal::kMetalPassAttachmentStencil) != 0;
+  // When a depth+stencil clear load is pending for this pass and depth is
+  // bound without stencil, bind the stencil plane too so the pass opens on
+  // MTLLoadActionClear instead of flushing the pending clear load to a full
+  // depth+stencil materialize render pass (pipeline cache keys on
+  // encoder_bound_attachments_ & kMetalPassAttachmentStencil automatically).
+  // XE_METAL_DEPTH_CLEAR_BIND_STENCIL=0 rolls back.
+  static const bool s_depth_clear_bind_stencil = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_DEPTH_CLEAR_BIND_STENCIL"), true);
+  if (s_depth_clear_bind_stencil && depth && bind_depth_plane &&
+      !bind_stencil_plane && !scratch_only_pass &&
+      render_target_cache_->HasPendingDepthPassLoad()) {
+    bind_stencil_plane = true;
+  }
   if (depth && !bind_depth_plane && !bind_stencil_plane) {
     depth = nullptr;
     depth_resolve = nullptr;
@@ -4303,25 +4363,60 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   // drawn over the composited front buffer after its resolve) keeps working,
   // while distinct targets no longer bleed into each other through a shared
   // texture (each has its own now).
+  uint32_t pass_min_width = 0, pass_min_height = 0;
   if (!scratch_only_pass) {
-    // A deferred clear load whose attachment this pass does not bind must
-    // materialize after all (compute, ahead of the render pass).
+    // A deferred clear load or in-pass materialize whose attachment this pass
+    // does not bind (or whose extent exceeds the pass's minimum attachment
+    // dimensions, or whose source aliases a bound attachment) must flush
+    // out-of-pass before this render pass opens.
     uint32_t bound_color_mask = 0;
+    const void* bound_textures[5] = {};
+    auto note_bound_tex = [&](void* tex_opaque) {
+      if (!tex_opaque) {
+        return;
+      }
+      id<MTLTexture> t = (__bridge id<MTLTexture>)tex_opaque;
+      pass_min_width = pass_min_width
+                           ? std::min<uint32_t>(pass_min_width, uint32_t(t.width))
+                           : uint32_t(t.width);
+      pass_min_height =
+          pass_min_height
+              ? std::min<uint32_t>(pass_min_height, uint32_t(t.height))
+              : uint32_t(t.height);
+    };
+    if (depth && (bind_depth_plane || bind_stencil_plane)) {
+      bound_textures[0] = depth;
+      note_bound_tex(depth);
+    }
     for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
       if (color_targets[i]) {
         bound_color_mask |= 1u << i;
+        bound_textures[1u + i] = color_targets[i];
+        note_bound_tex(color_targets[i]);
       }
     }
     const bool depth_both_planes =
         depth != nullptr && bind_depth_plane && bind_stencil_plane;
-    if (pass_end_undrained_ &&
+    const bool need_flush_clear =
         render_target_cache_->HasPendingClearLoadsOutside(bound_color_mask,
-                                                          depth_both_planes)) {
+                                                          depth_both_planes);
+    const bool need_flush_inpass =
+        render_target_cache_->HasPendingInPassMaterializesToFlush(
+            bound_color_mask, depth_both_planes, pass_min_width,
+            pass_min_height, bound_textures);
+    if (pass_end_undrained_ && (need_flush_clear || need_flush_inpass)) {
       DrainUndrainedPassEnd();
     }
     if (!render_target_cache_->FlushPendingClearLoads(
             (__bridge const void*)command_buffer, bound_color_mask,
             depth_both_planes)) {
+      return nullptr;
+    }
+    if (need_flush_inpass &&
+        !render_target_cache_->FlushPendingInPassMaterializesOutside(
+            (__bridge const void*)command_buffer, bound_color_mask,
+            depth_both_planes, pass_min_width, pass_min_height,
+            bound_textures)) {
       return nullptr;
     }
   }
@@ -4445,12 +4540,24 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
         (__bridge id<MTLTexture>)color_targets[i];
     pass.colorAttachments[i].loadAction = probe_load;
     double clear_color[4];
-    if (render_target_cache_->TakePendingClearLoad(i, clear_color)) {
-      // Untouched whole-tile resolve clear in canonical EDRAM: open on the
-      // value the materialize would have written instead of copying it.
-      pass.colorAttachments[i].loadAction = MTLLoadActionClear;
-      pass.colorAttachments[i].clearColor = MTLClearColorMake(
-          clear_color[0], clear_color[1], clear_color[2], clear_color[3]);
+    bool color_is_overwrite = false;
+    if (render_target_cache_->TakePendingClearLoad(i, clear_color,
+                                                   &color_is_overwrite)) {
+      if (color_is_overwrite) {
+        pass.colorAttachments[i].loadAction = MTLLoadActionDontCare;
+      } else {
+        // Untouched whole-tile resolve clear in canonical EDRAM: open on the
+        // value the materialize would have written instead of copying it.
+        pass.colorAttachments[i].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[i].clearColor = MTLClearColorMake(
+            clear_color[0], clear_color[1], clear_color[2], clear_color[3]);
+      }
+    } else if (render_target_cache_->PendingInPassMaterializeAllowsDontCare(
+                   1u + i, pass_min_width, pass_min_height)) {
+      pass.colorAttachments[i].loadAction = MTLLoadActionDontCare;
+    } else if (FirstDrawOverwritesAttachment(1 + i, color_targets[i])) {
+      pass.colorAttachments[i].loadAction = MTLLoadActionDontCare;
+      NoteFirstDrawLoadSkip((__bridge id<MTLTexture>)color_targets[i]);
     }
     if (ms_resolve_store) {
       pass.colorAttachments[i].resolveTexture =
@@ -4466,16 +4573,33 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   // fail z>=1.0 -> black. Reading the guest value serves both directions.
   double depth_clear_value = 0.0;
   uint32_t stencil_clear_value = 0;
+  bool depth_is_overwrite = false;
   const bool depth_clear_load =
       depth && bind_depth_plane && bind_stencil_plane &&
-      render_target_cache_->TakePendingDepthClearLoad(&depth_clear_value,
-                                                      &stencil_clear_value);
+      render_target_cache_->TakePendingDepthClearLoad(
+          &depth_clear_value, &stencil_clear_value, &depth_is_overwrite);
+  const bool depth_inpass_dontcare =
+      depth && bind_depth_plane && bind_stencil_plane && !depth_clear_load &&
+      render_target_cache_->PendingInPassMaterializeAllowsDontCare(
+          0, pass_min_width, pass_min_height);
+  const bool depth_first_draw_overwrite =
+      depth && bind_depth_plane && bind_stencil_plane && !depth_clear_load &&
+      !depth_inpass_dontcare && FirstDrawOverwritesAttachment(0, depth);
   if (depth && bind_depth_plane) {
     pass.depthAttachment.texture = (__bridge id<MTLTexture>)depth;
     pass.depthAttachment.loadAction = probe_load;
     if (depth_clear_load) {
-      pass.depthAttachment.loadAction = MTLLoadActionClear;
-      pass.depthAttachment.clearDepth = depth_clear_value;
+      if (depth_is_overwrite) {
+        pass.depthAttachment.loadAction = MTLLoadActionDontCare;
+      } else {
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.clearDepth = depth_clear_value;
+      }
+    } else if (depth_inpass_dontcare) {
+      pass.depthAttachment.loadAction = MTLLoadActionDontCare;
+    } else if (depth_first_draw_overwrite) {
+      pass.depthAttachment.loadAction = MTLLoadActionDontCare;
+      NoteFirstDrawLoadSkip((__bridge id<MTLTexture>)depth);
     }
     if (ms_resolve_store) {
       pass.depthAttachment.resolveTexture =
@@ -4491,8 +4615,14 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
     pass.stencilAttachment.texture = (__bridge id<MTLTexture>)depth;
     pass.stencilAttachment.loadAction = probe_load;
     if (depth_clear_load) {
-      pass.stencilAttachment.loadAction = MTLLoadActionClear;
-      pass.stencilAttachment.clearStencil = stencil_clear_value;
+      if (depth_is_overwrite) {
+        pass.stencilAttachment.loadAction = MTLLoadActionDontCare;
+      } else {
+        pass.stencilAttachment.loadAction = MTLLoadActionClear;
+        pass.stencilAttachment.clearStencil = stencil_clear_value;
+      }
+    } else if (depth_inpass_dontcare || depth_first_draw_overwrite) {
+      pass.stencilAttachment.loadAction = MTLLoadActionDontCare;
     }
     if (ms_resolve_store) {
       pass.stencilAttachment.resolveTexture =
@@ -4652,12 +4782,11 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   // faults). Textures created after this sweep are covered by the per-draw
   // loop as before.
   if (residency_set_) {
-    if (residency_set_dirty_) {
-      if (@available(macOS 15.0, *)) {
-        [(__bridge id<MTLResidencySet>)residency_set_ commit];
-      }
-      residency_set_dirty_ = false;
-      ++residency_commits_;
+    static const bool s_residency_heap_coalesce =
+        metal::ParseMetalEnvironmentFlag(
+            std::getenv("XE_METAL_RESIDENCY_HEAP_COALESCE"), true);
+    if (!s_residency_heap_coalesce) {
+      FlushResidencySet();
     }
   } else if (!deferred_pass && texture_cache_ &&
              ResidentSweepEnabled(encoder.device)) {
@@ -4687,6 +4816,20 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   } else {
     frame_render_encoder_ = (__bridge_retained void*)encoder;
     encode_stream_->SetEncoder(encoder);
+  }
+  if (!scratch_only_pass && pass_min_width && pass_min_height) {
+    uint64_t pass_color_fmts[xenos::kMaxColorRenderTargets] = {};
+    for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+      if (pass.colorAttachments[i].texture) {
+        pass_color_fmts[i] =
+            uint64_t(pass.colorAttachments[i].texture.pixelFormat);
+      }
+    }
+    const bool pass_has_depth = pass.depthAttachment.texture != nil;
+    const bool pass_has_stencil = pass.stencilAttachment.texture != nil;
+    render_target_cache_->EncodePendingInPassMaterializes(
+        *encode_stream_, raster_sample_count, pass_color_fmts, pass_has_depth,
+        pass_has_stencil, pass_min_width, pass_min_height);
   }
   frame_encoder_deferred_ = deferred_pass;
   frame_open_ = true;
@@ -7201,6 +7344,7 @@ void MetalCommandProcessor::EndFrameEncoder(metal::SeamBoundaryReason reason) {
   EncodeDiscreteMirrorReadback((__bridge void*)command_buffer, submission);
   // Side loads first: the queue runs command buffers in commit order, and
   // the frame's draws read what they loaded.
+  FlushResidencySet();
   CommitSideCommandBuffer(submission, submit_epoch);
   [command_buffer commit];
   if (lazy_rearm_needed_.exchange(false, std::memory_order_acq_rel)) {
@@ -7883,15 +8027,32 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
     const Shader* pixel_shader, uint32_t normalized_color_mask,
     reg::RB_DEPTHCONTROL depth, float rect_out[4]) {
   // Default on; XE_METAL_OVERWRITE_SKIP=0 materializes as before.
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_OVERWRITE_SKIP");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  if (!s_enabled || prim_type != xenos::PrimitiveType::kRectangleList ||
-      !vertex_shader || !vertex_shader->is_ucode_analyzed()) {
+  static const bool s_enabled = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_OVERWRITE_SKIP"), true);
+  // Expanded overwrite detection (XE_METAL_OVERWRITE_EXPAND=0 rolls back):
+  // also handles fullscreen 3-vtx kTriangleList, 4-vtx kTriangleStrip /
+  // kQuadList, 6-vtx kTriangleList, non-zero window_offset, and non-culled
+  // polygonal winding (kRectangleList is never culled).
+  static const bool s_expand = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_OVERWRITE_EXPAND"), true);
+  if (!s_enabled || !vertex_shader || !vertex_shader->is_ucode_analyzed()) {
     return 0;
   }
-  // XE_METAL_OVERWRITE_LOG=1: why rectangles are not overwrite candidates.
+  const RegisterFile& regs = *register_file_;
+  auto initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
+  const uint32_t num_indices = initiator.num_indices;
+  const bool supported_prim =
+      (prim_type == xenos::PrimitiveType::kRectangleList && num_indices == 3) ||
+      (s_expand &&
+       ((prim_type == xenos::PrimitiveType::kTriangleList &&
+         (num_indices == 3 || num_indices == 6)) ||
+        (prim_type == xenos::PrimitiveType::kTriangleStrip &&
+         num_indices == 4) ||
+        (prim_type == xenos::PrimitiveType::kQuadList && num_indices == 4)));
+  if (!supported_prim) {
+    return 0;
+  }
+  // XE_METAL_OVERWRITE_LOG=1: why candidates are not overwrites.
   static const bool s_log = std::getenv("XE_METAL_OVERWRITE_LOG") != nullptr;
   static uint32_t s_logs = 0;
   auto reject = [&](const char* why, float a = 0, float b = 0, float c = 0,
@@ -7903,11 +8064,8 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
     }
     return 0;
   };
-  const RegisterFile& regs = *register_file_;
-  auto initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
-  if (initiator.num_indices != 3 ||
-      (initiator.source_select != xenos::SourceSelect::kDMA &&
-       initiator.source_select != xenos::SourceSelect::kAutoIndex)) {
+  if (initiator.source_select != xenos::SourceSelect::kDMA &&
+      initiator.source_select != xenos::SourceSelect::kAutoIndex) {
     return reject("draw-shape");
   }
   if (xenos::IsMajorModeExplicit(initiator.major_mode, initiator.prim_type) &&
@@ -7922,10 +8080,16 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
   }
   auto mode_cntl = regs.Get<reg::PA_SU_SC_MODE_CNTL>();
   auto window_offset = regs.Get<reg::PA_SC_WINDOW_OFFSET>();
-  if (mode_cntl.cull_front || mode_cntl.cull_back ||
-      mode_cntl.poly_mode != xenos::PolygonModeEnable::kDisabled ||
-      (mode_cntl.vtx_window_offset_enable &&
-       (window_offset.window_x_offset || window_offset.window_y_offset))) {
+  const bool primitive_polygonal =
+      prim_type != xenos::PrimitiveType::kRectangleList;
+  MetalCullFrontFaceState face_state =
+      GetMetalCullFrontFaceState(mode_cntl, primitive_polygonal);
+  if (mode_cntl.poly_mode != xenos::PolygonModeEnable::kDisabled ||
+      face_state.culls_all() ||
+      (!s_expand &&
+       (mode_cntl.cull_front || mode_cntl.cull_back ||
+        (mode_cntl.vtx_window_offset_enable &&
+         (window_offset.window_x_offset || window_offset.window_y_offset))))) {
     return reject("raster-state",
                   float(mode_cntl.cull_front | (mode_cntl.cull_back << 1)),
                   float(uint32_t(mode_cntl.poly_mode)),
@@ -8016,13 +8180,19 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
       regs.Get<reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero
           ? 0.5f
           : 0.0f;
+  const float win_off_x = mode_cntl.vtx_window_offset_enable
+                              ? float(window_offset.window_x_offset)
+                              : 0.0f;
+  const float win_off_y = mode_cntl.vtx_window_offset_enable
+                              ? float(window_offset.window_y_offset)
+                              : 0.0f;
 
   // Vertex indices as the primitive processor and DrawExtentEstimator read
   // them.
-  uint32_t indices[3];
+  uint32_t indices[6] = {};
   auto dma_size = regs.Get<reg::VGT_DMA_SIZE>();
   if (initiator.source_select == xenos::SourceSelect::kDMA) {
-    if (dma_size.num_words < 3) {
+    if (dma_size.num_words < num_indices) {
       return reject("dma-short");
     }
     xenos::Endian endian = dma_size.swap_mode;
@@ -8035,27 +8205,27 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
       }
       auto source = memory_->TranslatePhysical<const uint16_t*>(
           base & ~uint32_t(sizeof(uint16_t) - 1));
-      for (uint32_t i = 0; i < 3; ++i) {
+      for (uint32_t i = 0; i < num_indices; ++i) {
         indices[i] = xenos::GpuSwap(uint32_t(source[i]), endian) & 0xFFFFFF;
       }
     } else {
       auto source = memory_->TranslatePhysical<const uint32_t*>(
           base & ~uint32_t(sizeof(uint32_t) - 1));
-      for (uint32_t i = 0; i < 3; ++i) {
+      for (uint32_t i = 0; i < num_indices; ++i) {
         indices[i] = xenos::GpuSwap(source[i], endian) & 0xFFFFFF;
       }
     }
     if (mode_cntl.multi_prim_ib_ena) {
       const uint32_t reset =
           regs.Get<reg::VGT_MULTI_PRIM_IB_RESET_INDX>().reset_indx;
-      for (uint32_t i = 0; i < 3; ++i) {
+      for (uint32_t i = 0; i < num_indices; ++i) {
         if (indices[i] == reset) {
           return reject("reset-index");
         }
       }
     }
   } else {
-    for (uint32_t i = 0; i < 3; ++i) {
+    for (uint32_t i = 0; i < num_indices; ++i) {
       indices[i] = i;
     }
   }
@@ -8071,9 +8241,9 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
   interpreter.SetShader(*vertex_shader);
   OverwritePositionSink sink;
   interpreter.SetExportSink(&sink);
-  float x[3], y[3];
+  float x[6] = {}, y[6] = {};
   bool ok = true;
-  for (uint32_t i = 0; i < 3 && ok; ++i) {
+  for (uint32_t i = 0; i < num_indices && ok; ++i) {
     sink = OverwritePositionSink();
     interpreter.temp_registers()[0] = float(std::min(
         max_index, std::max(min_index, (indices[i] + index_offset) & 0xFFFFFF)));
@@ -8087,7 +8257,7 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
       break;
     }
     if (!clip_cntl.clip_disable) {
-      // The whole rectangle must lie inside the depth clip range.
+      // The whole primitive must lie inside the depth clip range.
       const float z_min = clip_cntl.dx_clip_space_def ? 0.0f : -p[3];
       if (!(sink.position_mask & 0b0100) || !std::isfinite(p[2]) ||
           p[2] < z_min || p[2] > p[3]) {
@@ -8096,43 +8266,160 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
       }
     }
     const float inv_w = vte.vtx_xy_fmt ? 1.0f : 1.0f / p[3];
-    x[i] = p[0] * inv_w * x_scale + x_offset + center;
-    y[i] = p[1] * inv_w * y_scale + y_offset + center;
+    x[i] = p[0] * inv_w * x_scale + x_offset + center + win_off_x;
+    y[i] = p[1] * inv_w * y_scale + y_offset + center + win_off_y;
   }
   interpreter.SetExportSink(nullptr);
   if (!ok) {
     return reject("vertex");
   }
-  // Three corners of an axis-aligned rectangle: two distinct values on each
-  // axis (the fourth corner is then that rectangle's).
-  auto two_values = [](const float v[3], float& lo, float& hi) {
-    lo = std::min(v[0], std::min(v[1], v[2]));
-    hi = std::max(v[0], std::max(v[1], v[2]));
-    for (uint32_t i = 0; i < 3; ++i) {
-      if (v[i] != lo && v[i] != hi) {
-        return false;
-      }
-    }
-    return lo < hi;
-  };
-  float x0, x1, y0, y1;
-  if (!two_values(x, x0, x1) || !two_values(y, y0, y1)) {
-    return reject("not-axis-aligned");
-  }
-  // The viewport bounds the host's coverage even with guest clipping off.
-  if (viewport_enabled) {
-    const float ax = std::abs(x_scale), ay = std::abs(y_scale);
-    x0 = std::max(x0, x_offset - ax + center);
-    x1 = std::min(x1, x_offset + ax + center);
-    y0 = std::max(y0, y_offset - ay + center);
-    y1 = std::min(y1, y_offset + ay + center);
-  }
   draw_util::Scissor scissor;
   draw_util::GetScissor(regs, scissor, true, false);
-  x0 = std::max(x0, float(scissor.offset[0]));
-  y0 = std::max(y0, float(scissor.offset[1]));
-  x1 = std::min(x1, float(scissor.offset[0] + scissor.extent[0]));
-  y1 = std::min(y1, float(scissor.offset[1] + scissor.extent[1]));
+  float clip_x0 = float(scissor.offset[0]);
+  float clip_y0 = float(scissor.offset[1]);
+  float clip_x1 = float(scissor.offset[0] + scissor.extent[0]);
+  float clip_y1 = float(scissor.offset[1] + scissor.extent[1]);
+  if (viewport_enabled) {
+    const float ax = std::abs(x_scale), ay = std::abs(y_scale);
+    clip_x0 = std::max(clip_x0, x_offset - ax + center + win_off_x);
+    clip_x1 = std::min(clip_x1, x_offset + ax + center + win_off_x);
+    clip_y0 = std::max(clip_y0, y_offset - ay + center + win_off_y);
+    clip_y1 = std::min(clip_y1, y_offset + ay + center + win_off_y);
+  }
+  if (!(clip_x0 < clip_x1) || !(clip_y0 < clip_y1)) {
+    return reject("empty");
+  }
+  // Helper: whether a polygonal triangle (a, b, c) survives culling in Metal
+  // Y-down screen space (cross > 0 is clockwise on screen).
+  auto tri_survives = [&](uint32_t a, uint32_t b, uint32_t c,
+                          bool flip_winding) -> bool {
+    double area2 = double(x[b] - x[a]) * double(y[c] - y[a]) -
+                   double(y[b] - y[a]) * double(x[c] - x[a]);
+    if (flip_winding) {
+      area2 = -area2;
+    }
+    if (area2 == 0.0) {
+      return false;
+    }
+    if (face_state.cull_mode == MetalCullMode::kNone) {
+      return true;
+    }
+    const bool is_front = (area2 > 0.0) == face_state.front_face_clockwise;
+    if (face_state.cull_mode == MetalCullMode::kFront) {
+      return !is_front;
+    }
+    return is_front;
+  };
+  float x0 = 0.0f, x1 = 0.0f, y0 = 0.0f, y1 = 0.0f;
+  if (prim_type == xenos::PrimitiveType::kRectangleList) {
+    // Three corners of an axis-aligned rectangle: two distinct values on each
+    // axis (the fourth corner is then that rectangle's).
+    auto two_values = [](const float v[3], float& lo, float& hi) {
+      lo = std::min(v[0], std::min(v[1], v[2]));
+      hi = std::max(v[0], std::max(v[1], v[2]));
+      for (uint32_t i = 0; i < 3; ++i) {
+        if (v[i] != lo && v[i] != hi) {
+          return false;
+        }
+      }
+      return lo < hi;
+    };
+    if (!two_values(x, x0, x1) || !two_values(y, y0, y1)) {
+      return reject("not-axis-aligned");
+    }
+  } else if (prim_type == xenos::PrimitiveType::kTriangleList &&
+             num_indices == 3) {
+    // Single fullscreen triangle: prove that the closed triangle contains all
+    // 4 corners of [clip_x0, clip_x1] x [clip_y0, clip_y1], so every sample in
+    // the open rectangle lies strictly inside the triangle.
+    if (!tri_survives(0, 1, 2, false)) {
+      return reject("tri-culled");
+    }
+    const double area2 = double(x[1] - x[0]) * double(y[2] - y[0]) -
+                         double(y[1] - y[0]) * double(x[2] - x[0]);
+    const double sign = area2 > 0.0 ? 1.0 : -1.0;
+    const double cx[4] = {clip_x0, clip_x1, clip_x0, clip_x1};
+    const double cy[4] = {clip_y0, clip_y0, clip_y1, clip_y1};
+    for (uint32_t e = 0; e < 3; ++e) {
+      const uint32_t ea = e;
+      const uint32_t eb = (e + 1u) % 3u;
+      const double ex = double(x[eb]) - double(x[ea]);
+      const double ey = double(y[eb]) - double(y[ea]);
+      for (uint32_t c = 0; c < 4; ++c) {
+        const double cross =
+            ex * (cy[c] - double(y[ea])) - ey * (cx[c] - double(x[ea]));
+        if (cross * sign < 0.0) {
+          return reject("tri-short");
+        }
+      }
+    }
+    x0 = clip_x0;
+    x1 = clip_x1;
+    y0 = clip_y0;
+    y1 = clip_y1;
+  } else {
+    // 2-triangle axis-aligned quad (4-vtx strip/quad, 6-vtx tri list): all
+    // vertices must lie on the 4 corners of [x0, x1] x [y0, y1], both
+    // triangles must survive culling, and each triangle must omit a diagonally
+    // opposite corner (c0 ^ c1 == 3).
+    x0 = x[0];
+    x1 = x[0];
+    y0 = y[0];
+    y1 = y[0];
+    for (uint32_t i = 1; i < num_indices; ++i) {
+      x0 = std::min(x0, x[i]);
+      x1 = std::max(x1, x[i]);
+      y0 = std::min(y0, y[i]);
+      y1 = std::max(y1, y[i]);
+    }
+    if (!(x0 < x1) || !(y0 < y1)) {
+      return reject("not-axis-aligned");
+    }
+    uint32_t corner[6] = {};
+    for (uint32_t i = 0; i < num_indices; ++i) {
+      if ((x[i] != x0 && x[i] != x1) || (y[i] != y0 && y[i] != y1)) {
+        return reject("not-axis-aligned");
+      }
+      corner[i] = (x[i] == x1 ? 1u : 0u) | (y[i] == y1 ? 2u : 0u);
+    }
+    uint32_t t0[3], t1[3];
+    bool flip_t1 = false;
+    if (prim_type == xenos::PrimitiveType::kTriangleStrip) {
+      t0[0] = 0; t0[1] = 1; t0[2] = 2;
+      t1[0] = 1; t1[1] = 2; t1[2] = 3;
+      flip_t1 = true;
+    } else if (prim_type == xenos::PrimitiveType::kQuadList) {
+      t0[0] = 0; t0[1] = 1; t0[2] = 2;
+      t1[0] = 0; t1[1] = 2; t1[2] = 3;
+    } else {
+      t0[0] = 0; t0[1] = 1; t0[2] = 2;
+      t1[0] = 3; t1[1] = 4; t1[2] = 5;
+    }
+    if (!tri_survives(t0[0], t0[1], t0[2], false) ||
+        !tri_survives(t1[0], t1[1], t1[2], flip_t1)) {
+      return reject("quad-culled");
+    }
+    const uint32_t m0 =
+        (1u << corner[t0[0]]) | (1u << corner[t0[1]]) | (1u << corner[t0[2]]);
+    const uint32_t m1 =
+        (1u << corner[t1[0]]) | (1u << corner[t1[1]]) | (1u << corner[t1[2]]);
+    // Each triangle uses 3 corners -> omits 1 corner; complementary halves
+    // omit diagonally opposite corners (0^3 == 3 or 1^2 == 3).
+    const uint32_t o0 = 0xFu ^ m0;
+    const uint32_t o1 = 0xFu ^ m1;
+    if (!o0 || (o0 & (o0 - 1u)) != 0u || !o1 || (o1 & (o1 - 1u)) != 0u) {
+      return reject("quad-degenerate");
+    }
+    const uint32_t c0 = uint32_t(__builtin_ctz(o0));
+    const uint32_t c1 = uint32_t(__builtin_ctz(o1));
+    if ((c0 ^ c1) != 3u) {
+      return reject("quad-overlap");
+    }
+  }
+  x0 = std::max(x0, clip_x0);
+  y0 = std::max(y0, clip_y0);
+  x1 = std::min(x1, clip_x1);
+  y1 = std::min(y1, clip_y1);
   if (!(x0 < x1) || !(y0 < y1)) {
     return reject("empty");
   }
@@ -9201,11 +9488,14 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
             regs, fold_vs_hash, fold_ps_hash, prim_type, index_count,
             norm_depth, normalized_color_mask);
       }
+      static const bool s_fold_expand = ParseMetalEnvironmentFlag(
+          std::getenv("XE_METAL_MSAA_CLEAR_FOLD_EXPAND"), true);
       bool colour_alias = fold.fold();
       if (!colour_alias) {
         fold = metal::QualifyMsaaClearFold(regs, fold_vs_hash, fold_ps_hash,
                                            prim_type, index_count, norm_depth,
-                                           normalized_color_mask);
+                                           normalized_color_mask,
+                                           s_fold_expand);
       }
       if (s_fold_log &&
           fold.refusal == metal::MsaaClearFoldRefusal::kShaderPair &&
@@ -9230,7 +9520,8 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         metal::MsaaClearFoldVertices vertices;
         if (!vertex_shader ||
             !metal::EvaluateMsaaClearFoldVertices(
-                regs, *msaa_fold_interpreter_, *vertex_shader, vertices)) {
+                regs, *msaa_fold_interpreter_, *vertex_shader, vertices,
+                index_count)) {
           fold.refusal = metal::MsaaClearFoldRefusal::kVertexEvaluation;
         } else {
           switch (metal::CheckMsaaClearFoldValues(
@@ -9253,6 +9544,24 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
             case metal::MsaaClearFoldValueRefusal::kEdgeAlignment:
               fold.refusal = metal::MsaaClearFoldRefusal::kEdgeAlignment;
               break;
+          }
+        }
+        // For value-checked colour formats (7e3 / fixed16 / half16), verify
+        // the evaluated constant clear colour is an exact round-trip fixed
+        // point of pack/unpack.
+        if (fold.fold() && !colour_alias && normalized_color_mask) {
+          for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+            if (!((normalized_color_mask >> (i * 4)) & 0xFu)) {
+              continue;
+            }
+            auto color_info = regs.Get<reg::RB_COLOR_INFO>(
+                reg::RB_COLOR_INFO::rt_register_indices[i]);
+            if (!metal::MsaaClearFoldColourValueIsExact(
+                    color_info.color_format, color_info.color_exp_bias,
+                    vertices.interpolator0[0])) {
+              fold.refusal = metal::MsaaClearFoldRefusal::kColourFormat;
+              break;
+            }
           }
         }
         if (fold.fold() && norm_depth.z_enable && norm_depth.z_write_enable) {
@@ -12364,6 +12673,82 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   // (a routed prep during capture would add page-granular shared-memory
   // upload records the CPU path never emits). Replays re-engage the route
   // from restored RAM.
+  static const bool s_tex_route_cache = metal::ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_TEX_ROUTE_CACHE"), true);
+  static const std::vector<uint32_t> s_skip_any_route = [] {
+    std::vector<uint32_t> v;
+    if (const char* e = std::getenv("XE_METAL_TEX_ROUTE_SKIP_ANY")) {
+      for (const char* c = e; *c;) {
+        char* end = nullptr;
+        uint32_t b = uint32_t(strtoul(c, &end, 16));
+        if (end == c) break;
+        v.push_back(b);
+        c = (*end == ',') ? end + 1 : end;
+      }
+    }
+    return v;
+  }();
+  auto get_fetch_route = [&](uint32_t fc,
+                             bool is_signed) -> const FetchRouteCacheEntry& {
+    const uint32_t cache_idx = (fc << 1u) | uint32_t(is_signed);
+    const uint64_t cache_bit = uint64_t(1u) << cache_idx;
+    if (texture_cache_) {
+      const uint64_t reg_epoch = texture_cache_->registry_epoch();
+      if (!s_tex_route_cache || fetch_route_epoch_ != reg_epoch) {
+        fetch_route_valid_mask_ = 0;
+        fetch_route_epoch_ = reg_epoch;
+      }
+    } else if (!s_tex_route_cache) {
+      fetch_route_valid_mask_ = 0;
+    }
+    if (s_tex_route_cache && (fetch_route_valid_mask_ & cache_bit)) {
+      return fetch_route_cache_[cache_idx];
+    }
+    FetchRouteCacheEntry& entry = fetch_route_cache_[cache_idx];
+    entry = FetchRouteCacheEntry{};
+    auto fetch = regs.GetTextureFetch(fc);
+    const bool servable = IsTextureFetchConstantServable(
+        fetch.type, cvars::gpu_allow_invalid_fetch_constants);
+    entry.servable = servable ? 1 : 0;
+    const uint32_t fetch_width = fetch_width_serve(fetch);
+    const uint32_t fetch_height = fetch_height_serve(fetch);
+    const uint32_t fetch_pitch_texels = fetch.pitch
+                                            ? (uint32_t(fetch.pitch) << 5)
+                                            : ((fetch_width + 31u) & ~31u);
+    bool corridor_required = false;
+    const bool shared_eligible =
+        SharedRouteEligible(fetch, is_signed, fetch_width, fetch_height,
+                            fetch_pitch_texels, &corridor_required);
+    entry.shared_eligible = shared_eligible ? 1 : 0;
+    entry.corridor_required = corridor_required ? 1 : 0;
+    const uint32_t fetch_base = uint32_t(fetch.base_address << 12);
+    const bool skip_any =
+        !s_skip_any_route.empty() &&
+        std::find(s_skip_any_route.begin(), s_skip_any_route.end(),
+                  fetch_base) != s_skip_any_route.end();
+    entry.skip_any = skip_any ? 1 : 0;
+    ResolvedFetchService svc = ResolvedFetchService::kNotResolveBacked;
+    if (texture_cache_ && fetch_base) {
+      svc = texture_cache_->ClassifyFetchService(fetch, is_signed);
+    }
+    entry.service = uint8_t(svc);
+    entry.needs_snapshot_fit =
+        (fetch_base && svc != ResolvedFetchService::kNotResolveBacked) ? 1 : 0;
+    entry.route_service_ok = RouteServiceOk(svc, fetch_base) ? 1 : 0;
+    const bool scaled =
+        draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1;
+    entry.snapshot_at_scale =
+        (scaled && texture_cache_ &&
+         (svc == ResolvedFetchService::kBridgeSnapshot ||
+          svc == ResolvedFetchService::kExactCoverSnapshot ||
+          svc == ResolvedFetchService::kScaledCoverSnapshot))
+            ? 1
+            : 0;
+    if (s_tex_route_cache) {
+      fetch_route_valid_mask_ |= cache_bit;
+    }
+    return entry;
+  };
   if (s_tex_route_enabled && shared_texture_cache_ && texture_cache_ &&
       !trace_writer_.is_open()) {
     uint32_t route_signed_mask = 0;
@@ -12371,118 +12756,82 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       if (!shader) {
         return;
       }
+      static const bool s_route_signed = [] {
+        const char* v = std::getenv("XE_METAL_TEX_ROUTE_SIGNED");
+        return !(v && v[0] == '0' && !v[1]);
+      }();
+      static const bool s_route_all_log =
+          std::getenv("XE_METAL_ROUTE_ALL_LOG") != nullptr;
+      static const bool s_route_log =
+          std::getenv("XE_METAL_TEX_ROUTE_LOG") != nullptr;
       for (const auto& binding : shader->GetTextureBindingsAfterTranslation()) {
         if (binding.fetch_constant >= xenos::kTextureFetchConstantCount ||
             (draw_shared_route_mask_ & (1u << binding.fetch_constant))) {
           continue;
         }
-        auto fetch = regs.GetTextureFetch(binding.fetch_constant);
-        if (!IsTextureFetchConstantServable(
-                fetch.type, cvars::gpu_allow_invalid_fetch_constants)) {
+        const FetchRouteCacheEntry& route =
+            get_fetch_route(binding.fetch_constant, binding.is_signed);
+        if (!route.servable || !route.shared_eligible || route.skip_any ||
+            !route.route_service_ok) {
           continue;
         }
-        // Per-dimension size (1D and 3D pack their sizes differently).
-        uint32_t fetch_width = fetch_width_serve(fetch);
-        uint32_t fetch_height = fetch_height_serve(fetch);
-        uint32_t fetch_pitch_texels = fetch.pitch
-                                          ? (uint32_t(fetch.pitch) << 5)
-                                          : ((fetch_width + 31u) & ~31u);
-        // Two mutually exclusive strict classes: the single-mip predicate keeps
-        // deciding its own class unchanged, and the mipped sibling decides the
-        // chain-bearing one. A SIGNED binding routes through its own sibling
-        // predicate and is served as an RGBA8Snorm view of the same bytes.
-        // XE_METAL_TEX_ROUTE_SIGNED=0: micro-drift bisect lever — signed
-        // bindings stay on the legacy path.
-        static const bool s_route_signed = [] {
-          const char* v = std::getenv("XE_METAL_TEX_ROUTE_SIGNED");
-          return !(v && v[0] == '0' && !v[1]);
-        }();
-        bool corridor_required = false;
-        if (!SharedRouteEligible(fetch, binding.is_signed, fetch_width,
-                                 fetch_height, fetch_pitch_texels,
-                                 &corridor_required)) {
-          continue;
-        }
-        if (binding.is_signed &&
-            (!s_route_signed ||
-             (corridor_required && !FetchOverlapsPendingGpuCurrent(fetch)))) {
-          continue;
-        }
-        // Bisect lever (any format, any service): XE_METAL_TEX_ROUTE_SKIP_ANY=
-        // <hex base,...> keeps the named fetch bases on the legacy path.
-        {
-          static const std::vector<uint32_t> s_skip_any = [] {
-            std::vector<uint32_t> v;
-            if (const char* e = std::getenv("XE_METAL_TEX_ROUTE_SKIP_ANY")) {
-              for (const char* c = e; *c;) {
-                char* end = nullptr;
-                uint32_t b = uint32_t(strtoul(c, &end, 16));
-                if (end == c) break;
-                v.push_back(b);
-                c = (*end == ',') ? end + 1 : end;
-              }
-            }
-            return v;
-          }();
-          if (!s_skip_any.empty() &&
-              std::find(s_skip_any.begin(), s_skip_any.end(),
-                        uint32_t(fetch.base_address << 12)) != s_skip_any.end()) {
+        if (binding.is_signed) {
+          if (!s_route_signed) {
             continue;
           }
-        }
-        {
-          const ResolvedFetchService mask_service =
-              texture_cache_->ClassifyFetchService(fetch, binding.is_signed);
-          if (!RouteServiceOk(mask_service, fetch.base_address << 12)) {
-            continue;
-          }
-          if (mask_service == ResolvedFetchService::kNotResolveBacked) {
-            // Route-all bisect (SF4 10395 oracle): XE_METAL_ROUTE_SKIP_BASE=
-            // <hex,...> keeps the named not-resolve-backed bases on the legacy
-            // path; XE_METAL_ROUTE_ALL_LOG=1 names every routed one (bounded,
-            // unique by base).
-            static const bool s_route_all_log =
-                std::getenv("XE_METAL_ROUTE_ALL_LOG") != nullptr;
-            const uint32_t fetch_base = fetch.base_address << 12;
-            const bool skip = false;  // skips never reach here (RouteServiceOk)
-            if (s_route_all_log) {
-              static std::set<uint32_t> s_seen;
-              if (s_seen.size() < 128 && s_seen.insert(fetch_base).second) {
-                XELOGI(
-                    "MetalRouteAll base={:08X} fmt={} {}x{} pitch={} mips={}-{} "
-                    "mip_addr={:08X} signed={} signs={}{}{}{} endian={} "
-                    "tiled={} skip={}",
-                    fetch_base, uint32_t(fetch.format), fetch_width,
-                    fetch_height, fetch_pitch_texels, fetch.mip_min_level,
-                    fetch.mip_max_level, fetch.mip_address << 12,
-                    binding.is_signed ? 1 : 0, uint32_t(fetch.sign_x),
-                    uint32_t(fetch.sign_y), uint32_t(fetch.sign_z),
-                    uint32_t(fetch.sign_w), uint32_t(fetch.endianness),
-                    uint32_t(fetch.tiled), skip ? 1 : 0);
-              }
+          if (route.corridor_required) {
+            auto fetch = regs.GetTextureFetch(binding.fetch_constant);
+            if (!FetchOverlapsPendingGpuCurrent(fetch)) {
+              continue;
             }
-            (void)skip;
           }
         }
-        // Alias-class census (micro-drift bisect, XE_METAL_TEX_ROUTE_LOG=1):
-        // the fields of every masked fmt-50 fetch, bounded.
-        static const bool s_route_log =
-            std::getenv("XE_METAL_TEX_ROUTE_LOG") != nullptr;
-        if (s_route_log &&
-            fetch.format == xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16) {
-          static uint32_t s_alias_logs = 0;
-          if (s_alias_logs++ < 16) {
+        if (s_route_all_log &&
+            ResolvedFetchService(route.service) ==
+                ResolvedFetchService::kNotResolveBacked) {
+          auto fetch = regs.GetTextureFetch(binding.fetch_constant);
+          const uint32_t fetch_base = fetch.base_address << 12;
+          static std::set<uint32_t> s_seen;
+          if (s_seen.size() < 128 && s_seen.insert(fetch_base).second) {
+            const uint32_t fetch_width = fetch_width_serve(fetch);
+            const uint32_t fetch_height = fetch_height_serve(fetch);
+            const uint32_t fetch_pitch_texels =
+                fetch.pitch ? (uint32_t(fetch.pitch) << 5)
+                            : ((fetch_width + 31u) & ~31u);
             XELOGI(
-                "MetalTexRouteAlias base={:08X} {}x{} pitch={} endian={} "
-                "signs={}{}{}{} signed={} mips={}-{} mip_addr={:08X} "
-                "packed={} swizzle={:03X}",
-                fetch.base_address << 12, fetch_width, fetch_height,
-                fetch_pitch_texels, uint32_t(fetch.endianness),
+                "MetalRouteAll base={:08X} fmt={} {}x{} pitch={} mips={}-{} "
+                "mip_addr={:08X} signed={} signs={}{}{}{} endian={} "
+                "tiled={} skip=0",
+                fetch_base, uint32_t(fetch.format), fetch_width, fetch_height,
+                fetch_pitch_texels, fetch.mip_min_level, fetch.mip_max_level,
+                fetch.mip_address << 12, binding.is_signed ? 1 : 0,
                 uint32_t(fetch.sign_x), uint32_t(fetch.sign_y),
                 uint32_t(fetch.sign_z), uint32_t(fetch.sign_w),
-                binding.is_signed ? 1 : 0, fetch.mip_min_level,
-                fetch.mip_max_level, fetch.mip_address << 12,
-                uint32_t(fetch.packed_mips), uint32_t(fetch.swizzle));
+                uint32_t(fetch.endianness), uint32_t(fetch.tiled));
+          }
+        }
+        if (s_route_log) {
+          auto fetch = regs.GetTextureFetch(binding.fetch_constant);
+          if (fetch.format == xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16) {
+            static uint32_t s_alias_logs = 0;
+            if (s_alias_logs++ < 16) {
+              const uint32_t fetch_width = fetch_width_serve(fetch);
+              const uint32_t fetch_height = fetch_height_serve(fetch);
+              const uint32_t fetch_pitch_texels =
+                  fetch.pitch ? (uint32_t(fetch.pitch) << 5)
+                              : ((fetch_width + 31u) & ~31u);
+              XELOGI(
+                  "MetalTexRouteAlias base={:08X} {}x{} pitch={} endian={} "
+                  "signs={}{}{}{} signed={} mips={}-{} mip_addr={:08X} "
+                  "packed={} swizzle={:03X}",
+                  fetch.base_address << 12, fetch_width, fetch_height,
+                  fetch_pitch_texels, uint32_t(fetch.endianness),
+                  uint32_t(fetch.sign_x), uint32_t(fetch.sign_y),
+                  uint32_t(fetch.sign_z), uint32_t(fetch.sign_w),
+                  binding.is_signed ? 1 : 0, fetch.mip_min_level,
+                  fetch.mip_max_level, fetch.mip_address << 12,
+                  uint32_t(fetch.packed_mips), uint32_t(fetch.swizzle));
+            }
           }
         }
         draw_shared_route_mask_ |= 1u << binding.fetch_constant;
@@ -12881,6 +13230,13 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         if (binding.fetch_constant >= xenos::kTextureFetchConstantCount) {
           continue;
         }
+        if (s_tex_route_cache) {
+          const FetchRouteCacheEntry& route =
+              get_fetch_route(binding.fetch_constant, binding.is_signed);
+          if (!route.needs_snapshot_fit) {
+            continue;
+          }
+        }
         auto f = regs.GetTextureFetch(binding.fetch_constant);
         if (!(f.base_address << 12)) continue;
         texture_cache_->PrepareSnapshotFit(f, binding.is_signed);
@@ -12900,9 +13256,15 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
                                               normalized_color_mask,
                                               norm_depth, overwrite_rect);
     render_target_cache_->SetDrawOverwrite(overwrite_slots, overwrite_rect);
+    pass_first_draw_overwrite_slots_ = overwrite_slots;
+    for (uint32_t i = 0; i < 4; ++i) {
+      pass_first_draw_overwrite_rect_[i] = overwrite_rect[i];
+    }
   }
   __unsafe_unretained id<MTLRenderCommandEncoder> encoder =
       (__bridge id<MTLRenderCommandEncoder>)BeginFrameEncoder();
+  // Only the pass this draw opens may use it.
+  pass_first_draw_overwrite_slots_ = 0;
   if (!encoder) {
     RecordDrawSkip(MetalDrawSkipReason::kResourceFailure,
                    "encoder-unavailable");
@@ -14052,33 +14414,23 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           // A signed binding may share a mask bit with its unsigned twin;
           // the corridor test at serve keeps ordinary signed content on the
           // byte-exact legacy path (see FetchOverlapsPendingGpuCurrent).
-          bool serve_corridor_required = false;
-          SharedRouteEligible(fetch, binding.is_signed, fetch_width_serve(fetch),
-                              fetch_height_serve(fetch),
-                              fetch_pitch_serve(fetch),
-                              &serve_corridor_required);
-          // Draw resolution scaling: the route mask is per fetch constant, so
-          // a snapshot-served binding (bridge, exact or scaled cover) can share
-          // a bit with a RAM-content twin (its signed variant). At 1x the two
-          // hold the same content; at scale only the snapshot is scaled, so it
-          // is served from the snapshot, GPU-ordered, never from the shared
-          // cache's 1x RAM load.
-          bool snapshot_binding_at_scale = false;
-          if ((draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) &&
-              texture_cache_) {
-            ResolvedFetchService binding_service =
-                texture_cache_->ClassifyFetchService(fetch, binding.is_signed);
-            snapshot_binding_at_scale =
-                binding_service == ResolvedFetchService::kBridgeSnapshot ||
-                binding_service == ResolvedFetchService::kExactCoverSnapshot ||
-                binding_service == ResolvedFetchService::kScaledCoverSnapshot;
+          // Draw resolution scaling: a snapshot-served binding (bridge, exact
+          // or scaled cover) can share a bit with a RAM-content twin; at scale
+          // only the snapshot is scaled, so it serves from the snapshot, never
+          // from the shared cache's 1x RAM load. Both properties come from
+          // get_fetch_route (per-slot cached on unchanged fetch + epoch).
+          bool route_masked = false;
+          if (shared_texture_cache_ &&
+              binding.fetch_constant < xenos::kTextureFetchConstantCount &&
+              (draw_shared_route_mask_ & (1u << binding.fetch_constant))) {
+            const FetchRouteCacheEntry& route =
+                get_fetch_route(binding.fetch_constant, binding.is_signed);
+            route_masked =
+                !route.snapshot_at_scale &&
+                (!binding.is_signed ||
+                 (s_serve_signed && (!route.corridor_required ||
+                                     FetchOverlapsPendingGpuCurrent(fetch))));
           }
-          const bool route_masked =
-              shared_texture_cache_ && !snapshot_binding_at_scale &&
-              (!binding.is_signed ||
-               (s_serve_signed && (!serve_corridor_required ||
-                                   FetchOverlapsPendingGpuCurrent(fetch)))) &&
-              (draw_shared_route_mask_ & (1u << binding.fetch_constant));
           if (route_masked) {
             routed_slot = shared_texture_cache_->GetServedSlot(
                 binding.fetch_constant, binding.is_signed);
@@ -22236,25 +22588,57 @@ void MetalCommandProcessor::InitializeResidencySet(void* device_ptr,
     }
     [queue addResidencySet:set];
     residency_set_ = (__bridge_retained void*)set;
+    // Heap coalescing (XE_METAL_RESIDENCY_HEAP_COALESCE=0 rolls back): any
+    // texture suballocated from an MTLHeap (all texture-cache, shared-cache,
+    // snapshot, and fitted textures, plus their texture views) becomes
+    // permanently resident when its owning MTLHeap is added once to the
+    // residency set. This eliminates per-frame add/remove/commit thrashing
+    // and IOGPUResourceGroupUpdateResources kernel traps (~12-28 ms/f on SR4).
+    static const bool s_residency_heap_coalesce =
+        metal::ParseMetalEnvironmentFlag(
+            std::getenv("XE_METAL_RESIDENCY_HEAP_COALESCE"), true);
+    auto residency_key = [](void* texture_bridge) -> void* {
+      if (!texture_bridge) {
+        return nullptr;
+      }
+      if (s_residency_heap_coalesce) {
+        __unsafe_unretained id<MTLTexture> tex =
+            (__bridge id<MTLTexture>)texture_bridge;
+        for (uint32_t depth = 0; tex && depth < 4; ++depth) {
+          id<MTLHeap> heap = tex.heap;
+          if (heap) {
+            return (__bridge void*)heap;
+          }
+          tex = tex.parentTexture;
+        }
+      }
+      return texture_bridge;
+    };
     texture_cache_->SetResidencyHooks(
-        [this](void* texture_bridge) {
-          if (!residency_members_.insert(texture_bridge).second) {
+        [this, residency_key](void* texture_bridge) {
+          void* key = residency_key(texture_bridge);
+          if (!key || !residency_members_.insert(key).second) {
             return;
           }
           if (@available(macOS 15.0, *)) {
             [(__bridge id<MTLResidencySet>)residency_set_
-                addAllocation:(__bridge id<MTLTexture>)texture_bridge];
+                addAllocation:(__bridge id<MTLAllocation>)key];
           }
           residency_set_dirty_ = true;
           ++residency_adds_;
         },
-        [this](void* texture_bridge) {
+        [this, residency_key](void* texture_bridge) {
+          if (s_residency_heap_coalesce && texture_bridge) {
+            if (residency_key(texture_bridge) != texture_bridge) {
+              return;  // Owning MTLHeap stays resident until Shutdown.
+            }
+          }
           if (!residency_members_.erase(texture_bridge)) {
             return;
           }
           if (@available(macOS 15.0, *)) {
             [(__bridge id<MTLResidencySet>)residency_set_
-                removeAllocation:(__bridge id<MTLTexture>)texture_bridge];
+                removeAllocation:(__bridge id<MTLAllocation>)texture_bridge];
           }
           residency_set_dirty_ = true;
           ++residency_removes_;
@@ -22263,33 +22647,73 @@ void MetalCommandProcessor::InitializeResidencySet(void* device_ptr,
     resident_sweep_scratch_.clear();
     texture_cache_->AppendAllTextures(resident_sweep_scratch_);
     for (void* t : resident_sweep_scratch_) {
-      if (residency_members_.insert(t).second) {
-        [set addAllocation:(__bridge id<MTLTexture>)t];
+      void* key = residency_key(t);
+      if (key && residency_members_.insert(key).second) {
+        [set addAllocation:(__bridge id<MTLAllocation>)key];
         residency_set_dirty_ = true;
       }
     }
     XELOGI("MetalResidencySet: attached to the command queue (per-encoder "
-           "texture sweep off)");
+           "texture sweep off, heap_coalesce={})",
+           s_residency_heap_coalesce ? 1 : 0);
   }
+}
+
+void MetalCommandProcessor::FlushResidencySet() {
+  if (!residency_set_ || !residency_set_dirty_) {
+    return;
+  }
+  if (@available(macOS 15.0, *)) {
+    [(__bridge id<MTLResidencySet>)residency_set_ commit];
+  }
+  residency_set_dirty_ = false;
+  ++residency_commits_;
 }
 
 void MetalCommandProcessor::ReconcileResidencySet() {
   if (!residency_set_ || !texture_cache_) {
     return;
   }
+  static const bool s_residency_heap_coalesce =
+      metal::ParseMetalEnvironmentFlag(
+          std::getenv("XE_METAL_RESIDENCY_HEAP_COALESCE"), true);
   resident_sweep_scratch_.clear();
   texture_cache_->AppendAllTextures(resident_sweep_scratch_);
   texture_cache_->AppendRetiredTextures(resident_sweep_scratch_);
   if (shared_texture_cache_) {
     shared_texture_cache_->AppendAllTextures(resident_sweep_scratch_);
   }
-  std::unordered_set<void*> reachable(resident_sweep_scratch_.begin(),
-                                      resident_sweep_scratch_.end());
+  std::unordered_set<void*> reachable;
+  reachable.reserve(resident_sweep_scratch_.size() + 16);
+  if (s_residency_heap_coalesce && texture_cache_->texture_heaps_enabled()) {
+    const uint32_t heap_count = texture_cache_->texture_heap_count();
+    for (uint32_t h = 0; h < heap_count; ++h) {
+      if (void* hp = texture_cache_->texture_heap(h)) {
+        reachable.insert(hp);
+      }
+    }
+  }
   if (@available(macOS 15.0, *)) {
     id<MTLResidencySet> set = (__bridge id<MTLResidencySet>)residency_set_;
     for (void* t : resident_sweep_scratch_) {
-      if (residency_members_.insert(t).second) {
-        [set addAllocation:(__bridge id<MTLTexture>)t];
+      void* key = t;
+      if (s_residency_heap_coalesce && t) {
+        __unsafe_unretained id<MTLTexture> mt = (__bridge id<MTLTexture>)t;
+        for (uint32_t depth = 0; mt && depth < 4; ++depth) {
+          id<MTLHeap> heap = mt.heap;
+          if (heap) {
+            key = (__bridge void*)heap;
+            break;
+          }
+          mt = mt.parentTexture;
+        }
+      }
+      if (!key) {
+        continue;
+      }
+      reachable.insert(key);
+      if (residency_members_.insert(key).second) {
+        [set addAllocation:(__bridge id<MTLAllocation>)key];
         residency_set_dirty_ = true;
         ++residency_adds_;
       }
@@ -22300,16 +22724,12 @@ void MetalCommandProcessor::ReconcileResidencySet() {
         ++it;
         continue;
       }
-      [set removeAllocation:(__bridge id<MTLTexture>)*it];
+      [set removeAllocation:(__bridge id<MTLAllocation>)*it];
       it = residency_members_.erase(it);
       residency_set_dirty_ = true;
       ++residency_reconcile_removes_;
     }
-    if (residency_set_dirty_) {
-      [set commit];
-      residency_set_dirty_ = false;
-      ++residency_commits_;
-    }
+    FlushResidencySet();
   }
 }
 

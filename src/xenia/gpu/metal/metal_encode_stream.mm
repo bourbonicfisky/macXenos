@@ -56,6 +56,7 @@ enum class MetalEncodeStream::Op : uint16_t {
   kEndPass,
   kBufferBarrier,
   kPipelineDeferred,
+  kFragmentTexture,
 };
 
 namespace {
@@ -174,6 +175,11 @@ struct UseResourceOp {
   uint64_t usage;
   uint64_t stages;
   uint64_t retained;
+};
+struct FragmentTextureOp {
+  void* texture;
+  uint32_t index;
+  uint32_t retained;
 };
 struct DrawOp {
   uint64_t type;
@@ -624,6 +630,14 @@ void MetalEncodeStream::ReplayRange(uint64_t begin, uint64_t end) {
           CFRelease(p->resource);
         }
       } break;
+      case Op::kFragmentTexture: {
+        const auto* p = static_cast<const FragmentTextureOp*>(payload);
+        [enc setFragmentTexture:(__bridge id<MTLTexture>)p->texture
+                        atIndex:p->index];
+        if (p->retained && p->texture) {
+          CFRelease(p->texture);
+        }
+      } break;
       case Op::kUseHeaps: {
         const auto* p = static_cast<const UseHeapsOp*>(payload);
         const auto* raw = reinterpret_cast<void* const*>(p + 1);
@@ -944,6 +958,19 @@ void MetalEncodeStream::SetBytes(uint32_t stage, const void* bytes,
   p->index = uint32_t(index);
   p->stage = stage;
   std::memcpy(p + 1, bytes, length);
+}
+
+void MetalEncodeStream::SetFragmentTexture(
+    __unsafe_unretained id<MTLTexture> texture, NSUInteger index, bool retain) {
+  if (mode_ == Mode::kDirect) {
+    [direct_encoder_ setFragmentTexture:texture atIndex:index];
+    return;
+  }
+  auto* p = Emit<FragmentTextureOp>(Op::kFragmentTexture);
+  p->texture = (retain && texture) ? (void*)CFBridgingRetain(texture)
+                                   : (__bridge void*)texture;
+  p->index = uint32_t(index);
+  p->retained = (retain && texture) ? 1u : 0u;
 }
 
 void MetalEncodeStream::UseResource(__unsafe_unretained id<MTLResource> resource,

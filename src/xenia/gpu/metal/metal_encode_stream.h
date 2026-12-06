@@ -114,6 +114,8 @@ class MetalEncodeStream {
   void SetBufferOffset(uint32_t stage, NSUInteger offset, NSUInteger index);
   void SetBytes(uint32_t stage, const void* bytes, NSUInteger length,
                 NSUInteger index);
+  void SetFragmentTexture(__unsafe_unretained id<MTLTexture> texture,
+                          NSUInteger index, bool retain);
   void UseResource(__unsafe_unretained id<MTLResource> resource, MTLResourceUsage usage,
                    MTLRenderStages stages, bool retain);
   // Texture heaps (discrete AMD), at most kMaxUseHeaps per call.

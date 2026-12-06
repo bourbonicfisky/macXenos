@@ -2980,6 +2980,457 @@ kernel void resolve_canonical_clear(
     canonical[(idx + 1u) % p.surface.words] = p.clear_hi;
   }
 }
+
+struct ClearTilesRangeParams {
+  uint start_tile;
+  uint tile_count;
+  uint clear_lo;
+  uint clear_hi;
+  uint words;
+};
+kernel void clear_canonical_tiles_range(
+    device uint* canonical [[buffer(0)]],
+    constant ClearTilesRangeParams& p [[buffer(1)]],
+    uint gid [[thread_position_in_grid]]) {
+  const uint words_per_tile =
+      XE_EDRAM_TILE_WIDTH_SAMPLES * XE_EDRAM_TILE_HEIGHT_SAMPLES;
+  const uint total_pairs = (p.tile_count * words_per_tile) >> 1u;
+  if (gid >= total_pairs) {
+    return;
+  }
+  const uint idx = p.start_tile * words_per_tile + (gid << 1u);
+  if (idx + 1u < p.words) {
+    canonical[idx] = p.clear_lo;
+    canonical[idx + 1u] = p.clear_hi;
+  }
+}
+
+// ============================================================================
+// Wave 2: Direct host-to-host cross-MSAA / same-format transfers + in-pass
+// fragment materializes (XE_METAL_DIRECT_CROSS_MSAA, XE_METAL_IN_PASS_MATERIALIZE).
+// ============================================================================
+struct DirectTransferParams {
+  uint dst_base, dst_pitch, dst_msaa;
+  uint src_base, src_pitch, src_msaa;
+  uint start_tiles, end_tiles;
+  uint format;    // depth: 1=unorm24, 2=float24 (bit 8 = host_lane_preserve); color: ColorRenderTargetFormat
+  uint fmt_log2;  // 0 for 32bpp/depth, 1 for 64bpp
+};
+
+inline bool xe_direct_transfer_map(uint2 dst_px, uint dst_metal_sample,
+                                   constant DirectTransferParams& p,
+                                   thread uint2& src_px_out,
+                                   thread uint& src_metal_sample_out) {
+  uint dst_guest_sample = xe_metal_sample_to_guest(p.dst_msaa, dst_metal_sample);
+  uint2 dst_shifts = xe_edram_msaa_shifts(p.dst_msaa);
+  uint2 s = (dst_px << dst_shifts) +
+            ((uint2(dst_guest_sample, dst_guest_sample) >> uint2(1u, 0u)) & 1u);
+  uint2 tsize32 =
+      uint2(XE_EDRAM_TILE_WIDTH_SAMPLES, XE_EDRAM_TILE_HEIGHT_SAMPLES);
+  uint2 tsize = tsize32 >> uint2(p.fmt_log2, 0u);
+  uint2 dst_toff = s / tsize;
+  uint tile = p.dst_base + dst_toff.y * p.dst_pitch + dst_toff.x;
+  if (tile < p.start_tiles || tile >= p.end_tiles || tile < p.src_base) {
+    return false;
+  }
+  uint2 in_tile = s - dst_toff * tsize;
+  uint rel_tile = tile - p.src_base;
+  uint src_ty = rel_tile / p.src_pitch;
+  uint src_tx = rel_tile - src_ty * p.src_pitch;
+  uint2 src_s = uint2(src_tx, src_ty) * tsize + in_tile;
+  uint2 src_shifts = xe_edram_msaa_shifts(p.src_msaa);
+  src_px_out = src_s >> src_shifts;
+  uint src_guest_sample =
+      ((src_s.x & ((1u << src_shifts.x) - 1u)) << 1u) |
+      (src_s.y & ((1u << src_shifts.y) - 1u));
+  src_metal_sample_out = xe_metal_sample_to_guest(p.src_msaa, src_guest_sample);
+  return true;
+}
+
+inline float xe_direct_depth_round(float d, uint format) {
+  uint fmt = format & 0xFFu;
+  uint preserve_host = format >> 8u;
+  if (fmt == 2u) {
+    if (preserve_host != 0u) {
+      return d;
+    }
+    return xe_f20e4_to_f32(xe_f32_to_f20e4(d * 2.0)) * 0.5;
+  }
+  return xe_unorm24_to_f32(xe_f32_to_unorm24(d));
+}
+
+inline float4 xe_direct_color_round(float4 c, uint format, uint fmt_log2) {
+  if (fmt_log2 != 0u) {
+    if (format == 5u) {
+      return xe_unpack_color64(xe_pack_color64(c, 5u), 5u);
+    }
+    return c;
+  }
+  if (format == 1u || format == 3u || format == 4u) {
+    return xe_unpack_color32_working(xe_pack_color32_working(c, format), format);
+  }
+  return c;
+}
+
+struct DirectColorAllOut {
+  float4 c0 [[color(0)]];
+  float4 c1 [[color(1)]];
+  float4 c2 [[color(2)]];
+  float4 c3 [[color(3)]];
+};
+inline DirectColorAllOut xe_broadcast_color(float4 c) {
+  DirectColorAllOut o;
+  o.c0 = c;
+  o.c1 = c;
+  o.c2 = c;
+  o.c3 = c;
+  return o;
+}
+
+// Direct Depth+Stencil Transfers (1x/ms -> 1x/ms) with [[stencil]] export.
+fragment DepthStencilFragOut direct_transfer_depth_sten_1x_to_1x_fs(
+    ColorVOut in [[stage_in]],
+    depth2d<float, access::read> src_depth [[texture(0)]],
+    texture2d<uint, access::read> src_sten [[texture(1)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), 0u, p, src_px, src_sample)) {
+    discard_fragment();
+  }
+  DepthStencilFragOut o;
+  if (src_px.x < src_depth.get_width() && src_px.y < src_depth.get_height()) {
+    o.depth = xe_direct_depth_round(src_depth.read(src_px), p.format);
+    o.stencil = src_sten.read(src_px).r & 0xFFu;
+  } else {
+    o.depth = 0.0;
+    o.stencil = 0u;
+  }
+  return o;
+}
+
+fragment DepthStencilFragOut direct_transfer_depth_sten_1x_to_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    depth2d<float, access::read> src_depth [[texture(0)]],
+    texture2d<uint, access::read> src_sten [[texture(1)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), sample_id, p, src_px,
+                              src_sample)) {
+    discard_fragment();
+  }
+  DepthStencilFragOut o;
+  if (src_px.x < src_depth.get_width() && src_px.y < src_depth.get_height()) {
+    o.depth = xe_direct_depth_round(src_depth.read(src_px), p.format);
+    o.stencil = src_sten.read(src_px).r & 0xFFu;
+  } else {
+    o.depth = 0.0;
+    o.stencil = 0u;
+  }
+  return o;
+}
+
+fragment DepthStencilFragOut direct_transfer_depth_sten_ms_to_1x_fs(
+    ColorVOut in [[stage_in]],
+    depth2d_ms<float, access::read> src_depth [[texture(0)]],
+    texture2d_ms<uint, access::read> src_sten [[texture(1)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), 0u, p, src_px, src_sample)) {
+    discard_fragment();
+  }
+  DepthStencilFragOut o;
+  if (src_px.x < src_depth.get_width() && src_px.y < src_depth.get_height() &&
+      src_sample < src_depth.get_num_samples()) {
+    o.depth =
+        xe_direct_depth_round(src_depth.read(src_px, src_sample), p.format);
+    o.stencil = src_sten.read(src_px, src_sample).r & 0xFFu;
+  } else {
+    o.depth = 0.0;
+    o.stencil = 0u;
+  }
+  return o;
+}
+
+fragment DepthStencilFragOut direct_transfer_depth_sten_ms_to_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    depth2d_ms<float, access::read> src_depth [[texture(0)]],
+    texture2d_ms<uint, access::read> src_sten [[texture(1)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), sample_id, p, src_px,
+                              src_sample)) {
+    discard_fragment();
+  }
+  DepthStencilFragOut o;
+  if (src_px.x < src_depth.get_width() && src_px.y < src_depth.get_height() &&
+      src_sample < src_depth.get_num_samples()) {
+    o.depth =
+        xe_direct_depth_round(src_depth.read(src_px, src_sample), p.format);
+    o.stencil = src_sten.read(src_px, src_sample).r & 0xFFu;
+  } else {
+    o.depth = 0.0;
+    o.stencil = 0u;
+  }
+  return o;
+}
+
+// Direct Color Transfers (non-raw float/unorm formats, broadcast to c0..c3 so
+// the same shader works in-pass for any MRT colour slot via writeMask).
+fragment DirectColorAllOut direct_transfer_color_1x_to_1x_fs(
+    ColorVOut in [[stage_in]],
+    texture2d<float, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), 0u, p, src_px, src_sample)) {
+    discard_fragment();
+  }
+  float4 c = float4(0.0);
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height()) {
+    c = xe_direct_color_round(src_tex.read(src_px), p.format, p.fmt_log2);
+  }
+  return xe_broadcast_color(c);
+}
+
+fragment DirectColorAllOut direct_transfer_color_1x_to_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    texture2d<float, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), sample_id, p, src_px,
+                              src_sample)) {
+    discard_fragment();
+  }
+  float4 c = float4(0.0);
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height()) {
+    c = xe_direct_color_round(src_tex.read(src_px), p.format, p.fmt_log2);
+  }
+  return xe_broadcast_color(c);
+}
+
+fragment DirectColorAllOut direct_transfer_color_ms_to_1x_fs(
+    ColorVOut in [[stage_in]],
+    texture2d_ms<float, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), 0u, p, src_px, src_sample)) {
+    discard_fragment();
+  }
+  float4 c = float4(0.0);
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height() &&
+      src_sample < src_tex.get_num_samples()) {
+    c = xe_direct_color_round(src_tex.read(src_px, src_sample), p.format,
+                              p.fmt_log2);
+  }
+  return xe_broadcast_color(c);
+}
+
+fragment DirectColorAllOut direct_transfer_color_ms_to_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    texture2d_ms<float, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), sample_id, p, src_px,
+                              src_sample)) {
+    discard_fragment();
+  }
+  float4 c = float4(0.0);
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height() &&
+      src_sample < src_tex.get_num_samples()) {
+    c = xe_direct_color_round(src_tex.read(src_px, src_sample), p.format,
+                              p.fmt_log2);
+  }
+  return xe_broadcast_color(c);
+}
+
+// Direct Raw Color Transfers (out-of-pass on Uint sync views for raw float
+// formats so NaN / exp-31 bit patterns survive verbatim).
+fragment uint4 direct_transfer_color_raw_1x_to_1x_fs(
+    ColorVOut in [[stage_in]],
+    texture2d<uint, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), 0u, p, src_px, src_sample)) {
+    discard_fragment();
+  }
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height()) {
+    return src_tex.read(src_px);
+  }
+  return uint4(0u);
+}
+
+fragment uint4 direct_transfer_color_raw_1x_to_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    texture2d<uint, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), sample_id, p, src_px,
+                              src_sample)) {
+    discard_fragment();
+  }
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height()) {
+    return src_tex.read(src_px);
+  }
+  return uint4(0u);
+}
+
+fragment uint4 direct_transfer_color_raw_ms_to_1x_fs(
+    ColorVOut in [[stage_in]],
+    texture2d_ms<uint, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), 0u, p, src_px, src_sample)) {
+    discard_fragment();
+  }
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height() &&
+      src_sample < src_tex.get_num_samples()) {
+    return src_tex.read(src_px, src_sample);
+  }
+  return uint4(0u);
+}
+
+fragment uint4 direct_transfer_color_raw_ms_to_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    texture2d_ms<uint, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), sample_id, p, src_px,
+                              src_sample)) {
+    discard_fragment();
+  }
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height() &&
+      src_sample < src_tex.get_num_samples()) {
+    return src_tex.read(src_px, src_sample);
+  }
+  return uint4(0u);
+}
+
+// In-Pass Canonical Color Materialize (non-raw formats, 32bpp & 64bpp,
+// broadcast to c0..c3 for MRT isolation via writeMask).
+fragment DirectColorAllOut inpass_materialize_color_1x_fs(
+    ColorVOut in [[stage_in]],
+    device const uint* canonical [[buffer(0)]],
+    constant SurfaceParams& sp [[buffer(1)]],
+    constant uint& format [[buffer(2)]],
+    constant AuthorityRangeParams& range [[buffer(3)]]) {
+  uint2 px = uint2(in.pos.xy);
+  if (!xe_authority_in_range(px.x, px.y, sp, 0u, range)) {
+    discard_fragment();
+  }
+  uint off = xe_edram_offset_bytes(px.x, px.y, sp.base, sp.pitch, sp.msaa, 0u,
+                                   sp.fmt_log2, 0u);
+  uint idx = off >> 2u;
+  float4 c;
+  if (sp.fmt_log2 != 0u) {
+    uint2 words = idx + 1u < sp.words
+                      ? uint2(canonical[idx], canonical[idx + 1u])
+                      : uint2(0u);
+    c = xe_unpack_color64(words, format);
+  } else {
+    uint word = idx < sp.words ? canonical[idx] : 0u;
+    c = xe_unpack_color32_working(word, format);
+  }
+  return xe_broadcast_color(c);
+}
+
+fragment DirectColorAllOut inpass_materialize_color_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    device const uint* canonical [[buffer(0)]],
+    constant SurfaceParams& sp [[buffer(1)]],
+    constant uint& format [[buffer(2)]],
+    constant AuthorityRangeParams& range [[buffer(3)]]) {
+  uint2 px = uint2(in.pos.xy);
+  uint guest_sample = xe_metal_sample_to_guest(sp.msaa, sample_id);
+  if (!xe_authority_in_range(px.x, px.y, sp, guest_sample, range)) {
+    discard_fragment();
+  }
+  uint off = xe_edram_offset_bytes(px.x, px.y, sp.base, sp.pitch, sp.msaa, 0u,
+                                   sp.fmt_log2, guest_sample);
+  uint idx = off >> 2u;
+  float4 c;
+  if (sp.fmt_log2 != 0u) {
+    uint2 words = idx + 1u < sp.words
+                      ? uint2(canonical[idx], canonical[idx + 1u])
+                      : uint2(0u);
+    c = xe_unpack_color64(words, format);
+  } else {
+    uint word = idx < sp.words ? canonical[idx] : 0u;
+    c = xe_unpack_color32_working(word, format);
+  }
+  return xe_broadcast_color(c);
+}
+
+// In-Pass Canonical Depth+Stencil Materialize (1x and MSAA, with optional
+// Stage B host-lane reconciliation).
+fragment DepthStencilFragOut inpass_materialize_depth_sten_1x_fs(
+    ColorVOut in [[stage_in]],
+    device const uint* canonical [[buffer(0)]],
+    constant SurfaceParams& sp [[buffer(1)]],
+    constant AuthorityRangeParams& range [[buffer(2)]],
+    constant HostLaneParams& hl [[buffer(3)]],
+    device const float* lane [[buffer(4)]]) {
+  uint2 px = uint2(in.pos.xy);
+  if (!xe_authority_in_range(px.x, px.y, sp, 0u, range)) {
+    discard_fragment();
+  }
+  uint off = xe_edram_offset_bytes(px.x, px.y, sp.base, sp.pitch, sp.msaa,
+                                   sp.is_depth, 0u, 0u);
+  uint idx = off >> 2u;
+  uint w = idx < sp.words ? canonical[idx] : 0u;
+  DepthStencilFragOut o;
+  if ((hl.mode & 2u) && sp.is_depth == 2u && idx < sp.words) {
+    o.depth = xe_host_depth_reconcile(w, lane[idx], (hl.mode >> 2u) & 1u);
+  } else {
+    o.depth = xe_depth_word_to_host(w, sp.is_depth);
+  }
+  o.stencil = xe_stencil(w);
+  return o;
+}
+
+fragment DepthStencilFragOut inpass_materialize_depth_sten_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    device const uint* canonical [[buffer(0)]],
+    constant SurfaceParams& sp [[buffer(1)]],
+    constant AuthorityRangeParams& range [[buffer(2)]],
+    constant HostLaneParams& hl [[buffer(3)]],
+    device const float* lane [[buffer(4)]]) {
+  uint2 px = uint2(in.pos.xy);
+  uint guest_sample = xe_metal_sample_to_guest(sp.msaa, sample_id);
+  if (!xe_authority_in_range(px.x, px.y, sp, guest_sample, range)) {
+    discard_fragment();
+  }
+  uint off = xe_edram_offset_bytes(px.x, px.y, sp.base, sp.pitch, sp.msaa,
+                                   sp.is_depth, 0u, guest_sample);
+  uint idx = off >> 2u;
+  uint w = idx < sp.words ? canonical[idx] : 0u;
+  DepthStencilFragOut o;
+  if ((hl.mode & 2u) && sp.is_depth == 2u && idx < sp.words) {
+    o.depth = xe_host_depth_reconcile(w, lane[idx], (hl.mode >> 2u) & 1u);
+  } else {
+    o.depth = xe_depth_word_to_host(w, sp.is_depth);
+  }
+  o.stencil = xe_stencil(w);
+  return o;
+}
 )MSL";
 
 }  // namespace metal
