@@ -160,6 +160,36 @@ export function audio(state: NativeState): BladeDef {
   }
   const detectedUsbMic = state.audioInputs.find((d) => d.isUsbMic);
   const defaultInputMic = state.audioInputs.find((d) => d.isDefault) ?? state.audioInputs[0];
+  const activeMicDevice =
+    micCurrent === "none"
+      ? undefined
+      : micCurrent === "auto"
+        ? detectedUsbMic
+        : micCurrent === "default"
+          ? defaultInputMic
+          : state.audioInputs.find((d) => d.name.toLowerCase() === micLower);
+  const micChannels = Math.min(activeMicDevice?.channels ?? 1, 8);
+  const micChannelRaw = Number(state.cvars.mic_input_channel?.value ?? 1);
+  const micChannelCurrent =
+    Number.isFinite(micChannelRaw) && micChannelRaw >= 0 && micChannelRaw <= micChannels
+      ? Math.trunc(micChannelRaw)
+      : 1;
+  const micChannelOptions: Option[] = [];
+  if (micChannels > 1) {
+    for (let ch = 1; ch <= micChannels; ch++) {
+      micChannelOptions.push({
+        value: ch,
+        label: t("audio.microphone.channelNumber", { number: ch }),
+        short: t("audio.microphone.channelNumber", { number: ch }),
+        recommended: ch === 1
+      });
+    }
+    micChannelOptions.push({
+      value: 0,
+      label: t("audio.microphone.channelMix"),
+      short: t("audio.microphone.channelMix")
+    });
+  }
   const micRowValue =
     micCurrent === "none"
       ? t("common.off")
@@ -248,6 +278,17 @@ export function audio(state: NativeState): BladeDef {
               options={micOptions}
               current={micCurrent}
             />
+            {micChannels > 1 ? (
+              <>
+                <p className="pref-group">{t("audio.microphone.channel")}</p>
+                <Options
+                  name="mic_input_channel"
+                  title={t("audio.microphone.channel")}
+                  options={micChannelOptions}
+                  current={micChannelCurrent}
+                />
+              </>
+            ) : null}
             <MicrophoneStatus current={micCurrent} state={state} />
           </>
         )

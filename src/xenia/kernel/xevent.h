@@ -49,6 +49,8 @@ class XEvent : public XObject {
  protected:
   xe::threading::WaitHandle* GetWaitHandle() override { return event_.get(); }
   void SyncGuestStateBeforeWait() override;
+  void SyncGuestStateBeforeSignal() override;
+  void SyncGuestStateAfterSignal() override;
   void WaitCallback() override;
 
  private:

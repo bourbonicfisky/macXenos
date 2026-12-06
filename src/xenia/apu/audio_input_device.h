@@ -26,6 +26,7 @@ namespace apu {
 struct AudioInputDeviceInfo {
   uint32_t id = 0;          // Backend-specific device ID (e.g. SDL_AudioDeviceID)
   std::string name;         // Human-readable device name
+  uint32_t channels = 1;    // Native hardware input channel count
   bool is_default = false;  // Host system default recording device
   bool is_usb_mic = false;  // Known console / rhythm-game USB microphone
 };

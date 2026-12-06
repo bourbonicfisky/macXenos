@@ -93,6 +93,7 @@ export type AudioOutput = {
 
 export type AudioInput = {
   name: string;
+  channels: number;
   isDefault: boolean;
   isUsbMic: boolean;
 };

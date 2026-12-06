@@ -914,6 +914,8 @@ void BladesModel::WriteAudioInputs(StateWriter& w) {
     w.StartObject();
     w.Key("name");
     w.String(input.name.c_str());
+    w.Key("channels");
+    w.Uint(input.channels);
     w.Key("isDefault");
     w.Bool(input.is_default);
     w.Key("isUsbMic");

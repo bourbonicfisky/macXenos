@@ -157,8 +157,8 @@ class MicManager {
 
   std::string SelectorForSlot(uint32_t user_index) const;
   std::optional<apu::AudioInputDeviceInfo> ResolveSlotDeviceLocked(
-      uint32_t user_index, bool force_refresh);
-  void RefreshDeviceListLocked(bool force_refresh);
+      uint32_t user_index);
+  void RefreshDeviceList(bool force_refresh);
 
   bool EnsureWorkerStartedLocked();
   void StopWorker();

@@ -16,5 +16,6 @@ DECLARE_int32(volume)
 DECLARE_string(audio_output_device)
 DECLARE_string(mic_input_device)
 DECLARE_string(mic_input_device_2)
+DECLARE_int32(mic_input_channel)
 
 #endif  // XENIA_APU_APU_FLAGS_H_

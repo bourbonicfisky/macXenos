@@ -37,3 +37,8 @@ DEFINE_string(
     "Host audio input device for the second USB microphone slot.\n"
     "Use: [auto, none, default, <device name>]",
     "APU");
+DEFINE_int32(
+    mic_input_channel, 1,
+    "Input channel (1-based) to capture from multi-channel audio interfaces "
+    "(e.g. EVO 4, Scarlett). Use 0 to mix all channels.",
+    "APU");

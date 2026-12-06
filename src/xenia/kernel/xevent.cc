@@ -32,7 +32,19 @@ XEvent::~XEvent() = default;
 void XEvent::Initialize(bool manual_reset, bool initial_state) {
   assert_false(event_);
 
-  this->CreateNative<X_KEVENT>();
+  manual_reset_ = manual_reset;
+  // Populate the guest KEVENT dispatch header and bind guest_header_ptr_ so
+  // libraries that obtain KEVENT* via ObReferenceObjectByHandle and clear it
+  // with an inlined KeClearEvent store (e.g. xmic.lib in Rock Band) stay in
+  // sync with the host event.
+  auto* native = this->CreateNative<X_KEVENT>();
+  if (native) {
+    native->header.type = manual_reset ? 0x00 : 0x01;
+    native->header.size = sizeof(X_KEVENT) / 4;
+    native->header.signal_state = initial_state ? 1 : 0;
+    guest_header_ptr_ = guest_object();
+    header_state_seen_.store(initial_state ? 1 : 0, std::memory_order_relaxed);
+  }
 
   if (manual_reset) {
     event_ = xe::threading::Event::CreateManualResetEvent(initial_state);
@@ -214,6 +226,20 @@ void XEvent::SyncGuestStateBeforeWait() {
   }
 }
 
+void XEvent::SyncGuestStateBeforeSignal() {
+  if (guest_header_ptr_ && manual_reset_) {
+    std::lock_guard<std::mutex> lock(header_mutex_);
+    WriteGuestSignalState(1);
+  }
+}
+
+void XEvent::SyncGuestStateAfterSignal() {
+  if (guest_header_ptr_) {
+    std::lock_guard<std::mutex> lock(header_mutex_);
+    WriteGuestSignalState(event_->Query().state);
+  }
+}
+
 void XEvent::WaitCallback() {
   if (guest_header_ptr_ && !manual_reset_) {
     std::lock_guard<std::mutex> lock(header_mutex_);
@@ -222,6 +248,7 @@ void XEvent::WaitCallback() {
 }
 
 void XEvent::Query(uint32_t* out_type, uint32_t* out_state) {
+  SyncGuestStateBeforeWait();
   auto [type, state] = event_->Query();
 
   *out_type = type;
@@ -273,6 +300,10 @@ object_ref<XEvent> XEvent::Restore(KernelState* kernel_state,
 
   if (signaled) {
     evt->event_->Set();
+  }
+  if (evt->guest_object()) {
+    evt->guest_header_ptr_ = evt->guest_object();
+    evt->WriteGuestSignalState(signaled ? 1 : 0);
   }
 
   return object_ref<XEvent>(evt);

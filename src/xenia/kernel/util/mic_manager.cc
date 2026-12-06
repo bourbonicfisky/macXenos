@@ -65,56 +65,78 @@ std::string MicManager::SelectorForSlot(uint32_t user_index) const {
   return "none";
 }
 
-void MicManager::RefreshDeviceListLocked(bool force_refresh) {
-  const auto now = std::chrono::steady_clock::now();
-  const bool selector_changed =
-      (cvars::mic_input_device != last_selector_0_) ||
-      (cvars::mic_input_device_2 != last_selector_1_);
-  if (!force_refresh && !selector_changed &&
-      last_enum_time_.time_since_epoch().count() != 0 &&
-      (now - last_enum_time_) < kDeviceEnumCacheTtl) {
-    return;
+void MicManager::RefreshDeviceList(bool force_refresh) {
+  std::string sel0;
+  std::string sel1;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto now = std::chrono::steady_clock::now();
+    const bool selector_changed =
+        (cvars::mic_input_device != last_selector_0_) ||
+        (cvars::mic_input_device_2 != last_selector_1_);
+    if (!force_refresh && !selector_changed &&
+        last_enum_time_.time_since_epoch().count() != 0 &&
+        (now - last_enum_time_) < kDeviceEnumCacheTtl) {
+      return;
+    }
+    sel0 = cvars::mic_input_device;
+    sel1 = cvars::mic_input_device_2;
   }
-  last_selector_0_ = cvars::mic_input_device;
-  last_selector_1_ = cvars::mic_input_device_2;
-  last_enum_time_ = now;
 
+  // Enumerate outside mutex_: SDL_GetAudioDeviceFormat acquires SDL's per-
+  // device lock, while CaptureCallback invokes data_ready_callback_ (which
+  // locks mutex_) while already holding that device lock.
   auto* emulator = kernel_state_ ? kernel_state_->emulator() : nullptr;
   auto* audio_system = emulator ? emulator->audio_system() : nullptr;
-  if (!audio_system) {
-    cached_devices_.clear();
-    return;
+  std::vector<apu::AudioInputDeviceInfo> devices;
+  if (audio_system) {
+    devices = audio_system->EnumerateInputDevices();
   }
-  auto prev_count = cached_devices_.size();
-  std::string prev_names;
-  for (const auto& d : cached_devices_) {
-    prev_names += d.name + "|";
-  }
-  cached_devices_ = audio_system->EnumerateInputDevices();
+
+  bool should_log = false;
+  size_t device_count = 0;
   std::string cur_names;
-  for (const auto& d : cached_devices_) {
-    if (!cur_names.empty()) {
-      cur_names += ", ";
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    last_selector_0_ = sel0;
+    last_selector_1_ = sel1;
+    last_enum_time_ = std::chrono::steady_clock::now();
+
+    const size_t prev_count = cached_devices_.size();
+    std::string prev_names;
+    for (const auto& d : cached_devices_) {
+      prev_names += d.name + "|";
     }
-    cur_names += fmt::format("'{}'{}{}", d.name, d.is_default ? " [default]" : "",
-                             d.is_usb_mic ? " [usb-mic]" : "");
+    cached_devices_ = std::move(devices);
+    device_count = cached_devices_.size();
+    std::string cur_key;
+    for (const auto& d : cached_devices_) {
+      cur_key += d.name + "|";
+    }
+    if (prev_count != cached_devices_.size() || prev_names != cur_key ||
+        !logged_initial_enum_) {
+      logged_initial_enum_ = true;
+      should_log = true;
+      for (const auto& d : cached_devices_) {
+        if (!cur_names.empty()) {
+          cur_names += ", ";
+        }
+        cur_names += fmt::format(
+            "'{}'{}{}{}", d.name,
+            d.channels > 1 ? fmt::format(" [{}ch]", d.channels) : "",
+            d.is_default ? " [default]" : "", d.is_usb_mic ? " [usb-mic]" : "");
+      }
+    }
   }
-  std::string cur_key;
-  for (const auto& d : cached_devices_) {
-    cur_key += d.name + "|";
-  }
-  if (prev_count != cached_devices_.size() || prev_names != cur_key ||
-      !logged_initial_enum_) {
-    logged_initial_enum_ = true;
+  if (should_log) {
     XELOGI("MicManager: enumerated {} audio input device(s) (selector0='{}', "
            "selector1='{}'): {}",
-           cached_devices_.size(), last_selector_0_, last_selector_1_,
-           cur_names.empty() ? "<none>" : cur_names);
+           device_count, sel0, sel1, cur_names.empty() ? "<none>" : cur_names);
   }
 }
 
 std::optional<apu::AudioInputDeviceInfo> MicManager::ResolveSlotDeviceLocked(
-    uint32_t user_index, bool force_refresh) {
+    uint32_t user_index) {
   if (user_index >= kMaxMicSlots) {
     return std::nullopt;
   }
@@ -123,14 +145,14 @@ std::optional<apu::AudioInputDeviceInfo> MicManager::ResolveSlotDeviceLocked(
   if (lower == "none" || lower == "off") {
     return std::nullopt;
   }
-  RefreshDeviceListLocked(force_refresh);
   return apu::ResolveAudioInputDevice(cached_devices_, selector, user_index,
                                       cvars::allow_mic_initialization);
 }
 
 bool MicManager::IsMicrophoneConnected(uint32_t user_index) {
+  RefreshDeviceList(false);
   std::lock_guard<std::mutex> lock(mutex_);
-  return ResolveSlotDeviceLocked(user_index, false).has_value();
+  return ResolveSlotDeviceLocked(user_index).has_value();
 }
 
 bool MicManager::EnsureWorkerStartedLocked() {
@@ -334,13 +356,14 @@ X_STATUS MicManager::HandleRequest(uint32_t req_guest_addr) {
 
   switch (request_type) {
     case XMicRequestType::MicGetStatus: {
+      RefreshDeviceList(false);
       std::unique_ptr<apu::AudioInputCapture> stale_capture;
       std::deque<PendingRead> cancelled_reads;
       XMicState out_state = XMicState::MicNotConnected;
       {
         std::lock_guard<std::mutex> lock(mutex_);
         Slot& slot = slots_[user_index];
-        auto resolved = ResolveSlotDeviceLocked(user_index, false);
+        auto resolved = ResolveSlotDeviceLocked(user_index);
 
         if (slot.state == XMicState::MicRecording) {
           const bool capture_alive =
@@ -396,10 +419,11 @@ X_STATUS MicManager::HandleRequest(uint32_t req_guest_addr) {
     }
 
     case XMicRequestType::MicOpen: {
+      RefreshDeviceList(true);
       bool connected = false;
       {
         std::lock_guard<std::mutex> lock(mutex_);
-        auto resolved = ResolveSlotDeviceLocked(user_index, true);
+        auto resolved = ResolveSlotDeviceLocked(user_index);
         connected = resolved.has_value();
         if (connected && slots_[user_index].state == XMicState::MicNotConnected) {
           slots_[user_index].state = XMicState::MicConnected;
@@ -488,12 +512,13 @@ X_STATUS MicManager::HandleRequest(uint32_t req_guest_addr) {
         packet_size = (sample_rate / 1000) * sizeof(int16_t);
       }
 
+      RefreshDeviceList(true);
       std::unique_ptr<apu::AudioInputCapture> old_capture;
       std::deque<PendingRead> cancelled_reads;
       std::optional<apu::AudioInputDeviceInfo> resolved;
       {
         std::lock_guard<std::mutex> lock(mutex_);
-        resolved = ResolveSlotDeviceLocked(user_index, true);
+        resolved = ResolveSlotDeviceLocked(user_index);
         old_capture = std::move(slots_[user_index].capture);
         cancelled_reads = std::move(slots_[user_index].pending_reads);
         slots_[user_index].pending_reads.clear();
@@ -586,6 +611,7 @@ X_STATUS MicManager::HandleRequest(uint32_t req_guest_addr) {
     }
 
     case XMicRequestType::MicStop: {
+      RefreshDeviceList(true);
       std::unique_ptr<apu::AudioInputCapture> old_capture;
       std::deque<PendingRead> cancelled_reads;
       uint64_t reads_done = 0;
@@ -600,7 +626,7 @@ X_STATUS MicManager::HandleRequest(uint32_t req_guest_addr) {
         underruns = slot.underruns;
         slot.active_device_name.clear();
         slot.active_device_id = 0;
-        auto resolved = ResolveSlotDeviceLocked(user_index, true);
+        auto resolved = ResolveSlotDeviceLocked(user_index);
         slot.state = resolved.has_value() ? XMicState::MicConnected
                                           : XMicState::MicNotConnected;
       }

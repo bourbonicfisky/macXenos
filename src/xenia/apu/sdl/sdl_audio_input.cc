@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstring>
 
+#include "xenia/apu/apu_flags.h"
 #include "xenia/base/logging.h"
 
 namespace xe {
@@ -73,6 +74,11 @@ std::vector<AudioInputDeviceInfo> EnumerateSDLAudioInputDevices() {
     AudioInputDeviceInfo info;
     info.id = static_cast<uint32_t>(ids[i]);
     info.name = name_cstr;
+    SDL_AudioSpec dev_spec = {};
+    if (SDL_GetAudioDeviceFormat(ids[i], &dev_spec, nullptr) &&
+        dev_spec.channels > 0) {
+      info.channels = static_cast<uint32_t>(dev_spec.channels);
+    }
     if (!matched_default && !default_name.empty() &&
         info.name == default_name) {
       info.is_default = true;
@@ -131,6 +137,7 @@ bool SDLAudioInputCapture::Start(uint32_t sample_rate, uint32_t channels) {
 
   sample_rate_ = sample_rate;
   channels_ = channels;
+  capture_channels_ = channels;
 
   // Bounded 250 ms ring buffer: large enough to absorb OS scheduling jitter,
   // small enough that microphone latency never builds up.
@@ -145,17 +152,34 @@ bool SDLAudioInputCapture::Start(uint32_t sample_rate, uint32_t channels) {
     buffered_bytes_ = 0;
   }
 
-  SDL_AudioSpec spec = {};
-  spec.format = SDL_AUDIO_S16LE;
-  spec.channels = static_cast<int>(channels_);
-  spec.freq = static_cast<int>(sample_rate_);
-
   const SDL_AudioDeviceID target_id =
       device_id_ ? static_cast<SDL_AudioDeviceID>(device_id_)
                  : SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
 
+  // Multi-channel USB audio interfaces (e.g. Audient EVO 4 with Mic 1, Mic 2,
+  // and Loopback 3-4) get heavily attenuated and polluted by loopback when
+  // downmixed to mono by CoreAudio/SDL. Open at the device's native channel
+  // count and extract the selected channel cleanly in OnAudioData.
+  if (channels_ == 1) {
+    SDL_AudioSpec hw_native = {};
+    if (SDL_GetAudioDeviceFormat(target_id, &hw_native, nullptr) &&
+        hw_native.channels > 1 && hw_native.channels <= 8) {
+      capture_channels_ = static_cast<uint32_t>(hw_native.channels);
+    }
+  }
+
+  SDL_AudioSpec spec = {};
+  spec.format = SDL_AUDIO_S16LE;
+  spec.channels = static_cast<int>(capture_channels_);
+  spec.freq = static_cast<int>(sample_rate_);
+
   SDL_AudioStream* stream =
       SDL_OpenAudioDeviceStream(target_id, &spec, CaptureCallback, this);
+  if (!stream && capture_channels_ != channels_) {
+    capture_channels_ = channels_;
+    spec.channels = static_cast<int>(channels_);
+    stream = SDL_OpenAudioDeviceStream(target_id, &spec, CaptureCallback, this);
+  }
   if (!stream) {
     XELOGE("SDLAudioInputCapture: SDL_OpenAudioDeviceStream('{}' id={}) "
            "failed: {}",
@@ -186,10 +210,18 @@ bool SDLAudioInputCapture::Start(uint32_t sample_rate, uint32_t channels) {
   int hw_frames = 0;
   SDL_AudioDeviceID opened_dev = SDL_GetAudioStreamDevice(stream_);
   if (SDL_GetAudioDeviceFormat(opened_dev, &hw_spec, &hw_frames)) {
-    XELOGI("SDLAudioInputCapture: started '{}' (target {} Hz {}ch S16LE, "
-           "hardware {} Hz {}ch, {} frames/callback)",
-           device_name_, sample_rate_, channels_, hw_spec.freq,
-           hw_spec.channels, hw_frames);
+    if (capture_channels_ > channels_) {
+      XELOGI("SDLAudioInputCapture: started '{}' (target {} Hz mono S16LE from "
+             "{}ch ch={}, hardware {} Hz {}ch, {} frames/callback)",
+             device_name_, sample_rate_, capture_channels_,
+             cvars::mic_input_channel, hw_spec.freq, hw_spec.channels,
+             hw_frames);
+    } else {
+      XELOGI("SDLAudioInputCapture: started '{}' (target {} Hz {}ch S16LE, "
+             "hardware {} Hz {}ch, {} frames/callback)",
+             device_name_, sample_rate_, channels_, hw_spec.freq,
+             hw_spec.channels, hw_frames);
+    }
   } else {
     XELOGI("SDLAudioInputCapture: started '{}' ({} Hz {}ch S16LE)",
            device_name_, sample_rate_, channels_);
@@ -305,20 +337,54 @@ void SDLAudioInputCapture::OnAudioData(SDL_AudioStream* stream) {
     return;
   }
   uint8_t temp[4096];
+  int16_t mono[2048];
+  const size_t in_frame_bytes =
+      static_cast<size_t>(capture_channels_) * sizeof(int16_t);
+  const int max_read =
+      static_cast<int>((sizeof(temp) / in_frame_bytes) * in_frame_bytes);
   while (true) {
     const int avail = SDL_GetAudioStreamAvailable(stream);
-    if (avail <= 0) {
+    const int aligned_avail =
+        (avail / static_cast<int>(in_frame_bytes)) *
+        static_cast<int>(in_frame_bytes);
+    if (aligned_avail <= 0) {
       break;
     }
-    const int want = std::min<int>(avail, static_cast<int>(sizeof(temp)));
+    const int want = std::min<int>(aligned_avail, max_read);
     const int got = SDL_GetAudioStreamData(stream, temp, want);
     if (got <= 0) {
       break;
     }
+    const uint8_t* out_data = temp;
+    size_t out_bytes = static_cast<size_t>(got);
+    if (capture_channels_ > 1 && channels_ == 1) {
+      const auto* in_samples = reinterpret_cast<const int16_t*>(temp);
+      const size_t frames = static_cast<size_t>(got) / in_frame_bytes;
+      const int32_t ch_sel = cvars::mic_input_channel;
+      if (ch_sel <= 0) {
+        const int32_t denom = static_cast<int32_t>(capture_channels_);
+        for (size_t f = 0; f < frames; ++f) {
+          int32_t sum = 0;
+          for (uint32_t c = 0; c < capture_channels_; ++c) {
+            sum += in_samples[f * capture_channels_ + c];
+          }
+          mono[f] =
+              static_cast<int16_t>(std::clamp<int32_t>(sum / denom, -32768, 32767));
+        }
+      } else {
+        const uint32_t ch_idx = std::min<uint32_t>(
+            static_cast<uint32_t>(ch_sel - 1), capture_channels_ - 1);
+        for (size_t f = 0; f < frames; ++f) {
+          mono[f] = in_samples[f * capture_channels_ + ch_idx];
+        }
+      }
+      out_data = reinterpret_cast<const uint8_t*>(mono);
+      out_bytes = frames * sizeof(int16_t);
+    }
     std::function<void()> cb;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      AppendRingLocked(temp, static_cast<size_t>(got));
+      AppendRingLocked(out_data, out_bytes);
       cb = data_ready_callback_;
     }
     cond_.notify_all();

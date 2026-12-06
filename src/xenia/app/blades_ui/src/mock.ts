@@ -107,8 +107,8 @@ export function mockState(): NativeState {
       { name: "Studio Display Speakers", isDefault: false }
     ],
     audioInputs: [
-      { name: "MacBook Pro Microphone", isDefault: true, isUsbMic: false },
-      { name: "Logitech USB Microphone", isDefault: false, isUsbMic: true }
+      { name: "MacBook Pro Microphone", channels: 1, isDefault: true, isUsbMic: false },
+      { name: "Logitech USB Microphone", channels: 1, isDefault: false, isUsbMic: true }
     ],
     // In the browser the sounds come from public/dash-sounds if a developer
     // put them there (never committed).

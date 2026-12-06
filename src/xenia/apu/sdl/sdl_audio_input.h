@@ -70,6 +70,7 @@ class SDLAudioInputCapture : public AudioInputCapture {
   std::string device_name_;
   uint32_t sample_rate_ = 0;
   uint32_t channels_ = 1;
+  uint32_t capture_channels_ = 1;
 
   bool sdl_subsystem_init_ = false;
   SDL_AudioStream* stream_ = nullptr;

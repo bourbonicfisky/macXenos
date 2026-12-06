@@ -2816,6 +2816,15 @@
 "description": "Host audio input device for the second USB microphone slot.\nUse: [auto, none, default, <device name>]",
 "changed": false
 },
+"mic_input_channel": {
+"name": "mic_input_channel",
+"category": "APU",
+"type": "int",
+"value": 1,
+"defaultValue": 1,
+"description": "Input channel (1-based) to capture from multi-channel audio interfaces (e.g. EVO 4, Scarlett). Use 0 to mix all channels.",
+"changed": false
+},
 "enable_xmp": {
 "name": "enable_xmp",
 "category": "APU",

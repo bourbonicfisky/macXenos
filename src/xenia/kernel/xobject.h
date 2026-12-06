@@ -263,6 +263,9 @@ class XObject {
   // Called before a wait on this object: brings the host wait handle in line
   // with state the guest keeps in its own memory (see XEvent).
   virtual void SyncGuestStateBeforeWait() {}
+  // Called around SignalAndWait when this object is the signal target.
+  virtual void SyncGuestStateBeforeSignal() {}
+  virtual void SyncGuestStateAfterSignal() {}
 
   // Creates the kernel object for guest code to use. Typically not needed.
   uint8_t* CreateNative(uint32_t size);

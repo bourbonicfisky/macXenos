@@ -344,9 +344,11 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object,
   const auto wait_start = prof ? std::chrono::steady_clock::now()
                                : std::chrono::steady_clock::time_point{};
   wait_object->SyncGuestStateBeforeWait();
+  signal_object->SyncGuestStateBeforeSignal();
   auto result = xe::threading::SignalAndWait(
       signal_object->GetWaitHandle(), wait_object->GetWaitHandle(),
       alertable ? true : false, timeout_ms);
+  signal_object->SyncGuestStateAfterSignal();
   if (prof) {
     const uint64_t waited_ns =
         uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
