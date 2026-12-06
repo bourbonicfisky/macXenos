@@ -337,6 +337,7 @@ export function graphics(state: NativeState): BladeDef {
           <Check name="present_letterbox" label={t("graphics.screen.letterbox")} />
           <Check name="postprocess_dither" label={t("graphics.screen.dither")} />
           <Check name="fullscreen" label={t("graphics.startInFullScreen")} />
+          <Check name="hide_cursor_on_idle" label={t("graphics.screen.hideCursor")} />
           <p className="pref-group">{t("graphics.windowSize.heading")}</p>
           <Options name="window_guest_resolution_mode" title={t("graphics.windowSize")} options={WINDOW_SIZING} />
           <NextLaunchNote names={["window_guest_resolution_mode"]} />

@@ -527,6 +527,7 @@ export default {
   "graphics.screen.letterbox": "Сохранять пропорции изображения с полями",
   "graphics.screen.dither": "Сглаживать градиенты дизерингом",
   "graphics.startInFullScreen": "Запускать в полноэкранном режиме",
+  "graphics.screen.hideCursor": "Скрывать курсор мыши во время игры",
   "graphics.windowSize": "Размер окна",
   "graphics.foldMultisampledClears": "Объединять очистку MSAA",
   "graphics.singlePassDepthStencil": "Восстанавливать глубину и трафарет за один проход",

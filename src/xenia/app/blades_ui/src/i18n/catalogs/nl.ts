@@ -547,6 +547,7 @@ export default {
   "graphics.screen.letterbox": "Letterbox om de beeldverhouding te behouden",
   "graphics.screen.dither": "Dither om verlopen glad te maken",
   "graphics.startInFullScreen": "Start schermvullend",
+  "graphics.screen.hideCursor": "Muisaanwijzer verbergen tijdens het spelen",
   "graphics.windowSize": "Venstergrootte",
   "graphics.foldMultisampledClears": "Vouw multisample-clears samen",
   "graphics.singlePassDepthStencil": "Diepte- en stencilherbouw in één pass",

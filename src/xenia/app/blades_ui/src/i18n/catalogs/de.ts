@@ -547,6 +547,7 @@ export default {
   "graphics.screen.letterbox": "Seitenverhältnis mit Balken erhalten",
   "graphics.screen.dither": "Dithering für weichere Verläufe",
   "graphics.startInFullScreen": "Im Vollbildmodus starten",
+  "graphics.screen.hideCursor": "Mauszeiger beim Spielen ausblenden",
   "graphics.windowSize": "Fenstergröße",
   "graphics.foldMultisampledClears": "Multisample-Clears zusammenfassen",
   "graphics.singlePassDepthStencil": "Tiefe und Stencil in einem Durchgang neu aufbauen",

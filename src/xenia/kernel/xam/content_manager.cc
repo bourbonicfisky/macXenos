@@ -304,10 +304,18 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
     const XContentType content_type) const {
   std::vector<XCONTENT_AGGREGATE_DATA> result;
 
-  std::unordered_set<uint32_t> title_ids = {title_id};
+  const uint32_t resolved_title_id =
+      title_id == kCurrentlyRunningTitleId ? kernel_state_->title_id()
+                                           : title_id;
+  std::unordered_set<uint32_t> title_ids = {resolved_title_id};
 
   if (content_type == XContentType::kPublisher) {
-    title_ids = FindPublisherTitleIds(xuid, title_id);
+    // FindPublisherTitleIds excludes the current title (ResolvePackagePath
+    // falls through to it separately), so merge rather than replace; otherwise
+    // a title cannot enumerate its own kPublisher packages (e.g. Mass Effect 1
+    // New Game Plus career exports).
+    auto publisher_title_ids = FindPublisherTitleIds(xuid, resolved_title_id);
+    title_ids.insert(publisher_title_ids.begin(), publisher_title_ids.end());
   }
 
   for (const uint32_t& title_id : title_ids) {

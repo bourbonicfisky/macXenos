@@ -547,6 +547,7 @@ export default {
   "graphics.screen.letterbox": "加黑边以保持宽高比",
   "graphics.screen.dither": "抖动以平滑渐变",
   "graphics.startInFullScreen": "以全屏幕启动",
+  "graphics.screen.hideCursor": "游戏时隐藏鼠标指针",
   "graphics.windowSize": "窗口大小",
   "graphics.foldMultisampledClears": "合并多重采样清除",
   "graphics.singlePassDepthStencil": "单遍重建深度和模板",

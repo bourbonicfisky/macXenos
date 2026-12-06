@@ -589,8 +589,10 @@ dword_result_t XamContentGetCreator_entry(
         kernel_state()->content_manager()->ContentExists(xuid, content_data);
 
     if (content_exists) {
-      if (content_data.content_type == XContentType::kSavedGame) {
-        // User always creates saves.
+      if (content_data.content_type == XContentType::kSavedGame ||
+          content_data.content_type == XContentType::kPublisher) {
+        // User always creates their own saved games and publisher-storage
+        // exports (e.g. Mass Effect career files).
         *is_creator_ptr = 1;
         if (creator_xuid_ptr) {
           if (kernel_state()->xam_state()->IsUserSignedIn(user_index)) {

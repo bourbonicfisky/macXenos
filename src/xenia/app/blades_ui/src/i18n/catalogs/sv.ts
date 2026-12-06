@@ -547,6 +547,7 @@ export default {
   "graphics.screen.letterbox": "Brevlådeformat för att behålla proportionerna",
   "graphics.screen.dither": "Dithering för jämnare övergångar",
   "graphics.startInFullScreen": "Starta i helskärm",
+  "graphics.screen.hideCursor": "Dölj muspekaren under spel",
   "graphics.windowSize": "Fönsterstorlek",
   "graphics.foldMultisampledClears": "Slå ihop multisamplade rensningar",
   "graphics.singlePassDepthStencil": "Återuppbygg djup och stencil i ett pass",

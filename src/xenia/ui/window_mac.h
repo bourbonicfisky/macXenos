@@ -79,6 +79,8 @@ class MacWindow : public Window {
   void RequestCloseImpl() override;
   void ApplyNewTitle() override;
   void ApplyNewFullscreen() override;
+  void ApplyNewCursorVisibility(
+      CursorVisibility old_cursor_visibility) override;
   // Resizes the NSWindow content to the desired logical size (un-zooming first),
   // clamped to the screen's visible frame. See window.h.
   void SetDesiredLogicalSizeImpl() override;
@@ -98,6 +100,9 @@ class MacWindow : public Window {
  private:
   // Updates the Window's actual size from the native view's backing pixels.
   void UpdateSizeFromView();
+  void ScheduleCursorAutoHide();
+  void CancelCursorAutoHide();
+  void OnCursorAutoHideTimer();
 
   // Coalesces paint requests: at most one paint is queued on the main dispatch
   // queue at a time (see RequestPaintImpl). Atomic because RequestPaint may be
@@ -114,7 +119,8 @@ class MacWindow : public Window {
   void* metal_view_ = nullptr; // NSView* hosting a CAMetalLayer
   void* container_view_ = nullptr;  // NSView*, the window's content view
   std::function<void()> settings_handler_;
-  void* delegate_ = nullptr;   // XeniaWindowDelegate*
+  void* delegate_ = nullptr;           // XeniaWindowDelegate*
+  void* cursor_hide_timer_ = nullptr;  // NSTimer* for kAutoHidden idle delay
 };
 
 // Native macOS menu backing. Mirrors Win32MenuItem / GTKMenuItem: each node

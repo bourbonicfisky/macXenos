@@ -548,6 +548,7 @@ export const en = {
   "graphics.screen.letterbox": "Letterbox to keep the aspect ratio",
   "graphics.screen.dither": "Dither to smooth gradients",
   "graphics.startInFullScreen": "Start in full screen",
+  "graphics.screen.hideCursor": "Hide mouse cursor while playing",
   "graphics.windowSize": "Window size",
   "graphics.foldMultisampledClears": "Fold multisampled clears",
   "graphics.singlePassDepthStencil": "Single-pass depth and stencil rebuild",

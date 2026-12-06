@@ -547,6 +547,7 @@ export default {
   "graphics.screen.letterbox": "Faixas pretas para manter a proporção",
   "graphics.screen.dither": "Pontilhado para suavizar gradientes",
   "graphics.startInFullScreen": "Iniciar em tela cheia",
+  "graphics.screen.hideCursor": "Ocultar cursor do mouse durante o jogo",
   "graphics.windowSize": "Tamanho da janela",
   "graphics.foldMultisampledClears": "Agrupar limpezas multiamostradas",
   "graphics.singlePassDepthStencil": "Reconstrução de profundidade e estêncil numa só passada",

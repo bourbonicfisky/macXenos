@@ -122,6 +122,11 @@ DEFINE_bool(dashboard_freezes_game, true,
 DEFINE_bool(show_fps, false,
             "Show the frame rate in a corner of the window while a game runs.",
             "Display");
+DEFINE_bool(
+    hide_cursor_on_idle, true,
+    "Automatically hide the mouse cursor after a few seconds of stillness "
+    "while a game is running.",
+    "Display");
 DEFINE_string(preferences_key, "F6",
               "Keyboard key that opens and closes Preferences: F6, F7, F8, F10 "
               "or none. Command-comma always works.",
@@ -1638,6 +1643,7 @@ void EmulatorWindow::UpdateLifecycleMenuState() {
   if (window_) {
     window_->CompleteMainMenuItemsUpdate();
   }
+  UpdateCursorVisibility();
 }
 
 void EmulatorWindow::FlushBeforeRelaunch() {
@@ -1965,7 +1971,18 @@ void EmulatorWindow::SetFullscreen(bool fullscreen_) {
   OVERRIDE_bool(fullscreen, fullscreen_);
 
   window_->SetFullscreen(fullscreen_);
-  window_->SetCursorVisibility(fullscreen_
+  UpdateCursorVisibility();
+}
+
+void EmulatorWindow::UpdateCursorVisibility() {
+  if (!window_) {
+    return;
+  }
+  const bool title_running = emulator_ && emulator_->is_title_open();
+  const bool overlay_open = IsPreferencesVisible();
+  const bool auto_hide =
+      cvars::hide_cursor_on_idle && title_running && !overlay_open;
+  window_->SetCursorVisibility(auto_hide
                                    ? ui::Window::CursorVisibility::kAutoHidden
                                    : ui::Window::CursorVisibility::kVisible);
 }
@@ -2029,6 +2046,7 @@ void EmulatorWindow::ShowPreferences(const std::string& blade) {
   }
   blades_overlay_->Show(blade);
   blades_visible_ = true;
+  UpdateCursorVisibility();
   // The page asks for state when it first loads; after that it is refreshed
   // on every open (a title may have started or a controller arrived since).
   blades_overlay_->PushState(blades_model_->BuildStateJson());
@@ -2043,6 +2061,7 @@ void EmulatorWindow::HidePreferences() {
   blades_model_->CancelCapture();
   blades_overlay_->Hide();
   blades_visible_ = false;
+  UpdateCursorVisibility();
   FreezeGame(false);
   if (blades_raised_system_ui_) {
     blades_raised_system_ui_ = false;

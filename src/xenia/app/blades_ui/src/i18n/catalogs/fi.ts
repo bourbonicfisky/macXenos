@@ -547,6 +547,7 @@ export default {
   "graphics.screen.letterbox": "Säilytä kuvasuhde reunapalkeilla",
   "graphics.screen.dither": "Tasoita liukuvärit ditteröinnillä",
   "graphics.startInFullScreen": "Käynnistä koko näytön tilassa",
+  "graphics.screen.hideCursor": "Piilota hiiren osoitin pelatessa",
   "graphics.windowSize": "Ikkunan koko",
   "graphics.foldMultisampledClears": "Yhdistä moninäytteistetyt tyhjennykset",
   "graphics.singlePassDepthStencil": "Syvyys- ja stencil-uudelleenrakennus yhdellä kierroksella",

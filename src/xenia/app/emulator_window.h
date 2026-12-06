@@ -123,6 +123,9 @@ class EmulatorWindow {
   void SaveTitleIcon(uint32_t title_id, std::span<const uint8_t> png) const;
   // Creates or removes the frame rate counter to match show_fps.
   void UpdateFpsOverlay();
+  // Updates cursor auto-hide state to match hide_cursor_on_idle, running title,
+  // and dashboard overlay visibility.
+  void UpdateCursorVisibility();
   // Grey the lifecycle menu items per current state (Stop when running, Reboot/
   // Full Reboot when media has been loaded). Must be called on the UI thread.
   void UpdateLifecycleMenuState();

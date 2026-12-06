@@ -1294,6 +1294,9 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
     if (name == "show_fps") {
       window_.UpdateFpsOverlay();
     }
+    if (name == "hide_cursor_on_idle") {
+      window_.UpdateCursorVisibility();
+    }
     if (name == "vibration" && input) {
       // As the hotkey does: off stops the motors now, on restores a rumble
       // the game still wants.

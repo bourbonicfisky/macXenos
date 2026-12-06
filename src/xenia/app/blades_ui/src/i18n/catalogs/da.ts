@@ -547,6 +547,7 @@ export default {
   "graphics.screen.letterbox": "Letterbox for at bevare billedformatet",
   "graphics.screen.dither": "Dithering for jævnere overgange",
   "graphics.startInFullScreen": "Start i fuld skærm",
+  "graphics.screen.hideCursor": "Skjul musemarkøren under spil",
   "graphics.windowSize": "Vinduesstørrelse",
   "graphics.foldMultisampledClears": "Saml multisamplede rydninger",
   "graphics.singlePassDepthStencil": "Genopbyg dybde og stencil i ét gennemløb",

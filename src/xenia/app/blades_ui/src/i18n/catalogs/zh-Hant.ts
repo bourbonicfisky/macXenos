@@ -547,6 +547,7 @@ export default {
   "graphics.screen.letterbox": "加上黑邊以保持長寬比",
   "graphics.screen.dither": "使用遞色讓漸層更平滑",
   "graphics.startInFullScreen": "以全螢幕啟動",
+  "graphics.screen.hideCursor": "遊玩時隱藏滑鼠游標",
   "graphics.windowSize": "視窗大小",
   "graphics.foldMultisampledClears": "合併多重取樣清除",
   "graphics.singlePassDepthStencil": "單次重建深度與模板",

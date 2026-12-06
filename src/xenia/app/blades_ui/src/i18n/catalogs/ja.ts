@@ -547,6 +547,7 @@ export default {
   "graphics.screen.letterbox": "レターボックスで縦横比を維持",
   "graphics.screen.dither": "ディザでグラデーションを滑らかに",
   "graphics.startInFullScreen": "フルスクリーンで開始",
+  "graphics.screen.hideCursor": "プレイ中はマウスカーソルを隠す",
   "graphics.windowSize": "ウインドウサイズ",
   "graphics.foldMultisampledClears": "マルチサンプルのクリアを統合",
   "graphics.singlePassDepthStencil": "深度とステンシルを1パスで再構築",

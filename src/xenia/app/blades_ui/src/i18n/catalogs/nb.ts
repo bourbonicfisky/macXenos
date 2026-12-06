@@ -547,6 +547,7 @@ export default {
   "graphics.screen.letterbox": "Svarte kanter for å beholde formatet",
   "graphics.screen.dither": "Dithering for jevnere overganger",
   "graphics.startInFullScreen": "Start i fullskjerm",
+  "graphics.screen.hideCursor": "Skjul musepekeren mens du spiller",
   "graphics.windowSize": "Vindusstørrelse",
   "graphics.foldMultisampledClears": "Slå sammen multisamplede tømminger",
   "graphics.singlePassDepthStencil": "Gjenoppbygg dybde og sjablong i ett pass",

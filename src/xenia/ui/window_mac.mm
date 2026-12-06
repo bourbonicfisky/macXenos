@@ -537,6 +537,8 @@ void MacMenuItem::OnChildAdded(MenuItem* generic_child_item) {
 void MacMenuItem::OnChildRemoved(MenuItem* generic_child_item) {}
 
 MacWindow::~MacWindow() {
+  CancelCursorAutoHide();
+  [NSCursor setHiddenUntilMouseMoves:NO];
   EnterDestructor();
   @autoreleasepool {
     NSWindow* window = (__bridge_transfer NSWindow*)window_;
@@ -683,6 +685,76 @@ void MacWindow::ApplyNewFullscreen() {
       ([window styleMask] & NSWindowStyleMaskFullScreen) != 0;
   if (native_fullscreen != IsFullscreen()) {
     [window toggleFullScreen:nil];
+  }
+}
+
+void MacWindow::CancelCursorAutoHide() {
+  if (cursor_hide_timer_) {
+    NSTimer* timer = (__bridge_transfer NSTimer*)cursor_hide_timer_;
+    cursor_hide_timer_ = nullptr;
+    [timer invalidate];
+  }
+}
+
+void MacWindow::ScheduleCursorAutoHide() {
+  CancelCursorAutoHide();
+  if (GetCursorVisibility() != CursorVisibility::kAutoHidden) {
+    return;
+  }
+  NSWindow* window = (__bridge NSWindow*)window_;
+  if (!window || ![window isKeyWindow]) {
+    return;
+  }
+  // Hide the cursor after 2.5 seconds of stillness over the game surface.
+  // setHiddenUntilMouseMoves:YES automatically restores the pointer on any
+  // mouse movement and avoids unbalanced hide/unhide counters.
+  MacWindow* self = this;
+  NSTimer* timer = [NSTimer
+      scheduledTimerWithTimeInterval:2.5
+                             repeats:NO
+                               block:^(NSTimer* /*t*/) {
+                                 self->OnCursorAutoHideTimer();
+                               }];
+  cursor_hide_timer_ = (__bridge_retained void*)timer;
+}
+
+void MacWindow::OnCursorAutoHideTimer() {
+  CancelCursorAutoHide();
+  if (GetCursorVisibility() != CursorVisibility::kAutoHidden) {
+    return;
+  }
+  NSWindow* window = (__bridge NSWindow*)window_;
+  NSView* view = (__bridge NSView*)metal_view_;
+  if (!window || !view || ![NSApp isActive] || ![window isKeyWindow]) {
+    return;
+  }
+  NSPoint screen_pt = [NSEvent mouseLocation];
+  NSPoint win_pt = [window convertPointFromScreen:screen_pt];
+  NSPoint view_pt = [view convertPoint:win_pt fromView:nil];
+  if (NSPointInRect(view_pt, view.bounds)) {
+    [NSCursor setHiddenUntilMouseMoves:YES];
+  }
+}
+
+void MacWindow::ApplyNewCursorVisibility(
+    CursorVisibility /*old_cursor_visibility*/) {
+  @autoreleasepool {
+    CancelCursorAutoHide();
+    switch (GetCursorVisibility()) {
+      case CursorVisibility::kVisible:
+        [NSCursor setHiddenUntilMouseMoves:NO];
+        break;
+      case CursorVisibility::kAutoHidden:
+        ScheduleCursorAutoHide();
+        break;
+      case CursorVisibility::kHidden: {
+        NSWindow* window = (__bridge NSWindow*)window_;
+        if (window && [NSApp isActive] && [window isKeyWindow]) {
+          [NSCursor setHiddenUntilMouseMoves:YES];
+        }
+        break;
+      }
+    }
   }
 }
 
@@ -901,6 +973,12 @@ void MacWindow::HandleMouseEvent(void* ns_event, int button, int action) {
     return;
   }
 
+  if (GetCursorVisibility() == CursorVisibility::kAutoHidden) {
+    // macOS automatically unhides the cursor on mouse motion; reset the idle
+    // timer so it hides again once the pointer stops moving.
+    ScheduleCursorAutoHide();
+  }
+
   // Window-local position in physical (backing) pixels with a top-left origin -
   // the coordinate space ImGui expects (it scales by medium/actual DPI back to
   // logical points, consistent with the physical surface size). NSView reports
@@ -965,6 +1043,12 @@ void MacWindow::HandleNativeClose() {
 }
 
 void MacWindow::HandleFocus(bool has_focus) {
+  if (!has_focus) {
+    CancelCursorAutoHide();
+    [NSCursor setHiddenUntilMouseMoves:NO];
+  } else if (GetCursorVisibility() == CursorVisibility::kAutoHidden) {
+    ScheduleCursorAutoHide();
+  }
   WindowDestructionReceiver destruction_receiver(this);
   OnFocusUpdate(has_focus, destruction_receiver);
 }

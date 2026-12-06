@@ -547,6 +547,7 @@ export default {
   "graphics.screen.letterbox": "Czarne pasy, by zachować proporcje",
   "graphics.screen.dither": "Dithering wygładzający gradienty",
   "graphics.startInFullScreen": "Uruchamiaj na pełnym ekranie",
+  "graphics.screen.hideCursor": "Ukryj kursor myszy podczas gry",
   "graphics.windowSize": "Rozmiar okna",
   "graphics.foldMultisampledClears": "Łącz czyszczenia wielopróbkowe",
   "graphics.singlePassDepthStencil": "Odbudowa głębi i szablonu w jednym przebiegu",

@@ -547,6 +547,7 @@ export default {
   "graphics.screen.letterbox": "레터박스로 화면 비율 유지",
   "graphics.screen.dither": "디더링으로 그라데이션 부드럽게",
   "graphics.startInFullScreen": "전체 화면으로 시작",
+  "graphics.screen.hideCursor": "플레이 중 마우스 커서 숨기기",
   "graphics.windowSize": "윈도우 크기",
   "graphics.foldMultisampledClears": "멀티샘플 지우기 병합",
   "graphics.singlePassDepthStencil": "단일 패스 깊이 및 스텐실 재구성",

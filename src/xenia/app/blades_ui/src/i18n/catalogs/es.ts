@@ -547,6 +547,7 @@ export default {
   "graphics.screen.letterbox": "Bandas para mantener la relación de aspecto",
   "graphics.screen.dither": "Tramado para suavizar degradados",
   "graphics.startInFullScreen": "Iniciar en pantalla completa",
+  "graphics.screen.hideCursor": "Ocultar el puntero del ratón al jugar",
   "graphics.windowSize": "Tamaño de la ventana",
   "graphics.foldMultisampledClears": "Combinar borrados multimuestra",
   "graphics.singlePassDepthStencil": "Reconstruir profundidad y stencil en una pasada",

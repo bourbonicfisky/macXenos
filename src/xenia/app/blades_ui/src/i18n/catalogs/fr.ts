@@ -547,6 +547,7 @@ export default {
   "graphics.screen.letterbox": "Bandes noires pour garder les proportions",
   "graphics.screen.dither": "Tramage pour lisser les dégradés",
   "graphics.startInFullScreen": "Démarrer en plein écran",
+  "graphics.screen.hideCursor": "Masquer le pointeur de la souris en jeu",
   "graphics.windowSize": "Taille de la fenêtre",
   "graphics.foldMultisampledClears": "Regrouper les effacements multiéchantillonnés",
   "graphics.singlePassDepthStencil": "Reconstruction profondeur et stencil en une passe",

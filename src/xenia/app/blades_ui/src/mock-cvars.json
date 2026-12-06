@@ -1907,6 +1907,15 @@
 "description": "Show the frame rate in a corner of the window while a game runs.",
 "changed": false
 },
+"hide_cursor_on_idle": {
+"name": "hide_cursor_on_idle",
+"category": "Display",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Automatically hide the mouse cursor after a few seconds of stillness while a game is running.",
+"changed": false
+},
 "preferences_key": {
 "name": "preferences_key",
 "category": "UI",
