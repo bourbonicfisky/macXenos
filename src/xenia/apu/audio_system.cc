@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <thread>
 
 #include "xenia/apu/apu_flags.h"
 #include "xenia/apu/audio_driver.h"
@@ -116,6 +117,17 @@ void AudioSystem::WorkerThreadMain() {
     double max_ms = 0.0;
   };
   ClientStats client_stats[kMaximumClientCount] = {};
+  // On hardware the 48 kHz DAC interrupt fires strictly once per 5.333 ms
+  // (256 samples). Host backends such as macOS CoreAudio AudioQueue (e.g.
+  // 512-frame hardware cycles at 44.1 kHz draining 2-3 256-sample buffers at
+  // once) release multiple semaphore permits in a single burst. Calling a
+  // client's guest callback back-to-back with ~0 ms between calls starves
+  // separate guest mixer threads (e.g. Burnout Paradise's RWAudioCore Dac),
+  // inserting 256-sample silence frames every ~65 ms. Spacing burst callbacks
+  // by at least 3 ms (<= 333 Hz, well above 187.5 Hz so catch-up never stalls)
+  // keeps device-clock pacing locked while giving guest mixers time to refill.
+  constexpr auto kMinClientCallbackInterval = std::chrono::microseconds(3000);
+  StatsClock::time_point last_callback_start[kMaximumClientCount] = {};
   double stats_wait_ms = 0.0;
   auto stats_window_start = StatsClock::now();
 
@@ -159,6 +171,22 @@ void AudioSystem::WorkerThreadMain() {
       global_lock.unlock();
 
       if (client_callback) {
+        if (last_callback_start[index] != StatsClock::time_point()) {
+          const auto min_next =
+              last_callback_start[index] + kMinClientCallbackInterval;
+          const auto now = StatsClock::now();
+          if (now < min_next) {
+            std::this_thread::sleep_until(min_next);
+            if (stats_enabled) {
+              stats_wait_ms += std::chrono::duration<double, std::milli>(
+                                   StatsClock::now() - now)
+                                   .count();
+            }
+            if (!worker_running_) {
+              break;
+            }
+          }
+        }
         // Hold the client's own lock across the callback so an unregister on
         // another thread cannot destroy the driver underneath it; re-check
         // the driver in case that already happened.
@@ -166,8 +194,8 @@ void AudioSystem::WorkerThreadMain() {
         if (clients_[index].driver) {
           SCOPE_profile_cpu_i("apu", "xe::apu::AudioSystem->client_callback");
           uint64_t args[] = {client_callback_arg};
-          const auto call_start =
-              stats_enabled ? StatsClock::now() : StatsClock::time_point();
+          const auto call_start = StatsClock::now();
+          last_callback_start[index] = call_start;
           processor_->Execute(worker_thread_->thread_state(), client_callback,
                               args, xe::countof(args));
           if (stats_enabled) {
