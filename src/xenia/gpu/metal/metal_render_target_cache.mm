@@ -2175,8 +2175,22 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
         id<MTLTexture> dst_tex =
             dst_ms ? (__bridge id<MTLTexture>)dst_mrt->msaa_texture()
                    : (__bridge id<MTLTexture>)dst_mrt->texture();
+        // Feedback-hazard guard: never sample src_rt in-pass (Draw 0) if the
+        // same render pass also binds src_rt as an attachment in another slot.
+        RenderTarget* const* accumulated =
+            last_update_accumulated_render_targets();
+        bool src_bound_in_pass = false;
+        for (uint32_t other = 0; other <= xenos::kMaxColorRenderTargets;
+             ++other) {
+          if (other != slot &&
+              (used[other] == src_rt || accumulated[other] == src_rt)) {
+            src_bound_in_pass = true;
+            break;
+          }
+        }
         const bool can_inpass =
-            InPassMaterializeEnabled() && dst_tex != nil &&
+            InPassMaterializeEnabled() && !src_bound_in_pass &&
+            dst_tex != nil &&
             (rt_key.is_depth
                  ? (slot == 0)
                  : (slot != 0 &&
