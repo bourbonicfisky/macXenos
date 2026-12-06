@@ -413,6 +413,9 @@ X_STATUS Emulator::TerminateTitle() {
   }
 
   kernel_state_->TerminateTitle();
+  if (audio_media_player_) {
+    audio_media_player_->ResetForTitleTermination();
+  }
   // The title can no longer stop a rumble it started.
   if (input_system_) {
     auto input_lock = input_system_->lock();
