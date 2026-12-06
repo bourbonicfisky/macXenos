@@ -146,7 +146,7 @@ DEFINE_string(
     "(39).",
     "Display");
 DEFINE_string(
-    postprocess_scaling_and_sharpening, "",
+    postprocess_scaling_and_sharpening, "metalfx",
     "Post-processing effect to use for resampling and/or sharpening of the "
     "final display output.\n"
     "Use: [bilinear, cas, fsr, metalfx]\n"
@@ -165,6 +165,7 @@ DEFINE_string(
     "  Use Apple MetalFX spatial upscaling, in one pass at any factor (Metal "
     "renderer only; bilinear elsewhere).",
     "Display");
+UPDATE_from_string(postprocess_scaling_and_sharpening, 2026, 12, 6, 18, "");
 DEFINE_double(
     postprocess_ffx_cas_additional_sharpness,
     xe::ui::Presenter::GuestOutputPaintConfig::kCasAdditionalSharpnessDefault,

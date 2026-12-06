@@ -47,7 +47,7 @@ const UPSCALER_LABELS: Record<string, Option> = {
   bilinear: { value: "bilinear", get label() { return t("graphics.bilinear"); }, get short() { return t("graphics.bilinear"); } },
   cas: { value: "cas", label: "AMD CAS", short: "CAS" },
   fsr: { value: "fsr", label: "AMD FSR 1.0", short: "FSR" },
-  metalfx: { value: "metalfx", label: "Apple MetalFX", short: "MetalFX" }
+  metalfx: { value: "metalfx", label: "Apple MetalFX", short: "MetalFX", recommended: true }
 };
 
 const ANISOTROPY: Option[] = [
@@ -67,7 +67,10 @@ const WINDOW_SIZING: Option[] = [
 
 export function graphics(state: NativeState): BladeDef {
   const upscalerValue = String(state.cvars.postprocess_scaling_and_sharpening?.value ?? "");
-  const upscaler = upscalerValue === "" ? "bilinear" : upscalerValue;
+  const upscaler =
+    upscalerValue === "" || (upscalerValue === "metalfx" && !state.upscalers.includes("metalfx"))
+      ? "bilinear"
+      : upscalerValue;
   const antialiasingValue = String(state.cvars.postprocess_antialiasing?.value ?? "");
   const antialiasing =
     antialiasingValue === "fxaa" || antialiasingValue === "fxaa_extreme" ? antialiasingValue : "none";

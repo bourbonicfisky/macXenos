@@ -1938,8 +1938,8 @@
 "name": "postprocess_scaling_and_sharpening",
 "category": "Display",
 "type": "string",
-"value": "",
-"defaultValue": "",
+"value": "metalfx",
+"defaultValue": "metalfx",
 "description": "Post-processing effect to use for resampling and/or sharpening of the final display output.\nUse: [bilinear, cas, fsr, metalfx]\n bilinear (or any value not listed here):\n  Original image at 1:1, simple bilinear stretching for resampling.\n cas:\n  Use AMD FidelityFX Contrast Adaptive Sharpening (CAS) for sharpening at scaling factors of up to 2x2, with additional bilinear stretching for larger factors.\n fsr:\n  Use AMD FidelityFX Super Resolution 1.0 (FSR) for highest-quality upscaling, or AMD FidelityFX Contrast Adaptive Sharpening for sharpening while not scaling or downsampling.\n  For scaling by factors of more than 2x2, multiple FSR passes are done.\n metalfx:\n  Use Apple MetalFX spatial upscaling, in one pass at any factor (Metal renderer only; bilinear elsewhere).",
 "changed": false
 },
