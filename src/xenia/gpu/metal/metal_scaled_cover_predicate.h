@@ -70,25 +70,35 @@ struct ScaledCoverInputs {
   // top 180 rows at the same pitch. Set by the caller only when a fitted view
   // can be served (not for column assemblies).
   bool allow_taller_snapshot = false;
+  // Guest writeback pitch in texels when offset_x == 0 && offset_y == 0
+  // (32-texel aligned on Xenos, e.g. 416 for a 400-wide resolve). Zero falls
+  // back to snapshot_width.
+  uint32_t wb_pitch_texels = 0;
 };
 
-// The fetch reads a strict top part of the snapshot and must be served from a
-// fetch-sized fitted view rather than the raw snapshot.
+// The fetch reads a strict top-left part of the snapshot and must be served
+// from a fetch-sized fitted view rather than the raw snapshot.
 inline bool ScaledCoverNeedsFit(const ScaledCoverInputs& in) {
-  return in.fetch_height != in.snapshot_height;
+  return in.fetch_width != in.snapshot_width ||
+         in.fetch_height != in.snapshot_height;
 }
 
 inline bool ScaledCoverSnapshotEligible(const ScaledCoverInputs& in) {
+  const uint32_t expected_pitch =
+      in.wb_pitch_texels ? in.wb_pitch_texels : in.snapshot_width;
   return in.scaled_session && !in.rt_is_depth && in.ram_backed &&
          !in.is_signed && in.snapshot_format_matches_fetch && in.fetch_tiled &&
          in.fetch_dimension == xenos::DataDimension::k2DOrStacked &&
          !in.fetch_stacked && in.fetch_mip_min_level == 0 &&
          in.fetch_mip_max_level == 0 &&
-         in.fetch_width == in.snapshot_width &&
+         (in.fetch_width == in.snapshot_width ||
+          (in.allow_taller_snapshot && in.fetch_width &&
+           in.fetch_width < in.snapshot_width &&
+           in.snapshot_width - in.fetch_width < 8u)) &&
          (in.fetch_height == in.snapshot_height ||
           (in.allow_taller_snapshot && in.fetch_height &&
            in.fetch_height < in.snapshot_height)) &&
-         in.fetch_pitch_texels == in.snapshot_width &&
+         in.fetch_pitch_texels == expected_pitch &&
          in.rows_written >= in.fetch_height &&
          in.fetch_endianness == in.wb_endian;
 }

@@ -1401,6 +1401,71 @@ class MetalCommandProcessor : public CommandProcessor {
     }
   };
   std::vector<PendingWriteback> pending_writebacks_;
+  // On-demand 1x guest-RAM writeback receipts (XE_METAL_LAZY_WRITEBACK): when
+  // a scaled resolve populates a snapshot texture and nothing reads its 1x
+  // guest-RAM bytes before the next resolve overwrites it, the receipt is
+  // retired with zero 1x RAM scatter and zero shared_memory_ rewrite hazards.
+  // Any GPU consumer (VFETCH/IB/shared_texture_cache_), CPU page fault, or
+  // partial snapshot overwrite materializes the 1x tiled RAM bytes on demand
+  // from the retained snapshot texture.
+  struct DeferredSnapshotWriteback {
+    void* snapshot = nullptr;  // id<MTLTexture>, retained.
+    uint32_t guest_addr = 0;
+    uint32_t extent_start = 0;
+    uint32_t extent_length = 0;
+    uint32_t extent_bytes = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t strip_y_offset = 0;
+    uint32_t dest_pitch_aligned = 0;
+    uint32_t dest_offset_x = 0;
+    uint32_t dest_offset_y = 0;
+    uint32_t dest_height_aligned = 0;
+    uint32_t dest_format = 0;
+    uint32_t dest_bpp_log2 = 2;
+    uint32_t dest_endian = 0;
+    uint32_t dest_number = 0;
+    uint32_t layout_swap_rb = 0;
+    uint32_t is_depth = 0;
+    uint32_t depth_is_float24 = 0;
+    uint32_t draw_index = 0;
+    uint32_t enqueue_swap = 0;
+    uint64_t authority_sequence = 0;
+    bool full_rect_geometry = false;
+  };
+  struct DeferredWatchEntry {
+    uint32_t guest_addr = 0;
+    uint32_t extent_bytes = 0;
+    uint64_t authority_sequence = 0;
+    bool discarded = false;
+  };
+  std::vector<DeferredSnapshotWriteback> deferred_writebacks_;
+  bool materializing_deferred_writebacks_ = false;
+  std::mutex deferred_watch_mutex_;
+  std::vector<DeferredWatchEntry> deferred_watch_ranges_;
+  std::atomic<uint32_t> deferred_watch_count_{0};
+  std::vector<std::pair<uint32_t, uint32_t>> lazy_materialize_requests_;
+  std::atomic<bool> lazy_materialize_pending_{false};
+  uint64_t deferred_wb_enqueued_ = 0;
+  uint64_t deferred_wb_retired_free_ = 0;
+  uint64_t deferred_wb_materialized_gpu_ = 0;
+  uint64_t deferred_wb_materialized_cpu_ = 0;
+  uint64_t deferred_wb_materialized_overwrite_ = 0;
+
+  bool LazyWritebackEnabled() const;
+  bool LazyWritebackDepthEnabled() const;
+  void PrepareDeferredWritebacksForOverwrite(
+      void* snapshot, uint32_t dest_base, uint32_t extent_start,
+      uint32_t extent_length, uint32_t width, uint32_t height,
+      uint32_t strip_y_offset, uint32_t dest_pitch_aligned,
+      uint32_t dest_offset_x, uint32_t dest_offset_y);
+  void RegisterDeferredSnapshotWriteback(const DeferredSnapshotWriteback& rec);
+  bool MaterializeSingleDeferredWriteback(DeferredSnapshotWriteback& rec);
+  bool MaterializeDeferredWritebacksForRange(uint32_t start, uint32_t length,
+                                             bool from_cpu);
+  void MaterializeDeferredWritebacksForSnapshot(void* snapshot);
+  void MaterializeAllDeferredWritebacks();
+  void ClearDeferredWritebacks();
   // Per-draw consumer requests, kept across draws so their range vectors
   // keep their capacity (IssueDraw).
   metal::ConsumerRequest vertex_request_scratch_;

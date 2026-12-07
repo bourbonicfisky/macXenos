@@ -945,9 +945,11 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
     }
   } else {
     // Size needed for normalization (or, for stacked texture layers,
-    // denormalization) and for offsets.
+    // denormalization) and for offsets. Defer scaled_coord_shift_axes size
+    // unpacks into the OpIf(textures_resolution_scaled) branch below so
+    // unscaled 2D fetches at even scales (2x) avoid UBFE+IAdd+UToF.
     size_needed_components |=
-        offsets_not_zero | scaled_coord_shift_axes | (point_snap ? 0b0011 : 0);
+        offsets_not_zero | (point_snap ? 0b0011 : 0);
     switch (instr.dimension) {
       case xenos::FetchOpDimension::k1D:
         if (instr.attributes.unnormalized_coordinates) {
@@ -1371,16 +1373,34 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                        dxbc::Src::kXXXX),
                    dxbc::Src::LU(uint32_t(1) << tfetch_index));
           a_.OpIf(true, dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW));
+          uint32_t shift_size_missing =
+              scaled_coord_shift_axes & ~size_needed_components;
+          uint32_t shift_size_temp = size_and_is_3d_temp;
+          if (shift_size_missing) {
+            if (shift_size_temp == UINT32_MAX) {
+              shift_size_temp = PushSystemTemp();
+            }
+            a_.OpUBFE(dxbc::Dest::R(shift_size_temp, shift_size_missing),
+                      dxbc::Src::LU(13, 13, 0, 0), dxbc::Src::LU(0, 13, 0, 0),
+                      RequestTextureFetchConstantWord(tfetch_index, 2));
+            a_.OpIAdd(dxbc::Dest::R(shift_size_temp, shift_size_missing),
+                      dxbc::Src::R(shift_size_temp), dxbc::Src::LU(1));
+            a_.OpUToF(dxbc::Dest::R(shift_size_temp, shift_size_missing),
+                      dxbc::Src::R(shift_size_temp));
+          }
           for (uint32_t i = 0; i < 2; ++i) {
             if (!(scaled_coord_shift_axes & (1 << i))) {
               continue;
             }
             a_.OpDiv(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
                      dxbc::Src::LF(scaled_coord_shift[i]),
-                     dxbc::Src::R(size_and_is_3d_temp).Select(i));
+                     dxbc::Src::R(shift_size_temp).Select(i));
             a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp, 1 << i),
                      dxbc::Src::R(coord_and_sampler_temp).Select(i),
                      dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
+          }
+          if (shift_size_missing && size_and_is_3d_temp == UINT32_MAX) {
+            PopSystemTemp();
           }
           a_.OpEndIf();
         }

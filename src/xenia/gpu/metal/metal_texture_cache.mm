@@ -1090,17 +1090,61 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
         ScaledCoverRGBA16FloatFormat(fetch.format, s_expand_cover);
     static const bool s_packed_cover = ParseMetalEnvironmentFlag(
         std::getenv("XE_METAL_SCALED_PACKED_COLOR"), true);
+    static const bool s_16bit_cover = ParseMetalEnvironmentFlag(
+        std::getenv("XE_METAL_SCALED_16BIT_COLOR"), true);
+    static const bool s_aligned_pitch_cover = ParseMetalEnvironmentFlag(
+        std::getenv("XE_METAL_SCALED_COVER_ALIGNED_PITCH"), true);
     const bool fetch_is_packed_color = s_packed_cover &&
         (fetch.format == xenos::TextureFormat::k_2_10_10_10 ||
          fetch.format == xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16);
+    const bool fetch_is_rg16_float =
+        fetch.format == xenos::TextureFormat::k_16_16_FLOAT ||
+        (s_expand_cover &&
+         fetch.format == xenos::TextureFormat::k_16_16_EXPAND);
+    auto match_scaled_format = [&](MTLPixelFormat fmt, bool* native_signed) {
+      *native_signed = false;
+      if (fmt == MTLPixelFormatRGB10A2Unorm && fetch_is_packed_color) {
+        return true;
+      }
+      if (fmt == MTLPixelFormatRGBA8Unorm &&
+          fetch.format == xenos::TextureFormat::k_8_8_8_8) {
+        return true;
+      }
+      if (fmt == MTLPixelFormatRGBA16Float && fetch_is_rgba16_float) {
+        return true;
+      }
+      if (fmt == MTLPixelFormatRG16Float && fetch_is_rg16_float) {
+        return true;
+      }
+      if (fmt == MTLPixelFormatR32Float &&
+          fetch.format == xenos::TextureFormat::k_32_FLOAT) {
+        return true;
+      }
+      if (s_16bit_cover) {
+        if (fmt == MTLPixelFormatRGBA16Unorm &&
+            fetch.format == xenos::TextureFormat::k_16_16_16_16 && !is_signed) {
+          return true;
+        }
+        if (fmt == MTLPixelFormatRGBA16Snorm &&
+            fetch.format == xenos::TextureFormat::k_16_16_16_16 && is_signed) {
+          *native_signed = true;
+          return true;
+        }
+        if (fmt == MTLPixelFormatRG16Unorm &&
+            fetch.format == xenos::TextureFormat::k_16_16 && !is_signed) {
+          return true;
+        }
+        if (fmt == MTLPixelFormatRG16Snorm &&
+            fetch.format == xenos::TextureFormat::k_16_16 && is_signed) {
+          *native_signed = true;
+          return true;
+        }
+      }
+      return false;
+    };
+    bool native_signed_snapshot = false;
     bool format_matches =
-        (snapshot_format == MTLPixelFormatRGB10A2Unorm && fetch_is_packed_color) ||
-        (snapshot_format == MTLPixelFormatRGBA8Unorm &&
-         fetch.format == xenos::TextureFormat::k_8_8_8_8) ||
-        (snapshot_format == MTLPixelFormatRGBA16Float &&
-         fetch_is_rgba16_float) ||
-        (snapshot_format == MTLPixelFormatR32Float &&
-         fetch.format == xenos::TextureFormat::k_32_FLOAT);
+        match_scaled_format(snapshot_format, &native_signed_snapshot);
     ScaledCoverInputs& scaled = out->scaled;
     scaled.scaled_session = true;
     scaled.rt_is_depth = rt.is_depth;
@@ -1115,9 +1159,11 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
     static const bool s_signed_float_cover = ParseMetalEnvironmentFlag(
         std::getenv("XE_METAL_SCALED_COVER_SIGNED_FLOAT"), true);
     const bool fetch_is_float =
-        fetch_is_rgba16_float ||
+        fetch_is_rgba16_float || fetch_is_rg16_float ||
         fetch.format == xenos::TextureFormat::k_32_FLOAT;
-    scaled.is_signed = is_signed && !(s_signed_float_cover && fetch_is_float);
+    scaled.is_signed =
+        is_signed && !(s_signed_float_cover && fetch_is_float) &&
+        !native_signed_snapshot;
     scaled.snapshot_format_matches_fetch = format_matches;
     scaled.fetch_tiled = bool(fetch.tiled);
     scaled.fetch_dimension = fetch.dimension;
@@ -1134,6 +1180,7 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
     scaled.rows_written = rt.scaled_rows_written;
     scaled.fetch_endianness = uint32_t(fetch.endianness);
     scaled.wb_endian = rt.wb_endian;
+    scaled.wb_pitch_texels = s_aligned_pitch_cover ? rt.wb_pitch_texels : 0u;
     // A fetch wider than the base's own snapshot may span a column assembly
     // at this base (columns of a wider destination).
     auto assembly_it = scaled_assemblies_.find(fetch.base_address << 12);
@@ -1144,20 +1191,19 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
       id<MTLTexture> assembly_texture =
           (__bridge id<MTLTexture>)assembly.texture;
       MTLPixelFormat assembly_format = assembly_texture.pixelFormat;
+      bool assembly_native_signed = false;
       scaled.snapshot_format_matches_fetch =
-          (assembly_format == MTLPixelFormatRGB10A2Unorm && fetch_is_packed_color) ||
-          (assembly_format == MTLPixelFormatRGBA8Unorm &&
-           fetch.format == xenos::TextureFormat::k_8_8_8_8) ||
-          (assembly_format == MTLPixelFormatRGBA16Float &&
-           fetch_is_rgba16_float) ||
-          (assembly_format == MTLPixelFormatR32Float &&
-           fetch.format == xenos::TextureFormat::k_32_FLOAT);
+          match_scaled_format(assembly_format, &assembly_native_signed);
+      scaled.is_signed =
+          is_signed && !(s_signed_float_cover && fetch_is_float) &&
+          !assembly_native_signed;
       scaled.snapshot_width = assembly.width;
       scaled.snapshot_height = assembly.height;
       // Rows are complete once the full-height columns cover the width.
       scaled.rows_written =
           assembly.covered_width >= assembly.width ? assembly.height : 0;
       scaled.wb_endian = assembly.wb_endian;
+      scaled.wb_pitch_texels = 0u;
       scaled.from_assembly = true;
     }
     // Quarter-resolution post-process chains (the depth-of-field blur of
@@ -3447,7 +3493,8 @@ void MetalTextureCache::MarkResolvedTargetRamBacked(uint32_t base,
                                                     uint32_t wb_width,
                                                     uint32_t wb_height,
                                                     bool full_rect_geometry,
-                                                    uint32_t wb_endian) {
+                                                    uint32_t wb_endian,
+                                                    uint32_t wb_pitch_texels) {
   ++registry_epoch_;
   auto it = resolved_targets_.find(base);
   if (it == resolved_targets_.end()) {
@@ -3468,6 +3515,7 @@ void MetalTextureCache::MarkResolvedTargetRamBacked(uint32_t base,
                          wb_width == it->second.width &&
                          wb_height == it->second.height;
   it->second.wb_endian = wb_endian;
+  it->second.wb_pitch_texels = wb_pitch_texels;
 }
 
 MetalTextureCache::ByteCensus MetalTextureCache::CensusBytes() const {

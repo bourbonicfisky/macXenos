@@ -689,6 +689,8 @@ void MetalRenderTargetCache::Shutdown() {
   release_compute_pipeline(canonical_color_fused_fwd_pipeline_);
   release_compute_pipeline(canonical_depth_fused_pipeline_);
   release_compute_pipeline(canonical_depth_fused_fwd_pipeline_);
+  release_compute_pipeline(snapshot_scatter_color_pipeline_);
+  release_compute_pipeline(snapshot_scatter_depth_pipeline_);
   for (uint32_t i = 0; i < 8u; ++i) {
     release_compute_pipeline(direct_color_cs_pipelines_[i]);
     release_compute_pipeline(direct_color_packed_pipelines_[i]);
@@ -1962,9 +1964,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
     if (((draw_overwrite_slots_ >> slot) & 1) &&
         materialize_first < operations.size() && end_tiles > start_tiles &&
         end_tiles <= xenos::kEdramTileCount) {
-      const uint32_t tile_width =
-          xenos::kEdramTileWidthSamples >>
-          uint32_t(rt_key.msaa_samples >= xenos::MsaaSamples::k4X);
+      const uint32_t rt_width = rt_key.GetWidth();
       const uint32_t tile_height =
           xenos::kEdramTileHeightSamples >>
           uint32_t(rt_key.msaa_samples >= xenos::MsaaSamples::k2X);
@@ -1975,7 +1975,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
             (end_tiles - rt_base_tiles + rt_pitch - 1) / rt_pitch *
             tile_height);
         overwrite = draw_overwrite_rect_[0] <= 0.0f &&
-                    draw_overwrite_rect_[2] >= float(rt_pitch * tile_width) &&
+                    draw_overwrite_rect_[2] >= float(rt_width) &&
                     draw_overwrite_rect_[1] <= y0 &&
                     draw_overwrite_rect_[3] >= y1;
         static const bool s_ow_log =
@@ -1987,7 +1987,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
                  "w={} rows=[{},{}) msaa={} ops={} first_mat={}",
                  slot, overwrite ? "COVERED" : "short", draw_overwrite_rect_[0],
                  draw_overwrite_rect_[2], draw_overwrite_rect_[1],
-                 draw_overwrite_rect_[3], rt_pitch * tile_width, y0, y1,
+                 draw_overwrite_rect_[3], rt_width, y0, y1,
                  uint32_t(rt_key.msaa_samples), operations.size(),
                  materialize_first);
         }
@@ -2158,18 +2158,37 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
       }
       mat_end = mat_cursor;
     }
-    // Priority 3 (Wave 2.1): Direct host-to-host cross-MSAA / same-format
-    // transfer (XE_METAL_DIRECT_CROSS_MSAA=0 rolls back). Skips pack,
-    // canonical_edram_, and host_depth_lane_ completely! Supports both
-    // full-span (`covered`) and single-interval partial sub-ranges.
+    // Priority 3 (Wave 2.1 + 1.3 multi-pack): Direct host-to-host cross-MSAA /
+    // same-format transfer (XE_METAL_DIRECT_CROSS_MSAA=0 rolls back). Skips
+    // pack, canonical_edram_, and host_depth_lane_ completely! Supports single
+    // or multi-interval contiguous pack coverage of [mat_start, mat_end).
     if (DirectCrossMsaaEnabled() && !aliased_depth_slot && mat_single_range &&
-        materialize_first == 1 &&
-        operations[0].kind ==
-            MetalEdramAuthorityTracker::SyncKind::kPackToCanonical &&
-        operations[0].start_tiles == mat_start &&
-        operations[0].end_tiles == mat_end) {
-      RenderTarget* src_rt = FindCanonicalAttachment(operations[0].attachment);
-      if (DirectTransferCompatible(src_rt, render_target)) {
+        materialize_first >= 1) {
+      bool packs_cover_mat = true;
+      bool single_src = true;
+      uint64_t first_src_att = operations[0].attachment;
+      uint32_t pack_cursor = mat_start;
+      for (size_t i = 0; i < materialize_first; ++i) {
+        const auto& op = operations[i];
+        if (op.kind != MetalEdramAuthorityTracker::SyncKind::kPackToCanonical ||
+            op.start_tiles != pack_cursor || op.end_tiles <= op.start_tiles ||
+            op.end_tiles > mat_end) {
+          packs_cover_mat = false;
+          break;
+        }
+        RenderTarget* cand = FindCanonicalAttachment(op.attachment);
+        if (!DirectTransferCompatible(cand, render_target)) {
+          packs_cover_mat = false;
+          break;
+        }
+        if (op.attachment != first_src_att) {
+          single_src = false;
+        }
+        pack_cursor = op.end_tiles;
+      }
+      packs_cover_mat = packs_cover_mat && pack_cursor == mat_end;
+      if (packs_cover_mat && single_src) {
+        RenderTarget* src_rt = FindCanonicalAttachment(first_src_att);
         auto* dst_mrt = static_cast<MetalRenderTarget*>(render_target);
         const bool dst_ms = rt_key.msaa_samples != xenos::MsaaSamples::k1X;
         id<MTLTexture> dst_tex =
@@ -2218,7 +2237,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
             pm.is_depth = rt_key.is_depth != 0;
             pm.full_cover = fcover;
             pm.dst_attachment = attachment;
-            pm.src_attachment = operations[0].attachment;
+            pm.src_attachment = first_src_att;
             pm.start_tiles = mat_start;
             pm.end_tiles = mat_end;
             pm.row_start = uint32_t(rstart);
@@ -2249,6 +2268,31 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
                                               ++canonical_authority_order_);
           SetTileClear(mat_start, mat_end, false, 0, 0);
           ++pack_census_.direct_transfers_outpass;
+          memo = {attachment, start_tiles, end_tiles,
+                  canonical_authority_.version(), true};
+          synced_spans[synced_span_count++] = {slot, start_tiles, end_tiles};
+          continue;
+        }
+      } else if (packs_cover_mat && !single_src) {
+        if (!command_buffer) {
+          command_buffer = (__bridge id<MTLCommandBuffer>)
+              command_processor_.PrepareTransferCommandBuffer(
+                  uint32_t(MetalTransferSite::kRasterViews));
+        }
+        bool all_ok = command_buffer != nil;
+        for (size_t i = 0; i < materialize_first && all_ok; ++i) {
+          const auto& op = operations[i];
+          RenderTarget* src_rt = FindCanonicalAttachment(op.attachment);
+          all_ok = EncodeDirectHostTransfer(
+              (__bridge const void*)command_buffer, src_rt, render_target,
+              op.start_tiles, op.end_tiles);
+        }
+        if (all_ok) {
+          canonical_authority_.MarkAttachment(attachment, mat_start,
+                                              mat_end,
+                                              ++canonical_authority_order_);
+          SetTileClear(mat_start, mat_end, false, 0, 0);
+          pack_census_.direct_transfers_outpass += materialize_first;
           memo = {attachment, start_tiles, end_tiles,
                   canonical_authority_.version(), true};
           synced_spans[synced_span_count++] = {slot, start_tiles, end_tiles};
@@ -6868,6 +6912,47 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
   }
   id<MTLCommandBuffer> command =
       (__bridge id<MTLCommandBuffer>)command_buffer;
+  // 1:1 DMA blit fast path for non-MSAA same-format direct color resolves with
+  // no swizzle/bias/integer-scale: bypasses compute ALU & pack/unpack entirely.
+  // XE_METAL_DIRECT_RESOLVE_BLIT=0 rolls back.
+  static const bool s_direct_resolve_blit = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_DIRECT_RESOLVE_BLIT"), true);
+  if (s_direct_resolve_blit && !is_depth && direct_color_source_ &&
+      !direct_color_ms_ && !raw_copy && !dest_swap && exp_bias_scale == 1.0f &&
+      dest_int_bits == 0u && sample_select == 0u &&
+      direct_color_rt_format_ == uint32_t(storage_format) &&
+      (storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
+       storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
+       storage_format == xenos::ColorRenderTargetFormat::k_32_FLOAT ||
+       storage_format == xenos::ColorRenderTargetFormat::k_32_32_FLOAT)) {
+    id<MTLTexture> src_tex = (__bridge id<MTLTexture>)direct_color_texture_;
+    const NSUInteger src_x_px = NSUInteger(source_x) * sx;
+    const NSUInteger src_y_px = NSUInteger(source_y) * sy;
+    const NSUInteger dst_x_px = NSUInteger(dest_x_offset) * sx;
+    const NSUInteger dst_y_px = NSUInteger(dest_y_offset) * sy;
+    const NSUInteger w_px = NSUInteger(clipped_width) * sx;
+    const NSUInteger h_px = NSUInteger(clipped_height) * sy;
+    if (src_tex && src_tex.pixelFormat == destination.pixelFormat &&
+        src_tex.sampleCount == 1 && destination.sampleCount == 1 &&
+        src_x_px + w_px <= src_tex.width &&
+        src_y_px + h_px <= src_tex.height &&
+        dst_x_px + w_px <= destination.width &&
+        dst_y_px + h_px <= destination.height) {
+      id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+      blit.label = @"rtcache:direct-color-resolve-blit";
+      [blit copyFromTexture:src_tex
+                sourceSlice:0
+                sourceLevel:0
+               sourceOrigin:MTLOriginMake(src_x_px, src_y_px, 0)
+                 sourceSize:MTLSizeMake(w_px, h_px, 1)
+                  toTexture:destination
+           destinationSlice:0
+           destinationLevel:0
+          destinationOrigin:MTLOriginMake(dst_x_px, dst_y_px, 0)];
+      [blit endEncoding];
+      return true;
+    }
+  }
   if (SnapshotComputeEnabled() &&
       (destination.usage & MTLTextureUsageShaderWrite)) {
     void*& cs_slot = is_depth ? canonical_depth_snapshot_cs_pipeline_
@@ -9980,6 +10065,42 @@ bool MetalRenderTargetCache::ResolveCanonicalDepthFused(
   return true;
 }
 
+bool MetalRenderTargetCache::EncodeSnapshotScatterToRam(
+    const void* command_buffer, void* snapshot, void* destination_buffer,
+    bool is_depth, const SnapshotScatterParams& params) {
+  if (!command_buffer || !snapshot || !destination_buffer || !params.width ||
+      !params.height || !EnsureCanonicalMaterializePipeline()) {
+    return false;
+  }
+  void*& slot = is_depth ? snapshot_scatter_depth_pipeline_
+                         : snapshot_scatter_color_pipeline_;
+  const char* name = is_depth ? "scatter_snapshot_depth_to_ram"
+                              : "scatter_snapshot_color_to_ram";
+  if (!EnsureResolveForwardPipeline(slot, name)) {
+    return false;
+  }
+  id<MTLCommandBuffer> command =
+      (__bridge id<MTLCommandBuffer>)command_buffer;
+  id<MTLComputePipelineState> cs = (__bridge id<MTLComputePipelineState>)slot;
+  id<MTLComputeCommandEncoder> compute = [command computeCommandEncoder];
+  compute.label = is_depth ? @"rtcache:lazy-scatter-depth-to-ram"
+                           : @"rtcache:lazy-scatter-color-to-ram";
+  [compute setComputePipelineState:cs];
+  [compute setTexture:(__bridge id<MTLTexture>)snapshot atIndex:0];
+  [compute setBuffer:(__bridge id<MTLBuffer>)destination_buffer
+              offset:0
+             atIndex:0];
+  [compute setBytes:&params length:sizeof(params) atIndex:1];
+  MTLSize threads = MTLSizeMake(params.width, params.height, 1);
+  NSUInteger tw = cs.threadExecutionWidth;
+  NSUInteger th =
+      std::max<NSUInteger>(1, cs.maxTotalThreadsPerThreadgroup / tw);
+  [compute dispatchThreads:threads
+      threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
+  [compute endEncoding];
+  return true;
+}
+
 // Resolve snapshots are written by a compute dispatch over the resolve
 // rectangle (snapshot textures gain ShaderWrite) instead of a render pass
 // that loads and stores the whole snapshot texture per resolve (Red Dead
@@ -10025,6 +10146,9 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
     return it->second.texture;
   }
   if (it != resolve_snapshots_.end() && it->second.texture) {
+    if (snapshot_retire_callback_) {
+      snapshot_retire_callback_(it->second.texture);
+    }
     // Do NOT free the old texture now: draws already encoded into the open frame
     // command buffer still reference it by bindless gpuAddress, and freeing it
     // mid-frame GPU-page-faults when they execute (the "GPU froze" hang). Retire

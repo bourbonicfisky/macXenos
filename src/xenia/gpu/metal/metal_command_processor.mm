@@ -3106,6 +3106,12 @@ bool MetalCommandProcessor::SetupContext() {
       PrepareGuestMemoryForHostRead(start, length);
     }
   });
+  shared_memory_->SetPreConsumeRangeCallback([this](uint32_t start,
+                                                    uint32_t length) {
+    if (!deferred_writebacks_.empty()) {
+      MaterializeDeferredWritebacksForRange(start, length, /*from_cpu=*/false);
+    }
+  });
   // Straddler fix: uploads copy around pending GPU-current spans (the
   // pending lists live on this thread, the same one that uploads).
   shared_memory_->SetGpuCurrentSpanProvider(
@@ -3425,6 +3431,11 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
     render_target_cache_->SetDeferredReleaseGuard([this](void* texture) {
       return texture_cache_ &&
              texture_cache_->RetireResolvedTargetsNaming(texture);
+    });
+    render_target_cache_->SetSnapshotRetireCallback([this](void* texture) {
+      if (!deferred_writebacks_.empty()) {
+        MaterializeDeferredWritebacksForSnapshot(texture);
+      }
     });
   }
   texture_cache_->EnableTextureHeaps();
@@ -3872,6 +3883,7 @@ void MetalCommandProcessor::ShutdownContext() {
               ro + mo + mx);
         }
   }
+  ClearDeferredWritebacks();
   if (frame_open_) {
     EndFrameEncoderAndWait(metal::SeamBoundaryReason::kShutdown);
   }
@@ -5028,11 +5040,73 @@ void MetalCommandProcessor::OnLazyRead(uint32_t physical_address_start,
   }
   if (access == Memory::PhysicalAccess::kDiscard) {
     GuestRamWatchNote("lazy_discard", physical_address_start, length);
+    if (deferred_watch_count_.load(std::memory_order_acquire) != 0) {
+      const uint64_t r0 = physical_address_start;
+      const uint64_t r1 = r0 + length;
+      std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
+      for (auto& e : deferred_watch_ranges_) {
+        if (!e.discarded && uint64_t(e.guest_addr) < r1 &&
+            uint64_t(e.guest_addr) + e.extent_bytes > r0) {
+          e.discarded = true;
+        }
+      }
+    }
     lazy_publication_.DropRange(physical_address_start, length);
     return;
   }
   if (!shared_memory_ || !memory_) {
     return;
+  }
+  // On-demand materialization for deferred snapshot-to-RAM resolve writebacks
+  // (XE_METAL_LAZY_WRITEBACK): if the CPU touches a watched deferred range,
+  // ask the GPU worker thread to materialize + commit it before falling into
+  // lazy_publication_.OnAccess below.
+  if (deferred_watch_count_.load(std::memory_order_acquire) != 0) {
+    bool hit_deferred = false;
+    const uint64_t r0 = physical_address_start;
+    const uint64_t r1 = r0 + length;
+    {
+      std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
+      for (const auto& e : deferred_watch_ranges_) {
+        if (!e.discarded && uint64_t(e.guest_addr) < r1 &&
+            uint64_t(e.guest_addr) + e.extent_bytes > r0) {
+          hit_deferred = true;
+          break;
+        }
+      }
+    }
+    if (hit_deferred) {
+      if (kernel::XThread::IsInThread(worker_thread_.get())) {
+        if (MaterializeDeferredWritebacksForRange(physical_address_start,
+                                                  length, /*from_cpu=*/true)) {
+          EndFrameEncoder(metal::SeamBoundaryReason::kHazardFlush);
+        }
+      } else if (may_wait) {
+        {
+          std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
+          lazy_materialize_requests_.emplace_back(physical_address_start,
+                                                  length);
+          lazy_materialize_pending_.store(true, std::memory_order_release);
+        }
+        for (uint32_t spin = 0; spin < 500; ++spin) {
+          bool still_present = false;
+          {
+            std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
+            for (const auto& e : deferred_watch_ranges_) {
+              if (!e.discarded && uint64_t(e.guest_addr) < r1 &&
+                  uint64_t(e.guest_addr) + e.extent_bytes > r0) {
+                still_present = true;
+                break;
+              }
+            }
+          }
+          if (!still_present) {
+            break;
+          }
+          xe::threading::Sleep(std::chrono::microseconds(100));
+        }
+      }
+    }
   }
   id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)shared_memory_->GetCpuBuffer();
   const uint8_t* contents =
@@ -5328,6 +5402,394 @@ void MetalCommandProcessor::RearmLazyPublications() {
       memory_->EnablePhysicalMemoryAccessCallbacks(me.base_address,
                                                    me.size_bytes, false, true);
     }
+  }
+}
+
+bool MetalCommandProcessor::LazyWritebackEnabled() const {
+  // Default ON at draw resolution scale > 1 (XE_METAL_LAZY_WRITEBACK=0 rolls
+  // back; XE_METAL_LAZY_WRITEBACK=2 forces ON at 1x too).
+  static const int s_mode = [] {
+    const char* v = std::getenv("XE_METAL_LAZY_WRITEBACK");
+    if (!v || !v[0]) {
+      return 1;
+    }
+    if (v[0] == '0' && !v[1]) {
+      return 0;
+    }
+    if (v[0] == '2' && !v[1]) {
+      return 2;
+    }
+    return 1;
+  }();
+  if (s_mode == 0) {
+    return false;
+  }
+  if (s_mode == 2) {
+    return true;
+  }
+  return draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1;
+}
+
+bool MetalCommandProcessor::LazyWritebackDepthEnabled() const {
+  static const bool s_depth = metal::ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_LAZY_WRITEBACK_DEPTH"), true);
+  return LazyWritebackEnabled() && s_depth;
+}
+
+void MetalCommandProcessor::PrepareDeferredWritebacksForOverwrite(
+    void* snapshot, uint32_t dest_base, uint32_t extent_start,
+    uint32_t extent_length, uint32_t width, uint32_t height,
+    uint32_t strip_y_offset, uint32_t dest_pitch_aligned,
+    uint32_t dest_offset_x, uint32_t dest_offset_y) {
+  if (deferred_writebacks_.empty() || materializing_deferred_writebacks_) {
+    return;
+  }
+  const uint64_t new_start = extent_start;
+  const uint64_t new_end = new_start + extent_length;
+  // Prune any CPU-discarded entries first.
+  std::vector<uint64_t> discarded_seqs;
+  if (deferred_watch_count_.load(std::memory_order_acquire) != 0) {
+    std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
+    for (auto it = deferred_watch_ranges_.begin();
+         it != deferred_watch_ranges_.end();) {
+      if (it->discarded) {
+        discarded_seqs.push_back(it->authority_sequence);
+        it = deferred_watch_ranges_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    deferred_watch_count_.store(uint32_t(deferred_watch_ranges_.size()),
+                                std::memory_order_release);
+  }
+  if (!discarded_seqs.empty()) {
+    for (auto it = deferred_writebacks_.begin();
+         it != deferred_writebacks_.end();) {
+      if (std::find(discarded_seqs.begin(), discarded_seqs.end(),
+                    it->authority_sequence) != discarded_seqs.end()) {
+        if (it->snapshot) {
+          id<MTLTexture> rel = (__bridge_transfer id<MTLTexture>)it->snapshot;
+          (void)rel;
+        }
+        ++deferred_wb_retired_free_;
+        it = deferred_writebacks_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  std::vector<uint64_t> retired_seqs;
+  for (size_t i = 0; i < deferred_writebacks_.size();) {
+    DeferredSnapshotWriteback& d = deferred_writebacks_[i];
+    const uint64_t d_start = d.extent_start;
+    const uint64_t d_end = d_start + d.extent_length;
+    const bool exact_full_cover =
+        d.guest_addr == dest_base && dest_pitch_aligned == d.dest_pitch_aligned &&
+        dest_offset_x <= d.dest_offset_x && dest_offset_y <= d.dest_offset_y &&
+        dest_offset_x + width >= d.dest_offset_x + d.width &&
+        dest_offset_y + height >= d.dest_offset_y + d.height;
+    if (exact_full_cover) {
+      retired_seqs.push_back(d.authority_sequence);
+      if (d.snapshot) {
+        id<MTLTexture> rel = (__bridge_transfer id<MTLTexture>)d.snapshot;
+        (void)rel;
+      }
+      ++deferred_wb_retired_free_;
+      deferred_writebacks_.erase(deferred_writebacks_.begin() + ptrdiff_t(i));
+      continue;
+    }
+    const bool same_snap_overlap =
+        snapshot && d.snapshot == snapshot &&
+        !(strip_y_offset + height <= d.strip_y_offset ||
+          strip_y_offset >= d.strip_y_offset + d.height);
+    const bool ram_overlap =
+        extent_length && d.extent_length && d_start < new_end &&
+        d_end > new_start;
+    if (same_snap_overlap || ram_overlap) {
+      DeferredSnapshotWriteback copy = d;
+      deferred_writebacks_.erase(deferred_writebacks_.begin() + ptrdiff_t(i));
+      retired_seqs.push_back(copy.authority_sequence);
+      ++deferred_wb_materialized_overwrite_;
+      MaterializeSingleDeferredWriteback(copy);
+      continue;
+    }
+    ++i;
+  }
+  if (!retired_seqs.empty()) {
+    std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
+    deferred_watch_ranges_.erase(
+        std::remove_if(deferred_watch_ranges_.begin(),
+                       deferred_watch_ranges_.end(),
+                       [&](const DeferredWatchEntry& e) {
+                         return std::find(retired_seqs.begin(),
+                                          retired_seqs.end(),
+                                          e.authority_sequence) !=
+                                retired_seqs.end();
+                       }),
+        deferred_watch_ranges_.end());
+    deferred_watch_count_.store(uint32_t(deferred_watch_ranges_.size()),
+                                std::memory_order_release);
+  }
+}
+
+void MetalCommandProcessor::RegisterDeferredSnapshotWriteback(
+    const DeferredSnapshotWriteback& rec) {
+  DeferredSnapshotWriteback stored = rec;
+  if (stored.snapshot) {
+    id<MTLTexture> tex = (__bridge id<MTLTexture>)stored.snapshot;
+    stored.snapshot = (__bridge_retained void*)tex;
+  }
+  deferred_writebacks_.push_back(stored);
+  ++deferred_wb_enqueued_;
+  if (shared_memory_) {
+    // Invalidate watching shared_texture_cache_ entries on this range so any
+    // non-bridge consumer reloads from shared_memory_ and triggers on-demand
+    // materialization, without retiring our own snapshot bridge.
+    shared_memory_->FireRangeWatches(stored.extent_start, stored.extent_length,
+                                     /*invalidated_by_gpu=*/true);
+  }
+  {
+    std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
+    deferred_watch_ranges_.push_back(DeferredWatchEntry{
+        stored.extent_start, stored.extent_length, stored.authority_sequence,
+        false});
+    deferred_watch_count_.store(uint32_t(deferred_watch_ranges_.size()),
+                                std::memory_order_release);
+  }
+  if (memory_ && lazy_read_callback_handle_) {
+    memory_->EnablePhysicalMemoryAccessCallbacks(
+        stored.extent_start, stored.extent_length, false, true);
+  }
+  if ((deferred_wb_enqueued_ & 4095u) == 0u || deferred_wb_enqueued_ == 64u) {
+    XELOGI("MetalLazyWriteback: enqueued={} retired_free={} mat_gpu={} "
+           "mat_cpu={} mat_overwrite={} active={}",
+           deferred_wb_enqueued_, deferred_wb_retired_free_,
+           deferred_wb_materialized_gpu_, deferred_wb_materialized_cpu_,
+           deferred_wb_materialized_overwrite_, deferred_writebacks_.size());
+  }
+}
+
+bool MetalCommandProcessor::MaterializeSingleDeferredWriteback(
+    DeferredSnapshotWriteback& rec) {
+  struct Guard {
+    bool& flag;
+    ~Guard() { flag = false; }
+  };
+  const bool was_mat = materializing_deferred_writebacks_;
+  materializing_deferred_writebacks_ = true;
+  Guard guard{materializing_deferred_writebacks_};
+  if (was_mat) {
+    materializing_deferred_writebacks_ = true;
+  }
+  auto release_snap = [&]() {
+    if (rec.snapshot) {
+      id<MTLTexture> rel = (__bridge_transfer id<MTLTexture>)rec.snapshot;
+      (void)rel;
+      rec.snapshot = nullptr;
+    }
+  };
+  if (!rec.snapshot || !shared_memory_ || !render_target_cache_) {
+    release_snap();
+    return false;
+  }
+  PrepareTransferCommandBuffer(uint32_t(metal::MetalTransferSite::kResolve));
+  if (!frame_command_buffer_) {
+    release_snap();
+    return false;
+  }
+  if (!shared_memory_->RequestRange(rec.guest_addr, rec.extent_bytes)) {
+    release_snap();
+    return false;
+  }
+  PrepareTransferCommandBuffer(uint32_t(metal::MetalTransferSite::kResolve));
+  if (!frame_command_buffer_) {
+    release_snap();
+    return false;
+  }
+  MetalRenderTargetCache::SnapshotScatterParams sp{
+      rec.width,
+      rec.height,
+      rec.strip_y_offset,
+      rec.guest_addr,
+      rec.dest_pitch_aligned,
+      rec.dest_offset_x,
+      rec.dest_offset_y,
+      rec.extent_bytes,
+      rec.dest_format,
+      rec.dest_bpp_log2,
+      rec.dest_endian,
+      rec.dest_number,
+      rec.depth_is_float24,
+      0u};
+  const bool ok = render_target_cache_->EncodeSnapshotScatterToRam(
+      frame_command_buffer_, rec.snapshot, shared_memory_->GetBuffer(),
+      rec.is_depth != 0, sp);
+  release_snap();
+  if (!ok) {
+    return false;
+  }
+  pending_writebacks_.push_back(PendingWriteback{
+      nullptr,
+      rec.guest_addr,
+      rec.width,
+      rec.height,
+      1u << rec.dest_bpp_log2,
+      0u,
+      rec.dest_endian,
+      rec.dest_pitch_aligned,
+      rec.dest_offset_x,
+      rec.dest_offset_y,
+      rec.extent_bytes,
+      rec.dest_height_aligned,
+      0u,
+      0u,
+      0u,
+      rec.layout_swap_rb,
+      1u,
+      S7TagsOff() ? 0 : CurrentEncodingSubmission(),
+      rec.dest_format,
+      rec.draw_index,
+      rec.enqueue_swap,
+      0u,
+      ++memory_authority_sequence_});
+  RegisterGpuResidentResolve(rec.extent_start, rec.extent_length);
+  if (!rec.is_depth && texture_cache_) {
+    texture_cache_->MarkResolvedTargetRamBacked(
+        rec.guest_addr, rec.width, rec.height, rec.full_rect_geometry,
+        rec.dest_endian,
+        (rec.dest_offset_x == 0 && rec.dest_offset_y == 0)
+            ? rec.dest_pitch_aligned
+            : 0u);
+  }
+  return true;
+}
+
+bool MetalCommandProcessor::MaterializeDeferredWritebacksForRange(
+    uint32_t start, uint32_t length, bool from_cpu) {
+  if (deferred_writebacks_.empty() || !length ||
+      materializing_deferred_writebacks_) {
+    return false;
+  }
+  const uint64_t r0 = start;
+  const uint64_t r1 = r0 + length;
+  std::vector<DeferredSnapshotWriteback> to_mat;
+  std::vector<uint64_t> removed_seqs;
+  for (size_t i = 0; i < deferred_writebacks_.size();) {
+    const DeferredSnapshotWriteback& d = deferred_writebacks_[i];
+    if (d.extent_length && uint64_t(d.extent_start) < r1 &&
+        uint64_t(d.extent_start) + d.extent_length > r0) {
+      removed_seqs.push_back(d.authority_sequence);
+      to_mat.push_back(d);
+      deferred_writebacks_.erase(deferred_writebacks_.begin() + ptrdiff_t(i));
+    } else {
+      ++i;
+    }
+  }
+  if (to_mat.empty()) {
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
+    deferred_watch_ranges_.erase(
+        std::remove_if(deferred_watch_ranges_.begin(),
+                       deferred_watch_ranges_.end(),
+                       [&](const DeferredWatchEntry& e) {
+                         return std::find(removed_seqs.begin(),
+                                          removed_seqs.end(),
+                                          e.authority_sequence) !=
+                                removed_seqs.end();
+                       }),
+        deferred_watch_ranges_.end());
+    deferred_watch_count_.store(uint32_t(deferred_watch_ranges_.size()),
+                                std::memory_order_release);
+  }
+  bool any = false;
+  for (DeferredSnapshotWriteback& rec : to_mat) {
+    if (from_cpu) {
+      ++deferred_wb_materialized_cpu_;
+    } else {
+      ++deferred_wb_materialized_gpu_;
+    }
+    if (MaterializeSingleDeferredWriteback(rec)) {
+      any = true;
+    }
+  }
+  return any;
+}
+
+void MetalCommandProcessor::MaterializeDeferredWritebacksForSnapshot(
+    void* snapshot) {
+  if (!snapshot || deferred_writebacks_.empty() ||
+      materializing_deferred_writebacks_) {
+    return;
+  }
+  std::vector<DeferredSnapshotWriteback> to_mat;
+  std::vector<uint64_t> removed_seqs;
+  for (size_t i = 0; i < deferred_writebacks_.size();) {
+    if (deferred_writebacks_[i].snapshot == snapshot) {
+      removed_seqs.push_back(deferred_writebacks_[i].authority_sequence);
+      to_mat.push_back(deferred_writebacks_[i]);
+      deferred_writebacks_.erase(deferred_writebacks_.begin() + ptrdiff_t(i));
+    } else {
+      ++i;
+    }
+  }
+  if (to_mat.empty()) {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
+    deferred_watch_ranges_.erase(
+        std::remove_if(deferred_watch_ranges_.begin(),
+                       deferred_watch_ranges_.end(),
+                       [&](const DeferredWatchEntry& e) {
+                         return std::find(removed_seqs.begin(),
+                                          removed_seqs.end(),
+                                          e.authority_sequence) !=
+                                removed_seqs.end();
+                       }),
+        deferred_watch_ranges_.end());
+    deferred_watch_count_.store(uint32_t(deferred_watch_ranges_.size()),
+                                std::memory_order_release);
+  }
+  for (DeferredSnapshotWriteback& rec : to_mat) {
+    ++deferred_wb_materialized_overwrite_;
+    MaterializeSingleDeferredWriteback(rec);
+  }
+}
+
+void MetalCommandProcessor::MaterializeAllDeferredWritebacks() {
+  if (deferred_writebacks_.empty() || materializing_deferred_writebacks_) {
+    return;
+  }
+  std::vector<DeferredSnapshotWriteback> to_mat;
+  to_mat.swap(deferred_writebacks_);
+  {
+    std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
+    deferred_watch_ranges_.clear();
+    deferred_watch_count_.store(0u, std::memory_order_release);
+  }
+  for (DeferredSnapshotWriteback& rec : to_mat) {
+    ++deferred_wb_materialized_cpu_;
+    MaterializeSingleDeferredWriteback(rec);
+  }
+}
+
+void MetalCommandProcessor::ClearDeferredWritebacks() {
+  for (auto& d : deferred_writebacks_) {
+    if (d.snapshot) {
+      id<MTLTexture> rel = (__bridge_transfer id<MTLTexture>)d.snapshot;
+      (void)rel;
+      d.snapshot = nullptr;
+    }
+  }
+  deferred_writebacks_.clear();
+  {
+    std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
+    deferred_watch_ranges_.clear();
+    lazy_materialize_requests_.clear();
+    deferred_watch_count_.store(0u, std::memory_order_release);
+    lazy_materialize_pending_.store(false, std::memory_order_release);
   }
 }
 
@@ -7762,6 +8224,24 @@ void MetalCommandProcessor::RecordDrawSkip(MetalDrawSkipReason reason,
 // and WAIT_REG_MEM loops (OnIdlePoll), where the writing thread is often the
 // one that would have queued the next draw.
 void MetalCommandProcessor::ServiceLazyCommitRequest() {
+  if (lazy_materialize_pending_.load(std::memory_order_acquire)) {
+    std::vector<std::pair<uint32_t, uint32_t>> reqs;
+    {
+      std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
+      reqs.swap(lazy_materialize_requests_);
+      lazy_materialize_pending_.store(false, std::memory_order_release);
+    }
+    bool any_mat = false;
+    for (const auto& [rstart, rlen] : reqs) {
+      if (MaterializeDeferredWritebacksForRange(rstart, rlen,
+                                                /*from_cpu=*/true)) {
+        any_mat = true;
+      }
+    }
+    if (any_mat) {
+      EndFrameEncoder(metal::SeamBoundaryReason::kHazardFlush);
+    }
+  }
   const uint64_t requested =
       lazy_commit_request_.load(std::memory_order_acquire);
   if (!requested) {
@@ -16966,11 +17446,15 @@ bool MetalCommandProcessor::IssueCopy() {
         uint64_t dest_pixel_format = src_pixel_format;
         static const bool s_scaled_packed_color = metal::ParseMetalEnvironmentFlag(
             std::getenv("XE_METAL_SCALED_PACKED_COLOR"), true);
+        static const bool s_scaled_16bit_color = metal::ParseMetalEnvironmentFlag(
+            std::getenv("XE_METAL_SCALED_16BIT_COLOR"), true);
+        const bool scaled_snapshot_mode =
+            canonical_resolve &&
+            (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1);
         switch (resolve_info.copy_dest_info.copy_dest_format) {
           case xenos::ColorFormat::k_2_10_10_10:
           case xenos::ColorFormat::k_2_10_10_10_AS_16_16_16_16:
-            if (s_scaled_packed_color && canonical_resolve &&
-                (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) &&
+            if (s_scaled_packed_color && scaled_snapshot_mode &&
                 resolve_info.copy_dest_info.copy_dest_number ==
                     xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction) {
               dest_pixel_format = uint64_t(MTLPixelFormatRGB10A2Unorm);
@@ -16980,6 +17464,28 @@ bool MetalCommandProcessor::IssueCopy() {
           case xenos::ColorFormat::k_8_8_8_8_A:
           case xenos::ColorFormat::k_8_8_8_8_AS_16_16_16_16:
             dest_pixel_format = MetalRenderTargetCache::kColorFormat;
+            break;
+          case xenos::ColorFormat::k_16_16:
+            if (s_scaled_16bit_color && scaled_snapshot_mode) {
+              if (resolve_info.copy_dest_info.copy_dest_number ==
+                  xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction) {
+                dest_pixel_format = uint64_t(MTLPixelFormatRG16Unorm);
+              } else if (resolve_info.copy_dest_info.copy_dest_number ==
+                         xenos::SurfaceNumberFormat::kSignedRepeatingFraction) {
+                dest_pixel_format = uint64_t(MTLPixelFormatRG16Snorm);
+              }
+            }
+            break;
+          case xenos::ColorFormat::k_16_16_16_16:
+            if (s_scaled_16bit_color && scaled_snapshot_mode) {
+              if (resolve_info.copy_dest_info.copy_dest_number ==
+                  xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction) {
+                dest_pixel_format = uint64_t(MTLPixelFormatRGBA16Unorm);
+              } else if (resolve_info.copy_dest_info.copy_dest_number ==
+                         xenos::SurfaceNumberFormat::kSignedRepeatingFraction) {
+                dest_pixel_format = uint64_t(MTLPixelFormatRGBA16Snorm);
+              }
+            }
             break;
           case xenos::ColorFormat::k_16_16_FLOAT:
             dest_pixel_format = uint64_t(MTLPixelFormatRG16Float);
@@ -17206,7 +17712,26 @@ bool MetalCommandProcessor::IssueCopy() {
             (!resolve_scaled || s_shared_resolve_scaled) &&
             (SharedResolveShadersEnabled() ||
              (array_dest && SharedResolveArraysEnabled()));
+        const auto& dc_lazy = resolve_info.copy_dest_coordinate_info;
+        const uint32_t lazy_extent_bytes =
+            resolve_info.copy_dest_extent_start -
+            resolve_info.copy_dest_base +
+            resolve_info.copy_dest_extent_length;
+        const uint32_t lazy_pitch_aligned =
+            (uint32_t(dc_lazy.pitch_aligned_div_32) << 5)
+                ? (uint32_t(dc_lazy.pitch_aligned_div_32) << 5)
+                : ((rw + 31u) & ~31u);
+        const uint32_t lazy_ox = uint32_t(dc_lazy.offset_x_div_8) << 3;
+        const uint32_t lazy_oy = uint32_t(dc_lazy.offset_y_div_8) << 3;
+        if (!deferred_writebacks_.empty()) {
+          PrepareDeferredWritebacksForOverwrite(
+              snap, resolve_info.copy_dest_base,
+              resolve_info.copy_dest_extent_start,
+              resolve_info.copy_dest_extent_length, rw, rh, strip_y_offset,
+              lazy_pitch_aligned, lazy_ox, lazy_oy);
+        }
         bool color_snap_deferred_outer = false;
+        bool lazy_wb_color = false;
         if (canonical_resolve) {
           // Direct colour resolve: read the open colour attachment instead of
           // packing it into canonical EDRAM first (scope closed at the end of
@@ -17248,12 +17773,56 @@ bool MetalCommandProcessor::IssueCopy() {
           }();
           static const bool s_direct_verify_pre =
               std::getenv("XE_METAL_DIRECT_COLOR_VERIFY") != nullptr;
-          color_snap_deferred_outer =
-              s_resolve_fused_c && snap && canonical_prepared &&
+          if (LazyWritebackEnabled() && snap && canonical_prepared &&
               !shared_resolve_route && GpuResolveScatterEnabled() &&
               !s_no_writeback_pre && s_stage3_pre && dest_int_bits == 0 &&
               !s_direct_verify_pre && shared_memory_ &&
-              !resolve_info.copy_dest_info.copy_dest_array &&
+              !trace_writer_.is_open() && !trace_playback_context() &&
+              lazy_read_callback_handle_ != nullptr && !array_dest &&
+              lazy_extent_bytes > 0) {
+            const uint32_t pre_dest_fmt =
+                uint32_t(resolve_info.copy_dest_info.copy_dest_format);
+            const FormatInfo* pre_fi =
+                FormatInfo::Get(xenos::TextureFormat(pre_dest_fmt));
+            const uint32_t pre_bpp = pre_fi ? (pre_fi->bits_per_pixel >> 3u) : 0;
+            const uint32_t pre_bpp_log2 =
+                pre_bpp ? xe::log2_floor(pre_bpp) : 99u;
+            const bool snap_red_only =
+                canonical_raw_copy &&
+                dest_pixel_format == uint64_t(MTLPixelFormatR32Float);
+            const bool buf_red_only = pre_bpp_log2 == 0u;
+            const bool swap_ok =
+                !(resolve_info.copy_dest_info.copy_dest_swap &&
+                  (snap_red_only != buf_red_only ||
+                   (buf_red_only && pre_dest_fmt == 2u)));
+            id<MTLBuffer> sh_buf =
+                (__bridge id<MTLBuffer>)shared_memory_->GetBuffer();
+            auto dest_range = metal::GuestRange::FromBaseLength(
+                resolve_info.copy_dest_base, lazy_extent_bytes);
+            if (pre_bpp_log2 <= 3u && swap_ok && sh_buf && dest_range &&
+                uint64_t(resolve_info.copy_dest_base) + lazy_extent_bytes <=
+                    sh_buf.length) {
+              bool overlap_non_lazy = false;
+              for (const metal::PendingProducer& p :
+                   SnapshotPendingProducers()) {
+                if (p.range.Overlaps(*dest_range) &&
+                    p.state != metal::TransitState::kGpuCurrentShared &&
+                    p.state != metal::TransitState::kPendingMemexport) {
+                  overlap_non_lazy = true;
+                  break;
+                }
+              }
+              if (!overlap_non_lazy) {
+                lazy_wb_color = true;
+              }
+            }
+          }
+          color_snap_deferred_outer =
+              !lazy_wb_color && s_resolve_fused_c && snap &&
+              canonical_prepared && !shared_resolve_route &&
+              GpuResolveScatterEnabled() && !s_no_writeback_pre &&
+              s_stage3_pre && dest_int_bits == 0 && !s_direct_verify_pre &&
+              shared_memory_ && !resolve_info.copy_dest_info.copy_dest_array &&
               !resolve_info.copy_dest_info.copy_dest_slice;
           if (color_snap_deferred_outer) {
             resolved = true;
@@ -17299,11 +17868,19 @@ bool MetalCommandProcessor::IssueCopy() {
           const auto& dca = resolve_info.copy_dest_coordinate_info;
           uint32_t dest_pitch = uint32_t(dca.pitch_aligned_div_32) << 5;
           uint32_t bpp_log2 =
-              dest_pixel_format == uint64_t(MTLPixelFormatRGBA16Float) ? 3u
+              (dest_pixel_format == uint64_t(MTLPixelFormatRGBA16Float) ||
+               (s_scaled_16bit_color &&
+                (dest_pixel_format == uint64_t(MTLPixelFormatRGBA16Unorm) ||
+                 dest_pixel_format == uint64_t(MTLPixelFormatRGBA16Snorm))))
+                  ? 3u
               : (dest_pixel_format == uint64_t(MTLPixelFormatRGBA8Unorm) ||
                  dest_pixel_format == uint64_t(MTLPixelFormatR32Float) ||
+                 dest_pixel_format == uint64_t(MTLPixelFormatRG16Float) ||
                  (s_scaled_packed_color &&
-                  dest_pixel_format == uint64_t(MTLPixelFormatRGB10A2Unorm)))
+                  dest_pixel_format == uint64_t(MTLPixelFormatRGB10A2Unorm)) ||
+                 (s_scaled_16bit_color &&
+                  (dest_pixel_format == uint64_t(MTLPixelFormatRG16Unorm) ||
+                   dest_pixel_format == uint64_t(MTLPixelFormatRG16Snorm))))
                   ? 2u
                   : 0u;
           if (bpp_log2 && dest_pitch > rw && !dca.offset_x_div_8 &&
@@ -17510,9 +18087,66 @@ bool MetalCommandProcessor::IssueCopy() {
                   ? 1
                   : 0);
         }
-        if (writeback_source_available && !s_no_writeback &&
-            uint64_t(rw) * rh * wb_bpp <= wb_cap &&
-            (canonical_packed || legacy_blit_format)) {
+        if (lazy_wb_color && resolved) {
+          DeferredSnapshotWriteback rec;
+          rec.snapshot = snap;
+          rec.guest_addr = resolve_info.copy_dest_base;
+          rec.extent_start = resolve_info.copy_dest_extent_start;
+          rec.extent_length = resolve_info.copy_dest_extent_length;
+          rec.extent_bytes = lazy_extent_bytes;
+          rec.width = rw;
+          rec.height = rh;
+          rec.strip_y_offset = strip_y_offset;
+          rec.dest_pitch_aligned = lazy_pitch_aligned;
+          rec.dest_offset_x = lazy_ox;
+          rec.dest_offset_y = lazy_oy;
+          rec.dest_height_aligned =
+              uint32_t(dc_lazy.height_aligned_div_32) << 5;
+          rec.dest_format = dest_format;
+          rec.dest_bpp_log2 = wb_bpp_log2;
+          rec.dest_endian =
+              uint32_t(resolve_info.copy_dest_info.copy_dest_endian);
+          rec.dest_number =
+              ResolveNumberFormatEnabled()
+                  ? uint32_t(resolve_info.copy_dest_info.copy_dest_number)
+                  : 0u;
+          rec.layout_swap_rb =
+              uint32_t(resolve_info.copy_dest_info.copy_dest_swap);
+          rec.is_depth = 0u;
+          rec.depth_is_float24 = 0u;
+          rec.draw_index = trace_draw_index_;
+          rec.enqueue_swap = swap_count_;
+          rec.authority_sequence = ++memory_authority_sequence_;
+          rec.full_rect_geometry =
+              dc_lazy.offset_x_div_8 == 0 && dc_lazy.offset_y_div_8 == 0 &&
+              (uint32_t(dc_lazy.pitch_aligned_div_32) << 5) == rw;
+          RegisterDeferredSnapshotWriteback(rec);
+          if (dest_pixel_format == MetalRenderTargetCache::kColorFormat) {
+            ram_color_layouts_[resolve_info.copy_dest_base] = RamColorLayout{
+                uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
+                uint32_t(resolve_info.copy_dest_info.copy_dest_swap),
+                resolve_snapshot_generation_[resolve_info.copy_dest_base]};
+          }
+          if (texture_cache_) {
+            texture_cache_->MarkResolvedTargetRamBacked(
+                resolve_info.copy_dest_base, rw, rh, rec.full_rect_geometry,
+                rec.dest_endian,
+                (lazy_ox == 0 && lazy_oy == 0) ? lazy_pitch_aligned : 0u);
+            if (assembly_snap) {
+              texture_cache_->RegisterScaledAssembly(
+                  assembly_base, assembly_snap, assembly_pitch, rh, assembly_x,
+                  rw, resolve_info.copy_dest_extent_start,
+                  resolve_info.copy_dest_extent_length, rec.dest_endian);
+            }
+            if (parent_snap) {
+              texture_cache_->ExtendResolvedTargetCoverage(
+                  snap, strip_y_offset, rh, resolve_info.copy_dest_extent_start,
+                  resolve_info.copy_dest_extent_length, rec.dest_endian);
+            }
+          }
+        } else if (writeback_source_available && !s_no_writeback &&
+                   uint64_t(rw) * rh * wb_bpp <= wb_cap &&
+                   (canonical_packed || legacy_blit_format)) {
           id<MTLDevice> wb_device = (__bridge id<MTLDevice>)
               static_cast<xe::ui::metal::MetalProvider*>(
                   graphics_system_->provider())
@@ -18070,11 +18704,16 @@ bool MetalCommandProcessor::IssueCopy() {
             // reader prove snapshot/RAM value equivalence for equal-extent
             // fetches.
             if (writeback_encoded && texture_cache_) {
+              const uint32_t wb_pitch_texels =
+                  (dc.offset_x_div_8 == 0 && dc.offset_y_div_8 == 0)
+                      ? (uint32_t(dc.pitch_aligned_div_32) << 5)
+                      : 0u;
               texture_cache_->MarkResolvedTargetRamBacked(
                   resolve_info.copy_dest_base, rw, rh,
                   dc.offset_x_div_8 == 0 && dc.offset_y_div_8 == 0 &&
                       (uint32_t(dc.pitch_aligned_div_32) << 5) == rw,
-                  uint32_t(resolve_info.copy_dest_info.copy_dest_endian));
+                  uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
+                  wb_pitch_texels);
               if (assembly_snap) {
                 // Draw resolution scaling: this column is in its assembly and
                 // in guest RAM.
@@ -18393,8 +19032,26 @@ bool MetalCommandProcessor::IssueCopy() {
           std::getenv("XE_METAL_NO_WRITEBACK") != nullptr;
       static const bool s_resolve_fused_d = metal::ParseMetalEnvironmentFlag(
           std::getenv("XE_METAL_RESOLVE_FUSED"), true);
+      const auto& dc_d_lazy = resolve_info.copy_dest_coordinate_info;
+      const uint32_t lazy_d_extent_bytes =
+          resolve_info.copy_dest_extent_start - resolve_info.copy_dest_base +
+          resolve_info.copy_dest_extent_length;
+      const uint32_t lazy_d_pitch_aligned =
+          (uint32_t(dc_d_lazy.pitch_aligned_div_32) << 5)
+              ? (uint32_t(dc_d_lazy.pitch_aligned_div_32) << 5)
+              : ((rw + 31u) & ~31u);
+      const uint32_t lazy_d_ox = uint32_t(dc_d_lazy.offset_x_div_8) << 3;
+      const uint32_t lazy_d_oy = uint32_t(dc_d_lazy.offset_y_div_8) << 3;
+      if (!deferred_writebacks_.empty()) {
+        PrepareDeferredWritebacksForOverwrite(
+            snap, resolve_info.copy_dest_base,
+            resolve_info.copy_dest_extent_start,
+            resolve_info.copy_dest_extent_length, rw, rh, strip_y_offset,
+            lazy_d_pitch_aligned, lazy_d_ox, lazy_d_oy);
+      }
       bool resolved = false;
       bool depth_snap_deferred = false;
+      bool lazy_wb_depth = false;
       if (snap && render_target_cache_->sample_edram_raster_enabled()) {
         const bool direct_depth =
             render_target_cache_->BeginDirectDepthResolve(
@@ -18415,10 +19072,39 @@ bool MetalCommandProcessor::IssueCopy() {
             direct_depth ||
             render_target_cache_->PrepareCanonicalEdramForResolve(
                 span_base, span_row_length, span_rows, span_pitch);
-        depth_snap_deferred =
-            s_resolve_fused_d && depth_prepared && !s_no_writeback_d &&
+        if (LazyWritebackDepthEnabled() && depth_prepared && !s_no_writeback_d &&
             strip_x_offset == 0 && GpuResolveScatterEnabled() &&
-            shared_memory_ && !resolve_info.copy_dest_info.copy_dest_array &&
+            shared_memory_ && !trace_writer_.is_open() &&
+            !trace_playback_context() &&
+            lazy_read_callback_handle_ != nullptr &&
+            !resolve_info.copy_dest_info.copy_dest_array &&
+            !resolve_info.copy_dest_info.copy_dest_slice &&
+            lazy_d_extent_bytes > 0) {
+          id<MTLBuffer> sh_buf =
+              (__bridge id<MTLBuffer>)shared_memory_->GetBuffer();
+          auto dest_range = metal::GuestRange::FromBaseLength(
+              resolve_info.copy_dest_base, lazy_d_extent_bytes);
+          if (sh_buf && dest_range &&
+              uint64_t(resolve_info.copy_dest_base) + lazy_d_extent_bytes <=
+                  sh_buf.length) {
+            bool overlap_non_lazy = false;
+            for (const metal::PendingProducer& p : SnapshotPendingProducers()) {
+              if (p.range.Overlaps(*dest_range) &&
+                  p.state != metal::TransitState::kGpuCurrentShared) {
+                overlap_non_lazy = true;
+                break;
+              }
+            }
+            if (!overlap_non_lazy) {
+              lazy_wb_depth = true;
+            }
+          }
+        }
+        depth_snap_deferred =
+            !lazy_wb_depth && s_resolve_fused_d && depth_prepared &&
+            !s_no_writeback_d && strip_x_offset == 0 &&
+            GpuResolveScatterEnabled() && shared_memory_ &&
+            !resolve_info.copy_dest_info.copy_dest_array &&
             !resolve_info.copy_dest_info.copy_dest_slice;
         if (depth_snap_deferred) {
           resolved = true;
@@ -18466,7 +19152,35 @@ bool MetalCommandProcessor::IssueCopy() {
       // above the skipped exports). Blit the R32F snapshot to staging; the
       // canonical path stages the selected raw D24S8/D24FS8 word (including
       // stencil); the legacy fallback still packs its R32F snapshot.
-      if (resolved && !s_no_writeback_d) {
+      if (lazy_wb_depth && resolved) {
+        DeferredSnapshotWriteback rec;
+        rec.snapshot = snap;
+        rec.guest_addr = resolve_info.copy_dest_base;
+        rec.extent_start = resolve_info.copy_dest_extent_start;
+        rec.extent_length = resolve_info.copy_dest_extent_length;
+        rec.extent_bytes = lazy_d_extent_bytes;
+        rec.width = rw;
+        rec.height = rh;
+        rec.strip_y_offset = strip_y_offset;
+        rec.dest_pitch_aligned = lazy_d_pitch_aligned;
+        rec.dest_offset_x = lazy_d_ox;
+        rec.dest_offset_y = lazy_d_oy;
+        rec.dest_height_aligned =
+            uint32_t(dc_d_lazy.height_aligned_div_32) << 5;
+        rec.dest_format = 0u;
+        rec.dest_bpp_log2 = 2u;
+        rec.dest_endian =
+            uint32_t(resolve_info.copy_dest_info.copy_dest_endian);
+        rec.dest_number = 0u;
+        rec.layout_swap_rb = 0u;
+        rec.is_depth = 1u;
+        rec.depth_is_float24 = is_float24 ? 1u : 0u;
+        rec.draw_index = trace_draw_index_;
+        rec.enqueue_swap = swap_count_;
+        rec.authority_sequence = ++memory_authority_sequence_;
+        rec.full_rect_geometry = false;
+        RegisterDeferredSnapshotWriteback(rec);
+      } else if (resolved && !s_no_writeback_d) {
         id<MTLDevice> wb_device = ((__bridge id<MTLTexture>)snap).device;
         // The staging buffer is allocated only when the GPU-resident scatter
         // below cannot take the resolve: a 720p depth resolve is a 3.6 MB
@@ -22290,6 +23004,14 @@ bool MetalCommandProcessor::ResolveRamConsumerDependencies(
   if (requested_ranges.empty()) {
     return true;
   }
+  if (!deferred_writebacks_.empty() && !lazy_full_domain_request_) {
+    const bool from_cpu =
+        consumer != metal::ConsumerKind::kTexture &&
+        consumer != metal::ConsumerKind::kVertex;
+    for (const metal::GuestRange& r : requested_ranges.ranges()) {
+      MaterializeDeferredWritebacksForRange(r.start(), r.length(), from_cpu);
+    }
+  }
 
   metal::ConsumerDecision decision = QueryPendingProducerDependencies(
       consumer, metal::ConsumerRequest::Uniform(requested_ranges));
@@ -22444,6 +23166,10 @@ bool MetalCommandProcessor::PrepareGuestMemoryForHostRead(
     uint32_t guest_address, uint32_t length) {
   if (!length) {
     return true;
+  }
+  if (!deferred_writebacks_.empty() && !lazy_full_domain_request_) {
+    MaterializeDeferredWritebacksForRange(guest_address, length,
+                                          /*from_cpu=*/true);
   }
   std::optional<metal::GuestRange> exact_range =
       metal::GuestRange::FromExactBaseLength(guest_address, length);
@@ -22924,11 +23650,15 @@ uint64_t MetalCommandProcessor::WaitRegMemStallUs() const {
 }
 
 void MetalCommandProcessor::OnWaitRegMemStalled() {
+  ServiceLazyCommitRequest();
   CommitOpenFaultableWork(false);
 }
 
 bool MetalCommandProcessor::FlushPendingWritebacksForWait(
     uint32_t guest_address) {
+  if (!deferred_writebacks_.empty()) {
+    MaterializeDeferredWritebacksForRange(guest_address, 4, /*from_cpu=*/true);
+  }
   // A wait blocks the command stream before swap, so an intersecting deferred
   // producer must converge now. The common executor retires only the selected
   // records; disjoint resolve/memexport traffic keeps its normal swap cadence.
@@ -22941,6 +23671,7 @@ bool MetalCommandProcessor::FlushPendingWritebacksForWait(
 void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                                       uint32_t frontbuffer_width,
                                       uint32_t frontbuffer_height) {
+  ServiceLazyCommitRequest();
   // Diagnostic (XE_METAL_STALE_SCAN=<swaps>): every N swaps, with the GPU
   // idle, compare the shared buffer's uploaded pages against guest RAM and
   // log the ranges that differ (a guest write the invalidation missed).

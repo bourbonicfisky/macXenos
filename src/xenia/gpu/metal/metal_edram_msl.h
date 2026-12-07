@@ -2249,13 +2249,100 @@ inline float4 xe_resolve_fused_snapshot_value(float4 value,
   }
   return value;
 }
+inline float4 xe_direct_read_color_1x(texture2d<float, access::read> t,
+                                      constant CanonicalResolveParams& p,
+                                      uint rt_format, uint2 pixel,
+                                      uint sample) {
+  if (rt_format == p.color_format) {
+    if (rt_format == 0u || rt_format == 2u) {
+      uint guest_sample;
+      return t.read(xe_direct_slot(p, pixel, sample, guest_sample));
+    }
+    if (rt_format == 14u) {
+      uint guest_sample;
+      return float4(t.read(xe_direct_slot(p, pixel, sample, guest_sample)).r,
+                    0.0, 0.0, 0.0);
+    }
+  }
+  return xe_direct_unpack_words(
+      xe_direct_words_1x(t, p, rt_format, pixel, sample), p);
+}
+inline float4 xe_direct_read_color_ms(texture2d_ms<float, access::read> t,
+                                      constant CanonicalResolveParams& p,
+                                      uint rt_format, uint2 pixel,
+                                      uint sample) {
+  if (rt_format == p.color_format) {
+    if (rt_format == 0u || rt_format == 2u) {
+      uint guest_sample;
+      uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+      return t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample));
+    }
+    if (rt_format == 14u) {
+      uint guest_sample;
+      uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+      return float4(
+          t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample)).r,
+          0.0, 0.0, 0.0);
+    }
+  }
+  return xe_direct_unpack_words(
+      xe_direct_words_ms(t, p, rt_format, pixel, sample), p);
+}
+inline float4 xe_direct_read_color_64_1x(texture2d<float, access::read> t,
+                                         constant CanonicalResolveParams& p,
+                                         uint rt_format, uint2 pixel,
+                                         uint sample) {
+  if (rt_format == p.color_format && rt_format == 15u) {
+    uint guest_sample;
+    return float4(t.read(xe_direct_slot(p, pixel, sample, guest_sample)).rg,
+                  0.0, 0.0);
+  }
+  return xe_direct_unpack_words(
+      xe_direct_words_64_1x(t, p, rt_format, pixel, sample), p);
+}
+inline float4 xe_direct_read_color_64_ms(texture2d_ms<float, access::read> t,
+                                         constant CanonicalResolveParams& p,
+                                         uint rt_format, uint2 pixel,
+                                         uint sample) {
+  if (rt_format == p.color_format && rt_format == 15u) {
+    uint guest_sample;
+    uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+    return float4(
+        t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample)).rg,
+        0.0, 0.0);
+  }
+  return xe_direct_unpack_words(
+      xe_direct_words_64_ms(t, p, rt_format, pixel, sample), p);
+}
+inline float4 xe_direct_read_color_raw_1x(texture2d<uint, access::read> t,
+                                          constant CanonicalResolveParams& p,
+                                          uint rt_format, uint2 pixel,
+                                          uint sample) {
+  return xe_direct_unpack_words(
+      xe_direct_words_raw_1x(t, p, rt_format, pixel, sample), p);
+}
+inline float4 xe_direct_read_color_raw_ms(texture2d_ms<uint, access::read> t,
+                                          constant CanonicalResolveParams& p,
+                                          uint rt_format, uint2 pixel,
+                                          uint sample) {
+  return xe_direct_unpack_words(
+      xe_direct_words_raw_ms(t, p, rt_format, pixel, sample), p);
+}
+inline float4 xe_direct_read_color_64_raw_1x(texture2d<uint, access::read> t,
+                                             constant CanonicalResolveParams& p,
+                                             uint rt_format, uint2 pixel,
+                                             uint sample) {
+  return xe_direct_unpack_words(
+      xe_direct_words_64_raw_1x(t, p, rt_format, pixel, sample), p);
+}
+inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
+                                             constant CanonicalResolveParams& p,
+                                             uint rt_format, uint2 pixel,
+                                             uint sample) {
+  return xe_direct_unpack_words(
+      xe_direct_words_64_raw_ms(t, p, rt_format, pixel, sample), p);
+}
 #define XE_DIRECT_COLOR_KERNELS(SUFFIX, TEX_T)                                 \
-  inline float4 xe_direct_read_color_##SUFFIX(                                 \
-      TEX_T t, constant CanonicalResolveParams& p, uint rt_format,             \
-      uint2 pixel, uint sample) {                                              \
-    return xe_direct_unpack_words(                                             \
-        xe_direct_words_##SUFFIX(t, p, rt_format, pixel, sample), p);          \
-  }                                                                            \
   inline float4 xe_direct_color_value_##SUFFIX(                                \
       TEX_T t, constant CanonicalResolveParams& p, uint rt_format,             \
       uint2 source) {                                                          \
@@ -2916,6 +3003,97 @@ XE_DIRECT_DEPTH_KERNELS(1x, depth2d<float XE_COMMA access::read>,
                         texture2d<uint XE_COMMA access::read>)
 XE_DIRECT_DEPTH_KERNELS(ms, depth2d_ms<float XE_COMMA access::read>,
                         texture2d_ms<uint XE_COMMA access::read>)
+// On-demand 1x guest-RAM scatter from a scaled resolve snapshot
+// (XE_METAL_LAZY_WRITEBACK): invoked only when a CPU read, VFETCH, or unscaled
+// texture fetch actually consumes a deferred resolve's guest-RAM range.
+struct SnapshotScatterParams {
+  uint width;
+  uint height;
+  uint strip_y_offset;
+  uint dest_base;
+  uint dest_pitch_aligned;
+  uint dest_offset_x;
+  uint dest_offset_y;
+  uint dest_extent_bytes;
+  uint dest_format;
+  uint dest_bpp_log2;
+  uint dest_endian;
+  uint dest_number;
+  uint depth_is_float24;
+  uint pad0;
+};
+kernel void scatter_snapshot_color_to_ram(
+    texture2d_array<float, access::read> snapshot [[texture(0)]],
+    device uchar* destination [[buffer(0)]],
+    constant SnapshotScatterParams& p [[buffer(1)]],
+    uint2 gid [[thread_position_in_grid]]) {
+  if (gid.x >= p.width || gid.y >= p.height) {
+    return;
+  }
+  uint2 scale = xe_resolution_scale();
+  uint2 host = uint2(gid.x * scale.x + (scale.x >> 1u),
+                     (p.strip_y_offset + gid.y) * scale.y + (scale.y >> 1u));
+  float4 val = snapshot.read(host, 0u);
+  uint2 texel = uint2(p.dest_offset_x + gid.x, p.dest_offset_y + gid.y);
+  uint off = xe_tiled2d_offset(texel.x, texel.y, p.dest_pitch_aligned,
+                               p.dest_bpp_log2);
+  uint bpp = 1u << p.dest_bpp_log2;
+  if (p.dest_extent_bytes != 0u && off + bpp > p.dest_extent_bytes) {
+    return;
+  }
+  uint byte_offset = p.dest_base + off;
+  switch (p.dest_bpp_log2) {
+    case 0u:
+      destination[byte_offset] =
+          uchar(xe_resolve_pack_fixed(val.r, 8u, p.dest_number));
+      break;
+    case 1u: {
+      ushort packed =
+          xe_resolve_pack_16bpp(val, p.dest_format, p.dest_number);
+      if (p.dest_endian == 1u) packed = ushort((packed << 8u) | (packed >> 8u));
+      *reinterpret_cast<device ushort*>(destination + byte_offset) = packed;
+      break;
+    }
+    case 2u:
+      *reinterpret_cast<device uint*>(destination + byte_offset) =
+          xe_resolve_endian32(
+              xe_resolve_pack_32bpp(val, p.dest_format, p.dest_number),
+              p.dest_endian);
+      break;
+    case 3u:
+      *reinterpret_cast<device uint2*>(destination + byte_offset) =
+          xe_resolve_endian64(
+              xe_resolve_pack_64bpp(val, p.dest_format, p.dest_number),
+              p.dest_endian);
+      break;
+    default:
+      *reinterpret_cast<device uint4*>(destination + byte_offset) =
+          xe_resolve_endian128(as_type<uint4>(val), p.dest_endian);
+      break;
+  }
+}
+kernel void scatter_snapshot_depth_to_ram(
+    texture2d_array<float, access::read> snapshot [[texture(0)]],
+    device uchar* destination [[buffer(0)]],
+    constant SnapshotScatterParams& p [[buffer(1)]],
+    uint2 gid [[thread_position_in_grid]]) {
+  if (gid.x >= p.width || gid.y >= p.height) {
+    return;
+  }
+  uint2 scale = xe_resolution_scale();
+  uint2 host = uint2(gid.x * scale.x + (scale.x >> 1u),
+                     (p.strip_y_offset + gid.y) * scale.y + (scale.y >> 1u));
+  float d = snapshot.read(host, 0u).r;
+  uint2 texel = uint2(p.dest_offset_x + gid.x, p.dest_offset_y + gid.y);
+  uint off = xe_tiled2d_offset(texel.x, texel.y, p.dest_pitch_aligned, 2u);
+  if (p.dest_extent_bytes != 0u && off + 4u > p.dest_extent_bytes) {
+    return;
+  }
+  uint d24 = xe_host_to_depth_d24(d, p.depth_is_float24 != 0u ? 2u : 1u);
+  uint word = d24 << 8u;
+  *reinterpret_cast<device uint*>(destination + p.dest_base + off) =
+      xe_resolve_endian32(word, p.dest_endian);
+}
 // Canonical clear scatter. One gid is one host pixel and one physical MSAA
 // sample; it writes the clear word(s) straight into the surface's own sample
 // layout (including depth's 40-column swap via surface.is_depth), so a cleared

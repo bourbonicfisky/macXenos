@@ -255,6 +255,12 @@ class MetalSharedMemory : public SharedMemory {
   void SetTracePublishCallback(std::function<void(uint32_t, uint32_t)> cb) {
     trace_publish_callback_ = std::move(cb);
   }
+  // Called before GPU-consumer RequestConsumedRange / RequestVertexFetchRange
+  // so deferred snapshot-to-RAM resolve writebacks (XE_METAL_LAZY_WRITEBACK)
+  // can materialize on demand into shared_memory_ before being read.
+  void SetPreConsumeRangeCallback(std::function<void(uint32_t, uint32_t)> cb) {
+    pre_consume_range_callback_ = std::move(cb);
+  }
 
   // RequestRange plus recording [start, start+length) as consumed by the
   // current frame for the hazard detection above.
@@ -546,6 +552,7 @@ class MetalSharedMemory : public SharedMemory {
   std::function<uint64_t(uint32_t, uint32_t)> staged_upload_callback_;
   GpuCurrentSpanProvider gpu_current_span_provider_;
   std::function<void(uint32_t, uint32_t)> trace_publish_callback_;
+  std::function<void(uint32_t, uint32_t)> pre_consume_range_callback_;
   uint64_t upload_bytes_skipped_gpu_current_ = 0;
   uint64_t staged_uploads_ = 0;
   uint64_t staged_upload_bytes_ = 0;

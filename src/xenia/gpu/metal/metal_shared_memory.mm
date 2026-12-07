@@ -307,6 +307,9 @@ bool MetalSharedMemory::RequestConsumedRange(uint32_t start, uint32_t length) {
   if (!length) {
     return true;
   }
+  if (pre_consume_range_callback_) {
+    pre_consume_range_callback_(start, length);
+  }
   // RequestRange uploads only the pages invalidated since their last use; a
   // hazard flush (see UploadRanges) may run inside.
   bool result = RequestRange(start, length);
@@ -779,6 +782,9 @@ bool MetalSharedMemory::RequestVertexFetchRange(uint32_t start, uint32_t length,
   *rename_out = VfetchRename{};
   if (!length) {
     return true;
+  }
+  if (pre_consume_range_callback_) {
+    pre_consume_range_callback_(start, length);
   }
   rename_context_ = true;
   rename_request_start_ = start;

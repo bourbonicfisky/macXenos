@@ -449,6 +449,28 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       void* destination_buffer, uint32_t width, uint32_t height,
       uint32_t dest_endian, const CanonicalScatterDest& scatter,
       ResolveForward* forward = nullptr);
+  struct SnapshotScatterParams {
+    uint32_t width;
+    uint32_t height;
+    uint32_t strip_y_offset;
+    uint32_t dest_base;
+    uint32_t dest_pitch_aligned;
+    uint32_t dest_offset_x;
+    uint32_t dest_offset_y;
+    uint32_t dest_extent_bytes;
+    uint32_t dest_format;
+    uint32_t dest_bpp_log2;
+    uint32_t dest_endian;
+    uint32_t dest_number;
+    uint32_t depth_is_float24;
+    uint32_t pad0;
+  };
+  bool EncodeSnapshotScatterToRam(const void* command_buffer, void* snapshot,
+                                  void* destination_buffer, bool is_depth,
+                                  const SnapshotScatterParams& params);
+  void SetSnapshotRetireCallback(std::function<void(void*)> cb) {
+    snapshot_retire_callback_ = std::move(cb);
+  }
   bool PerformCanonicalResolveClear(
       const void* command_buffer, uint32_t span_base,
       uint32_t row_length_used, uint32_t rows, uint32_t span_pitch,
@@ -1384,6 +1406,8 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   void* canonical_color_fused_fwd_pipeline_ = nullptr;
   void* canonical_depth_fused_pipeline_ = nullptr;
   void* canonical_depth_fused_fwd_pipeline_ = nullptr;
+  void* snapshot_scatter_color_pipeline_ = nullptr;
+  void* snapshot_scatter_depth_pipeline_ = nullptr;
   // Direct depth resolve: authoritative depth attachment + lazy stencil view.
   void* direct_depth_source_ = nullptr;   // MetalRenderTarget*
   void* direct_depth_texture_ = nullptr;  // id<MTLTexture>, unretained
@@ -1555,6 +1579,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   std::vector<std::pair<uint64_t, void*>> deferred_texture_releases_;
   std::function<bool(void*)> deferred_release_guard_;
   std::function<void*(void*)> snapshot_texture_allocator_;
+  std::function<void(void*)> snapshot_retire_callback_;
 
   // Scratch for GetResolveCopyRectanglesToDump.
   std::vector<ResolveCopyDumpRectangle> resolve_dump_rectangles_;

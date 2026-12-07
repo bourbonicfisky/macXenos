@@ -91,7 +91,8 @@ class MetalTextureCache {
   // fallback for dests the writer can't encode — e.g. 64bpp HDR).
   void MarkResolvedTargetRamBacked(uint32_t base, uint32_t wb_width,
                                    uint32_t wb_height, bool full_rect_geometry,
-                                   uint32_t wb_endian);
+                                   uint32_t wb_endian,
+                                   uint32_t wb_pitch_texels = 0);
   // Draw resolution scaling: the session scale (snapshot textures are the
   // guest size times it), enabling scaled-cover serving above 1x.
   void SetDrawResolutionScale(uint32_t scale_x, uint32_t scale_y) {
@@ -742,6 +743,7 @@ class MetalTextureCache {
     // column writes) clear this and keep the exact-address RAM path.
     bool full_rect = false;
     uint32_t wb_endian = 0;
+    uint32_t wb_pitch_texels = 0;
     // Immutable properties of `texture` (an MTLTexture never changes size or
     // format), cached wherever `texture` is assigned: the per-binding serve
     // classification read them through Objective-C on every draw (Burnout:
