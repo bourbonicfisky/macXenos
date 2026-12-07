@@ -5439,8 +5439,9 @@ bool MetalCommandProcessor::LazyWritebackDepthEnabled() const {
 void MetalCommandProcessor::PrepareDeferredWritebacksForOverwrite(
     void* snapshot, uint32_t dest_base, uint32_t extent_start,
     uint32_t extent_length, uint32_t width, uint32_t height,
-    uint32_t strip_y_offset, uint32_t dest_pitch_aligned,
-    uint32_t dest_offset_x, uint32_t dest_offset_y) {
+    uint32_t strip_x_offset, uint32_t strip_y_offset,
+    uint32_t dest_pitch_aligned, uint32_t dest_offset_x,
+    uint32_t dest_offset_y) {
   if (deferred_writebacks_.empty() || materializing_deferred_writebacks_) {
     return;
   }
@@ -5478,6 +5479,8 @@ void MetalCommandProcessor::PrepareDeferredWritebacksForOverwrite(
       }
     }
   }
+  static const bool s_exact_retire = metal::ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_LAZY_WB_EXACT_RETIRE"), true);
   std::vector<uint64_t> retired_seqs;
   for (size_t i = 0; i < deferred_writebacks_.size();) {
     DeferredSnapshotWriteback& d = deferred_writebacks_[i];
@@ -5488,7 +5491,14 @@ void MetalCommandProcessor::PrepareDeferredWritebacksForOverwrite(
         dest_offset_x <= d.dest_offset_x && dest_offset_y <= d.dest_offset_y &&
         dest_offset_x + width >= d.dest_offset_x + d.width &&
         dest_offset_y + height >= d.dest_offset_y + d.height;
-    if (exact_full_cover) {
+    // A full-pitch contiguous resolve completely overwrites every byte in
+    // [new_start, new_end), so any older deferred writeback wholly contained
+    // inside it is dead even if its dimensions/pitch differed.
+    const bool full_ram_cover =
+        s_exact_retire && dest_offset_x == 0u && width >= dest_pitch_aligned &&
+        extent_length && d.extent_length && new_start <= d_start &&
+        new_end >= d_end;
+    if (exact_full_cover || full_ram_cover) {
       retired_seqs.push_back(d.authority_sequence);
       if (d.snapshot) {
         id<MTLTexture> rel = (__bridge_transfer id<MTLTexture>)d.snapshot;
@@ -5500,7 +5510,9 @@ void MetalCommandProcessor::PrepareDeferredWritebacksForOverwrite(
     }
     const bool same_snap_overlap =
         snapshot && d.snapshot == snapshot &&
-        !(strip_y_offset + height <= d.strip_y_offset ||
+        !(strip_x_offset + width <= d.strip_x_offset ||
+          strip_x_offset >= d.strip_x_offset + d.width ||
+          strip_y_offset + height <= d.strip_y_offset ||
           strip_y_offset >= d.strip_y_offset + d.height);
     const bool ram_overlap =
         extent_length && d.extent_length && d_start < new_end &&
@@ -17676,9 +17688,23 @@ bool MetalCommandProcessor::IssueCopy() {
                    s_snapshots_skipped, resolve_info.copy_dest_base, rw, rh);
           }
         }
+        if (!deferred_writebacks_.empty()) {
+          const auto& dc_pre = resolve_info.copy_dest_coordinate_info;
+          const uint32_t pre_pitch =
+              (uint32_t(dc_pre.pitch_aligned_div_32) << 5)
+                  ? (uint32_t(dc_pre.pitch_aligned_div_32) << 5)
+                  : ((rw + 31u) & ~31u);
+          PrepareDeferredWritebacksForOverwrite(
+              nullptr, resolve_info.copy_dest_base,
+              resolve_info.copy_dest_extent_start,
+              resolve_info.copy_dest_extent_length, rw, rh, 0u, strip_y_offset,
+              pre_pitch, uint32_t(dc_pre.offset_x_div_8) << 3,
+              uint32_t(dc_pre.offset_y_div_8) << 3);
+        }
         if (!snap && !skip_snapshot) {
           snap = render_target_cache_->EnsureResolveSnapshot(
-              resolve_info.copy_dest_base, rw, rh, dest_pixel_format);
+              resolve_info.copy_dest_base, rw, rh, dest_pixel_format,
+              /*full_overwrite=*/true);
           is_new_snapshot = snap != nullptr;
           strip_y_offset = 0;
         }
@@ -17762,7 +17788,7 @@ bool MetalCommandProcessor::IssueCopy() {
           PrepareDeferredWritebacksForOverwrite(
               snap, resolve_info.copy_dest_base,
               resolve_info.copy_dest_extent_start,
-              resolve_info.copy_dest_extent_length, rw, rh, strip_y_offset,
+              resolve_info.copy_dest_extent_length, rw, rh, 0u, strip_y_offset,
               lazy_pitch_aligned, lazy_ox, lazy_oy);
         }
         bool color_snap_deferred_outer = false;
@@ -17854,6 +17880,8 @@ bool MetalCommandProcessor::IssueCopy() {
           }
           color_snap_deferred_outer =
               !lazy_wb_color && s_resolve_fused_c && snap &&
+              (((__bridge id<MTLTexture>)snap).usage &
+               MTLTextureUsageShaderWrite) &&
               canonical_prepared && !shared_resolve_route &&
               GpuResolveScatterEnabled() && !s_no_writeback_pre &&
               s_stage3_pre && dest_int_bits == 0 && !s_direct_verify_pre &&
@@ -19062,9 +19090,24 @@ bool MetalCommandProcessor::IssueCopy() {
           }
         }
       }
+      if (!deferred_writebacks_.empty()) {
+        const auto& dc_d_pre = resolve_info.copy_dest_coordinate_info;
+        const uint32_t pre_d_pitch =
+            (uint32_t(dc_d_pre.pitch_aligned_div_32) << 5)
+                ? (uint32_t(dc_d_pre.pitch_aligned_div_32) << 5)
+                : ((rw + 31u) & ~31u);
+        PrepareDeferredWritebacksForOverwrite(
+            nullptr, resolve_info.copy_dest_base,
+            resolve_info.copy_dest_extent_start,
+            resolve_info.copy_dest_extent_length, rw, rh, strip_x_offset,
+            strip_y_offset, pre_d_pitch,
+            uint32_t(dc_d_pre.offset_x_div_8) << 3,
+            uint32_t(dc_d_pre.offset_y_div_8) << 3);
+      }
       if (!snap) {
         snap = render_target_cache_->EnsureResolveSnapshot(
-            resolve_info.copy_dest_base, rw, rh, MTLPixelFormatR32Float);
+            resolve_info.copy_dest_base, rw, rh, MTLPixelFormatR32Float,
+            /*full_overwrite=*/true);
         is_new_snapshot = snap != nullptr;
         strip_y_offset = 0;
       }
@@ -19091,8 +19134,8 @@ bool MetalCommandProcessor::IssueCopy() {
         PrepareDeferredWritebacksForOverwrite(
             snap, resolve_info.copy_dest_base,
             resolve_info.copy_dest_extent_start,
-            resolve_info.copy_dest_extent_length, rw, rh, strip_y_offset,
-            lazy_d_pitch_aligned, lazy_d_ox, lazy_d_oy);
+            resolve_info.copy_dest_extent_length, rw, rh, strip_x_offset,
+            strip_y_offset, lazy_d_pitch_aligned, lazy_d_ox, lazy_d_oy);
       }
       bool resolved = false;
       bool depth_snap_deferred = false;
@@ -19147,6 +19190,8 @@ bool MetalCommandProcessor::IssueCopy() {
         }
         depth_snap_deferred =
             !lazy_wb_depth && s_resolve_fused_d && depth_prepared &&
+            (((__bridge id<MTLTexture>)snap).usage &
+             MTLTextureUsageShaderWrite) &&
             !s_no_writeback_d && strip_x_offset == 0 &&
             GpuResolveScatterEnabled() && shared_memory_ &&
             !resolve_info.copy_dest_info.copy_dest_array &&
@@ -19206,6 +19251,7 @@ bool MetalCommandProcessor::IssueCopy() {
         rec.extent_bytes = lazy_d_extent_bytes;
         rec.width = rw;
         rec.height = rh;
+        rec.strip_x_offset = strip_x_offset;
         rec.strip_y_offset = strip_y_offset;
         rec.dest_pitch_aligned = lazy_d_pitch_aligned;
         rec.dest_offset_x = lazy_d_ox;

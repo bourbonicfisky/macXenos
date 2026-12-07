@@ -512,7 +512,8 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // --- RT-as-texture snapshot bridge (kept from bring-up; stage 3 replaces
   // it with direct guest-memory resolves) ---
   void* EnsureResolveSnapshot(uint32_t dest_base, uint32_t width,
-                              uint32_t height, uint64_t pixel_format);
+                              uint32_t height, uint64_t pixel_format,
+                              bool full_overwrite = false);
   // Draw resolution scaling: the snapshot assembling the columns of a
   // destination wider than its resolves (SF4 resolves a 1280-pitch scene as
   // 544-wide columns at adjusted bases), keyed apart from the per-resolve
@@ -881,6 +882,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   struct MsaaCompanionMemo {
     bool valid = false;
     uint64_t epoch = 0;
+    uint64_t authority_version = 0;
     RenderTarget* used[xenos::kMaxColorRenderTargets + 1] = {};
     RenderTarget* accumulated[xenos::kMaxColorRenderTargets + 1] = {};
     uint32_t lengths[xenos::kMaxColorRenderTargets + 1] = {};
@@ -1397,6 +1399,8 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   uint32_t direct_color_variant_ = 0;  // 0..7
   uint32_t direct_color_rt_format_ = 0;
   void* direct_color_cs_pipelines_[8] = {};
+  std::unordered_map<uint64_t, void*> direct_color_fs_pipelines_;
+  std::unordered_map<uint64_t, void*> direct_depth_fs_pipelines_;
   void* direct_color_packed_pipelines_[8] = {};
   void* canonical_color_packed_resolve_pipeline_ = nullptr;
   // Resolve forwarding variants of the scatter kernels.
@@ -1537,11 +1541,21 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   void* resolve_copy_library_ = nullptr;  // id<MTLLibrary>.
   std::unordered_map<uint64_t, void*> resolve_copy_pipelines_;
 
+  struct SnapshotVariant {
+    void* texture = nullptr;  // id<MTLTexture>, retained.
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint64_t pixel_format = 0;
+  };
   struct Snapshot {
-    void* texture;  // id<MTLTexture>, retained.
-    uint32_t width;
-    uint32_t height;
-    uint64_t pixel_format;
+    void* texture = nullptr;  // id<MTLTexture>, retained.
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint64_t pixel_format = 0;
+    // Bounded spare textures at different (width, height, format) for this
+    // guest base so transient EDRAM resolve pools that alternate sizes do not
+    // allocate/clear/retire textures every frame.
+    std::vector<SnapshotVariant> spares;
   };
   // Keyed by (dest_base << 1) | is_r32f — color and depth snapshots at the
   // same guest base coexist (JC2 resolves both to one base). Assembly
@@ -1554,8 +1568,10 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // The snapshot texture at `snap_key`, created or replaced (exact-size reuse,
   // in-flight-safe retirement) at the draw resolution scale.
   static bool SnapshotComputeEnabled();
+  bool CompressSnapshotsEnabled() const;
   void* EnsureSnapshotTexture(uint64_t snap_key, uint32_t width,
-                              uint32_t height, uint64_t pixel_format);
+                              uint32_t height, uint64_t pixel_format,
+                              bool skip_initial_clear = false);
 
   // Same-frame c2d->d2c ping-pong detection (Sonic's DoF bit-transport: a
   // color key lends tiles to a depth key, one depth pass writes a packed

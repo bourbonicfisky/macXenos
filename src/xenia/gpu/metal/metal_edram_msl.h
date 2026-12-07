@@ -2461,6 +2461,21 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
                        xe_resolve_snapshot_source(p, host_dest, dest)), p),    \
                    host_dest, 0u);                                             \
   }                                                                            \
+  fragment float4 resolve_direct_color_fs_##SUFFIX(                            \
+      ColorVOut in [[stage_in]],                                               \
+      TEX_T source_texture [[texture(1)]],                                     \
+      constant CanonicalResolveParams& p [[buffer(1)]],                        \
+      constant uint& rt_format [[buffer(3)]]) {                                \
+    uint2 host_dest = uint2(in.pos.xy);                                        \
+    uint2 dest = host_dest / xe_resolution_scale();                            \
+    if (dest.x >= p.width || dest.y < p.dest_y ||                              \
+        dest.y - p.dest_y >= p.height) {                                       \
+      discard_fragment();                                                      \
+    }                                                                          \
+    return xe_resolve_snapshot_value(xe_direct_color_value_##SUFFIX(           \
+               source_texture, p, rt_format,                                   \
+               xe_resolve_snapshot_source(p, host_dest, dest)), p);            \
+  }                                                                            \
   kernel void resolve_direct_color_packed_##SUFFIX(                            \
       TEX_T source_texture [[texture(0)]],                                     \
       device uchar* destination [[buffer(1)]],                                 \
@@ -2912,6 +2927,21 @@ inline uint xe_direct_depth_word_ms(depth2d_ms<float, access::read> dtex,
                    xe_resolve_snapshot_source(p, host_dest, dest)),            \
                0.0, 0.0, 0.0),                                                 \
         host_dest, 0u);                                                        \
+  }                                                                            \
+  fragment float4 resolve_direct_depth_fs_##SUFFIX(                            \
+      ColorVOut in [[stage_in]],                                               \
+      DTEX_T depth_tex [[texture(1)]],                                         \
+      constant CanonicalResolveParams& p [[buffer(1)]]) {                      \
+    uint2 host_dest = uint2(in.pos.xy);                                        \
+    uint2 dest = host_dest / xe_resolution_scale();                            \
+    if (dest.x >= p.width || dest.y < p.dest_y ||                              \
+        dest.y - p.dest_y >= p.height) {                                       \
+      discard_fragment();                                                      \
+    }                                                                          \
+    return float4(xe_direct_snapshot_depth_##SUFFIX(                           \
+                      depth_tex, p,                                            \
+                      xe_resolve_snapshot_source(p, host_dest, dest)),         \
+                  0.0, 0.0, 0.0);                                              \
   }                                                                            \
   kernel void resolve_direct_depth_raw_##SUFFIX(                               \
       DTEX_T depth_tex [[texture(0)]],                                         \
