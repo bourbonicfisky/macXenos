@@ -211,14 +211,14 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       uint32_t flags = xe::load_and_swap<uint32_t>(buffer + 0x4);
       uint32_t num_slots_public = xe::load_and_swap<uint32_t>(buffer + 0x8);
       uint32_t num_slots_private = xe::load_and_swap<uint32_t>(buffer + 0xC);
-      uint32_t user_xuid = xe::load_and_swap<uint32_t>(buffer + 0x10);
+      uint32_t user_index = xe::load_and_swap<uint32_t>(buffer + 0x10);
       uint32_t session_info_ptr = xe::load_and_swap<uint32_t>(buffer + 0x14);
       uint32_t nonce_ptr = xe::load_and_swap<uint32_t>(buffer + 0x18);
 
       XELOGD(
           "XGISessionCreateImpl({:08X}, {:08X}, {}, {}, {:08X}, {:08X}, "
           "{:08X})",
-          session_ptr, flags, num_slots_public, num_slots_private, user_xuid,
+          session_ptr, flags, num_slots_public, num_slots_private, user_index,
           session_info_ptr, nonce_ptr);
 
       // 584107FB expects offline session creation using flags 0 to succeed
@@ -258,51 +258,121 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
                xe::load_and_swap<uint64_t>(info));
       }
 
+      // Keep what the session was created with for XSessionModify and
+      // XSessionGetDetails.
+      if (auto session = XSession::FromGuest(kernel_state_, session_ptr)) {
+        session->Create(flags, user_index, num_slots_public, num_slots_private,
+                        session_info_ptr, nonce_ptr);
+      } else {
+        XELOGW("XGISessionCreateImpl: {:08X} is not a session object",
+               session_ptr);
+      }
       return X_E_SUCCESS;
     }
     case 0x000B0011: {
-      XELOGD("XGISessionDelete({:08X}, {:08X}), implemented in netplay",
-             buffer_ptr, buffer_length);
+      XELOGD("XGISessionDelete({:08X}, {:08X})", buffer_ptr, buffer_length);
+      if (buffer_length >= 0x4) {
+        if (auto session = XSession::FromGuest(
+                kernel_state_, xe::load_and_swap<uint32_t>(buffer))) {
+          session->DeleteSession();
+        }
+      }
       return X_STATUS_SUCCESS;
     }
     case 0x000B0012: {
+      // XSessionJoinLocal and XSessionJoinRemote. Local users join by index;
+      // without indices remote users join by XUID.
       assert_true(buffer_length == 0x14);
       uint32_t session_ptr = xe::load_and_swap<uint32_t>(buffer + 0x0);
       uint32_t user_count = xe::load_and_swap<uint32_t>(buffer + 0x4);
-      uint32_t unk_0 = xe::load_and_swap<uint32_t>(buffer + 0x8);
+      uint32_t xuid_array = xe::load_and_swap<uint32_t>(buffer + 0x8);
       uint32_t user_index_array = xe::load_and_swap<uint32_t>(buffer + 0xC);
       uint32_t private_slots_array = xe::load_and_swap<uint32_t>(buffer + 0x10);
 
-      assert_zero(unk_0);
-      XELOGD("XGISessionJoinLocal({:08X}, {}, {}, {:08X}, {:08X})", session_ptr,
-             user_count, unk_0, user_index_array, private_slots_array);
+      XELOGD("XGISessionJoin({:08X}, {}, {:08X}, {:08X}, {:08X})", session_ptr,
+             user_count, xuid_array, user_index_array, private_slots_array);
+      if (auto session = XSession::FromGuest(kernel_state_, session_ptr)) {
+        session->Join(user_count, xuid_array, user_index_array,
+                      private_slots_array);
+      }
       return X_E_SUCCESS;
     }
     case 0x000B0013: {
-      // XSessionLeaveLocal: the same 0x14-byte layout as join local. Call of
-      // Duty: Black Ops II leaves its local session on the way into Zombies
-      // > Local and split screen; the X_E_FAIL an unhandled message returns
-      // stopped it with "Error leaving session gameSession 0xcafedead
-      // 0x80004005" (GitHub issue 14).
+      // XSessionLeaveLocal and XSessionLeaveRemote: the same 0x14-byte layout
+      // as join. 415608C3 leaves its local session on the way into a local or
+      // split-screen match; the X_E_FAIL an unhandled message returns stopped
+      // it with "Error leaving session gameSession 0xcafedead 0x80004005"
+      // (GitHub issue 14).
       uint32_t session_ptr =
           buffer_length >= 0x4 ? xe::load_and_swap<uint32_t>(buffer + 0x0) : 0;
       uint32_t user_count =
           buffer_length >= 0x8 ? xe::load_and_swap<uint32_t>(buffer + 0x4) : 0;
-      XELOGD("XGISessionLeaveLocal({:08X}, {}), length {:X}", session_ptr,
-             user_count, buffer_length);
+      uint32_t xuid_array =
+          buffer_length >= 0xC ? xe::load_and_swap<uint32_t>(buffer + 0x8) : 0;
+      uint32_t user_index_array =
+          buffer_length >= 0x10 ? xe::load_and_swap<uint32_t>(buffer + 0xC) : 0;
+      XELOGD("XGISessionLeave({:08X}, {}, {:08X}, {:08X}), length {:X}",
+             session_ptr, user_count, xuid_array, user_index_array,
+             buffer_length);
+      if (auto session = XSession::FromGuest(kernel_state_, session_ptr)) {
+        session->Leave(user_count, xuid_array, user_index_array);
+      }
       return X_E_SUCCESS;
     }
     case 0x000B0014: {
-      // Gets 584107FB in game.
-      // get high score table?
-      XELOGD("XSessionStart({:08X}), implemented in netplay", buffer_ptr);
+      XELOGD("XSessionStart({:08X})", buffer_ptr);
+      if (buffer_length >= 0x4) {
+        if (auto session = XSession::FromGuest(
+                kernel_state_, xe::load_and_swap<uint32_t>(buffer))) {
+          session->Start();
+        }
+      }
       return X_STATUS_SUCCESS;
     }
     case 0x000B0015: {
-      // send high scores?
-      XELOGD("XSessionEnd({:08X}, {:08X}), implemented in netplay", buffer_ptr,
-             buffer_length);
+      XELOGD("XSessionEnd({:08X}, {:08X})", buffer_ptr, buffer_length);
+      if (buffer_length >= 0x4) {
+        if (auto session = XSession::FromGuest(
+                kernel_state_, xe::load_and_swap<uint32_t>(buffer))) {
+          session->End();
+        }
+      }
       return X_STATUS_SUCCESS;
+    }
+    case 0x000B0018: {
+      // XSessionModify. 415608C3 (title update 18) changes its lobby session
+      // while setting up a local match; the X_E_FAIL an unhandled message
+      // returns made it report "error modifying session" and drop the
+      // signed-in player from the lobby.
+      assert_true(!buffer_length || buffer_length == 0x10);
+      uint32_t session_ptr = xe::load_and_swap<uint32_t>(buffer + 0x0);
+      uint32_t flags = xe::load_and_swap<uint32_t>(buffer + 0x4);
+      uint32_t max_public_slots = xe::load_and_swap<uint32_t>(buffer + 0x8);
+      uint32_t max_private_slots = xe::load_and_swap<uint32_t>(buffer + 0xC);
+      XELOGD("XSessionModify({:08X}, {:08X}, {}, {})", session_ptr, flags,
+             max_public_slots, max_private_slots);
+      auto session = XSession::FromGuest(kernel_state_, session_ptr);
+      if (!session) {
+        // Nothing to keep the change in, but a local session has nothing to
+        // refuse it either.
+        XELOGW("XSessionModify: {:08X} is not a session object", session_ptr);
+        return X_E_SUCCESS;
+      }
+      return session->Modify(flags, max_public_slots, max_private_slots);
+    }
+    case 0x000B001D: {
+      // XSessionGetDetails: the session and the members that fit.
+      assert_true(!buffer_length || buffer_length == 0x18);
+      uint32_t session_ptr = xe::load_and_swap<uint32_t>(buffer + 0x0);
+      uint32_t size_ptr = xe::load_and_swap<uint32_t>(buffer + 0x4);
+      uint32_t details_ptr = xe::load_and_swap<uint32_t>(buffer + 0x8);
+      XELOGD("XSessionGetDetails({:08X}, {:08X}, {:08X})", session_ptr,
+             size_ptr, details_ptr);
+      auto session = XSession::FromGuest(kernel_state_, session_ptr);
+      if (!session) {
+        return X_E_INVALIDARG;
+      }
+      return session->GetDetails(size_ptr, details_ptr);
     }
     case 0x000B0021: {
       XELOGD("XUserReadStats");
