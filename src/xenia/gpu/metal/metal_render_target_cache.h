@@ -598,6 +598,9 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   bool IsEdramDepthCurrently1xOwner(
       uint32_t depth_base, uint32_t pitch_1x,
       xenos::DepthRenderTargetFormat depth_format) const;
+  bool IsEdramDepthCurrently2xOwner(
+      uint32_t depth_base, uint32_t pitch_2x,
+      xenos::DepthRenderTargetFormat depth_format) const;
 
   void ClearCache() override;
 

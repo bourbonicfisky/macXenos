@@ -10919,6 +10919,32 @@ bool MetalRenderTargetCache::IsEdramDepthCurrently1xOwner(
          k.GetWidth() == pitch_1x;
 }
 
+bool MetalRenderTargetCache::IsEdramDepthCurrently2xOwner(
+    uint32_t depth_base, uint32_t pitch_2x,
+    xenos::DepthRenderTargetFormat depth_format) const {
+  if (!sample_edram_enabled_ || depth_base >= xenos::kEdramTileCount) {
+    return false;
+  }
+  const auto& st = canonical_authority_.tile(depth_base);
+  const uint64_t owner_att =
+      st.location == MetalEdramAuthorityTracker::Location::kAttachment
+          ? st.authority_attachment
+          : (st.location == MetalEdramAuthorityTracker::Location::kCanonical
+                 ? st.clean_attachment
+                 : 0u);
+  if (!owner_att) {
+    return false;
+  }
+  const RenderTarget* owner = FindCanonicalAttachment(owner_att);
+  if (!owner) {
+    return false;
+  }
+  const RenderTargetKey& k = owner->key();
+  return k.is_depth && k.msaa_samples == xenos::MsaaSamples::k2X &&
+         k.base_tiles == depth_base && k.GetDepthFormat() == depth_format &&
+         k.GetWidth() == pitch_2x;
+}
+
 void MetalRenderTargetCache::ClearCache() {
   // Derived state keyed by render-target identity, dropped BEFORE the shared
   // clear can destroy the targets it names. Both are same-frame/per-present

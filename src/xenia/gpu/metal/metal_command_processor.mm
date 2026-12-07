@@ -5486,11 +5486,53 @@ void MetalCommandProcessor::PrepareDeferredWritebacksForOverwrite(
     DeferredSnapshotWriteback& d = deferred_writebacks_[i];
     const uint64_t d_start = d.extent_start;
     const uint64_t d_end = d_start + d.extent_length;
+    // Map both resolves onto a shared 2D tiled coordinate frame when they have
+    // the same (pitch, bpp) and either share base address or (for 32bpp/64bpp,
+    // where 32x32 macro-tiles are exact linear multiples of 4KB/8KB with zero
+    // cross-tile bank/pipe interleaving in xe_tiled2d_offset) differ by an
+    // exact macro-tile offset (e.g. Far Cry 3 / SR4 vertical columns or strips).
+    bool same_tiled_surface = false;
+    uint32_t nx0 = dest_offset_x, ny0 = dest_offset_y;
+    uint32_t dx0 = d.dest_offset_x, dy0 = d.dest_offset_y;
+    if (s_exact_retire && dest_bpp_log2 <= 3u &&
+        d.dest_bpp_log2 == dest_bpp_log2 && dest_pitch_aligned >= 32u &&
+        (dest_pitch_aligned & 31u) == 0u &&
+        d.dest_pitch_aligned == dest_pitch_aligned) {
+      if (d.guest_addr == dest_base) {
+        same_tiled_surface = (nx0 + width <= dest_pitch_aligned) &&
+                             (dx0 + d.width <= dest_pitch_aligned);
+      } else if (dest_bpp_log2 >= 2u) {
+        const uint32_t tile_bytes = 1024u << dest_bpp_log2;
+        const uint32_t tiles_per_row = dest_pitch_aligned >> 5u;
+        const bool new_after = dest_base > d.guest_addr;
+        const uint32_t delta =
+            new_after ? (dest_base - d.guest_addr) : (d.guest_addr - dest_base);
+        if ((delta & (tile_bytes - 1u)) == 0u && tiles_per_row > 0u) {
+          const uint32_t tile_delta = delta / tile_bytes;
+          const uint32_t rel_x = (tile_delta % tiles_per_row) << 5u;
+          const uint32_t rel_y = (tile_delta / tiles_per_row) << 5u;
+          if (new_after) {
+            nx0 += rel_x;
+            ny0 += rel_y;
+          } else {
+            dx0 += rel_x;
+            dy0 += rel_y;
+          }
+          same_tiled_surface = (nx0 + width <= dest_pitch_aligned) &&
+                               (dx0 + d.width <= dest_pitch_aligned);
+        }
+      }
+    }
     const bool exact_full_cover =
-        d.guest_addr == dest_base && dest_pitch_aligned == d.dest_pitch_aligned &&
-        dest_offset_x <= d.dest_offset_x && dest_offset_y <= d.dest_offset_y &&
-        dest_offset_x + width >= d.dest_offset_x + d.width &&
-        dest_offset_y + height >= d.dest_offset_y + d.height;
+        same_tiled_surface
+            ? (nx0 <= dx0 && ny0 <= dy0 && nx0 + width >= dx0 + d.width &&
+               ny0 + height >= dy0 + d.height)
+            : (d.guest_addr == dest_base &&
+               dest_pitch_aligned == d.dest_pitch_aligned &&
+               dest_offset_x <= d.dest_offset_x &&
+               dest_offset_y <= d.dest_offset_y &&
+               dest_offset_x + width >= d.dest_offset_x + d.width &&
+               dest_offset_y + height >= d.dest_offset_y + d.height);
     // A full-pitch contiguous resolve completely overwrites every byte in
     // [new_start, new_end), so any older deferred writeback wholly contained
     // inside it is dead even if its dimensions/pitch differed.
@@ -5514,22 +5556,10 @@ void MetalCommandProcessor::PrepareDeferredWritebacksForOverwrite(
           strip_x_offset >= d.strip_x_offset + d.width ||
           strip_y_offset + height <= d.strip_y_offset ||
           strip_y_offset >= d.strip_y_offset + d.height);
-    // In tiled 2D memory, disjoint sub-rectangles of the same (base, pitch,
-    // bpp) surface (e.g. shadow-atlas quadrants or horizontal/vertical strips)
-    // map bijectively to disjoint guest-RAM bytes even though their coarse
-    // [extent_start, extent_end) byte bounding boxes interleave.
-    const bool same_tiled_surface =
-        s_exact_retire && dest_bpp_log2 <= 3u && d.guest_addr == dest_base &&
-        d.dest_pitch_aligned == dest_pitch_aligned &&
-        d.dest_bpp_log2 == dest_bpp_log2 &&
-        dest_offset_x + width <= dest_pitch_aligned &&
-        d.dest_offset_x + d.width <= d.dest_pitch_aligned;
     const bool ram_overlap =
         same_tiled_surface
-            ? !(dest_offset_x + width <= d.dest_offset_x ||
-                dest_offset_x >= d.dest_offset_x + d.width ||
-                dest_offset_y + height <= d.dest_offset_y ||
-                dest_offset_y >= d.dest_offset_y + d.height)
+            ? !(nx0 + width <= dx0 || nx0 >= dx0 + d.width ||
+                ny0 + height <= dy0 || ny0 >= dy0 + d.height)
             : (extent_length && d.extent_length && d_start < new_end &&
                d_end > new_start);
     if (same_snap_overlap || ram_overlap) {
@@ -10318,6 +10348,27 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         }
       }
       if (s_fold_enabled && fold.fold()) {
+        // When folding a 4x depth-only clear whose tiles are currently owned by
+        // a 2x depth target (e.g. RDR's 2x scene depth), fold 4x -> 2x
+        // (scale_x=2, scale_y=1, same pitch_1x) instead of 4x -> 1x. This keeps
+        // ownership on the live 2x target, eliminates 1x <-> 2x depth packs and
+        // materializes, and prevents the 1x owner from un-demoting the 2x scene
+        // target under XE_METAL_SCALED_MSAA_CAP.
+        static const bool s_fold_to_2x = ParseMetalEnvironmentFlag(
+            std::getenv("XE_METAL_MSAA_CLEAR_FOLD_TO_2X"), true);
+        if (s_fold_to_2x && !colour_alias && normalized_color_mask == 0 &&
+            fold.scale_x_log2 == 1u && fold.scale_y_log2 == 1u &&
+            render_target_cache_) {
+          reg::RB_SURFACE_INFO si_2x;
+          si_2x.value = fold.surface_info_1x;
+          if (render_target_cache_->IsEdramDepthCurrently2xOwner(
+                  rb_depth_info.depth_base, uint32_t(si_2x.surface_pitch),
+                  rb_depth_info.depth_format)) {
+            si_2x.msaa_samples = xenos::MsaaSamples::k2X;
+            fold.surface_info_1x = si_2x.value;
+            fold.scale_y_log2 = 0u;
+          }
+        }
         msaa_fold_restore.regs = register_file_;
         msaa_fold_restore.saved = regs.values[XE_GPU_REG_RB_SURFACE_INFO];
         register_file_->values[XE_GPU_REG_RB_SURFACE_INFO] =
