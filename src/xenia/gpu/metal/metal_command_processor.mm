@@ -4696,6 +4696,39 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   if (zpd_visibility_buffer) {
     pass.visibilityResultBuffer = zpd_visibility_buffer;
   }
+  if (!scratch_only_pass) {
+    uint32_t vrs_color_mask = 0;
+    uint32_t vrs_active_overwrite_mask = 0;
+    for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+      if (color_targets[i]) {
+        vrs_color_mask |= 1u << i;
+        if ((pass_first_draw_overwrite_slots_ >> (1u + i)) & 1u) {
+          id<MTLTexture> t = (__bridge id<MTLTexture>)color_targets[i];
+          const float* r = pass_first_draw_overwrite_rect_;
+          const float gw =
+              float(t.width) / float(std::max(draw_resolution_scale_x_, 1u));
+          const float gh =
+              float(t.height) / float(std::max(draw_resolution_scale_y_, 1u));
+          const float active_h = std::min(gh, gw * (9.0f / 16.0f));
+          if (r[0] <= 0.0f && r[1] <= 0.0f && r[2] >= gw && r[3] >= active_h) {
+            vrs_active_overwrite_mask |= 1u << i;
+          }
+        }
+      }
+    }
+    const bool vrs_has_depth = depth && (bind_depth_plane || bind_stencil_plane);
+    auto drain_for_vrs = [](void* ctx) {
+      auto* self = static_cast<MetalCommandProcessor*>(ctx);
+      if (self->pass_end_undrained_) {
+        self->DrainUndrainedPassEnd();
+      }
+    };
+    render_target_cache_->PrepareRenderPassVrs(
+        (__bridge const void*)command_buffer, (__bridge void*)pass,
+        vrs_color_mask, vrs_has_depth, pass_min_width, pass_min_height,
+        raster_sample_count, scratch_only_pass, false, drain_for_vrs, this,
+        vrs_active_overwrite_mask);
+  }
   // Attribution probe: XE_METAL_PROBE_RT_BOUND_ROWS=N caps every draw pass's
   // render area to N rows (and the attachments' width). Host render targets
   // are allocated at EDRAM-capacity height (a 1280-wide 32bpp target is 2048
@@ -10348,27 +10381,89 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         }
       }
       if (s_fold_enabled && fold.fold()) {
-        // When folding a 4x depth-only clear whose tiles are currently owned by
-        // a 2x depth target (e.g. RDR's 2x scene depth), fold 4x -> 2x
-        // (scale_x=2, scale_y=1, same pitch_1x) instead of 4x -> 1x. This keeps
-        // ownership on the live 2x target, eliminates 1x <-> 2x depth packs and
-        // materializes, and prevents the 1x owner from un-demoting the 2x scene
-        // target under XE_METAL_SCALED_MSAA_CAP.
+        // Target-aware clear folding at >= 2x draw resolution scale
+        // (XE_METAL_MSAA_CLEAR_TARGET_AWARE, default ON):
+        // Under XE_METAL_SCALED_MSAA_CAP, 2x/4x targets are already demoted to
+        // 1x single-sample on the host. Folding a 2x/4x clear down to 1x when
+        // its tiles are unowned (frame 1) or owned by the same MSAA target
+        // (e.g. DMC4 4x, BO2 2x, Burnout 2x/4x) saves zero MSAA work, forces a
+        // 1x <-> MSAA canonical pack/materialize every frame, and permanently
+        // un-demotes the main 3D scene via aliases_lower_msaa. Likewise,
+        // folding a 4x color+depth clear over a live 2x target (e.g. USF4
+        // rt=03F2EACE) to 2x keeps authority on the demoted 2x scene target.
+        static const bool s_target_aware = ParseMetalEnvironmentFlag(
+            std::getenv("XE_METAL_MSAA_CLEAR_TARGET_AWARE"), true);
         static const bool s_fold_to_2x = ParseMetalEnvironmentFlag(
             std::getenv("XE_METAL_MSAA_CLEAR_FOLD_TO_2X"), true);
-        if (s_fold_to_2x && !colour_alias && normalized_color_mask == 0 &&
-            fold.scale_x_log2 == 1u && fold.scale_y_log2 == 1u &&
-            render_target_cache_) {
-          reg::RB_SURFACE_INFO si_2x;
-          si_2x.value = fold.surface_info_1x;
-          if (render_target_cache_->IsEdramDepthCurrently2xOwner(
-                  rb_depth_info.depth_base, uint32_t(si_2x.surface_pitch),
-                  rb_depth_info.depth_format)) {
-            si_2x.msaa_samples = xenos::MsaaSamples::k2X;
-            fold.surface_info_1x = si_2x.value;
-            fold.scale_y_log2 = 0u;
+        bool skip_fold = false;
+        if (!colour_alias && render_target_cache_) {
+          const auto orig_si = regs.Get<reg::RB_SURFACE_INFO>();
+          const xenos::MsaaSamples orig_msaa = orig_si.msaa_samples;
+          reg::RB_SURFACE_INFO si_1x;
+          si_1x.value = fold.surface_info_1x;
+          const uint32_t pitch_1x = uint32_t(si_1x.surface_pitch);
+          if (s_target_aware &&
+              render_target_cache_->IsHostMsaaDemoted(orig_msaa)) {
+            auto lookup_target_msaa = [&](uint32_t base_tiles,
+                                          bool is_depth) -> int32_t {
+              int32_t m = render_target_cache_->GetEdramTileMsaaOwner(
+                  base_tiles, is_depth, pitch_1x);
+              if (m >= 0) {
+                return m;
+              }
+              const uint64_t hk = (uint64_t(base_tiles) << 20u) |
+                                  (uint64_t(pitch_1x) << 1u) |
+                                  uint64_t(is_depth ? 1u : 0u);
+              auto it = last_scene_msaa_.find(hk);
+              if (it != last_scene_msaa_.end()) {
+                return int32_t(it->second);
+              }
+              return m;
+            };
+            int32_t depth_owner = -2;
+            const bool writes_depth =
+                norm_depth.z_write_enable || norm_depth.stencil_enable;
+            if (writes_depth) {
+              depth_owner =
+                  lookup_target_msaa(rb_depth_info.depth_base, /*is_depth=*/true);
+            }
+            int32_t color_owner = -2;
+            if (normalized_color_mask & 1u) {
+              const auto ci0 = regs.Get<reg::RB_COLOR_INFO>(
+                  reg::RB_COLOR_INFO::rt_register_indices[0]);
+              color_owner =
+                  lookup_target_msaa(ci0.color_base, /*is_depth=*/false);
+            }
+            const int32_t primary_owner =
+                writes_depth ? depth_owner : color_owner;
+            if ((primary_owner < 0 &&
+                 (orig_msaa == xenos::MsaaSamples::k2X ||
+                  normalized_color_mask != 0)) ||
+                primary_owner == int32_t(orig_msaa)) {
+              skip_fold = true;
+            } else if (s_fold_to_2x && orig_msaa == xenos::MsaaSamples::k4X &&
+                       primary_owner == int32_t(xenos::MsaaSamples::k2X) &&
+                       (!(normalized_color_mask & 1u) ||
+                        color_owner == int32_t(xenos::MsaaSamples::k2X) ||
+                        color_owner < 0)) {
+              si_1x.msaa_samples = xenos::MsaaSamples::k2X;
+              fold.surface_info_1x = si_1x.value;
+              fold.scale_y_log2 = 0u;
+            }
+          } else if (s_fold_to_2x && normalized_color_mask == 0 &&
+                     fold.scale_x_log2 == 1u && fold.scale_y_log2 == 1u) {
+            if (render_target_cache_->IsEdramDepthCurrently2xOwner(
+                    rb_depth_info.depth_base, pitch_1x,
+                    rb_depth_info.depth_format)) {
+              si_1x.msaa_samples = xenos::MsaaSamples::k2X;
+              fold.surface_info_1x = si_1x.value;
+              fold.scale_y_log2 = 0u;
+            }
           }
         }
+        if (skip_fold) {
+          msaa_fold_pin_depth = false;
+        } else {
         msaa_fold_restore.regs = register_file_;
         msaa_fold_restore.saved = regs.values[XE_GPU_REG_RB_SURFACE_INFO];
         register_file_->values[XE_GPU_REG_RB_SURFACE_INFO] =
@@ -10408,6 +10503,28 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           norm_depth = draw_util::GetNormalizedDepthControl(regs);
           depth_bound = false;
           msaa_fold_pin_depth = false;
+        }
+        }
+      } else if (fold.refusal == metal::MsaaClearFoldRefusal::kShaderPair &&
+                 render_target_cache_) {
+        const auto si_now = regs.Get<reg::RB_SURFACE_INFO>();
+        if (si_now.surface_pitch &&
+            si_now.msaa_samples <= xenos::MsaaSamples::k4X) {
+          const uint32_t pitch_1x =
+              uint32_t(si_now.surface_pitch)
+              << (si_now.msaa_samples >= xenos::MsaaSamples::k4X ? 1u : 0u);
+          if (depth_bound) {
+            const uint64_t hk = (uint64_t(rb_depth_info.depth_base) << 20u) |
+                                (uint64_t(pitch_1x) << 1u) | 1ull;
+            last_scene_msaa_[hk] = uint8_t(si_now.msaa_samples);
+          }
+          if (normalized_color_mask & 1u) {
+            const auto ci0 = regs.Get<reg::RB_COLOR_INFO>(
+                reg::RB_COLOR_INFO::rt_register_indices[0]);
+            const uint64_t hk = (uint64_t(ci0.color_base) << 20u) |
+                                (uint64_t(pitch_1x) << 1u);
+            last_scene_msaa_[hk] = uint8_t(si_now.msaa_samples);
+          }
         }
       }
     }
@@ -19973,17 +20090,26 @@ bool MetalCommandProcessor::IssueCopy() {
                                          resolve_info.height_div_8, dbase,
                                          drowlen, drows);
       bool cleared = canonical_clear &&
-                     render_target_cache_->PerformCanonicalResolveClear(
+                     render_target_cache_->PerformAttachmentDepthResolveClear(
                          frame_command_buffer_, dbase, drowlen, drows,
                          resolve_info.depth_edram_info.pitch_tiles,
                          resolve_info.depth_edram_info.base_tiles,
                          resolve_info.depth_edram_info.pitch_tiles,
-                         uint32_t(
-                             resolve_info.depth_edram_info.msaa_samples),
-                         /*is_depth=*/true, /*is_64bpp=*/false,
-                         clear_source_x, clear_source_y, clear_width,
-                         clear_height, resolve_info.rb_depth_clear,
+                         uint32_t(resolve_info.depth_edram_info.msaa_samples),
+                         resolve_info.depth_edram_info.format, clear_source_x,
+                         clear_source_y, clear_width, clear_height,
                          resolve_info.rb_depth_clear);
+      cleared = cleared ||
+                (canonical_clear &&
+                 render_target_cache_->PerformCanonicalResolveClear(
+                     frame_command_buffer_, dbase, drowlen, drows,
+                     resolve_info.depth_edram_info.pitch_tiles,
+                     resolve_info.depth_edram_info.base_tiles,
+                     resolve_info.depth_edram_info.pitch_tiles,
+                     uint32_t(resolve_info.depth_edram_info.msaa_samples),
+                     /*is_depth=*/true, /*is_64bpp=*/false, clear_source_x,
+                     clear_source_y, clear_width, clear_height,
+                     resolve_info.rb_depth_clear, resolve_info.rb_depth_clear));
       if (!cleared) {
         render_target_cache_->PerformResolveClear(
             frame_command_buffer_, dbase, drowlen, drows,

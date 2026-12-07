@@ -1565,6 +1565,10 @@ class MetalCommandProcessor : public CommandProcessor {
   uint64_t msaa_fold_census_[32] = {};
   // Of the folded: depth clears drawn into the colour view.
   uint64_t msaa_fold_colour_alias_census_ = 0;
+  // Last non-clear scene MSAA level observed per (base_tiles, pitch_1x,
+  // is_depth) key, so frame-start clears survive end-of-frame EDRAM reuse by
+  // post-FX/shadow passes.
+  std::unordered_map<uint64_t, uint8_t> last_scene_msaa_;
   // CPU vertex-shader evaluation for the fold's value/alignment proof.
   std::unique_ptr<ShaderInterpreter> msaa_fold_interpreter_;
   uint64_t memory_authority_sequence_ = 0;

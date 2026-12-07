@@ -251,11 +251,16 @@ bool MetalShaderConverter::Convert(Stage stage,
   IRCompilerSetCompatibilityFlags(
       compiler, static_cast<IRCompatibilityFlags>(
                     IRCompatibilityFlagForceTextureArray |
-                    IRCompatibilityFlagBoundsCheck |
+                    (MetalNoBoundsCheckEnabled()
+                         ? IRCompatibilityFlagNone
+                         : IRCompatibilityFlagBoundsCheck) |
                     IRCompatibilityFlagVertexPositionInfToNan |
                     (MetalPositionInvarianceEnabled()
                          ? IRCompatibilityFlagPositionInvariance
                          : IRCompatibilityFlagNone)));
+  if (MetalApple9IrEnabled()) {
+    IRCompilerSetMinimumGPUFamily(compiler, IRGPUFamilyApple9);
+  }
   // We supply our own root signature; ignore any embedded in the DXIL.
   IRCompilerIgnoreRootSignature(compiler, true);
   IRCompilerSetFunctionConstantResourceSpace(
@@ -356,11 +361,16 @@ bool MetalShaderConverter::ConvertForGeometryEmulation(
   IRCompilerSetCompatibilityFlags(
       compiler, static_cast<IRCompatibilityFlags>(
                     IRCompatibilityFlagForceTextureArray |
-                    IRCompatibilityFlagBoundsCheck |
+                    (MetalNoBoundsCheckEnabled()
+                         ? IRCompatibilityFlagNone
+                         : IRCompatibilityFlagBoundsCheck) |
                     IRCompatibilityFlagVertexPositionInfToNan |
                     (MetalPositionInvarianceEnabled()
                          ? IRCompatibilityFlagPositionInvariance
                          : IRCompatibilityFlagNone)));
+  if (MetalApple9IrEnabled()) {
+    IRCompilerSetMinimumGPUFamily(compiler, IRGPUFamilyApple9);
+  }
   IRCompilerIgnoreRootSignature(compiler, true);
   IRCompilerSetFunctionConstantResourceSpace(
       compiler, kMetalFunctionConstantRegisterSpace);

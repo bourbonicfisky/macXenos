@@ -694,6 +694,53 @@ void MetalRenderTargetCache::Shutdown() {
     (void)released;
   }
   attachment_clear_pipelines_.clear();
+  for (auto& pair : attachment_depth_clear_pipelines_) {
+    id<MTLRenderPipelineState> released =
+        (__bridge_transfer id<MTLRenderPipelineState>)pair.second;
+    (void)released;
+  }
+  attachment_depth_clear_pipelines_.clear();
+  if (attachment_depth_clear_dss_) {
+    id<MTLDepthStencilState> released =
+        (__bridge_transfer id<MTLDepthStencilState>)attachment_depth_clear_dss_;
+    (void)released;
+    attachment_depth_clear_dss_ = nullptr;
+  }
+  for (auto& pair : vrs_map_cache_) {
+    if (pair.second.rate_map) {
+      id<MTLRasterizationRateMap> rm =
+          (__bridge_transfer id<MTLRasterizationRateMap>)pair.second.rate_map;
+      (void)rm;
+    }
+    if (pair.second.param_buffer) {
+      id<MTLBuffer> pb =
+          (__bridge_transfer id<MTLBuffer>)pair.second.param_buffer;
+      (void)pb;
+    }
+  }
+  vrs_map_cache_.clear();
+  for (auto& pair : vrs_expand_scratch_textures_) {
+    if (pair.second) {
+      id<MTLTexture> t = (__bridge_transfer id<MTLTexture>)pair.second;
+      (void)t;
+    }
+  }
+  vrs_expand_scratch_textures_.clear();
+  release_compute_pipeline(vrs_resolve_color_cs_pipeline_);
+  release_compute_pipeline(vrs_expand_color_cs_pipeline_);
+  release_render_pipeline(vrs_expand_depth_fs_pipeline_);
+  release_render_pipeline(vrs_expand_stencil_fs_pipeline_);
+  if (vrs_expand_depth_dss_) {
+    id<MTLDepthStencilState> dss =
+        (__bridge_transfer id<MTLDepthStencilState>)vrs_expand_depth_dss_;
+    (void)dss;
+    vrs_expand_depth_dss_ = nullptr;
+  }
+  if (vrs_library_) {
+    id<MTLLibrary> lib = (__bridge_transfer id<MTLLibrary>)vrs_library_;
+    (void)lib;
+    vrs_library_ = nullptr;
+  }
   EndDirectColorResolve();
   EndDirectDepthResolve();
   release_compute_pipeline(attachment_clear_cs_pipeline_);
@@ -1150,7 +1197,8 @@ bool MetalRenderTargetCache::IsHostMsaaDemoted(
   return max_scale >= 2u;
 }
 
-bool MetalRenderTargetCache::EnsureCurrentMsaaCompanions() {
+bool MetalRenderTargetCache::EnsureCurrentMsaaCompanions(
+    bool depth_always_writes) {
   if (!sample_edram_raster_enabled_) {
     return true;
   }
@@ -1199,7 +1247,8 @@ bool MetalRenderTargetCache::EnsureCurrentMsaaCompanions() {
       // odd-column / odd-row depth data. Skipping cleared tiles and
       // unrelated color-target reuse keeps main 2x scene targets demoted.
       bool aliases_lower_msaa = false;
-      if (key.is_depth && !((draw_overwrite_slots_ >> slot) & 1u)) {
+      if (key.is_depth && !depth_always_writes &&
+          !((draw_overwrite_slots_ >> slot) & 1u)) {
         const uint32_t start_tiles = key.base_tiles + starts[slot];
         const uint32_t end_tiles = std::min<uint32_t>(
             start_tiles + lengths[slot], xenos::kEdramTileCount);
@@ -1378,7 +1427,12 @@ bool MetalRenderTargetCache::Update(bool is_rasterization_done,
                                  window_offset_tiles)) {
     return false;
   }
-  if (!EnsureCurrentRenderTargetHeights() || !EnsureCurrentMsaaCompanions()) {
+  const bool depth_always_writes =
+      normalized_depth_control.z_enable &&
+      normalized_depth_control.z_write_enable &&
+      normalized_depth_control.zfunc == xenos::CompareFunction::kAlways;
+  if (!EnsureCurrentRenderTargetHeights() ||
+      !EnsureCurrentMsaaCompanions(depth_always_writes)) {
     return false;
   }
   static const bool s_rt_census = std::getenv("XE_METAL_RT_CENSUS") != nullptr;
@@ -1863,11 +1917,19 @@ bool MetalRenderTargetCache::EncodeCanonicalAuthorityOperation(
            operation.end_tiles);
   }
   if (!materialize) {
+    // Expand any hardware-VRS physical content to linear screen space before
+    // canonical EDRAM pack reads texels at linear coordinates.
+    if (static_cast<MetalRenderTarget*>(render_target)->active_vrs_map()) {
+      ExpandVrsRenderTarget(command_buffer, render_target);
+    }
     // A pack rewrites canonical: no longer an untouched clear.
     SetTileClear(operation.start_tiles, operation.end_tiles, false, 0, 0);
-  } else if (!FlushLazyCanonicalClears(command_buffer, operation.start_tiles,
-                                       operation.end_tiles)) {
-    return false;
+  } else {
+    static_cast<MetalRenderTarget*>(render_target)->clear_active_vrs();
+    if (!FlushLazyCanonicalClears(command_buffer, operation.start_tiles,
+                                  operation.end_tiles)) {
+      return false;
+    }
   }
   if (MetalCommandProcessor::PassCensusEnabled()) {
     const uint32_t r = uint32_t(sync_requester_);
@@ -2749,6 +2811,22 @@ bool MetalRenderTargetCache::PrepareCanonicalEdramForResolve(
       return false;
     }
     return true;
+  }
+  static const bool s_partial_coalesce = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_RESOLVE_PARTIAL_COALESCE"), true);
+  if (s_coalesce && s_partial_coalesce && rows >= 4u &&
+      row_length_used < span_pitch) {
+    // Sub-width vertical strip resolves (e.g. USF4 192x720 out of pitch=7)
+    // otherwise issue 45-90 separate 1-row pack compute encoders per resolve.
+    // SynchronizeCanonical only flushes dirty attachment tiles to canonical
+    // without invalidating attachments, so coalescing the non-wrapping
+    // bounding interval is bit-exact and replaces 45-90 encoders with 1.
+    const uint32_t start = span_base & (xenos::kEdramTileCount - 1u);
+    const uint64_t bound_len =
+        uint64_t(rows - 1u) * span_pitch + row_length_used;
+    if (bound_len <= xenos::kEdramTileCount - start) {
+      return synchronize(start, start + uint32_t(bound_len));
+    }
   }
   for (uint32_t row = 0; row < rows; ++row) {
     uint32_t start =
@@ -7160,20 +7238,97 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
   }
   id<MTLCommandBuffer> command =
       (__bridge id<MTLCommandBuffer>)command_buffer;
+  // Hardware VRS (MTLRasterizationRateMap) direct color resolve fast path:
+  // decode physical VRS coordinates straight into the linear 2x/3x snapshot
+  // texture using Metal's built-in rasterization_rate_map_decoder.
+  if (!is_depth && direct_color_source_) {
+    auto* vrs_rt = static_cast<MetalRenderTarget*>(direct_color_source_);
+    if (vrs_rt->active_vrs_map()) {
+      id<MTLTexture> src_tex = (__bridge id<MTLTexture>)vrs_rt->texture();
+      const bool fmt_compat =
+          src_tex &&
+          (src_tex.pixelFormat == destination.pixelFormat ||
+           (src_tex.pixelFormat == MTLPixelFormatBGRA8Unorm &&
+            destination.pixelFormat == MTLPixelFormatRGBA8Unorm) ||
+           (src_tex.pixelFormat == MTLPixelFormatRGBA8Unorm &&
+            destination.pixelFormat == MTLPixelFormatBGRA8Unorm));
+      const bool vrs_direct_ok =
+          !direct_color_ms_ && !raw_copy && !dest_swap &&
+          exp_bias_scale == 1.0f && dest_int_bits == 0u &&
+          effective_sample_select == 0u && params.dest_format == 0u &&
+          direct_color_rt_format_ == uint32_t(storage_format) && fmt_compat &&
+          destination.textureType == MTLTextureType2DArray &&
+          (destination.usage & MTLTextureUsageShaderWrite) &&
+          EnsureVrsPipelines();
+      if (vrs_direct_ok) {
+        const uint32_t src_x_px = source_x * sx;
+        const uint32_t src_y_px = source_y * sy;
+        const uint32_t dst_x_px = dest_x_offset * sx;
+        const uint32_t dst_y_px = dest_y_offset * sy;
+        const uint32_t w_px = clipped_width * sx;
+        const uint32_t h_px = clipped_height * sy;
+        if (src_tex && src_tex.sampleCount == 1 &&
+            destination.sampleCount == 1 &&
+            dst_x_px + w_px <= destination.width &&
+            dst_y_px + h_px <= destination.height) {
+          struct VrsResolveParams {
+            uint32_t src_x, src_y, dst_x, dst_y, w, h, logical_w, logical_h;
+          } vp{src_x_px, src_y_px, dst_x_px, dst_y_px, w_px, h_px,
+               vrs_rt->vrs_logical_width(), vrs_rt->vrs_logical_height()};
+          id<MTLComputePipelineState> cs =
+              (__bridge id<MTLComputePipelineState>)
+                  vrs_resolve_color_cs_pipeline_;
+          id<MTLComputeCommandEncoder> compute =
+              [command computeCommandEncoder];
+          compute.label = @"rtcache:vrs-direct-color-resolve-cs";
+          [compute setComputePipelineState:cs];
+          [compute setTexture:destination atIndex:0];
+          [compute setTexture:src_tex atIndex:1];
+          [compute setBuffer:(__bridge id<MTLBuffer>)vrs_rt->active_vrs_params()
+                      offset:0
+                     atIndex:0];
+          [compute setBytes:&vp length:sizeof(vp) atIndex:1];
+          const NSUInteger tw = cs.threadExecutionWidth;
+          const NSUInteger th =
+              std::max<NSUInteger>(1, cs.maxTotalThreadsPerThreadgroup / tw);
+          [compute dispatchThreads:MTLSizeMake(w_px, h_px, 1)
+              threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
+          [compute endEncoding];
+          return true;
+        }
+      }
+      ExpandVrsRenderTarget(command_buffer, vrs_rt);
+    }
+  } else if (is_depth && direct_depth_source_) {
+    auto* vrs_rt = static_cast<MetalRenderTarget*>(direct_depth_source_);
+    if (vrs_rt->active_vrs_map()) {
+      ExpandVrsRenderTarget(command_buffer, vrs_rt);
+    }
+  }
   // 1:1 DMA blit fast path for non-MSAA same-format direct color resolves with
   // no swizzle/bias/integer-scale: bypasses compute ALU & pack/unpack entirely.
   // XE_METAL_DIRECT_RESOLVE_BLIT=0 rolls back.
   static const bool s_direct_resolve_blit = ParseMetalEnvironmentFlag(
       std::getenv("XE_METAL_DIRECT_RESOLVE_BLIT"), true);
+  static const bool s_direct_resolve_blit_float = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_DIRECT_RESOLVE_BLIT_FLOAT"), true);
+  const bool blit_fmt_ok =
+      storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
+      storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
+      storage_format == xenos::ColorRenderTargetFormat::k_32_FLOAT ||
+      storage_format == xenos::ColorRenderTargetFormat::k_32_32_FLOAT ||
+      (s_direct_resolve_blit_float &&
+       (storage_format == xenos::ColorRenderTargetFormat::k_16_16_FLOAT ||
+        storage_format ==
+            xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT));
   if (s_direct_resolve_blit && !is_depth && direct_color_source_ &&
       !direct_color_ms_ && !raw_copy && !dest_swap && exp_bias_scale == 1.0f &&
       dest_int_bits == 0u && effective_sample_select == 0u &&
-      direct_color_rt_format_ == uint32_t(storage_format) &&
-      (storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
-       storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
-       storage_format == xenos::ColorRenderTargetFormat::k_32_FLOAT ||
-       storage_format == xenos::ColorRenderTargetFormat::k_32_32_FLOAT)) {
-    id<MTLTexture> src_tex = (__bridge id<MTLTexture>)direct_color_texture_;
+      direct_color_rt_format_ == uint32_t(storage_format) && blit_fmt_ok) {
+    // Use the RT's original storage texture (not the raw-uint sync view) so
+    // float formats (16F/32F) match destination.pixelFormat for hardware DMA.
+    auto* direct_rt = static_cast<MetalRenderTarget*>(direct_color_source_);
+    id<MTLTexture> src_tex = (__bridge id<MTLTexture>)direct_rt->texture();
     const NSUInteger src_x_px = NSUInteger(source_x) * sx;
     const NSUInteger src_y_px = NSUInteger(source_y) * sy;
     const NSUInteger dst_x_px = NSUInteger(dest_x_offset) * sx;
@@ -7527,6 +7682,11 @@ bool MetalRenderTargetCache::ResolveCanonicalDepthToBuffer(
   id<MTLCommandBuffer> command =
       (__bridge id<MTLCommandBuffer>)command_buffer;
   const bool direct = direct_depth_source_ != nullptr;
+  if (direct &&
+      static_cast<MetalRenderTarget*>(direct_depth_source_)->active_vrs_map()) {
+    ExpandVrsRenderTarget(command_buffer,
+                          static_cast<RenderTarget*>(direct_depth_source_));
+  }
   id<MTLTexture> direct_stencil = nil;
   if (direct) {
     direct_stencil = (__bridge id<MTLTexture>)EnsureDirectDepthStencilView();
@@ -7672,6 +7832,11 @@ bool MetalRenderTargetCache::ResolveCanonicalColorToBuffer(
   id<MTLCommandBuffer> command =
       (__bridge id<MTLCommandBuffer>)command_buffer;
   const bool direct = direct_color_source_ != nullptr;
+  if (direct &&
+      static_cast<MetalRenderTarget*>(direct_color_source_)->active_vrs_map()) {
+    ExpandVrsRenderTarget(command_buffer,
+                          static_cast<RenderTarget*>(direct_color_source_));
+  }
   id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
   encoder.label = direct ? @"rtcache:direct-color-packed-resolve"
                          : @"rtcache:canonical-color-packed-resolve";
@@ -8589,6 +8754,12 @@ bool MetalRenderTargetCache::EncodeDirectHostTransfer(
       !EnsureInPassDepthStencilStates()) {
     return false;
   }
+  if (static_cast<MetalRenderTarget*>(src_rt)->active_vrs_map()) {
+    ExpandVrsRenderTarget(command_buffer, src_rt);
+  }
+  if (static_cast<MetalRenderTarget*>(dst_rt)->active_vrs_map()) {
+    ExpandVrsRenderTarget(command_buffer, dst_rt);
+  }
   const RenderTargetKey& sk = src_rt->key();
   const RenderTargetKey& dk = dst_rt->key();
   auto* src_mrt = static_cast<MetalRenderTarget*>(src_rt);
@@ -9082,6 +9253,63 @@ bool MetalRenderTargetCache::EncodePendingInPassMaterializes(
   return any;
 }
 
+namespace {
+
+uint32_t ParseMetalVrsMode() {
+  static const uint32_t s_mode = []() -> uint32_t {
+    const char* v = std::getenv("XE_METAL_VRS");
+    if (!v || !v[0] || (v[0] == '0' && !v[1])) {
+      return 0u;
+    }
+    if (std::strcmp(v, "offscreen") == 0 || std::strcmp(v, "1") == 0) {
+      return 1u;
+    }
+    if (std::strcmp(v, "foveated-wide") == 0 || std::strcmp(v, "2") == 0) {
+      return 2u;
+    }
+    if (std::strcmp(v, "foveated") == 0 || std::strcmp(v, "3") == 0) {
+      return 3u;
+    }
+    if (std::strcmp(v, "1.5x") == 0 || std::strcmp(v, "4") == 0) {
+      return 4u;
+    }
+    if (std::strcmp(v, "half") == 0 || std::strcmp(v, "5") == 0) {
+      return 5u;
+    }
+    XELOGW("MetalVRS: unknown XE_METAL_VRS='{}' (expected offscreen, "
+           "foveated-wide, foveated, 1.5x, or half); disabling",
+           v);
+    return 0u;
+  }();
+  return s_mode;
+}
+
+bool IsVrsSupportedColorFormat(MTLPixelFormat fmt, bool allow_float32_filter) {
+  switch (fmt) {
+    case MTLPixelFormatRGBA8Unorm:
+    case MTLPixelFormatBGRA8Unorm:
+    case MTLPixelFormatRGBA8Snorm:
+    case MTLPixelFormatRGB10A2Unorm:
+    case MTLPixelFormatRG11B10Float:
+    case MTLPixelFormatR16Float:
+    case MTLPixelFormatRG16Float:
+    case MTLPixelFormatRGBA16Float:
+    case MTLPixelFormatRG16Unorm:
+    case MTLPixelFormatRG16Snorm:
+    case MTLPixelFormatRGBA16Unorm:
+    case MTLPixelFormatRGBA16Snorm:
+      return true;
+    case MTLPixelFormatR32Float:
+    case MTLPixelFormatRG32Float:
+    case MTLPixelFormatRGBA32Float:
+      return allow_float32_filter;
+    default:
+      return false;
+  }
+}
+
+}  // namespace
+
 bool MetalRenderTargetCache::PerformAttachmentColorResolveClear(
     const void* command_buffer, uint32_t span_base, uint32_t row_length_used,
     uint32_t rows, uint32_t span_pitch, uint32_t base_tiles,
@@ -9243,9 +9471,63 @@ bool MetalRenderTargetCache::PerformAttachmentColorResolveClear(
   // Single-sample attachments: write only the rectangle from compute instead
   // of opening a render pass that loads and stores the whole (EDRAM-height)
   // attachment. XE_METAL_ATTACHMENT_CLEAR_CS=0 keeps the render pass.
+  const bool full_tex_clear =
+      x0 == 0 && y0 == 0 && w == texture.width && h == texture.height;
+  // Hardware VRS (XE_METAL_VRS >= 2): enter VRS on a full/near-full tile clear
+  // (e.g. USF4 544x720 on 560x720 pitch=7) via 0-draw MTLLoadActionClear, or
+  // preserve VRS state across sub-rect clears (e.g. USF4 192x720 strip 2) via
+  // scissored render-pass clear with the target's active rasterizationRateMap.
+  const uint32_t vrs_mode = ParseMetalVrsMode();
+  const uint32_t sx = draw_resolution_scale_x();
+  const uint32_t sy = draw_resolution_scale_y();
+  if (vrs_mode >= 2u && !ms && (sx >= 2u || sy >= 2u) && clear_load_exact &&
+      x0 == 0 && y0 == 0 && w >= (texture.width * 3u) / 4u &&
+      h == texture.height && row_length_used == span_pitch &&
+      (texture.width / std::max<uint32_t>(sx, 1u)) >= 320u) {
+    id<MTLDevice> dev = (__bridge id<MTLDevice>)device_;
+    const bool allow_f32 = dev && dev.supports32BitFloatFiltering;
+    if (IsVrsSupportedColorFormat(texture.pixelFormat, allow_f32)) {
+      const VrsMapEntry* entry = GetOrCreateVrsMap(
+          uint32_t(texture.width), uint32_t(texture.height), vrs_mode);
+      if (entry && entry->rate_map && entry->param_buffer &&
+          texture.width >= entry->phys_w && texture.height >= entry->phys_h) {
+        MTLRenderPassDescriptor* pass =
+            [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.rasterizationRateMap =
+            (__bridge id<MTLRasterizationRateMap>)entry->rate_map;
+        pass.colorAttachments[0].texture = texture;
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(
+            clear_load_val.color[0], clear_load_val.color[1],
+            clear_load_val.color[2], clear_load_val.color[3]);
+        id<MTLRenderCommandEncoder> encoder =
+            [command renderCommandEncoderWithDescriptor:pass];
+        encoder.label = @"rtcache:attachment-resolve-clear-color-vrs-load";
+        [encoder endEncoding];
+        target->set_active_vrs(entry->rate_map, entry->param_buffer,
+                               uint32_t(texture.width),
+                               uint32_t(texture.height));
+        mark_cleared();
+        return true;
+      }
+    }
+  }
+  bool keep_vrs_clear = false;
+  if (target->active_vrs_map()) {
+    if (full_tex_clear) {
+      target->clear_active_vrs();
+    } else if (!ms && target->vrs_logical_width() == texture.width &&
+               target->vrs_logical_height() == texture.height) {
+      keep_vrs_clear = true;
+    } else {
+      ExpandVrsRenderTarget(command_buffer, target);
+    }
+  }
   static const bool s_compute = ParseMetalEnvironmentFlag(
       std::getenv("XE_METAL_ATTACHMENT_CLEAR_CS"), true);
-  if (s_compute && !ms && (texture.usage & MTLTextureUsageShaderWrite)) {
+  if (!keep_vrs_clear && s_compute && !ms &&
+      (texture.usage & MTLTextureUsageShaderWrite)) {
     if (!attachment_clear_cs_pipeline_) {
       id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
       id<MTLLibrary> library =
@@ -9334,8 +9616,13 @@ bool MetalRenderTargetCache::PerformAttachmentColorResolveClear(
   }
   MTLRenderPassDescriptor* pass =
       [MTLRenderPassDescriptor renderPassDescriptor];
-  pass.renderTargetWidth = texture.width;
-  pass.renderTargetHeight = std::min<NSUInteger>(texture.height, y0 + h);
+  if (keep_vrs_clear && target->active_vrs_map()) {
+    pass.rasterizationRateMap =
+        (__bridge id<MTLRasterizationRateMap>)target->active_vrs_map();
+  } else {
+    pass.renderTargetWidth = texture.width;
+    pass.renderTargetHeight = std::min<NSUInteger>(texture.height, y0 + h);
+  }
   pass.colorAttachments[0].texture = texture;
   pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
   pass.colorAttachments[0].storeAction = MTLStoreActionStore;
@@ -9347,6 +9634,283 @@ bool MetalRenderTargetCache::PerformAttachmentColorResolveClear(
   [encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)
                                       pipeline_slot];
   [encoder setFragmentBytes:clear length:sizeof(clear) atIndex:0];
+  [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+  [encoder endEncoding];
+  mark_cleared();
+  return true;
+}
+
+bool MetalRenderTargetCache::PerformAttachmentDepthResolveClear(
+    const void* command_buffer, uint32_t span_base, uint32_t row_length_used,
+    uint32_t rows, uint32_t span_pitch, uint32_t base_tiles,
+    uint32_t surface_pitch_tiles, uint32_t msaa_samples, uint32_t depth_format,
+    uint32_t source_x, uint32_t source_y, uint32_t width, uint32_t height,
+    uint32_t clear_val) {
+  static const bool s_enabled = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_ATTACHMENT_DEPTH_CLEAR"), true);
+  if (!s_enabled || !sample_edram_raster_enabled_ || !command_buffer ||
+      !width || !height || !row_length_used || !rows ||
+      !EnsureCanonicalMaterializePipeline()) {
+    return false;
+  }
+  if (HasAnyPendingPassLoad() && !FlushAllPendingPassLoads(command_buffer)) {
+    return false;
+  }
+  if (uint64_t(span_base) + uint64_t(rows - 1) * span_pitch + row_length_used >
+      xenos::kEdramTileCount) {
+    return false;
+  }
+  auto newest = [&](uint32_t t) -> MetalEdramAuthorityTracker::AttachmentId {
+    const auto& state = canonical_authority_.tile(t);
+    if (state.location == MetalEdramAuthorityTracker::Location::kAttachment) {
+      return state.authority_attachment;
+    }
+    if (state.location == MetalEdramAuthorityTracker::Location::kCanonical) {
+      return state.clean_attachment;
+    }
+    return 0;
+  };
+  const MetalEdramAuthorityTracker::AttachmentId attachment = newest(span_base);
+  if (!attachment) {
+    return false;
+  }
+  for (uint32_t row = 0; row < rows; ++row) {
+    const uint32_t row_start = span_base + row * span_pitch;
+    for (uint32_t t = row_start; t < row_start + row_length_used; ++t) {
+      if (newest(t) != attachment) {
+        return false;
+      }
+    }
+  }
+  RenderTarget* render_target = FindCanonicalAttachment(attachment);
+  if (!render_target) {
+    return false;
+  }
+  const RenderTargetKey& key = render_target->key();
+  if (!key.is_depth || key.base_tiles != base_tiles ||
+      key.GetPitchTiles() != surface_pitch_tiles ||
+      uint32_t(key.msaa_samples) != msaa_samples ||
+      uint32_t(key.GetDepthFormat()) != depth_format) {
+    return false;
+  }
+  auto* target = static_cast<MetalRenderTarget*>(render_target);
+  const bool ms = target->msaa_texture() != nullptr;
+  id<MTLTexture> texture = ms ? (__bridge id<MTLTexture>)target->msaa_texture()
+                              : (__bridge id<MTLTexture>)target->texture();
+  if (!texture) {
+    return false;
+  }
+  const uint32_t x0 = source_x * draw_resolution_scale_x();
+  const uint32_t y0 = source_y * draw_resolution_scale_y();
+  const uint32_t w = width * draw_resolution_scale_x();
+  const uint32_t h = height * draw_resolution_scale_y();
+  if (uint64_t(x0) + w > texture.width || uint64_t(y0) + h > texture.height) {
+    return false;
+  }
+  PendingClearLoad clear_load_val;
+  if (!ComputeClearLoadValue(key, clear_val, clear_val, &clear_load_val)) {
+    return false;
+  }
+  // When the clear covers whole tiles of the entire owned span, fall back to
+  // PerformCanonicalResolveClear so lazy clear deferral turns it into a
+  // zero-GPU-cost MTLLoadActionClear on the next draw pass.
+  static const bool s_attachment_clear_load = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_ATTACHMENT_CLEAR_LOAD"), true);
+  static const bool s_lazy_clear_for_att = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_LAZY_CANONICAL_CLEAR"), true);
+  static const bool s_skip_whole_pack_for_att = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_RESOLVE_CLEAR_SKIP_PACK"), true);
+  if (s_attachment_clear_load && s_lazy_clear_for_att &&
+      s_skip_whole_pack_for_att && ClearLoadEnabled() &&
+      row_length_used == span_pitch && span_pitch == surface_pitch_tiles) {
+    const uint32_t clear_tile_w =
+        xenos::kEdramTileWidthSamples >>
+        uint32_t(msaa_samples >= uint32_t(xenos::MsaaSamples::k4X));
+    const uint32_t clear_tile_h =
+        xenos::kEdramTileHeightSamples >>
+        uint32_t(msaa_samples >= uint32_t(xenos::MsaaSamples::k2X));
+    const uint32_t span_end = span_base + rows * span_pitch;
+    const uint32_t tile_h_host = clear_tile_h * draw_resolution_scale_y();
+    const uint32_t tex_tile_rows =
+        tile_h_host ? (uint32_t(texture.height) + tile_h_host - 1u) / tile_h_host
+                    : 0u;
+    const uint32_t rt_tex_end = std::min<uint32_t>(
+        base_tiles + tex_tile_rows * surface_pitch_tiles,
+        xenos::kEdramTileCount);
+    const bool whole_span =
+        clear_tile_w && clear_tile_h && (source_x % clear_tile_w) == 0 &&
+        (width % clear_tile_w) == 0 && (source_y % clear_tile_h) == 0 &&
+        (height % clear_tile_h) == 0 &&
+        (width / clear_tile_w) == row_length_used &&
+        (height / clear_tile_h) == rows &&
+        span_base == ((base_tiles +
+                       (source_y / clear_tile_h) * surface_pitch_tiles +
+                       (source_x / clear_tile_w)) &
+                      (xenos::kEdramTileCount - 1u)) &&
+        !AttachmentHasTilesOutside(attachment, base_tiles, rt_tex_end,
+                                   span_base, span_end);
+    if (whole_span) {
+      ++pack_census_.attachment_clears_deferred;
+      return false;
+    }
+  }
+  id<MTLCommandBuffer> command =
+      (__bridge id<MTLCommandBuffer>)command_buffer;
+  auto mark_cleared = [&]() {
+    if (ms) {
+      InvalidateMsaaStencilCache(target->msaa_texture(),
+                                 kMsaaStencilResolveClear);
+    }
+    if (MetalCommandProcessor::PassCensusEnabled()) {
+      ++pack_census_.attachment_clears;
+    }
+    for (uint32_t row = 0; row < rows; ++row) {
+      const uint32_t start = span_base + row * span_pitch;
+      canonical_authority_.MarkAttachment(attachment, start,
+                                          start + row_length_used,
+                                          ++canonical_authority_order_);
+      SetTileClear(start, start + row_length_used, false, 0, 0);
+    }
+  };
+  const uint32_t vrs_mode = ParseMetalVrsMode();
+  const uint32_t sx = draw_resolution_scale_x();
+  const uint32_t sy = draw_resolution_scale_y();
+  if (vrs_mode >= 2u && !ms && (sx >= 2u || sy >= 2u) && x0 == 0 && y0 == 0 &&
+      w >= (texture.width * 3u) / 4u && h == texture.height &&
+      row_length_used == span_pitch &&
+      (texture.width / std::max<uint32_t>(sx, 1u)) >= 320u) {
+    const VrsMapEntry* entry = GetOrCreateVrsMap(
+        uint32_t(texture.width), uint32_t(texture.height), vrs_mode);
+    if (entry && entry->rate_map && entry->param_buffer &&
+        texture.width >= entry->phys_w && texture.height >= entry->phys_h) {
+      MTLRenderPassDescriptor* pass =
+          [MTLRenderPassDescriptor renderPassDescriptor];
+      pass.rasterizationRateMap =
+          (__bridge id<MTLRasterizationRateMap>)entry->rate_map;
+      pass.depthAttachment.texture = texture;
+      pass.depthAttachment.loadAction = MTLLoadActionClear;
+      pass.depthAttachment.storeAction = MTLStoreActionStore;
+      pass.depthAttachment.clearDepth = clear_load_val.depth;
+      pass.stencilAttachment.texture = texture;
+      pass.stencilAttachment.loadAction = MTLLoadActionClear;
+      pass.stencilAttachment.storeAction = MTLStoreActionStore;
+      pass.stencilAttachment.clearStencil = clear_load_val.stencil;
+      id<MTLRenderCommandEncoder> encoder =
+          [command renderCommandEncoderWithDescriptor:pass];
+      encoder.label = @"rtcache:attachment-resolve-clear-depth-vrs-load";
+      [encoder endEncoding];
+      target->set_active_vrs(entry->rate_map, entry->param_buffer,
+                             uint32_t(texture.width),
+                             uint32_t(texture.height));
+      mark_cleared();
+      return true;
+    }
+  }
+  if (x0 == 0 && y0 == 0 && w == texture.width && h == texture.height) {
+    target->clear_active_vrs();
+    MTLRenderPassDescriptor* pass =
+        [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.depthAttachment.texture = texture;
+    pass.depthAttachment.loadAction = MTLLoadActionClear;
+    pass.depthAttachment.storeAction = MTLStoreActionStore;
+    pass.depthAttachment.clearDepth = clear_load_val.depth;
+    pass.stencilAttachment.texture = texture;
+    pass.stencilAttachment.loadAction = MTLLoadActionClear;
+    pass.stencilAttachment.storeAction = MTLStoreActionStore;
+    pass.stencilAttachment.clearStencil = clear_load_val.stencil;
+    id<MTLRenderCommandEncoder> encoder = [command
+        renderCommandEncoderWithDescriptor:metal::MetalApplyXenosSamplePositions(
+                                               pass)];
+    encoder.label = @"rtcache:attachment-resolve-clear-depth-load";
+    [encoder endEncoding];
+    mark_cleared();
+    return true;
+  }
+  bool keep_vrs_clear = false;
+  if (target->active_vrs_map()) {
+    if (!ms && target->vrs_logical_width() == texture.width &&
+        target->vrs_logical_height() == texture.height) {
+      keep_vrs_clear = true;
+    } else {
+      ExpandVrsRenderTarget(command_buffer, target);
+    }
+  }
+  const uint32_t sample_count = uint32_t(texture.sampleCount);
+  void*& pipeline_slot = attachment_depth_clear_pipelines_[sample_count];
+  if (!pipeline_slot) {
+    id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+    id<MTLLibrary> library =
+        (__bridge id<MTLLibrary>)canonical_materialize_library_;
+    MTLRenderPipelineDescriptor* descriptor =
+        [[MTLRenderPipelineDescriptor alloc] init];
+    descriptor.vertexFunction = [library newFunctionWithName:@"xe_color_vs"];
+    descriptor.fragmentFunction =
+        [library newFunctionWithName:@"clear_depth_attachment_fs"];
+    descriptor.depthAttachmentPixelFormat = texture.pixelFormat;
+    descriptor.stencilAttachmentPixelFormat = texture.pixelFormat;
+    descriptor.rasterSampleCount = sample_count;
+    NSError* error = nil;
+    id<MTLRenderPipelineState> pipeline =
+        [device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    if (!pipeline) {
+      XELOGE("MetalRenderTargetCache: depth attachment clear pipeline failed: "
+             "{}",
+             error ? error.localizedDescription.UTF8String : "?");
+      attachment_depth_clear_pipelines_.erase(sample_count);
+      return false;
+    }
+    pipeline_slot = (__bridge_retained void*)pipeline;
+  }
+  if (!attachment_depth_clear_dss_) {
+    id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+    MTLDepthStencilDescriptor* ds_desc =
+        [[MTLDepthStencilDescriptor alloc] init];
+    ds_desc.depthCompareFunction = MTLCompareFunctionAlways;
+    ds_desc.depthWriteEnabled = YES;
+    MTLStencilDescriptor* st_desc = [[MTLStencilDescriptor alloc] init];
+    st_desc.stencilCompareFunction = MTLCompareFunctionAlways;
+    st_desc.stencilFailureOperation = MTLStencilOperationReplace;
+    st_desc.depthFailureOperation = MTLStencilOperationReplace;
+    st_desc.depthStencilPassOperation = MTLStencilOperationReplace;
+    st_desc.readMask = 0xFFu;
+    st_desc.writeMask = 0xFFu;
+    ds_desc.frontFaceStencil = st_desc;
+    ds_desc.backFaceStencil = st_desc;
+    id<MTLDepthStencilState> dss =
+        [device newDepthStencilStateWithDescriptor:ds_desc];
+    if (!dss) {
+      return false;
+    }
+    attachment_depth_clear_dss_ = (__bridge_retained void*)dss;
+  }
+  MTLRenderPassDescriptor* pass =
+      [MTLRenderPassDescriptor renderPassDescriptor];
+  if (keep_vrs_clear && target->active_vrs_map()) {
+    pass.rasterizationRateMap =
+        (__bridge id<MTLRasterizationRateMap>)target->active_vrs_map();
+  } else {
+    pass.renderTargetWidth = texture.width;
+    pass.renderTargetHeight = std::min<NSUInteger>(texture.height, y0 + h);
+  }
+  pass.depthAttachment.texture = texture;
+  pass.depthAttachment.loadAction = MTLLoadActionLoad;
+  pass.depthAttachment.storeAction = MTLStoreActionStore;
+  pass.stencilAttachment.texture = texture;
+  pass.stencilAttachment.loadAction = MTLLoadActionLoad;
+  pass.stencilAttachment.storeAction = MTLStoreActionStore;
+  id<MTLRenderCommandEncoder> encoder = [command
+      renderCommandEncoderWithDescriptor:metal::MetalApplyXenosSamplePositions(
+                                             pass)];
+  encoder.label = @"rtcache:attachment-resolve-clear-depth";
+  [encoder setScissorRect:MTLScissorRect{x0, y0, w, h}];
+  [encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)
+                                      pipeline_slot];
+  [encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)
+                                    attachment_depth_clear_dss_];
+  [encoder setStencilReferenceValue:clear_load_val.stencil];
+  const float clear_depth_f = float(clear_load_val.depth);
+  [encoder setFragmentBytes:&clear_depth_f length:sizeof(clear_depth_f)
+                    atIndex:0];
   [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
   [encoder endEncoding];
   mark_cleared();
@@ -10178,6 +10742,11 @@ bool MetalRenderTargetCache::ResolveCanonicalColorFused(
     return false;
   }
   const bool direct = direct_color_source_ != nullptr;
+  if (direct &&
+      static_cast<MetalRenderTarget*>(direct_color_source_)->active_vrs_map()) {
+    ExpandVrsRenderTarget(command_buffer,
+                          static_cast<RenderTarget*>(direct_color_source_));
+  }
   const bool use_forward =
       forward != nullptr && (dest_bpp_log2 == 2u || dest_bpp_log2 == 3u);
   static constexpr const char* kDirectFusedNames[8] = {
@@ -10332,6 +10901,11 @@ bool MetalRenderTargetCache::ResolveCanonicalDepthFused(
     return false;
   }
   const bool direct = direct_depth_source_ != nullptr;
+  if (direct &&
+      static_cast<MetalRenderTarget*>(direct_depth_source_)->active_vrs_map()) {
+    ExpandVrsRenderTarget(command_buffer,
+                          static_cast<RenderTarget*>(direct_depth_source_));
+  }
   const bool ms = direct_depth_ms_;
   const bool use_forward = forward != nullptr;
   id<MTLTexture> direct_stencil = nil;
@@ -10943,6 +11517,685 @@ bool MetalRenderTargetCache::IsEdramDepthCurrently2xOwner(
   return k.is_depth && k.msaa_samples == xenos::MsaaSamples::k2X &&
          k.base_tiles == depth_base && k.GetDepthFormat() == depth_format &&
          k.GetWidth() == pitch_2x;
+}
+
+int32_t MetalRenderTargetCache::GetEdramTileMsaaOwner(
+    uint32_t base_tiles, bool is_depth, uint32_t pitch_1x) const {
+  if (!sample_edram_enabled_ || base_tiles >= xenos::kEdramTileCount) {
+    return -2;
+  }
+  const auto& st = canonical_authority_.tile(base_tiles);
+  if (st.location == MetalEdramAuthorityTracker::Location::kUnknown) {
+    return -1;
+  }
+  const uint64_t owner_att =
+      st.location == MetalEdramAuthorityTracker::Location::kAttachment
+          ? st.authority_attachment
+          : (st.location == MetalEdramAuthorityTracker::Location::kCanonical
+                 ? st.clean_attachment
+                 : 0u);
+  if (!owner_att) {
+    return -1;
+  }
+  const RenderTarget* owner = FindCanonicalAttachment(owner_att);
+  if (!owner) {
+    return -1;
+  }
+  const RenderTargetKey& k = owner->key();
+  // RenderTargetKey::GetWidth() is pitch_tiles_at_32bpp * (80 >> (msaa >= 4x)).
+  // Shift 4x back by 1 to compare against 1x-equivalent pixel pitch.
+  const uint32_t owner_pitch_1x =
+      k.GetWidth() << (k.msaa_samples >= xenos::MsaaSamples::k4X ? 1u : 0u);
+  if (bool(k.is_depth) != is_depth || k.base_tiles != base_tiles ||
+      owner_pitch_1x != pitch_1x) {
+    return -2;
+  }
+  return int32_t(k.msaa_samples);
+}
+
+bool MetalRenderTargetCache::EnsureVrsPipelines() {
+  if (vrs_resolve_color_cs_pipeline_ && vrs_expand_color_cs_pipeline_ &&
+      vrs_expand_depth_fs_pipeline_ && vrs_expand_depth_dss_) {
+    return true;
+  }
+  id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+  if (!device || ![device supportsRasterizationRateMapWithLayerCount:1]) {
+    return false;
+  }
+  static const char* kVrsMsl = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct VrsResolveParams {
+  uint src_x;
+  uint src_y;
+  uint dst_x;
+  uint dst_y;
+  uint w;
+  uint h;
+  uint logical_w;
+  uint logical_h;
+};
+
+static inline float2 vrs_screen_to_phys(
+    constant rasterization_rate_map_data& map_data,
+    float2 screen_pos, uint logical_w, uint logical_h) {
+  rasterization_rate_map_decoder decoder(map_data);
+  float2 phys_max =
+      decoder.map_screen_to_physical_coordinates(float2(logical_w, logical_h)) -
+      0.5f;
+  float2 phys_pos = decoder.map_screen_to_physical_coordinates(screen_pos);
+  return clamp(phys_pos, float2(0.5f), max(float2(0.5f), phys_max));
+}
+
+kernel void resolve_vrs_color_cs(
+    texture2d_array<float, access::write> dst [[texture(0)]],
+    texture2d<float, access::sample> src [[texture(1)]],
+    constant rasterization_rate_map_data& map_data [[buffer(0)]],
+    constant VrsResolveParams& p [[buffer(1)]],
+    uint2 gid [[thread_position_in_grid]]) {
+  if (gid.x >= p.w || gid.y >= p.h) {
+    return;
+  }
+  float2 screen_pos = float2(p.src_x + gid.x, p.src_y + gid.y) + 0.5f;
+  float2 phys_pos =
+      vrs_screen_to_phys(map_data, screen_pos, p.logical_w, p.logical_h);
+  constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_edge);
+  float4 c = src.sample(s, phys_pos);
+  dst.write(c, uint2(p.dst_x + gid.x, p.dst_y + gid.y), 0);
+}
+
+kernel void expand_vrs_color_cs(
+    texture2d<float, access::write> dst [[texture(0)]],
+    texture2d<float, access::sample> src [[texture(1)]],
+    constant rasterization_rate_map_data& map_data [[buffer(0)]],
+    constant VrsResolveParams& p [[buffer(1)]],
+    uint2 gid [[thread_position_in_grid]]) {
+  if (gid.x >= p.w || gid.y >= p.h) {
+    return;
+  }
+  float2 screen_pos = float2(p.src_x + gid.x, p.src_y + gid.y) + 0.5f;
+  float2 phys_pos =
+      vrs_screen_to_phys(map_data, screen_pos, p.logical_w, p.logical_h);
+  constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_edge);
+  float4 c = src.sample(s, phys_pos);
+  dst.write(c, uint2(p.dst_x + gid.x, p.dst_y + gid.y));
+}
+
+vertex float4 expand_vrs_depth_vs(uint vid [[vertex_id]]) {
+  float2 p = float2((vid == 1) ? 3.0f : -1.0f, (vid == 2) ? -3.0f : 1.0f);
+  return float4(p, 0.0f, 1.0f);
+}
+
+struct VrsDepthOut {
+  float depth [[depth(any)]];
+};
+
+fragment VrsDepthOut expand_vrs_depth_fs(
+    float4 pos [[position]],
+    depth2d<float, access::sample> src [[texture(0)]],
+    constant rasterization_rate_map_data& map_data [[buffer(0)]],
+    constant uint2& logical_size [[buffer(1)]]) {
+  float2 phys_pos =
+      vrs_screen_to_phys(map_data, pos.xy, logical_size.x, logical_size.y);
+  constexpr sampler s(coord::pixel, filter::nearest, address::clamp_to_edge);
+  VrsDepthOut out;
+  out.depth = src.sample(s, phys_pos);
+  return out;
+}
+
+fragment void expand_vrs_stencil_fs(
+    float4 pos [[position]],
+    texture2d<uint, access::read> src [[texture(0)]],
+    constant rasterization_rate_map_data& map_data [[buffer(0)]],
+    constant uint4& params [[buffer(1)]]) {
+  float2 phys_pos =
+      vrs_screen_to_phys(map_data, pos.xy, params.x, params.y);
+  uint2 coord = uint2(phys_pos);
+  uint stencil_val = src.read(coord).r;
+  if (((stencil_val >> params.z) & 1u) == 0u) {
+    discard_fragment();
+  }
+}
+)MSL";
+  if (!vrs_library_) {
+    MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+    opts.languageVersion = MTLLanguageVersion3_0;
+    NSError* error = nil;
+    id<MTLLibrary> lib =
+        [device newLibraryWithSource:[NSString stringWithUTF8String:kVrsMsl]
+                             options:opts
+                               error:&error];
+    if (!lib) {
+      XELOGE("MetalVRS: library compile failed: {}",
+             error ? error.localizedDescription.UTF8String : "?");
+      return false;
+    }
+    vrs_library_ = (__bridge_retained void*)lib;
+  }
+  id<MTLLibrary> lib = (__bridge id<MTLLibrary>)vrs_library_;
+  auto make_cs = [&](NSString* name, void*& slot) -> bool {
+    if (slot) return true;
+    id<MTLFunction> fn = [lib newFunctionWithName:name];
+    NSError* error = nil;
+    id<MTLComputePipelineState> pso =
+        fn ? [device newComputePipelineStateWithFunction:fn error:&error] : nil;
+    if (!pso) {
+      XELOGE("MetalVRS: compute PSO {} failed: {}", name.UTF8String,
+             error ? error.localizedDescription.UTF8String : "?");
+      return false;
+    }
+    slot = (__bridge_retained void*)pso;
+    return true;
+  };
+  if (!make_cs(@"resolve_vrs_color_cs", vrs_resolve_color_cs_pipeline_) ||
+      !make_cs(@"expand_vrs_color_cs", vrs_expand_color_cs_pipeline_)) {
+    return false;
+  }
+  if (!vrs_expand_depth_fs_pipeline_) {
+    MTLRenderPipelineDescriptor* desc =
+        [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction = [lib newFunctionWithName:@"expand_vrs_depth_vs"];
+    desc.fragmentFunction = [lib newFunctionWithName:@"expand_vrs_depth_fs"];
+    desc.depthAttachmentPixelFormat = (MTLPixelFormat)kDepthFormat;
+    desc.stencilAttachmentPixelFormat = (MTLPixelFormat)kDepthFormat;
+    NSError* error = nil;
+    id<MTLRenderPipelineState> pso =
+        [device newRenderPipelineStateWithDescriptor:desc error:&error];
+    if (!pso) {
+      XELOGE("MetalVRS: depth expand PSO failed: {}",
+             error ? error.localizedDescription.UTF8String : "?");
+      return false;
+    }
+    vrs_expand_depth_fs_pipeline_ = (__bridge_retained void*)pso;
+  }
+  if (!vrs_expand_stencil_fs_pipeline_) {
+    MTLRenderPipelineDescriptor* desc =
+        [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction = [lib newFunctionWithName:@"expand_vrs_depth_vs"];
+    desc.fragmentFunction = [lib newFunctionWithName:@"expand_vrs_stencil_fs"];
+    desc.depthAttachmentPixelFormat = (MTLPixelFormat)kDepthFormat;
+    desc.stencilAttachmentPixelFormat = (MTLPixelFormat)kDepthFormat;
+    NSError* error = nil;
+    id<MTLRenderPipelineState> pso =
+        [device newRenderPipelineStateWithDescriptor:desc error:&error];
+    if (pso) {
+      vrs_expand_stencil_fs_pipeline_ = (__bridge_retained void*)pso;
+    }
+  }
+  if (!vrs_expand_depth_dss_) {
+    MTLDepthStencilDescriptor* dsd = [[MTLDepthStencilDescriptor alloc] init];
+    dsd.depthCompareFunction = MTLCompareFunctionAlways;
+    dsd.depthWriteEnabled = YES;
+    id<MTLDepthStencilState> dss =
+        [device newDepthStencilStateWithDescriptor:dsd];
+    if (!dss) {
+      return false;
+    }
+    vrs_expand_depth_dss_ = (__bridge_retained void*)dss;
+  }
+  return true;
+}
+
+const MetalRenderTargetCache::VrsMapEntry*
+MetalRenderTargetCache::GetOrCreateVrsMap(uint32_t logical_w,
+                                          uint32_t logical_h, uint32_t mode) {
+  if (!logical_w || !logical_h || mode == 0u) {
+    return nullptr;
+  }
+  const uint64_t key = (uint64_t(mode) << 40u) | (uint64_t(logical_w) << 20u) |
+                       uint64_t(logical_h);
+  auto it = vrs_map_cache_.find(key);
+  if (it != vrs_map_cache_.end()) {
+    return &it->second;
+  }
+  id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+  if (!device || ![device supportsRasterizationRateMapWithLayerCount:1]) {
+    return nullptr;
+  }
+  MTLRasterizationRateMapDescriptor* desc =
+      [[MTLRasterizationRateMapDescriptor alloc] init];
+  desc.screenSize = MTLSizeMake(logical_w, logical_h, 1);
+  // Build horizontal & vertical rate grids. For foveated modes on EDRAM-padded
+  // attachments (where logical_h can be 2048-4096 rows while the visible 16:9
+  // frame occupies the top active_h rows), align the vertical fovea to the
+  // visible frame [0, active_h) so the screen center stays 100% full 2x!
+  std::vector<float> horiz;
+  std::vector<float> vert;
+  auto fill_foveated = [&](float lo, float hi) {
+    const uint32_t h_samples = (lo < 0.2f) ? 6u : 4u;
+    const uint32_t active_h = std::min<uint32_t>(
+        logical_h, std::max<uint32_t>(720u * draw_resolution_scale_y(),
+                                      (logical_w * 9u + 15u) / 16u));
+    // Vertical predicated-tiling strips (e.g. USF4 560x720 -> 1120x1440) are
+    // narrower than tall: use uniform horizontal rate so adjacent strips have
+    // zero center-screen seam, while still foveating vertically!
+    if (logical_w < active_h) {
+      horiz = {(lo < 0.2f) ? 0.85f : 0.75f};
+    } else {
+      horiz.assign(h_samples, 1.0f);
+      horiz.front() = 0.5f;
+      horiz.back() = 0.5f;
+    }
+    const uint32_t v_samples = (logical_h > active_h) ? 24u : h_samples;
+    vert.resize(v_samples);
+    for (uint32_t i = 0; i < v_samples; ++i) {
+      const float y_mid =
+          (float(i) + 0.5f) * (float(logical_h) / float(v_samples));
+      const float v = y_mid / float(active_h);
+      vert[i] = (v >= lo && v <= hi) ? 1.0f : 0.5f;
+    }
+  };
+  switch (mode) {
+    case 1u:  // offscreen: 0.5x uniform (1x physical inside 2x logical)
+    case 5u:  // half: 0.5x uniform
+      horiz = {0.5f};
+      vert = {0.5f};
+      break;
+    case 2u:  // foveated-wide: center 67%x67% full 2x, 16.5% borders 1x
+      fill_foveated(1.0f / 6.0f, 5.0f / 6.0f);
+      break;
+    case 3u:  // foveated: center 50%x50% full 2x, 25% borders 1x
+      fill_foveated(0.25f, 0.75f);
+      break;
+    case 4u:  // 1.5x: 0.75x uniform (1920x1080 physical inside 2560x1440)
+      horiz = {0.75f};
+      vert = {0.75f};
+      break;
+    default:
+      return nullptr;
+  }
+  MTLRasterizationRateLayerDescriptor* layer =
+      [[MTLRasterizationRateLayerDescriptor alloc]
+          initWithSampleCount:MTLSizeMake(horiz.size(), vert.size(), 0)
+                   horizontal:horiz.data()
+                     vertical:vert.data()];
+  [desc setLayer:layer atIndex:0];
+  id<MTLRasterizationRateMap> rate_map =
+      [device newRasterizationRateMapWithDescriptor:desc];
+  if (!rate_map) {
+    XELOGW("MetalVRS: newRasterizationRateMapWithDescriptor failed ({}x{} m={})",
+           logical_w, logical_h, mode);
+    return nullptr;
+  }
+  const MTLSizeAndAlign psize = rate_map.parameterBufferSizeAndAlign;
+  id<MTLBuffer> param_buf =
+      [device newBufferWithLength:std::max<NSUInteger>(psize.size, 64u)
+                          options:MTLResourceStorageModeShared];
+  if (!param_buf) {
+    return nullptr;
+  }
+  [rate_map copyParameterDataToBuffer:param_buf offset:0];
+  const MTLSize phys = [rate_map physicalSizeForLayer:0];
+  VrsMapEntry entry;
+  entry.rate_map = (__bridge_retained void*)rate_map;
+  entry.param_buffer = (__bridge_retained void*)param_buf;
+  entry.phys_w = uint32_t(phys.width);
+  entry.phys_h = uint32_t(phys.height);
+  XELOGI("MetalVRS: created rate map mode={} logical={}x{} -> physical={}x{}",
+         mode, logical_w, logical_h, entry.phys_w, entry.phys_h);
+  auto [inserted, _] = vrs_map_cache_.emplace(key, entry);
+  return &inserted->second;
+}
+
+bool MetalRenderTargetCache::ExpandVrsRenderTarget(
+    const void* command_buffer, RenderTarget* render_target) {
+  if (!render_target) {
+    return true;
+  }
+  auto* target = static_cast<MetalRenderTarget*>(render_target);
+  if (!target->active_vrs_map()) {
+    return true;
+  }
+  id<MTLCommandBuffer> command = (__bridge id<MTLCommandBuffer>)command_buffer;
+  id<MTLTexture> tex = (__bridge id<MTLTexture>)target->texture();
+  id<MTLBuffer> vrs_params = (__bridge id<MTLBuffer>)target->active_vrs_params();
+  const uint32_t logical_w = target->vrs_logical_width();
+  const uint32_t logical_h = target->vrs_logical_height();
+  target->clear_active_vrs();
+  if (!command || !tex || !vrs_params || tex.sampleCount != 1 || !logical_w ||
+      !logical_h || !EnsureVrsPipelines()) {
+    return false;
+  }
+  const uint32_t w = std::min<uint32_t>(logical_w, uint32_t(tex.width));
+  const uint32_t h = std::min<uint32_t>(logical_h, uint32_t(tex.height));
+  id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+  static uint64_t s_expand_count = 0;
+  ++s_expand_count;
+  if ((s_expand_count & (s_expand_count - 1u)) == 0u) {
+    XELOGI("MetalVRS: expand #{} {} {}x{} (depth={})", s_expand_count,
+           target->key().GetDebugName(), w, h, target->key().is_depth);
+  }
+  auto get_scratch = [&](MTLPixelFormat fmt, uint32_t sw, uint32_t sh,
+                         MTLTextureUsage usage) -> id<MTLTexture> {
+    const uint64_t skey = (uint64_t(fmt) << 36u) | (uint64_t(sw) << 18u) |
+                          uint64_t(sh) |
+                          ((usage & MTLTextureUsageRenderTarget) ? (1ull << 62)
+                                                                 : 0ull);
+    auto sit = vrs_expand_scratch_textures_.find(skey);
+    if (sit != vrs_expand_scratch_textures_.end()) {
+      return (__bridge id<MTLTexture>)sit->second;
+    }
+    MTLTextureDescriptor* td =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                           width:sw
+                                                          height:sh
+                                                       mipmapped:NO];
+    td.storageMode = MTLStorageModePrivate;
+    td.usage = usage;
+    id<MTLTexture> s = [device newTextureWithDescriptor:td];
+    if (s) {
+      s.label = @"rtcache:vrs-expand-scratch";
+      vrs_expand_scratch_textures_.emplace(skey, (__bridge_retained void*)s);
+    }
+    return s;
+  };
+  if (!target->key().is_depth) {
+    id<MTLTexture> scratch =
+        get_scratch(tex.pixelFormat, w, h, MTLTextureUsageShaderWrite);
+    if (!scratch) {
+      return false;
+    }
+    struct VrsResolveParams {
+      uint32_t src_x, src_y, dst_x, dst_y, w, h, logical_w, logical_h;
+    } vp{0u, 0u, 0u, 0u, w, h, logical_w, logical_h};
+    id<MTLComputePipelineState> cs =
+        (__bridge id<MTLComputePipelineState>)vrs_expand_color_cs_pipeline_;
+    id<MTLComputeCommandEncoder> compute = [command computeCommandEncoder];
+    compute.label = @"rtcache:vrs-expand-color-cs";
+    [compute setComputePipelineState:cs];
+    [compute setTexture:scratch atIndex:0];
+    [compute setTexture:tex atIndex:1];
+    [compute setBuffer:vrs_params offset:0 atIndex:0];
+    [compute setBytes:&vp length:sizeof(vp) atIndex:1];
+    const NSUInteger tw = cs.threadExecutionWidth;
+    const NSUInteger th =
+        std::max<NSUInteger>(1, cs.maxTotalThreadsPerThreadgroup / tw);
+    [compute dispatchThreads:MTLSizeMake(w, h, 1)
+        threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
+    [compute endEncoding];
+    id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+    blit.label = @"rtcache:vrs-expand-color-blit";
+    [blit copyFromTexture:scratch
+              sourceSlice:0
+              sourceLevel:0
+             sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(w, h, 1)
+                toTexture:tex
+         destinationSlice:0
+         destinationLevel:0
+        destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit endEncoding];
+    return true;
+  }
+  // Depth (+ stencil) expansion via fullscreen render pass into scratch.
+  id<MTLTexture> scratch =
+      get_scratch(tex.pixelFormat, w, h, MTLTextureUsageRenderTarget);
+  if (!scratch) {
+    return false;
+  }
+  MTLRenderPassDescriptor* pass =
+      [MTLRenderPassDescriptor renderPassDescriptor];
+  pass.depthAttachment.texture = scratch;
+  pass.depthAttachment.loadAction = MTLLoadActionDontCare;
+  pass.depthAttachment.storeAction = MTLStoreActionStore;
+  pass.stencilAttachment.texture = scratch;
+  pass.stencilAttachment.loadAction = MTLLoadActionClear;
+  pass.stencilAttachment.clearStencil = 0;
+  pass.stencilAttachment.storeAction = MTLStoreActionStore;
+  id<MTLRenderCommandEncoder> enc =
+      [command renderCommandEncoderWithDescriptor:pass];
+  enc.label = @"rtcache:vrs-expand-depth";
+  const uint32_t logical_size[2] = {logical_w, logical_h};
+  [enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)
+                                  vrs_expand_depth_fs_pipeline_];
+  [enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)
+                                vrs_expand_depth_dss_];
+  [enc setFragmentTexture:tex atIndex:0];
+  [enc setFragmentBuffer:vrs_params offset:0 atIndex:0];
+  [enc setFragmentBytes:logical_size length:sizeof(logical_size) atIndex:1];
+  [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+  if (tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 &&
+      vrs_expand_stencil_fs_pipeline_) {
+    EnsureStencilBitStates();
+    id<MTLTexture> stencil_view =
+        [tex newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
+    if (stencil_view && stencil_bit_states_[0]) {
+      [enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)
+                                      vrs_expand_stencil_fs_pipeline_];
+      [enc setFragmentTexture:stencil_view atIndex:0];
+      [enc setFragmentBuffer:vrs_params offset:0 atIndex:0];
+      for (uint32_t bit = 0; bit < 8; ++bit) {
+        const uint32_t sp[4] = {logical_w, logical_h, bit, 0u};
+        [enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)
+                                      stencil_bit_states_[bit]];
+        [enc setStencilReferenceValue:(1u << bit)];
+        [enc setFragmentBytes:sp length:sizeof(sp) atIndex:1];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                vertexStart:0
+                vertexCount:3];
+      }
+    }
+  }
+  [enc endEncoding];
+  id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+  blit.label = @"rtcache:vrs-expand-depth-blit";
+  [blit copyFromTexture:scratch
+            sourceSlice:0
+            sourceLevel:0
+           sourceOrigin:MTLOriginMake(0, 0, 0)
+             sourceSize:MTLSizeMake(w, h, 1)
+              toTexture:tex
+       destinationSlice:0
+       destinationLevel:0
+      destinationOrigin:MTLOriginMake(0, 0, 0)];
+  [blit endEncoding];
+  return true;
+}
+
+void MetalRenderTargetCache::PrepareRenderPassVrs(
+    const void* command_buffer, void* pass_descriptor,
+    uint32_t bound_color_mask, bool has_depth, uint32_t pass_min_width,
+    uint32_t pass_min_height, uint32_t raster_sample_count, bool scratch_only,
+    bool has_inpass_mat, void (*before_encode)(void*),
+    void* before_encode_ctx, uint32_t active_overwrite_color_mask) {
+  const uint32_t mode = ParseMetalVrsMode();
+  if (mode == 0u || !pass_descriptor) {
+    return;
+  }
+  MTLRenderPassDescriptor* pass =
+      (__bridge MTLRenderPassDescriptor*)pass_descriptor;
+  RenderTarget* const* accumulated = last_update_accumulated_render_targets();
+  MetalRenderTarget* bound_rts[5] = {};
+  bool bound_loaded[5] = {};
+  uint32_t bound_count = 0;
+  if (has_depth && accumulated[0]) {
+    bound_rts[0] = static_cast<MetalRenderTarget*>(accumulated[0]);
+    bound_loaded[0] = (pass.depthAttachment.texture &&
+                       pass.depthAttachment.loadAction == MTLLoadActionLoad) ||
+                      (pass.stencilAttachment.texture &&
+                       pass.stencilAttachment.loadAction == MTLLoadActionLoad);
+    ++bound_count;
+  }
+  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    if ((bound_color_mask & (1u << i)) && accumulated[1u + i]) {
+      bound_rts[1u + i] = static_cast<MetalRenderTarget*>(accumulated[1u + i]);
+      bound_loaded[1u + i] =
+          pass.colorAttachments[i].texture &&
+          pass.colorAttachments[i].loadAction == MTLLoadActionLoad;
+      ++bound_count;
+    }
+  }
+  if (!bound_count) {
+    return;
+  }
+  bool drained = false;
+  auto ensure_drained = [&]() {
+    if (!drained && before_encode) {
+      before_encode(before_encode_ctx);
+      drained = true;
+    }
+  };
+  auto fallback_linear = [&]() {
+    for (uint32_t s = 0; s < 5; ++s) {
+      if (!bound_rts[s]) continue;
+      if (bound_loaded[s]) {
+        if (bound_rts[s]->active_vrs_map()) {
+          ensure_drained();
+          ExpandVrsRenderTarget(command_buffer, bound_rts[s]);
+        }
+      } else {
+        bound_rts[s]->clear_active_vrs();
+      }
+    }
+  };
+  for (const auto& pm : pending_in_pass_mat_) {
+    if (!pm.valid) continue;
+    has_inpass_mat = true;
+    if (pm.is_direct) {
+      RenderTarget* src_rt = FindCanonicalAttachment(pm.src_attachment);
+      if (src_rt && static_cast<MetalRenderTarget*>(src_rt)->active_vrs_map()) {
+        ensure_drained();
+        ExpandVrsRenderTarget(command_buffer, src_rt);
+      }
+    }
+  }
+  const uint32_t sx = draw_resolution_scale_x();
+  const uint32_t sy = draw_resolution_scale_y();
+  if (scratch_only || has_inpass_mat || raster_sample_count != 1u ||
+      (sx < 2u && sy < 2u) || pass_min_width < 128u || pass_min_height < 128u) {
+    fallback_linear();
+    return;
+  }
+  id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+  const bool allow_f32_filter = device && device.supports32BitFloatFiltering;
+  // Verify every bound color texture format can be sampled + expanded safely.
+  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    if (!bound_rts[1u + i]) continue;
+    id<MTLTexture> tex = (__bridge id<MTLTexture>)bound_rts[1u + i]->texture();
+    if (!tex || !IsVrsSupportedColorFormat(tex.pixelFormat, allow_f32_filter)) {
+      fallback_linear();
+      return;
+    }
+  }
+  // Check whether any bound attachment loads existing content.
+  bool any_loaded = false;
+  bool all_loaded_same_vrs = true;
+  void* common_map = nullptr;
+  void* common_params = nullptr;
+  uint32_t common_w = 0;
+  uint32_t common_h = 0;
+  for (uint32_t s = 0; s < 5; ++s) {
+    if (!bound_rts[s] || !bound_loaded[s]) continue;
+    any_loaded = true;
+    void* m = bound_rts[s]->active_vrs_map();
+    if (!m || bound_rts[s]->vrs_logical_width() != pass_min_width ||
+        bound_rts[s]->vrs_logical_height() != pass_min_height) {
+      all_loaded_same_vrs = false;
+      break;
+    }
+    if (!common_map) {
+      common_map = m;
+      common_params = bound_rts[s]->active_vrs_params();
+      common_w = bound_rts[s]->vrs_logical_width();
+      common_h = bound_rts[s]->vrs_logical_height();
+    } else if (common_map != m) {
+      all_loaded_same_vrs = false;
+      break;
+    }
+  }
+  if (any_loaded) {
+    if (all_loaded_same_vrs && common_map) {
+      // Seamlessly continue the existing VRS pass (e.g. transparencies/HUD).
+      pass.rasterizationRateMap =
+          (__bridge id<MTLRasterizationRateMap>)common_map;
+      for (uint32_t s = 0; s < 5; ++s) {
+        if (bound_rts[s]) {
+          bound_rts[s]->set_active_vrs(common_map, common_params, common_w,
+                                       common_h);
+        }
+      }
+      return;
+    }
+    // Color-only post-FX passes (bloom/blur/DoF/tonemap) often start with a
+    // full-16:9 opaque quad on an EDRAM-padded texture (so default Load-skip
+    // kept MTLLoadActionLoad because quad height < EDRAM padding height).
+    // When VRS wants this pass and every loaded color target is overwritten by
+    // that quad, promote to MTLLoadActionDontCare and enter VRS cleanly!
+    const uint32_t guest_w_chk = pass_min_width / std::max<uint32_t>(sx, 1u);
+    const bool want_vrs_chk =
+        (mode == 1u) ? (!has_depth && guest_w_chk <= 640u && guest_w_chk >= 160u)
+                     : (guest_w_chk >= 320u);
+    if (!has_depth && want_vrs_chk && active_overwrite_color_mask) {
+      bool all_overwritten = true;
+      for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+        if (bound_rts[1u + i] && bound_loaded[1u + i] &&
+            !(active_overwrite_color_mask & (1u << i))) {
+          all_overwritten = false;
+          break;
+        }
+      }
+      if (all_overwritten) {
+        for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+          if (bound_rts[1u + i] && bound_loaded[1u + i]) {
+            pass.colorAttachments[i].loadAction = MTLLoadActionDontCare;
+            bound_loaded[1u + i] = false;
+          }
+        }
+        any_loaded = false;
+      }
+    }
+    if (any_loaded) {
+      fallback_linear();
+      return;
+    }
+  }
+  // Fresh pass (all bound attachments Clear or DontCare): decide if mode wants
+  // VRS on this pass.
+  const uint32_t guest_w = pass_min_width / std::max<uint32_t>(sx, 1u);
+  bool want_vrs = false;
+  if (mode == 1u) {
+    // offscreen ("Smart 2x"): color-only offscreen post-FX passes <= 640px wide
+    // (half/quarter-res bloom/blur/DoF), keeping main 3D & HUD 100% native 2x.
+    want_vrs = !has_depth && guest_w <= 640u && guest_w >= 160u;
+  } else {
+    // foveated-wide / foveated / 1.5x / half: apply to all >= 320px guest passes.
+    want_vrs = guest_w >= 320u;
+  }
+  if (!want_vrs) {
+    fallback_linear();
+    return;
+  }
+  const VrsMapEntry* entry =
+      GetOrCreateVrsMap(pass_min_width, pass_min_height, mode);
+  if (!entry || !entry->rate_map || !entry->param_buffer) {
+    fallback_linear();
+    return;
+  }
+  // Metal requires every attachment to be at least physicalSizeForLayer:0.
+  for (uint32_t s = 0; s < 5; ++s) {
+    if (!bound_rts[s]) continue;
+    id<MTLTexture> tex = (__bridge id<MTLTexture>)bound_rts[s]->texture();
+    if (!tex || tex.width < entry->phys_w || tex.height < entry->phys_h) {
+      fallback_linear();
+      return;
+    }
+  }
+  pass.rasterizationRateMap =
+      (__bridge id<MTLRasterizationRateMap>)entry->rate_map;
+  for (uint32_t s = 0; s < 5; ++s) {
+    if (bound_rts[s]) {
+      bound_rts[s]->set_active_vrs(entry->rate_map, entry->param_buffer,
+                                   pass_min_width, pass_min_height);
+    }
+  }
+  static uint64_t s_vrs_passes = 0;
+  ++s_vrs_passes;
+  if ((s_vrs_passes & (s_vrs_passes - 1u)) == 0u) {
+    XELOGI("MetalVRS: pass #{} mode={} {}x{} -> phys={}x{} depth={} cmask={:X}",
+           s_vrs_passes, mode, pass_min_width, pass_min_height, entry->phys_w,
+           entry->phys_h, has_depth, bound_color_mask);
+  }
 }
 
 void MetalRenderTargetCache::ClearCache() {

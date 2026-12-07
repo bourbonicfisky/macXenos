@@ -3192,6 +3192,15 @@ fragment float4 clear_color_attachment_fs(ColorVOut in [[stage_in]],
   return clear.w != 0u ? xe_unpack_color64(uint2(clear.x, clear.y), clear.z)
                        : xe_unpack_color32_working(clear.x, clear.z);
 }
+struct DepthClearOut {
+  float depth [[depth(any)]];
+};
+fragment DepthClearOut clear_depth_attachment_fs(
+    ColorVOut in [[stage_in]], constant float& clear_depth [[buffer(0)]]) {
+  DepthClearOut out;
+  out.depth = clear_depth;
+  return out;
+}
 // The same clear written from compute into a single-sample attachment
 // (ShaderWrite usage): only the rectangle's texels, no render pass load and
 // store of the whole attachment. rect = (x, y, width, height) in host pixels.

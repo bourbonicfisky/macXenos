@@ -506,6 +506,16 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       uint32_t msaa_samples, bool is_64bpp, uint32_t source_x,
       uint32_t source_y, uint32_t width, uint32_t height, uint32_t clear_lo,
       uint32_t clear_hi);
+  // Depth resolve clear drawn straight into the depth attachment that holds
+  // the newest value of every span tile (e.g. USF4 partial-width 544x720 /
+  // 192x720 clears). Avoids per-row canonical packs, canonical clear, and
+  // subsequent depth materialize. XE_METAL_ATTACHMENT_DEPTH_CLEAR=0 rolls back.
+  bool PerformAttachmentDepthResolveClear(
+      const void* command_buffer, uint32_t span_base,
+      uint32_t row_length_used, uint32_t rows, uint32_t span_pitch,
+      uint32_t base_tiles, uint32_t surface_pitch_tiles,
+      uint32_t msaa_samples, uint32_t depth_format, uint32_t source_x,
+      uint32_t source_y, uint32_t width, uint32_t height, uint32_t clear_val);
 
   // Resolve CLEAR: writes the guest clear value into every render target
   // owning the span's tiles (fullscreen draw, in-shader tile-range discard).
@@ -595,12 +605,36 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // EDRAM data (the shared clear's own rule), and the resolve snapshots (see
   // MetalTextureCache::ClearCache for why a non-RAM-backed snapshot is the
   // only copy of its content).
+  bool IsHostMsaaDemoted(xenos::MsaaSamples samples) const;
   bool IsEdramDepthCurrently1xOwner(
       uint32_t depth_base, uint32_t pitch_1x,
       xenos::DepthRenderTargetFormat depth_format) const;
   bool IsEdramDepthCurrently2xOwner(
       uint32_t depth_base, uint32_t pitch_2x,
       xenos::DepthRenderTargetFormat depth_format) const;
+  // Returns the MsaaSamples (0=1x, 1=2x, 2=4x) of the live EDRAM canonical
+  // owner at `base_tiles` if it matches `(base_tiles, is_depth)` and its
+  // 1x-equivalent pitch equals `pitch_1x`; returns -1 if the tile is currently
+  // unowned (kNone), or -2 if owned by a different surface/pitch/kind.
+  int32_t GetEdramTileMsaaOwner(uint32_t base_tiles, bool is_depth,
+                                uint32_t pitch_1x) const;
+
+  // Hardware Variable Rate Shading (MTLRasterizationRateMap, Apple7+ / M4):
+  // XE_METAL_VRS=offscreen|foveated-wide|foveated|1.5x|half (default off).
+  // Selects/binds pass.rasterizationRateMap on eligible single-sample >=2x
+  // passes and expands any VRS-encoded attachments that a non-VRS pass loads.
+  void PrepareRenderPassVrs(const void* command_buffer, void* pass_descriptor,
+                            uint32_t bound_color_mask, bool has_depth,
+                            uint32_t pass_min_width, uint32_t pass_min_height,
+                            uint32_t raster_sample_count, bool scratch_only,
+                            bool has_inpass_mat,
+                            void (*before_encode)(void*) = nullptr,
+                            void* before_encode_ctx = nullptr,
+                            uint32_t active_overwrite_color_mask = 0u);
+  // Expands a VRS-encoded render target back to linear screen-space pixels in
+  // place (no-op if target is already linear).
+  bool ExpandVrsRenderTarget(const void* command_buffer,
+                             RenderTarget* render_target);
 
   void ClearCache() override;
 
@@ -821,7 +855,26 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       texture_height_ = height;
       RetireStencilView(stencil_view_);
       RetireStencilView(array_view_);
+      active_vrs_map_ = nullptr;
+      active_vrs_params_ = nullptr;
       return old_texture;
+    }
+    void* active_vrs_map() const { return active_vrs_map_; }
+    void* active_vrs_params() const { return active_vrs_params_; }
+    uint32_t vrs_logical_width() const { return vrs_logical_width_; }
+    uint32_t vrs_logical_height() const { return vrs_logical_height_; }
+    void set_active_vrs(void* map, void* params, uint32_t logical_w,
+                        uint32_t logical_h) {
+      active_vrs_map_ = map;
+      active_vrs_params_ = params;
+      vrs_logical_width_ = logical_w;
+      vrs_logical_height_ = logical_h;
+    }
+    void clear_active_vrs() {
+      active_vrs_map_ = nullptr;
+      active_vrs_params_ = nullptr;
+      vrs_logical_width_ = 0;
+      vrs_logical_height_ = 0;
     }
     void* array_view() const { return array_view_; }
     void set_array_view(void* view) { array_view_ = view; }
@@ -862,6 +915,12 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     void* stencil_view_ = nullptr;       // id<MTLTexture>, retained.
     void* msaa_stencil_view_ = nullptr;  // id<MTLTexture>, retained.
     void* array_view_ = nullptr;         // id<MTLTexture> 2DArray view of texture_.
+    // Non-owning pointers into cache_.vrs_map_cache_ while this RT holds
+    // hardware VRS physical-space content.
+    void* active_vrs_map_ = nullptr;
+    void* active_vrs_params_ = nullptr;
+    uint32_t vrs_logical_width_ = 0;
+    uint32_t vrs_logical_height_ = 0;
   };
 
   // Clears a freshly created texture to zero (color) / the far value (depth)
@@ -897,8 +956,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // Allocates real-MSAA working views at the single-sample companion's
   // dimensions, as Metal resolve attachments require. Replacement first makes
   // canonical EDRAM authoritative, then retires old views by submission.
-  bool IsHostMsaaDemoted(xenos::MsaaSamples samples) const;
-  bool EnsureCurrentMsaaCompanions();
+  bool EnsureCurrentMsaaCompanions(bool depth_always_writes = false);
   // Last binding EnsureCurrentMsaaCompanions found already satisfied. Only
   // that function changes companion heights, and render_target_epoch_ (bumped
   // per CreateRenderTarget) rules out a recycled target address.
@@ -1408,6 +1466,26 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   std::unordered_map<uint64_t, void*> canonical_resolve_pipelines_;
   // Lever 2 attachment clear PSOs keyed by host pixel format and samples.
   std::unordered_map<uint64_t, void*> attachment_clear_pipelines_;
+  std::unordered_map<uint32_t, void*> attachment_depth_clear_pipelines_;
+  void* attachment_depth_clear_dss_ = nullptr;
+  // Hardware VRS (MTLRasterizationRateMap) resources (XE_METAL_VRS).
+  struct VrsMapEntry {
+    void* rate_map = nullptr;     // id<MTLRasterizationRateMap>, retained.
+    void* param_buffer = nullptr; // id<MTLBuffer>, retained.
+    uint32_t phys_w = 0;
+    uint32_t phys_h = 0;
+  };
+  std::unordered_map<uint64_t, VrsMapEntry> vrs_map_cache_;
+  std::unordered_map<uint64_t, void*> vrs_expand_scratch_textures_;
+  void* vrs_library_ = nullptr;
+  void* vrs_resolve_color_cs_pipeline_ = nullptr;
+  void* vrs_expand_color_cs_pipeline_ = nullptr;
+  void* vrs_expand_depth_fs_pipeline_ = nullptr;
+  void* vrs_expand_stencil_fs_pipeline_ = nullptr;
+  void* vrs_expand_depth_dss_ = nullptr;
+  bool EnsureVrsPipelines();
+  const VrsMapEntry* GetOrCreateVrsMap(uint32_t logical_w, uint32_t logical_h,
+                                       uint32_t mode);
   // Its compute form for single-sample attachments (one generic kernel).
   void* attachment_clear_cs_pipeline_ = nullptr;
   void* canonical_depth_raw_resolve_pipeline_ = nullptr;
