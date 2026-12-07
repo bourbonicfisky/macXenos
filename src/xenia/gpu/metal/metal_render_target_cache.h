@@ -333,6 +333,15 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       uint32_t dest_y_offset, float exp_bias_scale,
       uint32_t dest_x_offset = 0, uint32_t dest_int_bits = 0,
       uint32_t depth_pass_direction = 0);
+  // Zero-copy RT-to-snapshot texture swap for full-surface 1:1 direct color
+  // resolves that immediately clear the source RT (resolve_info.IsClearingColor).
+  // Swaps backing MTLTexture views in O(1) with zero GPU work or copy bandwidth.
+  // Updates *snap_in_out to the new snapshot texture on success.
+  bool TrySwapDirectColorResolveSnapshot(
+      uint32_t dest_base, uint32_t format, uint32_t source_x, uint32_t source_y,
+      uint32_t sample_select, bool dest_swap, bool raw_copy,
+      uint64_t dest_pixel_format, uint32_t width, uint32_t height,
+      float exp_bias_scale, uint32_t dest_int_bits, void** snap_in_out);
   struct CanonicalScatterDest;
   // Direct colour resolve (reduce-edram-pass-traffic Lever 4, default on;
   // XE_METAL_DIRECT_COLOR_RESOLVE=0 rolls back): between Begin
@@ -586,6 +595,10 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // EDRAM data (the shared clear's own rule), and the resolve snapshots (see
   // MetalTextureCache::ClearCache for why a non-RAM-backed snapshot is the
   // only copy of its content).
+  bool IsEdramDepthCurrently1xOwner(
+      uint32_t depth_base, uint32_t pitch_1x,
+      xenos::DepthRenderTargetFormat depth_format) const;
+
   void ClearCache() override;
 
   // Cache-clear step: release the COLOR resolve snapshots that the bridges
@@ -804,7 +817,14 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       texture_ = texture;
       texture_height_ = height;
       RetireStencilView(stencil_view_);
+      RetireStencilView(array_view_);
       return old_texture;
+    }
+    void* array_view() const { return array_view_; }
+    void set_array_view(void* view) { array_view_ = view; }
+    void SwapTexturePair(void*& peer_tex_2d, void*& peer_tex_array) {
+      std::swap(texture_, peer_tex_2d);
+      std::swap(array_view_, peer_tex_array);
     }
     // Optional real MSAA attachment (sample-accurate path, gated). When set,
     // draws render per-sample into this and resolve to texture_ (the 1x
@@ -838,6 +858,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint32_t msaa_texture_height_ = 0;
     void* stencil_view_ = nullptr;       // id<MTLTexture>, retained.
     void* msaa_stencil_view_ = nullptr;  // id<MTLTexture>, retained.
+    void* array_view_ = nullptr;         // id<MTLTexture> 2DArray view of texture_.
   };
 
   // Clears a freshly created texture to zero (color) / the far value (depth)
@@ -1542,13 +1563,15 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   std::unordered_map<uint64_t, void*> resolve_copy_pipelines_;
 
   struct SnapshotVariant {
-    void* texture = nullptr;  // id<MTLTexture>, retained.
+    void* texture = nullptr;  // id<MTLTexture> (2DArray), retained.
+    void* view_2d = nullptr;  // optional id<MTLTexture> (2D view), retained.
     uint32_t width = 0;
     uint32_t height = 0;
     uint64_t pixel_format = 0;
   };
   struct Snapshot {
-    void* texture = nullptr;  // id<MTLTexture>, retained.
+    void* texture = nullptr;  // id<MTLTexture> (2DArray), retained.
+    void* view_2d = nullptr;  // optional id<MTLTexture> (2D view), retained.
     uint32_t width = 0;
     uint32_t height = 0;
     uint64_t pixel_format = 0;

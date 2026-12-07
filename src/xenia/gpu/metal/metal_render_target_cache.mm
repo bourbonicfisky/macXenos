@@ -344,6 +344,7 @@ void* MetalRenderTargetCache::MetalRenderTarget::EnsureStencilView(bool msaa) {
 MetalRenderTargetCache::MetalRenderTarget::~MetalRenderTarget() {
   RetireStencilView(stencil_view_);
   RetireStencilView(msaa_stencil_view_);
+  RetireStencilView(array_view_);
   if (texture_) {
     // Defer, don't free: in-flight encoders may still reference this texture
     // (see the class comment). The cache drains after the frame's GPU work
@@ -558,10 +559,20 @@ void MetalRenderTargetCache::Shutdown() {
           (__bridge_transfer id<MTLTexture>)pair.second.texture;
       (void)released;
     }
+    if (pair.second.view_2d) {
+      id<MTLTexture> released =
+          (__bridge_transfer id<MTLTexture>)pair.second.view_2d;
+      (void)released;
+    }
     for (auto& spare : pair.second.spares) {
       if (spare.texture) {
         id<MTLTexture> released =
             (__bridge_transfer id<MTLTexture>)spare.texture;
+        (void)released;
+      }
+      if (spare.view_2d) {
+        id<MTLTexture> released =
+            (__bridge_transfer id<MTLTexture>)spare.view_2d;
         (void)released;
       }
     }
@@ -910,7 +921,18 @@ void* MetalRenderTargetCache::NewRenderTargetTexture(RenderTargetKey key,
     desc.usage |= MTLTextureUsagePixelFormatView;
   }
   desc.storageMode = MTLStorageModePrivate;
-  id<MTLTexture> texture = [device newTextureWithDescriptor:desc];
+  id<MTLTexture> texture = nil;
+  // Allocate compressible single-sample color RTs from the shared texture heap
+  // when available so zero-copy RT-to-snapshot swaps stay heap-coalesced in
+  // MTLResidencySet with zero residency churn.
+  if (snapshot_texture_allocator_ && !key.is_depth &&
+      (desc.usage == (MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead))) {
+    texture = (__bridge_transfer id<MTLTexture>)snapshot_texture_allocator_(
+        (__bridge void*)desc);
+  }
+  if (!texture) {
+    texture = [device newTextureWithDescriptor:desc];
+  }
   return (__bridge_retained void*)texture;
 }
 
@@ -6888,6 +6910,111 @@ bool MetalRenderTargetCache::ResolveColorToSnapshot(
   return any;
 }
 
+bool MetalRenderTargetCache::TrySwapDirectColorResolveSnapshot(
+    uint32_t dest_base, uint32_t format, uint32_t source_x, uint32_t source_y,
+    uint32_t sample_select, bool dest_swap, bool raw_copy,
+    uint64_t dest_pixel_format, uint32_t width, uint32_t height,
+    float exp_bias_scale, uint32_t dest_int_bits, void** snap_in_out) {
+  static const int s_swap_override = [] {
+    const char* v = std::getenv("XE_METAL_RESOLVE_SWAP_ZERO_COPY");
+    if (!v || !v[0]) return -1;
+    return (v[0] == '0' && !v[1]) ? 0 : 1;
+  }();
+  const uint32_t sx = draw_resolution_scale_x();
+  const uint32_t sy = draw_resolution_scale_y();
+  const bool enabled =
+      s_swap_override >= 0 ? (s_swap_override != 0) : (sx > 1 || sy > 1);
+  if (!enabled || !snap_in_out || !*snap_in_out || !direct_color_source_ ||
+      direct_color_ms_ || raw_copy || dest_swap || exp_bias_scale != 1.0f ||
+      dest_int_bits != 0u || source_x != 0u || source_y != 0u) {
+    return false;
+  }
+  const xenos::ColorRenderTargetFormat storage_format =
+      xenos::GetStorageColorFormat(xenos::ColorRenderTargetFormat(format));
+  const xenos::ColorRenderTargetFormat effective_storage =
+      storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA
+          ? xenos::ColorRenderTargetFormat::k_8_8_8_8
+          : storage_format;
+  if (direct_color_rt_format_ != uint32_t(effective_storage) ||
+      (effective_storage != xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
+       effective_storage != xenos::ColorRenderTargetFormat::k_2_10_10_10 &&
+       effective_storage != xenos::ColorRenderTargetFormat::k_32_FLOAT &&
+       effective_storage != xenos::ColorRenderTargetFormat::k_32_32_FLOAT)) {
+    return false;
+  }
+  auto* target = static_cast<MetalRenderTarget*>(direct_color_source_);
+  const uint32_t effective_sample_select =
+      target->key().msaa_samples == xenos::MsaaSamples::k1X ? 0u
+      : (IsHostMsaaDemoted(target->key().msaa_samples) ? 0u : sample_select);
+  if (effective_sample_select != 0u) {
+    return false;
+  }
+  const uint64_t snap_key =
+      (uint64_t(dest_base) << 1) |
+      uint64_t(dest_pixel_format == uint64_t(MTLPixelFormatR32Float) ? 1 : 0);
+  if (snapshot_strip_heights_.find(snap_key) != snapshot_strip_heights_.end()) {
+    return false;
+  }
+  auto sit = resolve_snapshots_.find(snap_key);
+  if (sit == resolve_snapshots_.end() || sit->second.texture != *snap_in_out) {
+    return false;
+  }
+  id<MTLTexture> src_tex = (__bridge id<MTLTexture>)target->texture();
+  id<MTLTexture> dst_tex = (__bridge id<MTLTexture>)sit->second.texture;
+  const NSUInteger w_px = NSUInteger(width) * sx;
+  const NSUInteger h_px = NSUInteger(height) * sy;
+  if (!src_tex || !dst_tex || src_tex == dst_tex ||
+      src_tex.pixelFormat != dst_tex.pixelFormat ||
+      src_tex.usage != dst_tex.usage ||
+      src_tex.sampleCount != 1 || dst_tex.sampleCount != 1 ||
+      src_tex.width != w_px || src_tex.height != h_px ||
+      dst_tex.width != w_px || dst_tex.height != h_px) {
+    return false;
+  }
+  if (!target->array_view()) {
+    id<MTLTexture> av = [src_tex
+        newTextureViewWithPixelFormat:src_tex.pixelFormat
+                          textureType:MTLTextureType2DArray
+                               levels:NSMakeRange(0, 1)
+                               slices:NSMakeRange(0, 1)];
+    if (!av) {
+      return false;
+    }
+    target->set_array_view((__bridge_retained void*)av);
+  }
+  if (!sit->second.view_2d) {
+    id<MTLTexture> v2d = [dst_tex
+        newTextureViewWithPixelFormat:dst_tex.pixelFormat
+                          textureType:MTLTextureType2D
+                               levels:NSMakeRange(0, 1)
+                               slices:NSMakeRange(0, 1)];
+    if (!v2d) {
+      return false;
+    }
+    sit->second.view_2d = (__bridge_retained void*)v2d;
+  }
+  if (snapshot_retire_callback_) {
+    snapshot_retire_callback_(sit->second.texture);
+  }
+  void* old_target_tex = target->texture();
+  target->SwapTexturePair(sit->second.view_2d, sit->second.texture);
+  if (presentable_color_rt_ == target ||
+      presentable_color_target_ == old_target_tex) {
+    presentable_color_target_ = target->texture();
+  }
+  // Keep direct_color_texture_ pointing at old_target_tex (now retained in
+  // sit->second.view_2d) so any immediate guest-memory writeback or column
+  // assembly in this resolve still reads the rendered pixels.
+  *snap_in_out = sit->second.texture;
+  static uint64_t s_swap_hits = 0;
+  ++s_swap_hits;
+  if (s_swap_hits <= 8 || (s_swap_hits & 1023) == 0) {
+    XELOGI("MetalResolveZeroCopySwap: hits={} latest={:08X} {}x{} fmt={}",
+           s_swap_hits, dest_base, width, height, uint32_t(effective_storage));
+  }
+  return true;
+}
+
 bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
     const void* command_buffer, bool is_depth, uint32_t base_tiles,
     uint32_t pitch_tiles, uint32_t msaa_samples, uint32_t format,
@@ -10423,13 +10550,14 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
           spares[i].width == width && spares[i].height == height) {
         SnapshotVariant hit = spares[i];
         if (it->second.texture) {
-          spares[i] = SnapshotVariant{it->second.texture, it->second.width,
-                                      it->second.height,
+          spares[i] = SnapshotVariant{it->second.texture, it->second.view_2d,
+                                      it->second.width, it->second.height,
                                       it->second.pixel_format};
         } else {
           spares.erase(spares.begin() + ptrdiff_t(i));
         }
         it->second.texture = hit.texture;
+        it->second.view_2d = hit.view_2d;
         it->second.width = hit.width;
         it->second.height = hit.height;
         it->second.pixel_format = hit.pixel_format;
@@ -10443,9 +10571,10 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
     if (it->second.texture) {
       if (s_reuse_pool) {
         preserved_spares.push_back(SnapshotVariant{
-            it->second.texture, it->second.width, it->second.height,
-            it->second.pixel_format});
+            it->second.texture, it->second.view_2d, it->second.width,
+            it->second.height, it->second.pixel_format});
         it->second.texture = nullptr;
+        it->second.view_2d = nullptr;
         const uint64_t host_pixels =
             uint64_t(width) * draw_resolution_scale_x() *
             uint64_t(height) * draw_resolution_scale_y();
@@ -10463,6 +10592,13 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
                     : command_processor_.CurrentEncodingSubmission(),
                 evicted.texture);
           }
+          if (evicted.view_2d) {
+            deferred_texture_releases_.emplace_back(
+                MetalCommandProcessor::S7TagsOff()
+                    ? 0
+                    : command_processor_.CurrentEncodingSubmission(),
+                evicted.view_2d);
+          }
         }
       } else {
         if (snapshot_retire_callback_) {
@@ -10473,6 +10609,14 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
                 ? 0
                 : command_processor_.CurrentEncodingSubmission(),
             it->second.texture);
+        if (it->second.view_2d) {
+          deferred_texture_releases_.emplace_back(
+              MetalCommandProcessor::S7TagsOff()
+                  ? 0
+                  : command_processor_.CurrentEncodingSubmission(),
+              it->second.view_2d);
+          it->second.view_2d = nullptr;
+        }
         it->second.texture = nullptr;
       }
     }
@@ -10514,6 +10658,7 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
   }
   Snapshot& slot = resolve_snapshots_[snap_key];
   slot.texture = (__bridge_retained void*)texture;
+  slot.view_2d = nullptr;
   slot.width = width;
   slot.height = height;
   slot.pixel_format = pixel_format;
@@ -10593,11 +10738,19 @@ uint32_t MetalRenderTargetCache::ReleaseResolveSnapshotsForBases(
       id<MTLTexture> snapshot = (__bridge_transfer id<MTLTexture>)it->second.texture;
       (void)snapshot;
     }
+    if (it->second.view_2d) {
+      id<MTLTexture> v2d = (__bridge_transfer id<MTLTexture>)it->second.view_2d;
+      (void)v2d;
+    }
     for (auto& spare : it->second.spares) {
       if (spare.texture) {
         id<MTLTexture> released =
             (__bridge_transfer id<MTLTexture>)spare.texture;
         (void)released;
+      }
+      if (spare.view_2d) {
+        id<MTLTexture> v2d = (__bridge_transfer id<MTLTexture>)spare.view_2d;
+        (void)v2d;
       }
     }
     resolve_snapshots_.erase(it);
@@ -10701,11 +10854,20 @@ uint32_t MetalRenderTargetCache::ReleaseAllResolveSnapshots() {
       pair.second.texture = nullptr;
       ++released;
     }
+    if (pair.second.view_2d) {
+      id<MTLTexture> v2d = (__bridge_transfer id<MTLTexture>)pair.second.view_2d;
+      (void)v2d;
+      pair.second.view_2d = nullptr;
+    }
     for (auto& spare : pair.second.spares) {
       if (spare.texture) {
         id<MTLTexture> released_spare =
             (__bridge_transfer id<MTLTexture>)spare.texture;
         (void)released_spare;
+      }
+      if (spare.view_2d) {
+        id<MTLTexture> v2d = (__bridge_transfer id<MTLTexture>)spare.view_2d;
+        (void)v2d;
       }
     }
     pair.second.spares.clear();
@@ -10729,6 +10891,32 @@ void MetalRenderTargetCache::ResetForReplayRestore() {
   // the next Update to rebuild instead of reusing them.
   ResetAccumulatedRenderTargets();
   DrainDeferredReleases(UINT64_MAX);
+}
+
+bool MetalRenderTargetCache::IsEdramDepthCurrently1xOwner(
+    uint32_t depth_base, uint32_t pitch_1x,
+    xenos::DepthRenderTargetFormat depth_format) const {
+  if (!sample_edram_enabled_ || depth_base >= xenos::kEdramTileCount) {
+    return false;
+  }
+  const auto& st = canonical_authority_.tile(depth_base);
+  const uint64_t owner_att =
+      st.location == MetalEdramAuthorityTracker::Location::kAttachment
+          ? st.authority_attachment
+          : (st.location == MetalEdramAuthorityTracker::Location::kCanonical
+                 ? st.clean_attachment
+                 : 0u);
+  if (!owner_att) {
+    return false;
+  }
+  const RenderTarget* owner = FindCanonicalAttachment(owner_att);
+  if (!owner) {
+    return false;
+  }
+  const RenderTargetKey& k = owner->key();
+  return k.is_depth && k.msaa_samples == xenos::MsaaSamples::k1X &&
+         k.base_tiles == depth_base && k.GetDepthFormat() == depth_format &&
+         k.GetWidth() == pitch_1x;
 }
 
 void MetalRenderTargetCache::ClearCache() {

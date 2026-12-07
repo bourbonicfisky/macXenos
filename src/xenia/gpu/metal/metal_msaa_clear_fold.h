@@ -159,6 +159,7 @@ inline bool MsaaClearFoldColourFormatIsExact(
 inline bool MsaaClearFoldColourFormatSupportsValueCheck(
     xenos::ColorRenderTargetFormat format) {
   switch (format) {
+    case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
     case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
     case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
     case xenos::ColorRenderTargetFormat::k_16_16:
@@ -169,6 +170,20 @@ inline bool MsaaClearFoldColourFormatSupportsValueCheck(
     default:
       return false;
   }
+}
+
+inline bool MsaaClearFoldGammaChannelExact(float v) {
+  // 0.0 and 1.0 are exact fixed points of Xenos PWL gamma encode/decode
+  // (0 <-> 0, 1 <-> 255).
+  return v == 0.0f || v == 1.0f;
+}
+
+inline bool MsaaClearFoldUnorm8Exact(float v) {
+  if (!(v >= 0.0f && v <= 1.0f)) {
+    return false;
+  }
+  const float scaled = v * 255.0f;
+  return scaled == std::floor(scaled);
 }
 
 inline bool MsaaClearFold7e3Exact(float v) {
@@ -239,6 +254,11 @@ inline bool MsaaClearFoldColourValueIsExact(
     return false;
   }
   switch (format) {
+    case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
+      return MsaaClearFoldGammaChannelExact(colour[0]) &&
+             MsaaClearFoldGammaChannelExact(colour[1]) &&
+             MsaaClearFoldGammaChannelExact(colour[2]) &&
+             MsaaClearFoldUnorm8Exact(colour[3]);
     case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
     case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
       return MsaaClearFold7e3Exact(colour[0]) &&
@@ -374,9 +394,10 @@ inline MsaaClearFoldDecision QualifyMsaaClearFold(
     }
   }
   auto color_control = regs.Get<reg::RB_COLORCONTROL>();
-  if ((color_control.alpha_test_enable &&
-       color_control.alpha_func != xenos::CompareFunction::kAlways) ||
-      color_control.alpha_to_mask_enable) {
+  if (!allow_expanded &&
+      ((color_control.alpha_test_enable &&
+        color_control.alpha_func != xenos::CompareFunction::kAlways) ||
+       color_control.alpha_to_mask_enable)) {
     decision.refusal = MsaaClearFoldRefusal::kAlphaTest;
     return decision;
   }
@@ -420,7 +441,7 @@ inline MsaaClearFoldDecision QualifyMsaaDepthClearColourFold(
     const RegisterFile& regs, uint64_t vertex_shader_hash,
     uint64_t pixel_shader_hash, xenos::PrimitiveType primitive_type,
     uint32_t index_count, reg::RB_DEPTHCONTROL normalized_depth_control,
-    uint32_t normalized_color_mask) {
+    uint32_t normalized_color_mask, bool allow_expanded = false) {
   MsaaClearFoldDecision decision;
   if (!((vertex_shader_hash == kMsaaClearFoldVertexShader &&
          pixel_shader_hash == kMsaaClearFoldPixelShader) ||
@@ -473,9 +494,10 @@ inline MsaaClearFoldDecision QualifyMsaaDepthClearColourFold(
     return decision;
   }
   auto color_control = regs.Get<reg::RB_COLORCONTROL>();
-  if ((color_control.alpha_test_enable &&
-       color_control.alpha_func != xenos::CompareFunction::kAlways) ||
-      color_control.alpha_to_mask_enable) {
+  if (!allow_expanded &&
+      ((color_control.alpha_test_enable &&
+        color_control.alpha_func != xenos::CompareFunction::kAlways) ||
+       color_control.alpha_to_mask_enable)) {
     decision.refusal = MsaaClearFoldRefusal::kAlphaTest;
     return decision;
   }

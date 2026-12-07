@@ -10056,13 +10056,13 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       // Not inside an occlusion query: those count the depth clear's
       // samples against its own state.
       metal::MsaaClearFoldDecision fold;
+      static const bool s_fold_expand = ParseMetalEnvironmentFlag(
+          std::getenv("XE_METAL_MSAA_CLEAR_FOLD_EXPAND"), true);
       if (s_colour_fold_enabled && !zpd_active_segment_.logical_active) {
         fold = metal::QualifyMsaaDepthClearColourFold(
             regs, fold_vs_hash, fold_ps_hash, prim_type, index_count,
-            norm_depth, normalized_color_mask);
+            norm_depth, normalized_color_mask, s_fold_expand);
       }
-      static const bool s_fold_expand = ParseMetalEnvironmentFlag(
-          std::getenv("XE_METAL_MSAA_CLEAR_FOLD_EXPAND"), true);
       bool colour_alias = fold.fold();
       if (!colour_alias) {
         fold = metal::QualifyMsaaClearFold(regs, fold_vs_hash, fold_ps_hash,
@@ -10085,6 +10085,11 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       }
       // Value invariance, edge alignment and the depth the transfer path
       // would leave (design D3): evaluate the clear's vertices on the CPU.
+      const auto fold_color_control = regs.Get<reg::RB_COLORCONTROL>();
+      const bool fold_alpha_test_active =
+          fold_color_control.alpha_test_enable &&
+          fold_color_control.alpha_func != xenos::CompareFunction::kAlways;
+      const bool fold_alpha_to_mask = fold_color_control.alpha_to_mask_enable;
       if (fold.fold()) {
         if (!msaa_fold_interpreter_) {
           msaa_fold_interpreter_ =
@@ -10098,7 +10103,9 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           fold.refusal = metal::MsaaClearFoldRefusal::kVertexEvaluation;
         } else {
           switch (metal::CheckMsaaClearFoldValues(
-              regs, vertices, normalized_color_mask != 0 || colour_alias,
+              regs, vertices,
+              normalized_color_mask != 0 || colour_alias ||
+                  fold_alpha_test_active || fold_alpha_to_mask,
               cvars::half_pixel_offset)) {
             case metal::MsaaClearFoldValueRefusal::kNone:
               break;
@@ -10117,6 +10124,15 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
             case metal::MsaaClearFoldValueRefusal::kEdgeAlignment:
               fold.refusal = metal::MsaaClearFoldRefusal::kEdgeAlignment;
               break;
+          }
+        }
+        // Alpha-to-mask is sample-index-invariant only when the constant alpha
+        // selects either 0/4 or 4/4 samples; alpha test with constant alpha is
+        // always identical across all 4 samples of a 4x pixel and 2x2 1x block.
+        if (fold.fold() && fold_alpha_to_mask) {
+          const float a = vertices.interpolator0[0][3];
+          if (!(a <= 0.0f || a >= 1.0f)) {
+            fold.refusal = metal::MsaaClearFoldRefusal::kAlphaTest;
           }
         }
         // For value-checked colour formats (7e3 / fixed16 / half16), verify
@@ -10172,18 +10188,38 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
             if (!(depth_clamped ||
                   (host_depth >= 0.0f && host_depth <= 1.0f)) ||
                 !colour_exact || colour_word != depth_word) {
-              fold.refusal = metal::MsaaClearFoldRefusal::kWordMismatch;
-              static uint32_t s_mismatch_logs = 0;
-              if (s_fold_log && s_mismatch_logs < 16) {
-                ++s_mismatch_logs;
-                XELOGI(
-                    "MetalMsaaClearFold word-mismatch draw={} depth={} "
-                    "word={:08X} colour=({}, {}, {}, {}) exact={} "
-                    "word={:08X} clamped={}",
-                    trace_draw_index_, host_depth, depth_word,
-                    vertices.interpolator0[0][0], vertices.interpolator0[0][1],
-                    vertices.interpolator0[0][2], vertices.interpolator0[0][3],
-                    colour_exact, colour_word, depth_clamped);
+              // The colour-alias check failed (e.g. a real depth clear whose
+              // stale RB_COLOR_INFO[0] happens to share depth_base): fall back
+              // to the ordinary 1x depth fold instead of abandoning the fold.
+              metal::MsaaClearFoldDecision fallback =
+                  metal::QualifyMsaaClearFold(regs, fold_vs_hash, fold_ps_hash,
+                                              prim_type, index_count,
+                                              norm_depth, normalized_color_mask,
+                                              s_fold_expand);
+              if (s_fold_expand && fallback.fold()) {
+                colour_alias = false;
+                fold = fallback;
+                float transferred =
+                    render_target_cache_->CanonicalDepthTransferResult(
+                        host_depth, rb_depth_info.depth_format);
+                msaa_fold_pin_depth = true;
+                msaa_fold_pin_ndc_z = transferred / fold_viewport.z_max;
+              } else {
+                fold.refusal = metal::MsaaClearFoldRefusal::kWordMismatch;
+                static uint32_t s_mismatch_logs = 0;
+                if (s_fold_log && s_mismatch_logs < 16) {
+                  ++s_mismatch_logs;
+                  XELOGI(
+                      "MetalMsaaClearFold word-mismatch draw={} depth={} "
+                      "word={:08X} colour=({}, {}, {}, {}) exact={} "
+                      "word={:08X} clamped={}",
+                      trace_draw_index_, host_depth, depth_word,
+                      vertices.interpolator0[0][0],
+                      vertices.interpolator0[0][1],
+                      vertices.interpolator0[0][2],
+                      vertices.interpolator0[0][3], colour_exact, colour_word,
+                      depth_clamped);
+                }
               }
             }
           } else {
@@ -10195,6 +10231,51 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           }
         }
       }
+      // Stencil-only MSAA fold (XE_METAL_MSAA_STENCIL_FOLD, default ON):
+      // Deferred-lighting engines (e.g. CryEngine 3 / Crysis 2) rebind a live
+      // 1x depth buffer at 4x MSAA (half-width x half-height) to draw 3D light
+      // volumes or stencil clears with z_write=0 and color_mask=0, then
+      // immediately switch back to 1x to shade each light. Drawing those
+      // stencil-only volumes directly into the live 1x depth/stencil target
+      // with scaled viewport/scissor preserves exact depth values (z_write=0),
+      // keeps per-pixel stencil culling, and eliminates 50+ 1x<->4x depth
+      // packs/materializes and render-pass splits per frame.
+      static const bool s_stencil_fold_enabled = ParseMetalEnvironmentFlag(
+          std::getenv("XE_METAL_MSAA_STENCIL_FOLD"), true);
+      if (s_fold_enabled && s_stencil_fold_enabled && !fold.fold() &&
+          !zpd_active_segment_.logical_active && normalized_color_mask == 0 &&
+          !norm_depth.z_write_enable && norm_depth.stencil_enable &&
+          !fold_alpha_test_active && !fold_alpha_to_mask &&
+          (!pixel_shader || (!pixel_shader->writes_depth() &&
+                             !pixel_shader->kills_pixels() &&
+                             !pixel_shader->memexport_eM_written())) &&
+          (!vertex_shader || !vertex_shader->memexport_eM_written()) &&
+          render_target_cache_) {
+        const auto edram_mode = regs.Get<reg::RB_MODECONTROL>().edram_mode;
+        const auto si = regs.Get<reg::RB_SURFACE_INFO>();
+        if ((edram_mode == xenos::EdramMode::kColorDepth ||
+             edram_mode == xenos::EdramMode::kDepthOnly) &&
+            si.msaa_samples > xenos::MsaaSamples::k1X &&
+            si.msaa_samples <= xenos::MsaaSamples::k4X && si.surface_pitch) {
+          const uint32_t x_log2 =
+              si.msaa_samples >= xenos::MsaaSamples::k4X ? 1u : 0u;
+          const uint32_t pitch_1x = uint32_t(si.surface_pitch) << x_log2;
+          if (pitch_1x <= xenos::kTexture2DCubeMaxWidthHeight &&
+              render_target_cache_->IsEdramDepthCurrently1xOwner(
+                  rb_depth_info.depth_base, pitch_1x,
+                  rb_depth_info.depth_format)) {
+            reg::RB_SURFACE_INFO si_1x = si;
+            si_1x.msaa_samples = xenos::MsaaSamples::k1X;
+            si_1x.surface_pitch = pitch_1x;
+            fold.refusal = metal::MsaaClearFoldRefusal::kNone;
+            fold.scale_x_log2 = x_log2;
+            fold.scale_y_log2 = 1u;
+            fold.surface_info_1x = si_1x.value;
+            colour_alias = false;
+            msaa_fold_pin_depth = false;
+          }
+        }
+      }
       // Census over the runtime clear pair only (other draws are not
       // candidates and would drown the refusal reasons).
       if (fold.refusal != metal::MsaaClearFoldRefusal::kShaderPair) {
@@ -10203,6 +10284,38 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       }
       if (!s_fold_enabled || !fold.fold()) {
         msaa_fold_pin_depth = false;
+        static const bool s_msaa4_log =
+            std::getenv("XE_METAL_MSAA4_LOG") != nullptr;
+        if (s_msaa4_log &&
+            regs.Get<reg::RB_SURFACE_INFO>().msaa_samples ==
+                xenos::MsaaSamples::k4X) {
+          static uint32_t s_msaa4_logs = 0;
+          if (s_msaa4_logs < 48) {
+            ++s_msaa4_logs;
+            const auto si = regs.Get<reg::RB_SURFACE_INFO>();
+            const auto vte = regs.Get<reg::PA_CL_VTE_CNTL>();
+            const auto srm = regs.Get<reg::RB_STENCILREFMASK>();
+            XELOGW(
+                "MetalMsaa4Draw draw={} ref={} vs={:016X} ps={:016X} "
+                "prim={} idx={} cmask={:X} dbase={} pitch={} "
+                "z=({},{},{}) st=({},{},{},{},{},wm={:02X},bf={}) "
+                "vte={:X} atest={} ps_z={} ps_k={}",
+                trace_draw_index_, metal::MsaaClearFoldRefusalName(fold.refusal),
+                fold_vs_hash, fold_ps_hash, uint32_t(prim_type), index_count,
+                normalized_color_mask, uint32_t(rb_depth_info.depth_base),
+                uint32_t(si.surface_pitch), uint32_t(norm_depth.z_enable),
+                uint32_t(norm_depth.z_write_enable), uint32_t(norm_depth.zfunc),
+                uint32_t(norm_depth.stencil_enable),
+                uint32_t(norm_depth.stencilfunc),
+                uint32_t(norm_depth.stencilzpass),
+                uint32_t(norm_depth.stencilzfail),
+                uint32_t(norm_depth.stencilfail), uint32_t(srm.stencilwritemask),
+                uint32_t(norm_depth.backface_enable), uint32_t(vte.value),
+                uint32_t(fold_alpha_test_active),
+                uint32_t(pixel_shader && pixel_shader->writes_depth()),
+                uint32_t(pixel_shader && pixel_shader->kills_pixels()));
+          }
+        }
       }
       if (s_fold_enabled && fold.fold()) {
         msaa_fold_restore.regs = register_file_;
@@ -17664,8 +17777,8 @@ bool MetalCommandProcessor::IssueCopy() {
           XELOGW(
               "MetalResolve @draw {}: dest base={:08X} extent=[{:08X},+{}] "
               "rect={}x{} edram_base={} pitch={} msaa={} sample={} dest_pitch={} "
-              "off_x={} off_y={} dest_fmt={} swap={} endian={} exp_bias={} "
-              "parent={} strip_y={}",
+              "off_x={} off_y={} dest_fmt={} dest_num={} swap={} endian={} "
+              "exp_bias={} parent={} strip_y={}",
               trace_draw_index_, resolve_info.copy_dest_base,
               resolve_info.copy_dest_extent_start,
               resolve_info.copy_dest_extent_length, rw, rh,
@@ -17681,6 +17794,7 @@ bool MetalCommandProcessor::IssueCopy() {
               uint32_t(resolve_info.copy_dest_coordinate_info.offset_y_div_8)
                   * 8,
               uint32_t(resolve_info.copy_dest_info.copy_dest_format),
+              uint32_t(resolve_info.copy_dest_info.copy_dest_number),
               uint32_t(resolve_info.copy_dest_info.copy_dest_swap),
               uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
               int32_t(resolve_info.copy_dest_info.copy_dest_exp_bias),
@@ -17996,25 +18110,39 @@ bool MetalCommandProcessor::IssueCopy() {
           if (color_snap_deferred_outer) {
             resolved = true;
           } else if (snap && canonical_prepared) {
-            resolved = render_target_cache_->ResolveCanonicalToSnapshot(
-                         frame_command_buffer_, /*is_depth=*/false,
-                         resolve_info.color_edram_info.base_tiles,
-                         resolve_info.color_edram_info.pitch_tiles,
-                         uint32_t(resolve_info.color_edram_info.msaa_samples),
-                         resolve_info.color_edram_info.format,
-                         resolve_info.color_edram_info.format_is_64bpp != 0,
-                         uint32_t(resolve_info.coordinate_info
-                                      .edram_offset_x_div_8)
-                             << 3,
-                         uint32_t(resolve_info.coordinate_info
-                                      .edram_offset_y_div_8)
-                             << 3,
-                         uint32_t(resolve_info.copy_dest_coordinate_info
-                                      .copy_sample_select),
-                         resolve_info.copy_dest_info.copy_dest_swap != 0,
-                         canonical_raw_copy,
-                         snap, dest_pixel_format, rw, rh, strip_y_offset,
-                         exp_bias_scale, /*dest_x_offset=*/0, dest_int_bits);
+            const uint32_t src_x =
+                uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8)
+                << 3;
+            const uint32_t src_y =
+                uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8)
+                << 3;
+            const uint32_t sample_sel =
+                uint32_t(resolve_info.copy_dest_coordinate_info
+                             .copy_sample_select);
+            if (direct_color && resolve_info.IsClearingColor() &&
+                !parent_snap && strip_y_offset == 0u && !array_dest &&
+                render_target_cache_->TrySwapDirectColorResolveSnapshot(
+                    resolve_info.copy_dest_base,
+                    resolve_info.color_edram_info.format, src_x, src_y,
+                    sample_sel,
+                    resolve_info.copy_dest_info.copy_dest_swap != 0,
+                    canonical_raw_copy, dest_pixel_format, rw, rh,
+                    exp_bias_scale, dest_int_bits, &snap)) {
+              resolved = true;
+            } else {
+              resolved = render_target_cache_->ResolveCanonicalToSnapshot(
+                           frame_command_buffer_, /*is_depth=*/false,
+                           resolve_info.color_edram_info.base_tiles,
+                           resolve_info.color_edram_info.pitch_tiles,
+                           uint32_t(resolve_info.color_edram_info.msaa_samples),
+                           resolve_info.color_edram_info.format,
+                           resolve_info.color_edram_info.format_is_64bpp != 0,
+                           src_x, src_y, sample_sel,
+                           resolve_info.copy_dest_info.copy_dest_swap != 0,
+                           canonical_raw_copy, snap, dest_pixel_format, rw, rh,
+                           strip_y_offset, exp_bias_scale, /*dest_x_offset=*/0,
+                           dest_int_bits);
+            }
           }
         } else if (snap) {
           resolved = render_target_cache_->ResolveColorToSnapshot(
