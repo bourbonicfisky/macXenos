@@ -668,7 +668,7 @@ class MetalCommandProcessor : public CommandProcessor {
     uint8_t route_service_ok : 1;
     uint8_t snapshot_at_scale : 1;
     uint8_t needs_snapshot_fit : 1;
-    uint8_t pad : 1;
+    uint8_t dead_sign : 1;
     uint8_t service;
   };
   FetchRouteCacheEntry fetch_route_cache_[64] = {};

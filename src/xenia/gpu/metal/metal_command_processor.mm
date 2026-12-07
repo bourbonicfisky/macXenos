@@ -13226,6 +13226,25 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           svc == ResolvedFetchService::kScaledCoverSnapshot))
             ? 1
             : 0;
+    {
+      auto is_signed_sign = [](xenos::TextureSign s) {
+        return s == xenos::TextureSign::kSigned;
+      };
+      const uint32_t signed_components =
+          uint32_t(is_signed_sign(fetch.sign_x)) +
+          uint32_t(is_signed_sign(fetch.sign_y)) +
+          uint32_t(is_signed_sign(fetch.sign_z)) +
+          uint32_t(is_signed_sign(fetch.sign_w));
+      const uint32_t swz = uint32_t(fetch.swizzle & 0xFFFu);
+      const bool has_const_swizzle =
+          ((swz >> 0u) & 7u) >= 4u || ((swz >> 3u) & 7u) >= 4u ||
+          ((swz >> 6u) & 7u) >= 4u || ((swz >> 9u) & 7u) >= 4u;
+      entry.dead_sign =
+          (is_signed ? (signed_components == 0u)
+                     : (signed_components == 4u && !has_const_swizzle))
+              ? 1
+              : 0;
+    }
     if (s_tex_route_cache) {
       fetch_route_valid_mask_ |= cache_bit;
     }
@@ -13246,6 +13265,9 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           std::getenv("XE_METAL_ROUTE_ALL_LOG") != nullptr;
       static const bool s_route_log =
           std::getenv("XE_METAL_TEX_ROUTE_LOG") != nullptr;
+      static const bool s_skip_dead_sign_serve =
+          metal::ParseMetalEnvironmentFlag(
+              std::getenv("XE_METAL_DEAD_SIGN_SERVE"), true);
       for (const auto& binding : shader->GetTextureBindingsAfterTranslation()) {
         if (binding.fetch_constant >= xenos::kTextureFetchConstantCount ||
             (draw_shared_route_mask_ & (1u << binding.fetch_constant))) {
@@ -13253,7 +13275,8 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         }
         const FetchRouteCacheEntry& route =
             get_fetch_route(binding.fetch_constant, binding.is_signed);
-        if (!route.servable || !route.shared_eligible || route.skip_any ||
+        if ((s_skip_dead_sign_serve && route.dead_sign) || !route.servable ||
+            !route.shared_eligible || route.skip_any ||
             !route.route_service_ok) {
           continue;
         }
@@ -13715,7 +13738,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         if (s_tex_route_cache) {
           const FetchRouteCacheEntry& route =
               get_fetch_route(binding.fetch_constant, binding.is_signed);
-          if (!route.needs_snapshot_fit) {
+          if (!route.needs_snapshot_fit || route.dead_sign) {
             continue;
           }
         }
@@ -14881,8 +14904,18 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       bool probe = s_tex_probe_range.first >= 0 &&
                    probe_draw >= s_tex_probe_range.first &&
                    probe_draw <= s_tex_probe_range.second;
+      static const bool s_skip_dead_sign_bind =
+          metal::ParseMetalEnvironmentFlag(
+              std::getenv("XE_METAL_DEAD_SIGN_SERVE"), true);
       for (const auto& binding : shader->GetTextureBindingsAfterTranslation()) {
         if (binding.bindless_descriptor_index < count) {
+          if (s_skip_dead_sign_bind &&
+              binding.fetch_constant < xenos::kTextureFetchConstantCount &&
+              get_fetch_route(binding.fetch_constant, binding.is_signed)
+                  .dead_sign) {
+            indices[binding.bindless_descriptor_index] = 0u;
+            continue;
+          }
           auto fetch = regs.GetTextureFetch(binding.fetch_constant);
           // C1T-R serve: indices the prepass prepared come from the shared
           // subclass; anything unserved (prep failure, invalidated between
