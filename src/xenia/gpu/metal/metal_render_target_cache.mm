@@ -7213,7 +7213,13 @@ bool MetalRenderTargetCache::ResolveCanonicalDepthToBuffer(
            2u,
            dest_endian,
            1u,
-           uint32_t(scatter ? 1u : 0u),
+           scatter
+               ? (scatter->is_3d
+                      ? (2u |
+                         (((scatter->height_aligned >> 5u) & 0x3FFFu) << 2u) |
+                         ((scatter->slice & 0xFFFFu) << 16u))
+                      : 1u)
+               : 0u,
            scatter ? scatter->dest_base : 0u,
            scatter ? scatter->dest_pitch_aligned : 0u,
            scatter ? scatter->dest_offset_x : 0u,
@@ -7352,7 +7358,13 @@ bool MetalRenderTargetCache::ResolveCanonicalColorToBuffer(
            dest_bpp_log2,
            dest_endian,
            uint32_t(raw_copy),
-           uint32_t(scatter ? 1u : 0u),
+           scatter
+               ? (scatter->is_3d
+                      ? (2u |
+                         (((scatter->height_aligned >> 5u) & 0x3FFFu) << 2u) |
+                         ((scatter->slice & 0xFFFFu) << 16u))
+                      : 1u)
+               : 0u,
            scatter ? scatter->dest_base : 0u,
            scatter ? scatter->dest_pitch_aligned : 0u,
            scatter ? scatter->dest_offset_x : 0u,

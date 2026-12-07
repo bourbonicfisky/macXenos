@@ -416,6 +416,9 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint32_t dest_offset_x;
     uint32_t dest_offset_y;
     uint32_t dest_extent_bytes;
+    bool is_3d = false;
+    uint32_t height_aligned = 0;
+    uint32_t slice = 0;
   };
   bool ResolveCanonicalColorToBuffer(
       const void* command_buffer, uint32_t base_tiles, uint32_t pitch_tiles,

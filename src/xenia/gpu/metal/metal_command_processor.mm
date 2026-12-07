@@ -5852,6 +5852,8 @@ void MetalCommandProcessor::RegisterGpuResidentResolve(uint32_t base,
          it != pending_writebacks_.end();) {
       if (it->authority_sequence != newest_sequence &&
           it->gpu_current && it->lazy_armed && !it->staging &&
+          !(it->dest_is_3d && pending_writebacks_.back().dest_is_3d &&
+            it->dest_slice != pending_writebacks_.back().dest_slice) &&
           it->guest_addr >= new_start &&
           it->guest_addr + it->range_bytes() <= new_end) {
         // Ordering census (XE_METAL_LAZY_ORDER_CENSUS): byte-range nesting
@@ -18197,14 +18199,19 @@ bool MetalCommandProcessor::IssueCopy() {
               resolve_info.copy_dest_extent_length;
           bool scatter_eligible = false;
           id<MTLBuffer> shared_scatter_buffer = nil;
+          // Wave 4C: 3D/array/slice GPU resolve scatter (XE_METAL_GPU_RESOLVE_3D=0
+          // rolls back to CPU staging for 3D destinations at scale > 1).
+          static const bool s_gpu_resolve_3d = metal::ParseMetalEnvironmentFlag(
+              std::getenv("XE_METAL_GPU_RESOLVE_3D"), true);
+          const bool allow_3d_scatter =
+              s_gpu_resolve_3d ||
+              (!resolve_info.copy_dest_info.copy_dest_array &&
+               !resolve_info.copy_dest_info.copy_dest_slice);
           // The shared route already wrote the destination; the bespoke
           // scatter must not also run for the same resolve.
           if (!shared_resolve_dispatched && GpuResolveScatterEnabled() &&
               canonical_packed && shared_memory_ &&
-              scatter_extent_bytes &&
-              // 2D only: the kernel ports Tiled2D, not Tiled3D.
-              !resolve_info.copy_dest_info.copy_dest_array &&
-              !resolve_info.copy_dest_info.copy_dest_slice) {
+              scatter_extent_bytes && allow_3d_scatter) {
             shared_scatter_buffer =
                 (__bridge id<MTLBuffer>)shared_memory_->GetBuffer();
             auto dest_range = metal::GuestRange::FromBaseLength(
@@ -18346,7 +18353,12 @@ bool MetalCommandProcessor::IssueCopy() {
                   : ((rw + 31u) & ~31u),
               uint32_t(dc_pre.offset_x_div_8) << 3,
               uint32_t(dc_pre.offset_y_div_8) << 3,
-              scatter_extent_bytes};
+              scatter_extent_bytes,
+              resolve_info.copy_dest_info.copy_dest_array != 0,
+              (uint32_t(dc_pre.height_aligned_div_32) << 5)
+                  ? (uint32_t(dc_pre.height_aligned_div_32) << 5)
+                  : ((rh + 31u) & ~31u),
+              uint32_t(resolve_info.copy_dest_info.copy_dest_slice)};
           // The destination RequestRange above can take an intra-frame
           // rewrite hazard whose flush commits the frame command buffer
           // (synchronous mode, or XE_METAL_HAZARD_STAGED=0). Encoding on the
@@ -18479,8 +18491,8 @@ bool MetalCommandProcessor::IssueCopy() {
           MetalSharedTextureCache::ResolveForwardTarget forward_target;
           MetalRenderTargetCache::ResolveForward forward;
           const bool forwarding =
-              scatter_eligible && canonical_packed && shared_texture_cache_ &&
-              !trace_writer_.is_open() &&
+              scatter_eligible && !scatter_dest.is_3d && canonical_packed &&
+              shared_texture_cache_ && !trace_writer_.is_open() &&
               shared_texture_cache_->FindResolveForward(
                   scatter_dest.dest_base, scatter_dest.dest_pitch_aligned,
                   wb_bpp_log2, scatter_dest.dest_offset_x,
@@ -19211,10 +19223,16 @@ bool MetalCommandProcessor::IssueCopy() {
             uint32_t depth_extent_bytes = resolve_info.copy_dest_extent_start -
                                           resolve_info.copy_dest_base +
                                           resolve_info.copy_dest_extent_length;
+            static const bool s_gpu_resolve_3d_d =
+                metal::ParseMetalEnvironmentFlag(
+                    std::getenv("XE_METAL_GPU_RESOLVE_3D"), true);
+            const bool allow_3d_depth_scatter =
+                s_gpu_resolve_3d_d ||
+                (!resolve_info.copy_dest_info.copy_dest_array &&
+                 !resolve_info.copy_dest_info.copy_dest_slice);
             if (canonical_depth_writeback && GpuResolveScatterEnabled() &&
                 shared_memory_ && depth_extent_bytes &&
-                !resolve_info.copy_dest_info.copy_dest_array &&
-                !resolve_info.copy_dest_info.copy_dest_slice) {
+                allow_3d_depth_scatter) {
               id<MTLBuffer> depth_scatter_buffer =
                   (__bridge id<MTLBuffer>)shared_memory_->GetBuffer();
               auto dest_range = metal::GuestRange::FromBaseLength(
@@ -19251,8 +19269,14 @@ bool MetalCommandProcessor::IssueCopy() {
                       ? (uint32_t(dc_d.pitch_aligned_div_32) << 5)
                       : ((rw + 31u) & ~31u),
                   uint32_t(dc_d.offset_x_div_8) << 3,
-                  uint32_t(dc_d.offset_y_div_8) << 3, depth_extent_bytes};
-              if (shared_texture_cache_ && !trace_writer_.is_open() &&
+                  uint32_t(dc_d.offset_y_div_8) << 3, depth_extent_bytes,
+                  resolve_info.copy_dest_info.copy_dest_array != 0,
+                  (uint32_t(dc_d.height_aligned_div_32) << 5)
+                      ? (uint32_t(dc_d.height_aligned_div_32) << 5)
+                      : ((rh + 31u) & ~31u),
+                  uint32_t(resolve_info.copy_dest_info.copy_dest_slice)};
+              if (!depth_dest.is_3d && shared_texture_cache_ &&
+                  !trace_writer_.is_open() &&
                   shared_texture_cache_->FindResolveForward(
                       depth_dest.dest_base, depth_dest.dest_pitch_aligned, 2u,
                       depth_dest.dest_offset_x, depth_dest.dest_offset_y, rw,

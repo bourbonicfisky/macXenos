@@ -1688,6 +1688,32 @@ inline uint xe_tiled2d_offset(uint x, uint y, uint pitch_aligned,
   uint pipe = ((x >> 3u) & 0x3u) ^ (((y >> 3u) & 0x1u) << 1u);
   return xe_tiled_combine(outer_inner_bytes, bank, pipe, y & 1u);
 }
+inline uint xe_tiled3d_offset(uint x, uint y, uint z, uint pitch_aligned,
+                              uint height_aligned, uint bytes_per_block_log2) {
+  uint outer_blocks =
+      ((((z >> 2u) * (height_aligned >> 4u) + (y >> 4u)) *
+        (pitch_aligned >> 5u)) +
+       (x >> 5u))
+      << 7u;
+  uint inner_blocks =
+      ((z & 0x3u) << 5u) | (((y >> 1u) & 0x3u) << 3u) | (x & 0x7u);
+  uint outer_inner_bytes = (outer_blocks | inner_blocks)
+                           << bytes_per_block_log2;
+  uint bank = ((y >> 3u) ^ (z >> 2u)) & 0x1u;
+  uint pipe = ((x >> 3u) & 0x3u) ^ (bank << 1u);
+  return xe_tiled_combine(outer_inner_bytes, bank, pipe, y & 1u);
+}
+inline uint xe_resolve_scatter_offset(uint x, uint y,
+                                      constant CanonicalResolveParams& p,
+                                      uint bytes_per_block_log2) {
+  if ((p.scatter_enable & 0x3u) >= 2u) {
+    uint z = p.scatter_enable >> 16u;
+    uint h_aligned = ((p.scatter_enable >> 2u) & 0x3FFFu) << 5u;
+    return xe_tiled3d_offset(x, y, z, p.dest_pitch_aligned, h_aligned,
+                             bytes_per_block_log2);
+  }
+  return xe_tiled2d_offset(x, y, p.dest_pitch_aligned, bytes_per_block_log2);
+}
 
 inline uint4 xe_resolve_raw_swap(uint4 value,
                                  constant CanonicalResolveParams& p) {
@@ -1850,9 +1876,9 @@ kernel void resolve_canonical_color_packed(
     // destination offsets are added before tiling, the bpp comes from
     // dest_bpp_log2, and an out-of-extent texel is DROPPED rather than
     // clamped (writing it would corrupt a neighbouring guest allocation).
-    uint off = xe_tiled2d_offset(p.dest_offset_x + gid.x,
-                                 p.dest_offset_y + gid.y,
-                                 p.dest_pitch_aligned, p.dest_bpp_log2);
+    uint off = xe_resolve_scatter_offset(p.dest_offset_x + gid.x,
+                                         p.dest_offset_y + gid.y, p,
+                                         p.dest_bpp_log2);
     uint bpp = 1u << p.dest_bpp_log2;
     if (p.dest_extent_bytes != 0u && off + bpp > p.dest_extent_bytes) {
       return;
@@ -2122,9 +2148,8 @@ kernel void resolve_canonical_depth_raw(
     // Stage B for depth (optimize-metal-gpu-resident-resolve-coherence):
     // write the guest-endian word at its guest tiled address in the shared
     // buffer, exactly what the CPU drain did for the raw staging word.
-    uint off = xe_tiled2d_offset(p.dest_offset_x + gid.x,
-                                 p.dest_offset_y + gid.y,
-                                 p.dest_pitch_aligned, 2u);
+    uint off = xe_resolve_scatter_offset(p.dest_offset_x + gid.x,
+                                         p.dest_offset_y + gid.y, p, 2u);
     if (p.dest_extent_bytes != 0u && off + 4u > p.dest_extent_bytes) {
       return;
     }
@@ -2444,9 +2469,9 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
         xe_resolve_host_pixel(uint2(p.source_x + gid.x, p.source_y + gid.y));  \
     uint byte_offset = (gid.y * p.width + gid.x) << p.dest_bpp_log2;           \
     if (p.scatter_enable != 0u) {                                              \
-      uint off = xe_tiled2d_offset(p.dest_offset_x + gid.x,                    \
-                                   p.dest_offset_y + gid.y,                    \
-                                   p.dest_pitch_aligned, p.dest_bpp_log2);     \
+      uint off = xe_resolve_scatter_offset(p.dest_offset_x + gid.x,            \
+                                           p.dest_offset_y + gid.y, p,         \
+                                           p.dest_bpp_log2);                   \
       uint bpp = 1u << p.dest_bpp_log2;                                        \
       if (p.dest_extent_bytes != 0u && off + bpp > p.dest_extent_bytes) {      \
         return;                                                                \
@@ -2899,9 +2924,8 @@ inline uint xe_direct_depth_word_ms(depth2d_ms<float, access::read> dtex,
     uint word = xe_direct_depth_word_##SUFFIX(depth_tex, stencil_tex, p,       \
                                               source, p.sample_select);        \
     if (p.scatter_enable != 0u) {                                              \
-      uint off = xe_tiled2d_offset(p.dest_offset_x + gid.x,                    \
-                                   p.dest_offset_y + gid.y,                    \
-                                   p.dest_pitch_aligned, 2u);                  \
+      uint off = xe_resolve_scatter_offset(p.dest_offset_x + gid.x,            \
+                                           p.dest_offset_y + gid.y, p, 2u);    \
       if (p.dest_extent_bytes != 0u && off + 4u > p.dest_extent_bytes) {       \
         return;                                                                \
       }                                                                        \
