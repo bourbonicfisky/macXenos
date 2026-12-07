@@ -477,11 +477,11 @@ kernel void pack_color_range(
   if (gid.x >= tex.get_width() || gid.y >= tex.get_height() ||
       !xe_authority_in_range(gid.x, gid.y, sp, 0u, range)) return;
   uint word = xe_pack_color32_working(tex.read(gid), format);
+  uint idx0 = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
+                                    0u, 0u, 0u) >> 2u;
   uint nsamp = 1u << sp.msaa;
   for (uint s = 0u; s < nsamp; ++s) {
-    uint off = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
-                                     0u, 0u, s);
-    uint idx = off >> 2u;
+    uint idx = xe_pixel_sample_word(idx0, s, 0u);
     if (idx < sp.words) {
       canonical[idx] = word;
     }
@@ -519,10 +519,11 @@ kernel void pack_color64_range(
   if (gid.x >= tex.get_width() || gid.y >= tex.get_height() ||
       !xe_authority_in_range(gid.x, gid.y, sp, 0u, range)) return;
   uint2 words = xe_pack_color64(tex.read(gid), format);
+  uint idx0 = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
+                                    0u, 1u, 0u) >> 2u;
   uint nsamp = 1u << sp.msaa;
   for (uint s = 0u; s < nsamp; ++s) {
-    uint idx = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
-                                     0u, 1u, s) >> 2u;
+    uint idx = xe_pixel_sample_word(idx0, s, 1u);
     if (idx + 1u < sp.words) {
       canonical[idx] = words.x;
       canonical[idx + 1u] = words.y;
@@ -559,10 +560,11 @@ kernel void pack_color_raw_range(
   if (gid.x >= tex.get_width() || gid.y >= tex.get_height() ||
       !xe_authority_in_range(gid.x, gid.y, sp, 0u, range)) return;
   uint word = xe_pack_color32_raw(tex.read(gid), format);
+  uint idx0 = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
+                                    0u, 0u, 0u) >> 2u;
   uint nsamp = 1u << sp.msaa;
   for (uint s = 0u; s < nsamp; ++s) {
-    uint idx = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
-                                     0u, 0u, s) >> 2u;
+    uint idx = xe_pixel_sample_word(idx0, s, 0u);
     if (idx < sp.words) {
       canonical[idx] = word;
     }
@@ -600,10 +602,11 @@ kernel void pack_color64_raw_range(
   if (gid.x >= tex.get_width() || gid.y >= tex.get_height() ||
       !xe_authority_in_range(gid.x, gid.y, sp, 0u, range)) return;
   uint2 words = xe_pack_color64_raw(tex.read(gid), format);
+  uint idx0 = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
+                                    0u, 1u, 0u) >> 2u;
   uint nsamp = 1u << sp.msaa;
   for (uint s = 0u; s < nsamp; ++s) {
-    uint idx = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
-                                     0u, 1u, s) >> 2u;
+    uint idx = xe_pixel_sample_word(idx0, s, 1u);
     if (idx + 1u < sp.words) {
       canonical[idx] = words.x;
       canonical[idx + 1u] = words.y;
