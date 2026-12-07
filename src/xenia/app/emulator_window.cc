@@ -2356,6 +2356,27 @@ void EmulatorWindow::SetInitializingShaderStorage(bool initializing) {
   UpdateTitle();
 }
 
+void EmulatorWindow::ShowSlowDiskNotification(
+    double mb_per_sec, const std::string& storage_location) {
+  if (!imgui_drawer()) {
+    return;
+  }
+  const std::string description =
+      storage_location.empty()
+          ? fmt::format(
+                "Game storage read speed is slow ({:.1f} MB/s). Slow network "
+                "or external drives can cause long loading times and "
+                "stuttering; consider moving the game to faster local storage.",
+                mb_per_sec)
+          : fmt::format(
+                "Reading game data from {} is slow ({:.1f} MB/s). Slow network "
+                "or external drives can cause long loading times and "
+                "stuttering; consider moving the game to faster local storage.",
+                storage_location, mb_per_sec);
+  new xe::ui::HostNotificationWindow(imgui_drawer(), "Slow Disk Speed Detected",
+                                     description, 0);
+}
+
 // Notes:
 // SDL and XInput both support the guide button
 //

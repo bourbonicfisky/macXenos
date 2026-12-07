@@ -150,6 +150,7 @@ DEFINE_bool(mount_memory_unit, false, "Enable memory unit (MU) mount",
             "Storage");
 
 DECLARE_bool(force_mount_devkit);
+DECLARE_bool(headless);
 
 DEFINE_transient_path(target, "",
                       "Specifies the target .xex or .iso to execute.",
@@ -983,6 +984,19 @@ void EmulatorApp::EmulatorThread() {
       [this](bool initializing) {
         app_context().CallInUIThread([this, initializing]() {
           emulator_window_->SetInitializingShaderStorage(initializing);
+        });
+      });
+
+  emulator_->on_slow_disk.AddListener(
+      [this](double mb_per_sec, const std::string& storage_location) {
+        if (cvars::headless || !emulator_window_) {
+          return;
+        }
+        app_context().CallInUIThread([this, mb_per_sec, storage_location]() {
+          if (emulator_window_) {
+            emulator_window_->ShowSlowDiskNotification(mb_per_sec,
+                                                       storage_location);
+          }
         });
       });
 

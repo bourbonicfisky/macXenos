@@ -10,6 +10,7 @@
 #ifndef XENIA_EMULATOR_H_
 #define XENIA_EMULATOR_H_
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -29,6 +30,7 @@
 #include "xenia/patcher/plugin_loader.h"
 #include "xenia/ui/immediate_drawer.h"
 #include "xenia/vfs/device.h"
+#include "xenia/vfs/slow_disk_monitor.h"
 #include "xenia/vfs/virtual_file_system.h"
 #include "xenia/xbox.h"
 
@@ -360,7 +362,20 @@ class Emulator {
   void LogGuestThreadStates(std::string_view reason);
   void DumpGuestMemoryOnce();
 
+  // Slow-disk throughput monitoring for the launched game's storage device.
+  bool is_slow_disk_monitor_active() const {
+    return slow_disk_monitor_enabled_.load(std::memory_order_relaxed) &&
+           !slow_disk_monitor_.is_triggered();
+  }
+  void RecordDiskRead(const vfs::Device* device, size_t bytes_read,
+                      uint64_t start_ns, uint64_t end_ns);
+
+  // Fires at most once per title launch when sustained game-media read speed
+  // drops below the slow-disk threshold: (measured MiB/s, storage location).
+  xe::Delegate<double, const std::string&> on_slow_disk;
+
  private:
+  void ResetSlowDiskMonitor();
   enum : uint64_t { EmulatorFlagDisclaimerAcknowledged = 1ULL << 0 };
   static uint64_t GetPersistentEmulatorFlags();
   static void SetPersistentEmulatorFlags(uint64_t new_flags);
@@ -426,6 +441,10 @@ class Emulator {
   threading::Fence restore_fence_;  // Fired on restore finish.
 
   LaunchNewTitleCallback on_launch_new_title_;
+
+  std::string game_mount_path_;
+  std::atomic<bool> slow_disk_monitor_enabled_{false};
+  vfs::SlowDiskMonitor slow_disk_monitor_;
 };
 
 }  // namespace xe
