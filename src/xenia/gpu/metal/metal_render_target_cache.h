@@ -869,6 +869,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // Allocates real-MSAA working views at the single-sample companion's
   // dimensions, as Metal resolve attachments require. Replacement first makes
   // canonical EDRAM authoritative, then retires old views by submission.
+  bool IsHostMsaaDemoted(xenos::MsaaSamples samples) const;
   bool EnsureCurrentMsaaCompanions();
   // Last binding EnsureCurrentMsaaCompanions found already satisfied. Only
   // that function changes companion heights, and render_target_epoch_ (bumped

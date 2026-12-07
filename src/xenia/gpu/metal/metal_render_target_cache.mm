@@ -880,7 +880,9 @@ void* MetalRenderTargetCache::NewRenderTargetTexture(RenderTargetKey key,
   desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
   if (!key.is_depth &&
       !RenderTargetCompressible(
-          key.is_depth != 0, key.msaa_samples == xenos::MsaaSamples::k1X,
+          key.is_depth != 0,
+          key.msaa_samples == xenos::MsaaSamples::k1X ||
+              IsHostMsaaDemoted(key.msaa_samples),
           key.GetColorFormat(), sample_edram_enabled_)) {
     desc.usage |= MTLTextureUsageShaderWrite;
   }
@@ -1079,6 +1081,38 @@ bool MetalRenderTargetCache::EnsureCurrentRenderTargetHeights() {
   return true;
 }
 
+bool MetalRenderTargetCache::IsHostMsaaDemoted(
+    xenos::MsaaSamples samples) const {
+  if (samples == xenos::MsaaSamples::k1X) {
+    return false;
+  }
+  // Wave 4B: Scale-Aware MSAA Demotion (XE_METAL_SCALED_MSAA_CAP):
+  //   0 = off (keep full host 2x/4x MSAA at all scales)
+  //   1 = default ON: demote host MSAA to 1x at >= 2x draw resolution scale
+  //       (2x = 4x SSAA, 3x = 9x SSAA; keeps EDRAM tile layout 100% unchanged)
+  //   2 = demote host MSAA to 1x only at >= 3x draw resolution scale
+  //   3 = force demote host MSAA to 1x at all scales (conformance testing)
+  static const uint32_t s_cap_mode = [] {
+    const char* v = std::getenv("XE_METAL_SCALED_MSAA_CAP");
+    if (!v || !v[0]) {
+      return 1u;
+    }
+    return uint32_t(std::strtoul(v, nullptr, 10));
+  }();
+  if (s_cap_mode == 0u) {
+    return false;
+  }
+  if (s_cap_mode >= 3u) {
+    return true;
+  }
+  const uint32_t max_scale =
+      std::max(draw_resolution_scale_x(), draw_resolution_scale_y());
+  if (s_cap_mode == 2u) {
+    return max_scale >= 3u;
+  }
+  return max_scale >= 2u;
+}
+
 bool MetalRenderTargetCache::EnsureCurrentMsaaCompanions() {
   if (!sample_edram_raster_enabled_) {
     return true;
@@ -1112,7 +1146,8 @@ bool MetalRenderTargetCache::EnsureCurrentMsaaCompanions() {
   for (uint32_t slot = 0; slot <= xenos::kMaxColorRenderTargets; ++slot) {
     auto* target = static_cast<MetalRenderTarget*>(used[slot]);
     if (!target || !lengths[slot] ||
-        target->key().msaa_samples == xenos::MsaaSamples::k1X) {
+        target->key().msaa_samples == xenos::MsaaSamples::k1X ||
+        IsHostMsaaDemoted(target->key().msaa_samples)) {
       continue;
     }
     const RenderTargetKey& key = target->key();
@@ -1791,8 +1826,11 @@ bool MetalRenderTargetCache::EncodeCanonicalAuthorityOperation(
       }
     }
   }
+  const bool use_host_msaa =
+      key.msaa_samples != xenos::MsaaSamples::k1X &&
+      static_cast<MetalRenderTarget*>(render_target)->msaa_texture() != nullptr;
   if (key.is_depth) {
-    if (key.msaa_samples == xenos::MsaaSamples::k1X) {
+    if (!use_host_msaa) {
       return materialize
                  ? EncodeCanonicalDepthMaterialize(
                        command_buffer, render_target, operation.start_tiles,
@@ -1809,7 +1847,7 @@ bool MetalRenderTargetCache::EncodeCanonicalAuthorityOperation(
                                               operation.start_tiles,
                                               operation.end_tiles);
   }
-  if (key.msaa_samples == xenos::MsaaSamples::k1X) {
+  if (!use_host_msaa) {
     return materialize
                ? EncodeCanonicalColorMaterialize(
                      command_buffer, render_target, operation.start_tiles,
@@ -2190,7 +2228,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
       if (packs_cover_mat && single_src) {
         RenderTarget* src_rt = FindCanonicalAttachment(first_src_att);
         auto* dst_mrt = static_cast<MetalRenderTarget*>(render_target);
-        const bool dst_ms = rt_key.msaa_samples != xenos::MsaaSamples::k1X;
+        const bool dst_ms = dst_mrt->msaa_texture() != nullptr;
         id<MTLTexture> dst_tex =
             dst_ms ? (__bridge id<MTLTexture>)dst_mrt->msaa_texture()
                    : (__bridge id<MTLTexture>)dst_mrt->texture();
@@ -2307,7 +2345,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
     // (as well as 1x ShaderWrite non-raw-view color targets).
     if (InPassMaterializeEnabled() && !aliased_depth_slot && mat_single_range) {
       auto* dst_mrt = static_cast<MetalRenderTarget*>(render_target);
-      const bool dst_ms = rt_key.msaa_samples != xenos::MsaaSamples::k1X;
+      const bool dst_ms = dst_mrt->msaa_texture() != nullptr;
       id<MTLTexture> dst_tex =
           dst_ms ? (__bridge id<MTLTexture>)dst_mrt->msaa_texture()
                  : (__bridge id<MTLTexture>)dst_mrt->texture();
@@ -3622,7 +3660,8 @@ bool MetalRenderTargetCache::EncodeLaneRefresh(
       key.GetDepthFormat() != xenos::DepthRenderTargetFormat::kD24FS8) {
     return false;
   }
-  bool ms = key.msaa_samples != xenos::MsaaSamples::k1X;
+  bool ms =
+      key.msaa_samples != xenos::MsaaSamples::k1X && source->msaa_texture() != nullptr;
   id<MTLTexture> texture =
       (__bridge id<MTLTexture>)(ms ? source->msaa_texture()
                                    : source->texture());
@@ -4345,7 +4384,9 @@ bool MetalRenderTargetCache::EncodeCanonicalDepthMaterialize(
     uint32_t start_tiles, uint32_t end_tiles) {
   if (!sample_edram_enabled_ || !canonical_edram_ || !command_buffer ||
       !render_target || !render_target->key().is_depth ||
-      render_target->key().msaa_samples != xenos::MsaaSamples::k1X) {
+      (render_target->key().msaa_samples != xenos::MsaaSamples::k1X &&
+       static_cast<MetalRenderTarget*>(render_target)->msaa_texture() !=
+           nullptr)) {
     return false;
   }
   auto* target = static_cast<MetalRenderTarget*>(render_target);
@@ -4514,7 +4555,9 @@ bool MetalRenderTargetCache::EncodeCanonicalDepthPack(
     uint32_t start_tiles, uint32_t end_tiles) {
   if (!sample_edram_enabled_ || !canonical_edram_ || !command_buffer ||
       !render_target || !render_target->key().is_depth ||
-      render_target->key().msaa_samples != xenos::MsaaSamples::k1X) {
+      (render_target->key().msaa_samples != xenos::MsaaSamples::k1X &&
+       static_cast<MetalRenderTarget*>(render_target)->msaa_texture() !=
+           nullptr)) {
     return false;
   }
   auto* target = static_cast<MetalRenderTarget*>(render_target);
@@ -6865,6 +6908,22 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
           : 0u,
       uint32_t(!is_depth && is_64bpp),
       canonical_edram_size() / uint32_t(sizeof(uint32_t))};
+  uint32_t effective_sample_select = sample_select;
+  const bool demoted_direct_color =
+      !is_depth && direct_color_source_ && !direct_color_ms_ &&
+      msaa_samples != uint32_t(xenos::MsaaSamples::k1X);
+  const bool demoted_direct_depth =
+      is_depth && direct_depth_source_ && !direct_depth_ms_ &&
+      msaa_samples != uint32_t(xenos::MsaaSamples::k1X);
+  if (demoted_direct_color || demoted_direct_depth) {
+    if (msaa_samples >= uint32_t(xenos::MsaaSamples::k4X)) {
+      effective_sample_select = 0u;
+    } else if (effective_sample_select == 1u || effective_sample_select == 4u) {
+      effective_sample_select = 0u;
+    } else if (effective_sample_select == 3u || effective_sample_select == 5u) {
+      effective_sample_select = 2u;
+    }
+  }
   struct ResolveParams {
     EdramSurfaceParams surface;
     uint32_t source_x, source_y, dest_y, sample_select;
@@ -6887,13 +6946,14 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
            // destination->source mapping and bound; the scissor excludes the
            // columns left of it. The subtraction wraps; the shader's
            // source_x + dest.x wraps back.
-           source_x - dest_x_offset, source_y, dest_y_offset, sample_select,
+           source_x - dest_x_offset, source_y, dest_y_offset,
+           effective_sample_select,
            uint32_t(storage_format), uint32_t(dest_swap),
            uint32_t(!is_depth && raw_copy &&
                     dest_pixel_format == uint64_t(MTLPixelFormatR32Float)),
            exp_bias_scale, dest_x_offset + clipped_width, clipped_height, 0u,
            0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, dest_int_bits,
-           is_depth ? depth_pass_direction : 0u};
+           (is_depth && !demoted_direct_depth) ? depth_pass_direction : 0u};
   static_assert(sizeof(ResolveParams) == 29u * sizeof(uint32_t));
   // Match the guest-memory writer's quantization, including half-way cases.
   static const bool s_scaled_packed_color = ParseMetalEnvironmentFlag(
@@ -6919,7 +6979,7 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
       std::getenv("XE_METAL_DIRECT_RESOLVE_BLIT"), true);
   if (s_direct_resolve_blit && !is_depth && direct_color_source_ &&
       !direct_color_ms_ && !raw_copy && !dest_swap && exp_bias_scale == 1.0f &&
-      dest_int_bits == 0u && sample_select == 0u &&
+      dest_int_bits == 0u && effective_sample_select == 0u &&
       direct_color_rt_format_ == uint32_t(storage_format) &&
       (storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
        storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
@@ -8092,8 +8152,8 @@ bool MetalRenderTargetCache::DirectTransferCompatible(
   }
   auto* src_mrt = static_cast<const MetalRenderTarget*>(src);
   auto* dst_mrt = static_cast<const MetalRenderTarget*>(dst);
-  const bool src_ms = sk.msaa_samples != xenos::MsaaSamples::k1X;
-  const bool dst_ms = dk.msaa_samples != xenos::MsaaSamples::k1X;
+  const bool src_ms = src_mrt->msaa_texture() != nullptr;
+  const bool dst_ms = dst_mrt->msaa_texture() != nullptr;
   void* src_tex = src_ms ? src_mrt->msaa_texture() : src_mrt->texture();
   void* dst_tex = dst_ms ? dst_mrt->msaa_texture() : dst_mrt->texture();
   if (!src_tex || !dst_tex) {
@@ -8226,8 +8286,8 @@ bool MetalRenderTargetCache::EncodeDirectHostTransfer(
   const RenderTargetKey& dk = dst_rt->key();
   auto* src_mrt = static_cast<MetalRenderTarget*>(src_rt);
   auto* dst_mrt = static_cast<MetalRenderTarget*>(dst_rt);
-  const bool src_ms = sk.msaa_samples != xenos::MsaaSamples::k1X;
-  const bool dst_ms = dk.msaa_samples != xenos::MsaaSamples::k1X;
+  const bool src_ms = src_mrt->msaa_texture() != nullptr;
+  const bool dst_ms = dst_mrt->msaa_texture() != nullptr;
   id<MTLTexture> src_base_tex =
       src_ms ? (__bridge id<MTLTexture>)src_mrt->msaa_texture()
              : (__bridge id<MTLTexture>)src_mrt->texture();
@@ -8469,9 +8529,8 @@ bool MetalRenderTargetCache::HasPendingInPassMaterializesToFlush(
         return true;
       }
       auto* src_mrt = static_cast<MetalRenderTarget*>(src_rt);
-      void* src_tex = src_rt->key().msaa_samples != xenos::MsaaSamples::k1X
-                          ? src_mrt->msaa_texture()
-                          : src_mrt->texture();
+      void* src_tex = src_mrt->msaa_texture() ? src_mrt->msaa_texture()
+                                              : src_mrt->texture();
       for (uint32_t k = 0; k < 5; ++k) {
         if (bound_textures[k] && bound_textures[k] == src_tex) {
           return true;
@@ -8504,9 +8563,8 @@ bool MetalRenderTargetCache::FlushPendingInPassMaterializesOutside(
         can_run_in_pass = false;
       } else {
         auto* src_mrt = static_cast<MetalRenderTarget*>(src_rt);
-        void* src_tex = src_rt->key().msaa_samples != xenos::MsaaSamples::k1X
-                            ? src_mrt->msaa_texture()
-                            : src_mrt->texture();
+        void* src_tex = src_mrt->msaa_texture() ? src_mrt->msaa_texture()
+                                                : src_mrt->texture();
         for (uint32_t k = 0; k < 5; ++k) {
           if (bound_textures[k] && bound_textures[k] == src_tex) {
             can_run_in_pass = false;
@@ -8550,7 +8608,7 @@ bool MetalRenderTargetCache::EncodePendingInPassMaterializes(
     }
     const RenderTargetKey& dk = dst_rt->key();
     auto* dst_mrt = static_cast<MetalRenderTarget*>(dst_rt);
-    const bool dst_ms = dk.msaa_samples != xenos::MsaaSamples::k1X;
+    const bool dst_ms = dst_mrt->msaa_texture() != nullptr;
     InPassMatPsoKey pkey{};
     pkey.target_slot = uint8_t(slot);
     pkey.sample_count = uint8_t(sample_count);
@@ -8567,7 +8625,7 @@ bool MetalRenderTargetCache::EncodePendingInPassMaterializes(
       }
       const RenderTargetKey& sk = src_rt->key();
       auto* src_mrt = static_cast<MetalRenderTarget*>(src_rt);
-      const bool src_ms = sk.msaa_samples != xenos::MsaaSamples::k1X;
+      const bool src_ms = src_mrt->msaa_texture() != nullptr;
       id<MTLTexture> src_tex =
           src_ms ? (__bridge id<MTLTexture>)src_mrt->msaa_texture()
                  : (__bridge id<MTLTexture>)src_mrt->texture();
@@ -8785,7 +8843,7 @@ bool MetalRenderTargetCache::PerformAttachmentColorResolveClear(
     return false;
   }
   auto* target = static_cast<MetalRenderTarget*>(render_target);
-  const bool ms = key.msaa_samples != xenos::MsaaSamples::k1X;
+  const bool ms = target->msaa_texture() != nullptr;
   id<MTLTexture> texture = ms ? (__bridge id<MTLTexture>)target->msaa_texture()
                               : (__bridge id<MTLTexture>)target->texture();
   if (!texture) {
@@ -9481,7 +9539,8 @@ bool MetalRenderTargetCache::BeginDirectColorResolve(
     return false;
   }
   auto* target = static_cast<MetalRenderTarget*>(render_target);
-  const bool ms = msaa_samples != uint32_t(xenos::MsaaSamples::k1X);
+  const bool ms = msaa_samples != uint32_t(xenos::MsaaSamples::k1X) &&
+                  target->msaa_texture() != nullptr;
   id<MTLTexture> storage_texture =
       ms ? (__bridge id<MTLTexture>)target->msaa_texture()
          : (__bridge id<MTLTexture>)target->texture();
@@ -9711,7 +9770,8 @@ bool MetalRenderTargetCache::BeginDirectDepthResolve(
     return false;
   }
   auto* target = static_cast<MetalRenderTarget*>(render_target);
-  const bool ms = msaa_samples != uint32_t(xenos::MsaaSamples::k1X);
+  const bool ms = msaa_samples != uint32_t(xenos::MsaaSamples::k1X) &&
+                  target->msaa_texture() != nullptr;
   id<MTLTexture> texture =
       ms ? (__bridge id<MTLTexture>)target->msaa_texture()
          : (__bridge id<MTLTexture>)target->texture();
@@ -10694,7 +10754,9 @@ bool MetalRenderTargetCache::EncodeCanonicalColorMaterialize(
     uint32_t start_tiles, uint32_t end_tiles) {
   if (!sample_edram_enabled_ || !canonical_edram_ || !command_buffer ||
       !render_target || render_target->key().is_depth ||
-      render_target->key().msaa_samples != xenos::MsaaSamples::k1X ||
+      (render_target->key().msaa_samples != xenos::MsaaSamples::k1X &&
+       static_cast<MetalRenderTarget*>(render_target)->msaa_texture() !=
+           nullptr) ||
       !EnsureCanonicalMaterializePipeline()) {
     return false;
   }
@@ -10774,7 +10836,9 @@ bool MetalRenderTargetCache::EncodeCanonicalColorPack(
     uint32_t start_tiles, uint32_t end_tiles) {
   if (!sample_edram_enabled_ || !canonical_edram_ || !command_buffer ||
       !render_target || render_target->key().is_depth ||
-      render_target->key().msaa_samples != xenos::MsaaSamples::k1X ||
+      (render_target->key().msaa_samples != xenos::MsaaSamples::k1X &&
+       static_cast<MetalRenderTarget*>(render_target)->msaa_texture() !=
+           nullptr) ||
       !EnsureCanonicalMaterializePipeline()) {
     return false;
   }
@@ -10849,7 +10913,8 @@ bool MetalRenderTargetCache::EncodeCanonicalColorFragmentMaterialize(
   const xenos::ColorRenderTargetFormat color_format =
       target->key().GetColorFormat();
   if (IsCanonicalColorRawViewFormat(color_format) ||
-      target->key().msaa_samples != xenos::MsaaSamples::k1X) {
+      (target->key().msaa_samples != xenos::MsaaSamples::k1X &&
+       target->msaa_texture() != nullptr)) {
     return false;
   }
   id<MTLTexture> texture = (__bridge id<MTLTexture>)target->texture();
