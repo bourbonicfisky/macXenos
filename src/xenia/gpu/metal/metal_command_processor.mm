@@ -5441,7 +5441,7 @@ void MetalCommandProcessor::PrepareDeferredWritebacksForOverwrite(
     uint32_t extent_length, uint32_t width, uint32_t height,
     uint32_t strip_x_offset, uint32_t strip_y_offset,
     uint32_t dest_pitch_aligned, uint32_t dest_offset_x,
-    uint32_t dest_offset_y) {
+    uint32_t dest_offset_y, uint32_t dest_bpp_log2) {
   if (deferred_writebacks_.empty() || materializing_deferred_writebacks_) {
     return;
   }
@@ -5514,9 +5514,24 @@ void MetalCommandProcessor::PrepareDeferredWritebacksForOverwrite(
           strip_x_offset >= d.strip_x_offset + d.width ||
           strip_y_offset + height <= d.strip_y_offset ||
           strip_y_offset >= d.strip_y_offset + d.height);
+    // In tiled 2D memory, disjoint sub-rectangles of the same (base, pitch,
+    // bpp) surface (e.g. shadow-atlas quadrants or horizontal/vertical strips)
+    // map bijectively to disjoint guest-RAM bytes even though their coarse
+    // [extent_start, extent_end) byte bounding boxes interleave.
+    const bool same_tiled_surface =
+        s_exact_retire && dest_bpp_log2 <= 3u && d.guest_addr == dest_base &&
+        d.dest_pitch_aligned == dest_pitch_aligned &&
+        d.dest_bpp_log2 == dest_bpp_log2 &&
+        dest_offset_x + width <= dest_pitch_aligned &&
+        d.dest_offset_x + d.width <= d.dest_pitch_aligned;
     const bool ram_overlap =
-        extent_length && d.extent_length && d_start < new_end &&
-        d_end > new_start;
+        same_tiled_surface
+            ? !(dest_offset_x + width <= d.dest_offset_x ||
+                dest_offset_x >= d.dest_offset_x + d.width ||
+                dest_offset_y + height <= d.dest_offset_y ||
+                dest_offset_y >= d.dest_offset_y + d.height)
+            : (extent_length && d.extent_length && d_start < new_end &&
+               d_end > new_start);
     if (same_snap_overlap || ram_overlap) {
       DeferredSnapshotWriteback copy = d;
       deferred_writebacks_.erase(deferred_writebacks_.begin() + ptrdiff_t(i));
@@ -8542,6 +8557,8 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
          (num_indices == 3 || num_indices == 6)) ||
         (prim_type == xenos::PrimitiveType::kTriangleStrip &&
          num_indices == 4) ||
+        (prim_type == xenos::PrimitiveType::kTriangleFan &&
+         num_indices == 4) ||
         (prim_type == xenos::PrimitiveType::kQuadList && num_indices == 4)));
   if (!supported_prim) {
     return 0;
@@ -8623,21 +8640,82 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
                             XE_GPU_REG_RB_STENCILREFMASK_BF)))) {
     slots |= 1u;
   }
+  static const bool s_expand_v2 = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_OVERWRITE_EXPAND_V2"), true);
+  const bool ds_always_passes =
+      (!depth.z_enable || depth.zfunc == xenos::CompareFunction::kAlways) &&
+      (!depth.stencil_enable ||
+       (depth.stencilfunc == xenos::CompareFunction::kAlways &&
+        (!depth.backface_enable ||
+         depth.stencilfunc_bf == xenos::CompareFunction::kAlways)));
+  auto factor_ignores_dest = [](xenos::BlendFactor f) {
+    switch (f) {
+      case xenos::BlendFactor::kZero:
+      case xenos::BlendFactor::kOne:
+      case xenos::BlendFactor::kSrcColor:
+      case xenos::BlendFactor::kOneMinusSrcColor:
+      case xenos::BlendFactor::kSrcAlpha:
+      case xenos::BlendFactor::kOneMinusSrcAlpha:
+      case xenos::BlendFactor::kConstantColor:
+      case xenos::BlendFactor::kOneMinusConstantColor:
+      case xenos::BlendFactor::kConstantAlpha:
+      case xenos::BlendFactor::kOneMinusConstantAlpha:
+        return true;
+      default:
+        return false;
+    }
+  };
+  auto op_ignores_zero_dest = [](xenos::BlendOp op) {
+    return op == xenos::BlendOp::kAdd || op == xenos::BlendOp::kSubtract ||
+           op == xenos::BlendOp::kRevSubtract;
+  };
   for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets &&
                       edram_mode == xenos::EdramMode::kColorDepth;
        ++i) {
-    if (((normalized_color_mask >> (i * 4)) & 0xFu) != 0xFu || !pixel_shader ||
-        !pixel_shader->writes_color_target(i)) {
+    if (!pixel_shader || !pixel_shader->writes_color_target(i)) {
+      continue;
+    }
+    const uint32_t rt_mask = (normalized_color_mask >> (i * 4)) & 0xFu;
+    uint32_t required_mask = 0xFu;
+    if (s_expand_v2 && ds_always_passes) {
+      auto color_info = regs.Get<reg::RB_COLOR_INFO>(
+          reg::RB_COLOR_INFO::rt_register_indices[i]);
+      switch (color_info.color_format) {
+        case xenos::ColorRenderTargetFormat::k_32_FLOAT:
+          required_mask = 0x1u;
+          break;
+        case xenos::ColorRenderTargetFormat::k_16_16:
+        case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
+        case xenos::ColorRenderTargetFormat::k_32_32_FLOAT:
+          required_mask = 0x3u;
+          break;
+        default:
+          required_mask = 0xFu;
+          break;
+      }
+    }
+    if ((rt_mask & required_mask) != required_mask) {
       continue;
     }
     auto blend = regs.Get<reg::RB_BLENDCONTROL>(
         reg::RB_BLENDCONTROL::rt_register_indices[i]);
-    if (blend.color_srcblend == xenos::BlendFactor::kOne &&
+    const bool exact_replace =
+        blend.color_srcblend == xenos::BlendFactor::kOne &&
         blend.color_destblend == xenos::BlendFactor::kZero &&
         blend.color_comb_fcn == xenos::BlendOp::kAdd &&
         blend.alpha_srcblend == xenos::BlendFactor::kOne &&
         blend.alpha_destblend == xenos::BlendFactor::kZero &&
-        blend.alpha_comb_fcn == xenos::BlendOp::kAdd) {
+        blend.alpha_comb_fcn == xenos::BlendOp::kAdd;
+    const bool dest_independent =
+        s_expand_v2 && ds_always_passes &&
+        blend.color_destblend == xenos::BlendFactor::kZero &&
+        factor_ignores_dest(blend.color_srcblend) &&
+        op_ignores_zero_dest(blend.color_comb_fcn) &&
+        ((required_mask & 0x8u) == 0u ||
+         (blend.alpha_destblend == xenos::BlendFactor::kZero &&
+          factor_ignores_dest(blend.alpha_srcblend) &&
+          op_ignores_zero_dest(blend.alpha_comb_fcn)));
+    if (exact_replace || dest_independent) {
       slots |= 1u << (1 + i);
     }
   }
@@ -8882,7 +8960,8 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
       t0[0] = 0; t0[1] = 1; t0[2] = 2;
       t1[0] = 1; t1[1] = 2; t1[2] = 3;
       flip_t1 = true;
-    } else if (prim_type == xenos::PrimitiveType::kQuadList) {
+    } else if (prim_type == xenos::PrimitiveType::kQuadList ||
+               prim_type == xenos::PrimitiveType::kTriangleFan) {
       t0[0] = 0; t0[1] = 1; t0[2] = 2;
       t1[0] = 0; t1[1] = 2; t1[2] = 3;
     } else {
@@ -17495,6 +17574,8 @@ bool MetalCommandProcessor::IssueCopy() {
             std::getenv("XE_METAL_SCALED_PACKED_COLOR"), true);
         static const bool s_scaled_16bit_color = metal::ParseMetalEnvironmentFlag(
             std::getenv("XE_METAL_SCALED_16BIT_COLOR"), true);
+        static const bool s_scaled_ext_fmt = metal::ParseMetalEnvironmentFlag(
+            std::getenv("XE_METAL_SCALED_COVER_EXTENDED_FMT"), true);
         const bool scaled_snapshot_mode =
             canonical_resolve &&
             (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1);
@@ -17510,7 +17591,21 @@ bool MetalCommandProcessor::IssueCopy() {
           case xenos::ColorFormat::k_8_8_8_8:
           case xenos::ColorFormat::k_8_8_8_8_A:
           case xenos::ColorFormat::k_8_8_8_8_AS_16_16_16_16:
-            dest_pixel_format = MetalRenderTargetCache::kColorFormat;
+            if (s_scaled_ext_fmt && scaled_snapshot_mode &&
+                resolve_info.copy_dest_info.copy_dest_number ==
+                    xenos::SurfaceNumberFormat::kSignedRepeatingFraction) {
+              dest_pixel_format = uint64_t(MTLPixelFormatRGBA8Snorm);
+            } else {
+              dest_pixel_format = MetalRenderTargetCache::kColorFormat;
+            }
+            break;
+          case xenos::ColorFormat::k_8:
+            if (s_scaled_ext_fmt && scaled_snapshot_mode &&
+                !resolve_info.copy_dest_info.copy_dest_swap &&
+                resolve_info.copy_dest_info.copy_dest_number ==
+                    xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction) {
+              dest_pixel_format = uint64_t(MTLPixelFormatR8Unorm);
+            }
             break;
           case xenos::ColorFormat::k_16_16:
             if (s_scaled_16bit_color && scaled_snapshot_mode) {
@@ -17542,6 +17637,11 @@ bool MetalCommandProcessor::IssueCopy() {
             break;
           case xenos::ColorFormat::k_32_FLOAT:
             dest_pixel_format = uint64_t(MTLPixelFormatR32Float);
+            break;
+          case xenos::ColorFormat::k_32_32_FLOAT:
+            if (s_scaled_ext_fmt && scaled_snapshot_mode) {
+              dest_pixel_format = uint64_t(MTLPixelFormatRG32Float);
+            }
             break;
           default:
             break;
@@ -17688,6 +17788,12 @@ bool MetalCommandProcessor::IssueCopy() {
                    s_snapshots_skipped, resolve_info.copy_dest_base, rw, rh);
           }
         }
+        const FormatInfo* resolve_dest_fi = FormatInfo::Get(
+            xenos::TextureFormat(resolve_info.copy_dest_info.copy_dest_format));
+        const uint32_t resolve_dest_bpp =
+            resolve_dest_fi ? (resolve_dest_fi->bits_per_pixel >> 3u) : 0u;
+        const uint32_t resolve_dest_bpp_log2 =
+            resolve_dest_bpp ? xe::log2_floor(resolve_dest_bpp) : 99u;
         if (!deferred_writebacks_.empty()) {
           const auto& dc_pre = resolve_info.copy_dest_coordinate_info;
           const uint32_t pre_pitch =
@@ -17699,7 +17805,7 @@ bool MetalCommandProcessor::IssueCopy() {
               resolve_info.copy_dest_extent_start,
               resolve_info.copy_dest_extent_length, rw, rh, 0u, strip_y_offset,
               pre_pitch, uint32_t(dc_pre.offset_x_div_8) << 3,
-              uint32_t(dc_pre.offset_y_div_8) << 3);
+              uint32_t(dc_pre.offset_y_div_8) << 3, resolve_dest_bpp_log2);
         }
         if (!snap && !skip_snapshot) {
           snap = render_target_cache_->EnsureResolveSnapshot(
@@ -17789,7 +17895,7 @@ bool MetalCommandProcessor::IssueCopy() {
               snap, resolve_info.copy_dest_base,
               resolve_info.copy_dest_extent_start,
               resolve_info.copy_dest_extent_length, rw, rh, 0u, strip_y_offset,
-              lazy_pitch_aligned, lazy_ox, lazy_oy);
+              lazy_pitch_aligned, lazy_ox, lazy_oy, resolve_dest_bpp_log2);
         }
         bool color_snap_deferred_outer = false;
         bool lazy_wb_color = false;
@@ -19102,7 +19208,7 @@ bool MetalCommandProcessor::IssueCopy() {
             resolve_info.copy_dest_extent_length, rw, rh, strip_x_offset,
             strip_y_offset, pre_d_pitch,
             uint32_t(dc_d_pre.offset_x_div_8) << 3,
-            uint32_t(dc_d_pre.offset_y_div_8) << 3);
+            uint32_t(dc_d_pre.offset_y_div_8) << 3, 2u);
       }
       if (!snap) {
         snap = render_target_cache_->EnsureResolveSnapshot(
@@ -19135,7 +19241,7 @@ bool MetalCommandProcessor::IssueCopy() {
             snap, resolve_info.copy_dest_base,
             resolve_info.copy_dest_extent_start,
             resolve_info.copy_dest_extent_length, rw, rh, strip_x_offset,
-            strip_y_offset, lazy_d_pitch_aligned, lazy_d_ox, lazy_d_oy);
+            strip_y_offset, lazy_d_pitch_aligned, lazy_d_ox, lazy_d_oy, 2u);
       }
       bool resolved = false;
       bool depth_snap_deferred = false;

@@ -10446,8 +10446,11 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
             it->second.texture, it->second.width, it->second.height,
             it->second.pixel_format});
         it->second.texture = nullptr;
-        constexpr size_t kMaxSparesPerBase = 3;
-        while (preserved_spares.size() > kMaxSparesPerBase) {
+        const uint64_t host_pixels =
+            uint64_t(width) * draw_resolution_scale_x() *
+            uint64_t(height) * draw_resolution_scale_y();
+        const size_t max_spares = host_pixels >= 2000000u ? 1u : 2u;
+        while (preserved_spares.size() > max_spares) {
           SnapshotVariant evicted = preserved_spares.front();
           preserved_spares.erase(preserved_spares.begin());
           if (evicted.texture) {

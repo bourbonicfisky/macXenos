@@ -1460,7 +1460,7 @@ class MetalCommandProcessor : public CommandProcessor {
       uint32_t extent_length, uint32_t width, uint32_t height,
       uint32_t strip_x_offset, uint32_t strip_y_offset,
       uint32_t dest_pitch_aligned, uint32_t dest_offset_x,
-      uint32_t dest_offset_y);
+      uint32_t dest_offset_y, uint32_t dest_bpp_log2);
   void RegisterDeferredSnapshotWriteback(const DeferredSnapshotWriteback& rec);
   bool MaterializeSingleDeferredWriteback(DeferredSnapshotWriteback& rec);
   bool MaterializeDeferredWritebacksForRange(uint32_t start, uint32_t length,

@@ -1092,6 +1092,8 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
         std::getenv("XE_METAL_SCALED_PACKED_COLOR"), true);
     static const bool s_16bit_cover = ParseMetalEnvironmentFlag(
         std::getenv("XE_METAL_SCALED_16BIT_COLOR"), true);
+    static const bool s_ext_fmt_cover = ParseMetalEnvironmentFlag(
+        std::getenv("XE_METAL_SCALED_COVER_EXTENDED_FMT"), true);
     static const bool s_aligned_pitch_cover = ParseMetalEnvironmentFlag(
         std::getenv("XE_METAL_SCALED_COVER_ALIGNED_PITCH"), true);
     const bool fetch_is_packed_color = s_packed_cover &&
@@ -1101,13 +1103,26 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
         fetch.format == xenos::TextureFormat::k_16_16_FLOAT ||
         (s_expand_cover &&
          fetch.format == xenos::TextureFormat::k_16_16_EXPAND);
+    const bool fetch_is_8888 =
+        fetch.format == xenos::TextureFormat::k_8_8_8_8 ||
+        (s_ext_fmt_cover &&
+         (fetch.format == xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16 ||
+          fetch.format == xenos::TextureFormat::k_8_8_8_8_A));
     auto match_scaled_format = [&](MTLPixelFormat fmt, bool* native_signed) {
       *native_signed = false;
       if (fmt == MTLPixelFormatRGB10A2Unorm && fetch_is_packed_color) {
         return true;
       }
-      if (fmt == MTLPixelFormatRGBA8Unorm &&
-          fetch.format == xenos::TextureFormat::k_8_8_8_8) {
+      if (fmt == MTLPixelFormatRGBA8Unorm && fetch_is_8888 && !is_signed) {
+        return true;
+      }
+      if (s_ext_fmt_cover && fmt == MTLPixelFormatRGBA8Snorm && fetch_is_8888 &&
+          is_signed) {
+        *native_signed = true;
+        return true;
+      }
+      if (s_ext_fmt_cover && fmt == MTLPixelFormatR8Unorm &&
+          fetch.format == xenos::TextureFormat::k_8 && !is_signed) {
         return true;
       }
       if (fmt == MTLPixelFormatRGBA16Float && fetch_is_rgba16_float) {
@@ -1118,6 +1133,10 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
       }
       if (fmt == MTLPixelFormatR32Float &&
           fetch.format == xenos::TextureFormat::k_32_FLOAT) {
+        return true;
+      }
+      if (s_ext_fmt_cover && fmt == MTLPixelFormatRG32Float &&
+          fetch.format == xenos::TextureFormat::k_32_32_FLOAT) {
         return true;
       }
       if (s_16bit_cover) {
@@ -1160,7 +1179,9 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
         std::getenv("XE_METAL_SCALED_COVER_SIGNED_FLOAT"), true);
     const bool fetch_is_float =
         fetch_is_rgba16_float || fetch_is_rg16_float ||
-        fetch.format == xenos::TextureFormat::k_32_FLOAT;
+        fetch.format == xenos::TextureFormat::k_32_FLOAT ||
+        (s_ext_fmt_cover &&
+         fetch.format == xenos::TextureFormat::k_32_32_FLOAT);
     scaled.is_signed =
         is_signed && !(s_signed_float_cover && fetch_is_float) &&
         !native_signed_snapshot;
@@ -1261,7 +1282,37 @@ ResolvedFetchService MetalTextureCache::ClassifyFetchService(
     const xenos::xe_gpu_texture_fetch_t& fetch, bool is_signed) const {
   ResolvedFetchServiceInputs in;
   BuildResolvedServiceInputs(fetch, is_signed, &in);
-  return ClassifyResolvedFetch(in);
+  const ResolvedFetchService service = ClassifyResolvedFetch(in);
+  static const bool s_miss_log =
+      std::getenv("XE_METAL_SCALED_COVER_MISS_LOG") != nullptr;
+  if (s_miss_log && service == ResolvedFetchService::kRamContent &&
+      in.scaled.scaled_session) {
+    static std::unordered_set<uint64_t> s_logged_misses;
+    const uint32_t base_addr = fetch.base_address << 12;
+    const uint64_t miss_key =
+        (uint64_t(base_addr) << 16u) | (uint64_t(fetch.format) << 1u) |
+        uint64_t(is_signed ? 1u : 0u);
+    if (s_logged_misses.size() < 64u &&
+        s_logged_misses.insert(miss_key).second) {
+      const ScaledCoverInputs& sc = in.scaled;
+      auto rit = resolved_targets_.find(base_addr);
+      const uint64_t snap_mtl =
+          rit != resolved_targets_.end() ? rit->second.texture_pixel_format : 0;
+      XELOGW(
+          "MetalScaledMiss base={:08X} fetch_fmt={} snap_mtl={} signed={}/{} "
+          "depth={} comp={} fetch={}x{} snap={}x{} rows={} pitch={}/{} "
+          "tiled={} dim={} stacked={} mips={}-{} endian={}/{} fmt_ok={}",
+          base_addr, uint32_t(fetch.format), snap_mtl, is_signed ? 1 : 0,
+          sc.is_signed ? 1 : 0, sc.rt_is_depth ? 1 : 0,
+          in.depth_fetch_composite ? 1 : 0, sc.fetch_width, sc.fetch_height,
+          sc.snapshot_width, sc.snapshot_height, sc.rows_written,
+          sc.fetch_pitch_texels, sc.wb_pitch_texels, sc.fetch_tiled ? 1 : 0,
+          uint32_t(sc.fetch_dimension), sc.fetch_stacked ? 1 : 0,
+          sc.fetch_mip_min_level, sc.fetch_mip_max_level, sc.fetch_endianness,
+          sc.wb_endian, sc.snapshot_format_matches_fetch ? 1 : 0);
+    }
+  }
+  return service;
 }
 
 uint32_t MetalTextureCache::GetSwizzledSnapshotSlot(
