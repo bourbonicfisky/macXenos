@@ -87,6 +87,7 @@
 DECLARE_bool(headless);
 DECLARE_bool(enable_early_precompilation);
 DECLARE_bool(honor_package_licenses);
+DECLARE_int32(console_type);
 
 DEFINE_bool(mount_cache, true, "Enable cache mount", "Storage");
 
@@ -365,7 +366,12 @@ X_STATUS Emulator::Setup(
   // HLE kernel modules.
   LOAD_KERNEL_MODULE(xboxkrnl::XboxkrnlModule);
   LOAD_KERNEL_MODULE(xam::XamModule);
-  LOAD_KERNEL_MODULE(xbdm::XbdmModule);
+
+  // A retail console has no xbdm.xex, and 415608C3's anti-cheat checks
+  // whether it is loaded.
+  if (cvars::console_type >= 0) {
+    LOAD_KERNEL_MODULE(xbdm::XbdmModule);
+  }
 #undef LOAD_KERNEL_MODULE
   plugin_loader_ = std::make_unique<xe::patcher::PluginLoader>(
       kernel_state_.get(), storage_root() / "plugins");

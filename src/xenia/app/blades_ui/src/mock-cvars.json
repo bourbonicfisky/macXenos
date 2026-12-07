@@ -3180,9 +3180,9 @@
 "name": "console_type",
 "category": "Kernel",
 "type": "int",
-"value": 0,
-"defaultValue": 0,
-"description": "Console Type Identifier: 0 - Development Kit, 1 - Test Kit",
+"value": -1,
+"defaultValue": -1,
+"description": "Console Type Identifier: -1 - Retail, 0 - Development Kit, 1 - Test Kit. xbdm.xex is only loaded for a development or test kit.",
 "changed": false
 },
 "ignore_offset_for_ranged_allocations": {

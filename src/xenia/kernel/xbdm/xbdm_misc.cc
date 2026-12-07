@@ -22,9 +22,14 @@ DECLARE_bool(debug);
 
 DEFINE_bool(force_mount_devkit, false, "Force devkit mount", "Storage");
 
-DEFINE_int32(console_type, 0,
-             "Console Type Identifier: 0 - Development Kit, 1 - Test Kit",
-             "Kernel");
+DEFINE_int32(
+    console_type, -1,
+    "Console Type Identifier: -1 - Retail, 0 - Development Kit, 1 - Test Kit. "
+    "xbdm.xex is only loaded for a development or test kit.",
+    "Kernel");
+// Retail by default, as in Xenia Canary and Edge ("Added cvar for loading
+// XDBM"). Configs written with the old development kit default move to it.
+UPDATE_from_int32(console_type, 2026, 12, 5, 0, 0);
 
 namespace xe {
 namespace kernel {
