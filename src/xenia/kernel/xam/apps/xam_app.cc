@@ -9,7 +9,10 @@
 
 #include "xenia/kernel/xam/apps/xam_app.h"
 
+#include <cstring>
+
 #include "xenia/base/logging.h"
+#include "xenia/base/utf8.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xenumerator.h"
@@ -111,14 +114,28 @@ X_HRESULT XamApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       }* data = reinterpret_cast<XContentQueryVolumeDeviceType*>(buffer);
       assert_true(buffer_length == sizeof(XContentQueryVolumeDeviceType));
 
+      const std::string root_name(
+          data->root_name, strnlen(data->root_name, sizeof(data->root_name)));
       std::string target;
-      if (!kernel_state_->file_system()->FindSymbolicLink(
-              std::string(data->root_name) + ':', target)) {
+      if (!kernel_state_->file_system()->FindSymbolicLink(root_name + ':',
+                                                          target)) {
+        XELOGD("XContentQueryVolumeDeviceType('{}'): no such root", root_name);
         return X_E_INVALIDARG;
       }
 
-      // Only apply this check to XContent packages
-      if (!target.starts_with("\\Device\\Package_")) {
+      // The package the title was launched from (\Device\Package_N), or a
+      // content package it opened with XContentCreate (\Device\Content\N).
+      // Opened packages (DLC, title updates, installs) all live in the
+      // content store on the HDD, so they report HDD as on a console. They
+      // used to fail here with X_E_INVALIDARG. Xenia Edge answers the same
+      // way ("Report HDD for a volume on a content package").
+      const bool on_launch_package =
+          xe::utf8::starts_with_case(target, "\\Device\\Package_");
+      const bool on_content_package =
+          xe::utf8::starts_with_case(target, "\\Device\\Content\\");
+      if (!on_launch_package && !on_content_package) {
+        XELOGD("XContentQueryVolumeDeviceType('{}'): {} is not a package",
+               root_name, target);
         return X_E_INVALIDARG;
       }
 
@@ -126,24 +143,30 @@ X_HRESULT XamApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
           memory_->TranslateVirtual<xe::be<DeviceType>*>(
               static_cast<uint32_t>(data->device_type_ptr.get()));
 
-      switch (kernel_state_->deployment_type_) {
-        case XDeploymentType::kDownload:
-        case XDeploymentType::kInstalledToHDD: {
-          *device_type_ptr = DeviceType::HDD;
-        } break;
-        case XDeploymentType::kOpticalDisc: {
-          *device_type_ptr = DeviceType::ODD;
-        } break;
-        default: {
-          *device_type_ptr = DeviceType::Invalid;
-        } break;
+      if (on_content_package) {
+        *device_type_ptr = DeviceType::HDD;
+      } else {
+        switch (kernel_state_->deployment_type_) {
+          case XDeploymentType::kDownload:
+          case XDeploymentType::kInstalledToHDD: {
+            *device_type_ptr = DeviceType::HDD;
+          } break;
+          case XDeploymentType::kOpticalDisc: {
+            *device_type_ptr = DeviceType::ODD;
+          } break;
+          default: {
+            *device_type_ptr = DeviceType::Invalid;
+          } break;
+        }
       }
 
-      XELOGD("XContentQueryVolumeDeviceType('{}', {:08X}, {:08X}, {:08X})",
-             data->root_name,
-             static_cast<uint32_t>(data->is_title_process.get()),
-             static_cast<uint32_t>(data->device_type_ptr.get()),
-             static_cast<uint32_t>(data->overlapped_ptr.get()));
+      XELOGD(
+          "XContentQueryVolumeDeviceType('{}', {:08X}, {:08X}, {:08X}): {} on "
+          "{}",
+          root_name, static_cast<uint32_t>(data->is_title_process.get()),
+          static_cast<uint32_t>(data->device_type_ptr.get()),
+          static_cast<uint32_t>(data->overlapped_ptr.get()),
+          static_cast<uint32_t>(device_type_ptr->get()), target);
 
       return X_E_SUCCESS;
     }
