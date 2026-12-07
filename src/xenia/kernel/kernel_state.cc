@@ -1568,6 +1568,30 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
       listener->EnqueueNotification(kXNotificationLiveLinkStateChanged, 0);
     }
   }
+  // The first music player listener starts with the player's state and
+  // whether the title has playback control, without its event being set. On
+  // a console it reads 0A000001 = 0 (idle), then 0A000003 = 1 (the title is
+  // in control); a second listener reads nothing (Xenia Edge's hardware
+  // trace, xam__gen_notify.json, "xmp area at creation").
+  if (!has_notified_xmp_startup_ && listener->mask() & kXNotifyXmp) {
+    has_notified_xmp_startup_ = true;
+    if (auto* media_player = emulator()->audio_media_player()) {
+      const uint32_t state = static_cast<uint32_t>(media_player->GetState());
+      // As XMPSetPlaybackController broadcasts it.
+      const uint32_t title_in_control =
+          media_player->IsXMPOverrideEnabled()
+              ? 0
+              : uint32_t(media_player->IsTitleInPlaybackControl());
+      XELOGI(
+          "NotifyListener: {:08X} starts with XMP state {} and playback "
+          "control {}",
+          listener->handle(), state, title_in_control);
+      listener->EnqueueNotification(kXNotificationXmpStateChanged, state,
+                                    false);
+      listener->EnqueueNotification(kXNotificationXmpPlaybackControllerChanged,
+                                    title_in_control, false);
+    }
+  }
 }
 
 void KernelState::UnregisterNotifyListener(XNotifyListener* listener) {

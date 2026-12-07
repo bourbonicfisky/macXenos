@@ -85,6 +85,12 @@ dword_result_t XNotifyGetNext_entry(dword_t handle, dword_t match_id,
   }
 
   *id_ptr = dequeued ? id : 0;
+  // Music player notifications are rare; log them to see what a title reads.
+  if (dequeued &&
+      (uint64_t(1) << XNotificationKey(id).mask_index) == kXNotifyXmp) {
+    XELOGD("XNotifyGetNext({:08X}, {:08X}): {:08X} = {}", uint32_t(handle),
+           uint32_t(match_id), uint32_t(id), param);
+  }
   // param_ptr may be null - 555307F0 Demo explicitly passes nullptr in the
   // code.
   // https://github.com/xenia-project/xenia/pull/1577
