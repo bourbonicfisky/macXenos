@@ -1264,6 +1264,7 @@ class MetalCommandProcessor : public CommandProcessor {
   std::unordered_set<uint64_t> zpd_handles_spanning_clear_;
   uint32_t zpd_active_index_ = 0;
   uint32_t zpd_active_generation_ = 0;
+  size_t zpd_active_offset_ = 0;
   bool zpd_query_open_ = false;
   // Whether the currently open render encoder was built with the visibility
   // buffer attached. False for every encoder created before a guest first

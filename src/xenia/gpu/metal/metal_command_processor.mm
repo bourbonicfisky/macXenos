@@ -6924,6 +6924,7 @@ CommandProcessor::QueryOpenResult MetalCommandProcessor::OpenZPDQuery(
                                           offset);
   zpd_active_index_ = index;
   zpd_active_generation_ = generation;
+  zpd_active_offset_ = offset;
   zpd_query_open_ = true;
   return QueryOpenResult::kOpened;
 }
@@ -6943,8 +6944,14 @@ bool MetalCommandProcessor::RetireActiveZPDQuery(ReportHandle report_handle,
   // If the encoder already ended, counting stopped with it and there is
   // nothing to disable -- but the slot still has a pending GPU write, so it
   // must be queued either way.
+  //
+  // Disable at the segment's own offset. The offset passed with Disabled is
+  // still used by the pass, and a pass resets every offset it uses, so offset
+  // 0 here would wipe pool slot 0 before its owner's count is read, and that
+  // report would resolve as fully occluded.
   if (frame_open_ && frame_render_encoder_ && encoder_has_zpd_visibility_) {
-    encode_stream_->SetVisibilityResultMode(MTLVisibilityResultModeDisabled, 0);
+    encode_stream_->SetVisibilityResultMode(MTLVisibilityResultModeDisabled,
+                                            zpd_active_offset_);
   }
 
   MetalZPDResolve resolve;
