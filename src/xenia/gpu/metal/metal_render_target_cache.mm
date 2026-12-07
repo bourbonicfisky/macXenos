@@ -1743,6 +1743,28 @@ bool MetalRenderTargetCache::EncodeCanonicalAuthorityOperation(
       operation.kind ==
       MetalEdramAuthorityTracker::SyncKind::kMaterializeFromCanonical;
   const RenderTargetKey& key = render_target->key();
+  // EDRAM addressing is circular, and a render target may continue past the
+  // last tile at tile 0 (4D5307F1's 2x MSAA depth buffer in [1008, 2268)):
+  // its tiles below its base are its rows past the end. The tracker's ranges
+  // are physical; the range shaders take the render target's own, past the
+  // last tile there, and wrap the address (xe_authority_offset_bytes). Only a
+  // render target spanning the whole EDRAM has tiles on both sides of its
+  // base in one operation.
+  if (operation.start_tiles < key.base_tiles &&
+      operation.end_tiles > key.base_tiles) {
+    MetalEdramAuthorityTracker::SyncOperation wrapped = operation;
+    wrapped.end_tiles = key.base_tiles;
+    MetalEdramAuthorityTracker::SyncOperation unwrapped = operation;
+    unwrapped.start_tiles = key.base_tiles;
+    return EncodeCanonicalAuthorityOperation(command_buffer, wrapped) &&
+           EncodeCanonicalAuthorityOperation(command_buffer, unwrapped);
+  }
+  uint32_t start_tiles = operation.start_tiles;
+  uint32_t end_tiles = operation.end_tiles;
+  if (start_tiles < key.base_tiles) {
+    start_tiles += xenos::kEdramTileCount;
+    end_tiles += xenos::kEdramTileCount;
+  }
   // Diagnostic (XE_METAL_CANONICAL_SYNC_LOG=1): every pack into and
   // materialize out of canonical EDRAM, to find who reads tiles that a direct
   // colour resolve left stale (interleave with --replay_draw_log).
@@ -1806,37 +1828,30 @@ bool MetalRenderTargetCache::EncodeCanonicalAuthorityOperation(
   if (key.is_depth) {
     if (key.msaa_samples == xenos::MsaaSamples::k1X) {
       return materialize
-                 ? EncodeCanonicalDepthMaterialize(
-                       command_buffer, render_target, operation.start_tiles,
-                       operation.end_tiles)
+                 ? EncodeCanonicalDepthMaterialize(command_buffer,
+                                                   render_target, start_tiles,
+                                                   end_tiles)
                  : EncodeCanonicalDepthPack(command_buffer, render_target,
-                                            operation.start_tiles,
-                                            operation.end_tiles);
+                                            start_tiles, end_tiles);
     }
     return materialize
                ? EncodeCanonicalDepthMsaaMaterialize(
-                     command_buffer, render_target, operation.start_tiles,
-                     operation.end_tiles)
+                     command_buffer, render_target, start_tiles, end_tiles)
                : EncodeCanonicalDepthMsaaPack(command_buffer, render_target,
-                                              operation.start_tiles,
-                                              operation.end_tiles);
+                                              start_tiles, end_tiles);
   }
   if (key.msaa_samples == xenos::MsaaSamples::k1X) {
     return materialize
-               ? EncodeCanonicalColorMaterialize(
-                     command_buffer, render_target, operation.start_tiles,
-                     operation.end_tiles)
+               ? EncodeCanonicalColorMaterialize(command_buffer, render_target,
+                                                 start_tiles, end_tiles)
                : EncodeCanonicalColorPack(command_buffer, render_target,
-                                          operation.start_tiles,
-                                          operation.end_tiles);
+                                          start_tiles, end_tiles);
   }
   return materialize
              ? EncodeCanonicalColorMsaaMaterialize(
-                   command_buffer, render_target, operation.start_tiles,
-                   operation.end_tiles)
+                   command_buffer, render_target, start_tiles, end_tiles)
              : EncodeCanonicalColorMsaaPack(command_buffer, render_target,
-                                            operation.start_tiles,
-                                            operation.end_tiles);
+                                            start_tiles, end_tiles);
 }
 
 bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
@@ -2669,8 +2684,10 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
                       ? end_tiles
                       : rt_base_tiles + ((host_y1 + rows_per_tile - 1) /
                                          rows_per_tile) * pitch;
+    // The range may continue past the last tile, at tile 0: the tracker
+    // wraps it.
     d0 = std::max(d0, start_tiles);
-    d1 = std::min(std::min(d1, end_tiles), uint32_t(xenos::kEdramTileCount));
+    d1 = std::min(d1, end_tiles);
     // Draw-row marking (2026-10-04 introduced for USF4, DEFAULT ON
     // 2026-10-18; metal_mark_draw_rows, XE_METAL_MARK_DRAW_ROWS=0/1): only the
     // draw-covered tile rows become host-authoritative, so a later pack to
@@ -2722,11 +2739,10 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
         dirty.assign(xenos::kEdramTileCount, 1);
       }
       for (uint32_t t = d0; t < d1; ++t) {
-        dirty[t] = 1;
+        dirty[t & (xenos::kEdramTileCount - 1)] = 1;
       }
-      for (uint32_t t = mark_start; t < mark_end && t < xenos::kEdramTileCount;
-           ++t) {
-        census_clear_tiles_[t] = 0;
+      for (uint32_t t = mark_start; t < mark_end; ++t) {
+        census_clear_tiles_[t & (xenos::kEdramTileCount - 1)] = 0;
       }
     }
     memo = {attachment, mark_start, mark_end, canonical_authority_.version(),
@@ -3559,9 +3575,10 @@ void MetalRenderTargetCache::NoteLaneOwner(const void* owner,
   if (lane_owner_.size() != xenos::kEdramTileCount) {
     lane_owner_.assign(xenos::kEdramTileCount, nullptr);
   }
-  end_tiles = std::min(end_tiles, xenos::kEdramTileCount);
+  // The range may continue past the last tile, at tile 0.
+  end_tiles = std::min(end_tiles, start_tiles + xenos::kEdramTileCount);
   for (uint32_t t = start_tiles; t < end_tiles; ++t) {
-    lane_owner_[t] = owner;
+    lane_owner_[t & (xenos::kEdramTileCount - 1)] = owner;
   }
 }
 
@@ -3574,9 +3591,9 @@ bool MetalRenderTargetCache::LaneOwnedBy(const void* owner,
       start_tiles >= end_tiles) {
     return false;
   }
-  end_tiles = std::min(end_tiles, xenos::kEdramTileCount);
+  end_tiles = std::min(end_tiles, start_tiles + xenos::kEdramTileCount);
   for (uint32_t t = start_tiles; t < end_tiles; ++t) {
-    if (lane_owner_[t] != owner) {
+    if (lane_owner_[t & (xenos::kEdramTileCount - 1)] != owner) {
       return false;
     }
   }
@@ -3833,8 +3850,8 @@ kernel void pack_depth_range(depth2d<float, access::read> tex [[texture(0)]],
   // streaks, correct depth-based shading. 1x (msaa 0) writes exactly one slot.
   uint nsamp = 1u << sp.msaa;
   for (uint sid = 0u; sid < nsamp; ++sid) {
-    uint off = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
-                                     sp.is_depth, 0u, sid);
+    uint off = xe_authority_offset_bytes(gid.x, gid.y, sp, sp.is_depth, 0u,
+                                         sid);
     uint idx = off >> 2;
     if (idx < sp.words) {
       canonical[idx] = word;
@@ -3863,8 +3880,8 @@ kernel void lane_store_range(depth2d<float, access::read> tex [[texture(0)]],
   float d = tex.read(gid);
   uint nsamp = 1u << sp.msaa;
   for (uint sid = 0u; sid < nsamp; ++sid) {
-    uint off = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
-                                     sp.is_depth, 0u, sid);
+    uint off = xe_authority_offset_bytes(gid.x, gid.y, sp, sp.is_depth, 0u,
+                                         sid);
     uint idx = off >> 2;
     if (idx < sp.words) lane[idx] = d;
   }
@@ -3879,8 +3896,7 @@ fragment DepthFragOut materialize_depth_range_fs(
   uint2 gid = uint2(in.pos.xy);
   uint tile = xe_edram_tile_of(gid.x, gid.y, sp.base, sp.pitch, sp.msaa, 0u);
   if (tile < rp.start_tiles || tile >= rp.end_tiles) discard_fragment();
-  uint off = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
-                                   sp.is_depth, 0u, 0u);
+  uint off = xe_authority_offset_bytes(gid.x, gid.y, sp, sp.is_depth, 0u, 0u);
   uint idx = off >> 2;
   uint w = (idx < sp.words) ? canonical[idx] : 0u;
   DepthFragOut o;
@@ -3899,8 +3915,7 @@ fragment void materialize_sten_range_fs(DepthVOut in [[stage_in]],
   uint2 gid = uint2(in.pos.xy);
   uint tile = xe_edram_tile_of(gid.x, gid.y, sp.base, sp.pitch, sp.msaa, 0u);
   if (tile < rp.start_tiles || tile >= rp.end_tiles) discard_fragment();
-  uint off = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
-                                   sp.is_depth, 0u, 0u);
+  uint off = xe_authority_offset_bytes(gid.x, gid.y, sp, sp.is_depth, 0u, 0u);
   uint idx = off >> 2;
   uint w = (idx < sp.words) ? canonical[idx] : 0u;
   if ((xe_stencil(w) & bit) == 0u) discard_fragment();
@@ -3916,8 +3931,7 @@ fragment DepthStencilFragOut materialize_depth_sten_range_fs(
   uint2 gid = uint2(in.pos.xy);
   uint tile = xe_edram_tile_of(gid.x, gid.y, sp.base, sp.pitch, sp.msaa, 0u);
   if (tile < rp.start_tiles || tile >= rp.end_tiles) discard_fragment();
-  uint off = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
-                                   sp.is_depth, 0u, 0u);
+  uint off = xe_authority_offset_bytes(gid.x, gid.y, sp, sp.is_depth, 0u, 0u);
   uint idx = off >> 2;
   uint w = (idx < sp.words) ? canonical[idx] : 0u;
   DepthStencilFragOut o;
@@ -3968,9 +3982,8 @@ fragment DepthStencilFragOut materialize_depth_sten_range_fs(
         gid.z >= tex.get_num_samples() ||                                     \
         !xe_authority_in_range(gid.x, gid.y, sp, guest_sample, range))        \
       return;                                                                 \
-    uint idx = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch,         \
-                                     sp.msaa, sp.is_depth, 0u,                \
-                                     guest_sample) >> 2;                      \
+    uint idx = xe_authority_offset_bytes(gid.x, gid.y, sp, sp.is_depth, 0u,   \
+                                         guest_sample) >> 2;                  \
     if (idx >= sp.words) return;                                              \
     uint2 rpx = xe_pack_fill_pixel(uint2(gid.x, gid.y), fill_axes,            \
                                    tex.get_width(), tex.get_height());        \
@@ -3997,8 +4010,8 @@ fragment DepthStencilFragOut materialize_depth_sten_range_fs(
     if (px.x >= tex.get_width() || px.y >= tex.get_height() ||               \
         !xe_authority_in_range(px.x, px.y, sp, 0u, range))                    \
       return;                                                                 \
-    uint idx0 = xe_edram_offset_bytes(px.x, px.y, sp.base, sp.pitch,          \
-                                      sp.msaa, sp.is_depth, 0u, 0u) >> 2;     \
+    uint idx0 = xe_authority_offset_bytes(px.x, px.y, sp, sp.is_depth, 0u,    \
+                                          0u) >> 2;                           \
     uint2 rpx = xe_pack_fill_pixel(px, fill_axes, tex.get_width(),            \
                                    tex.get_height());                         \
     uint samples = tex.get_num_samples();                                     \
