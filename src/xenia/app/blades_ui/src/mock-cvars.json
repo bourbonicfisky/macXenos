@@ -3311,6 +3311,15 @@
 "description": "Set license mask for activated content. Added to the licenses the game's own package grants (see honor_package_licenses).\n 0 = No licenses enabled.\n 1 = First license enabled. Generally the full version license in\n     Xbox Live Arcade titles.\n -1 or 0xFFFFFFFF = All possible licenses enabled. Generally a\n                    bad idea, could lead to undefined behavior.",
 "changed": false
 },
+"addon_full_license": {
+"name": "addon_full_license",
+"category": "Content",
+"type": "string",
+"value": "all",
+"defaultValue": "all",
+"description": "Report add-on content (DLC, content type 00000002) as fully licensed, with every license bit set, when a title opens it, as DashLaunch's contpatch does on a modded console. Copies of add-ons often carry only the license any console gets, which some titles treat as a trial and hide offline. The title's own license (trial or full game) is not affected.\n all = every title.\n per_game = only titles whose game config sets addon_full_license_title.\n off = the license in the package, plus license_mask.\nFor a title that misbehaves with it, set off in that title's game config.",
+"changed": false
+},
 "show_achievement_notification": {
 "name": "show_achievement_notification",
 "category": "UI",

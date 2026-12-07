@@ -10,12 +10,14 @@
 #include "xenia/kernel/xam/content_manager.h"
 
 #include <algorithm>
+#include <atomic>
 
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/clock.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
+#include "xenia/base/utf8.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/user_profile.h"
@@ -31,6 +33,34 @@ DEFINE_bool(serve_disc_content, true,
             "of its discs (the launched image or a \"(Disc N)\" image beside "
             "it) when the content root has no copy.",
             "Content");
+
+// For example, 415608C3 with title update 18 takes an add-on whose license is
+// exactly 0x1 for a trial and counts it only in online sessions, so local
+// games don't list two of its map packs, which carry only 0x1 (traced in
+// https://github.com/AlvaroEPena/bo2-360-nx/pull/8).
+DEFINE_string(
+    addon_full_license, "all",
+    "Report add-on content (DLC, content type 00000002) as fully licensed, "
+    "with every license bit set, when a title opens it, as DashLaunch's "
+    "contpatch does on a modded console. Copies of add-ons often carry only "
+    "the license any console gets, which some titles treat as a trial and "
+    "hide offline. The title's own license (trial or full game) is not "
+    "affected.\n"
+    " all = every title.\n"
+    " per_game = only titles whose game config sets "
+    "addon_full_license_title.\n"
+    " off = the license in the package, plus license_mask.\n"
+    "For a title that misbehaves with it, set off in that title's game "
+    "config.",
+    "Content");
+
+// Transient: read from game configs only, never from or into the main
+// config, and not listed in the settings page.
+DEFINE_transient_bool(addon_full_license_title, false,
+                      "Set in a title's game config: with addon_full_license "
+                      "= \"per_game\", this title's add-on content is "
+                      "reported as fully licensed.",
+                      "Content");
 
 DEFINE_bool(content_thumbnail_beside_header, true,
             "Keep a content package's thumbnail beside its header "
@@ -50,6 +80,28 @@ static const char* kGameContentHeaderDirName = "Headers";
 static const char* kSpaFilename = "spa.bin";
 
 static int content_device_id_ = 0;
+
+// Whether addon_full_license applies to the running title.
+static bool AddonFullLicense() {
+  const std::string_view mode = cvars::addon_full_license;
+  if (xe::utf8::equal_case(mode, "all")) {
+    return true;
+  }
+  if (xe::utf8::equal_case(mode, "per_game")) {
+    return cvars::addon_full_license_title;
+  }
+  if (!xe::utf8::equal_case(mode, "off")) {
+    static std::atomic<bool> warned = false;
+    if (!warned.exchange(true)) {
+      XELOGW(
+          "addon_full_license: unknown value '{}', expected all, per_game or "
+          "off; using all",
+          mode);
+    }
+    return true;
+  }
+  return false;
+}
 
 // An STFS package stored as one file (CON, LIVE or PIRS magic).
 static bool IsPackageFile(const std::filesystem::path& path) {
@@ -638,6 +690,14 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name,
   content_license = package->GetPackageLicense();
   if (static_cast<uint32_t>(cvars::license_mask) > 0) {
     content_license |= cvars::license_mask;
+  }
+  if (data.content_type == XContentType::kMarketplaceContent &&
+      AddonFullLicense() && content_license != 0xFFFFFFFF) {
+    XELOGI(
+        "Content package {} ({}): license {:08X} reported as FFFFFFFF "
+        "(addon_full_license)",
+        data.file_name(), xe::to_utf8(data.display_name()), content_license);
+    content_license = 0xFFFFFFFF;
   }
 
   // Check for SPA file in package. Check it only for DLCs

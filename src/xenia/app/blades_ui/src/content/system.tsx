@@ -21,6 +21,13 @@ const LOG_LEVELS: Option[] = [
   { value: 3, get label() { return t("system.everything"); }, get short() { return t("system.debug"); } }
 ];
 
+/** addon_full_license: which games count installed add-on packs as bought. */
+const DLC_LICENSE: Option[] = [
+  { value: "all", get label() { return t("system.dlc.all"); }, recommended: true },
+  { value: "per_game", get label() { return t("system.dlc.perGame"); } },
+  { value: "off", get label() { return t("common.off"); } }
+];
+
 /** A folder setting: where it is now, the picker, and back to the default. */
 function FolderSetting({ name, title, fallback, pickerTitle }: {
   name: "install_root" | "save_root";
@@ -230,6 +237,21 @@ export function system(state: NativeState): BladeDef {
             <Check name="apply_title_update" label={t("system.applyTitleUpdates")} />
             <Check name="allow_incompatible_title_update" label={t("system.allowOtherVersionUpdates")} />
             <NextLaunchNote names={["apply_title_update", "allow_incompatible_title_update"]} />
+          </>
+        )
+      },
+      {
+        id: "dlc",
+        label: t("system.dlc"),
+        glyph: "blocks",
+        value: <Value name="addon_full_license" options={DLC_LICENSE} />,
+        heading: t("system.dlc"),
+        detail: (
+          <>
+            <p>{t("system.dlc.detail")}</p>
+            <Options name="addon_full_license" title={t("system.dlc")} options={DLC_LICENSE} />
+            <Aside>{t("system.dlc.note")}</Aside>
+            <NextLaunchNote names={["addon_full_license"]} />
           </>
         )
       },

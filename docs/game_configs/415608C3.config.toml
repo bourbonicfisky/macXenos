@@ -7,3 +7,11 @@
 # (xenia-mac-evidence codtex-20261105)
 [GPU]
 metal_memexport_raster = true
+
+# Two of its map packs and the season pass carry only license 0x1, and title
+# update 18 treats a pack with license 0x1 as a trial: it counts it only in
+# online sessions, so local games don't list those maps (traced in
+# https://github.com/AlvaroEPena/bo2-360-nx/pull/8). Used when
+# addon_full_license is "per_game"; "all", the default, covers it already.
+[Content]
+addon_full_license_title = true

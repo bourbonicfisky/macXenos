@@ -59,6 +59,7 @@ export const NEXT_LAUNCH = new Set([
   "apply_patches",
   "allow_plugins",
   "apply_title_update",
+  "addon_full_license",
   "allow_incompatible_title_update",
   "mount_cache",
   "mount_scratch",

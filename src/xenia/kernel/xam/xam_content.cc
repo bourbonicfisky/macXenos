@@ -420,6 +420,13 @@ dword_result_t xeXamContentCreate(dword_t user_index, lpstring_t root_name,
       *license_mask_ptr = content_license;
     }
 
+    XELOGD(
+        "XamContentCreate('{}', type {:08X}, '{}', flags {:08X}): {:08X}, "
+        "disposition {}, license {:08X}",
+        root_name, static_cast<uint32_t>(content_data.content_type.get()),
+        content_data.file_name(), uint32_t(flags), result,
+        static_cast<uint32_t>(disposition), content_license);
+
     extended_error = X_HRESULT_FROM_WIN32(result);
     length = static_cast<uint32_t>(disposition);
 
