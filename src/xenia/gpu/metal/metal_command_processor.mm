@@ -108,6 +108,7 @@ extern "C" void objc_autoreleasePoolPop(void*);
 
 DECLARE_int32(draw_resolution_scale_x);
 DECLARE_int32(draw_resolution_scale_y);
+DECLARE_bool(resolve_resolution_scale_fill_half_pixel_offset);
 
 DEFINE_bool(
     metal_present_format_convert, true,
@@ -13294,6 +13295,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   pending_pass_bound_ = pass_bound;
   // Host scissor rows of this draw (pack census dirty rows); whole range
   // until the scissor is applied below.
+  uint32_t draw_host_x0 = 0;
   uint32_t draw_host_y0 = 0, draw_host_y1 = UINT32_MAX;
   bool draw_full_width = true;  // the scissor spans the render width
   // Attribution aid: XE_METAL_PASS_SPLIT_EVERY=<n> ends the open pass every n
@@ -14114,6 +14116,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         std::memcpy(fs.scissor, scissor_values, sizeof(scissor_values));
         fs.scissor_valid = true;
       }
+      draw_host_x0 = uint32_t(metal_scissor.x);
       draw_host_y0 = uint32_t(metal_scissor.y);
       draw_host_y1 = uint32_t(metal_scissor.y + metal_scissor.height);
       draw_full_width = metal_scissor.x == 0 &&
@@ -15767,10 +15770,46 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
               index_count <= 6,
           draw_host_y0, draw_host_y1);
     }
+    const bool d3d_zero_hpo =
+        cvars::half_pixel_offset &&
+        cvars::resolve_resolution_scale_fill_half_pixel_offset &&
+        regs.Get<reg::PA_SU_VTX_CNTL>().pix_center ==
+            xenos::PixelCenter::kD3DZero &&
+        !regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable;
+    bool hpo_clears_origin =
+        !d3d_zero_hpo &&
+        !(pixel_shader && pixel_shader->kills_pixels()) &&
+        !regs.Get<reg::RB_COLORCONTROL>().alpha_test_enable &&
+        !norm_depth.stencil_enable &&
+        !(norm_depth.z_enable &&
+          norm_depth.zfunc != xenos::CompareFunction::kAlways) &&
+        (prim_type == xenos::PrimitiveType::kRectangleList || index_count <= 6);
+    if (hpo_clears_origin && normalized_color_mask) {
+      for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+        const uint32_t rt_mask = (normalized_color_mask >> (i * 4)) & 0xFu;
+        if (!rt_mask) {
+          continue;
+        }
+        auto blend = regs.Get<reg::RB_BLENDCONTROL>(
+            reg::RB_BLENDCONTROL::rt_register_indices[i]);
+        const bool replace =
+            rt_mask == 0xFu &&
+            blend.color_srcblend == xenos::BlendFactor::kOne &&
+            blend.color_destblend == xenos::BlendFactor::kZero &&
+            blend.color_comb_fcn == xenos::BlendOp::kAdd &&
+            blend.alpha_srcblend == xenos::BlendFactor::kOne &&
+            blend.alpha_destblend == xenos::BlendFactor::kZero &&
+            blend.alpha_comb_fcn == xenos::BlendOp::kAdd;
+        if (!replace) {
+          hpo_clears_origin = false;
+          break;
+        }
+      }
+    }
     render_target_cache_->MarkCurrentRasterTargetsWritten(
         normalized_color_mask,
         norm_depth.z_write_enable || norm_depth.stencil_enable, draw_host_y0,
-        draw_host_y1);
+        draw_host_y1, draw_host_x0, d3d_zero_hpo, hpo_clears_origin);
   };
 
   // Post-encode memexport publication, shared by every draw path that can
@@ -17362,7 +17401,10 @@ bool MetalCommandProcessor::IssueCopy() {
                          resolve_info.copy_dest_info.copy_dest_swap != 0,
                          canonical_raw_copy,
                          snap, dest_pixel_format, rw, rh, strip_y_offset,
-                         exp_bias_scale, /*dest_x_offset=*/0, dest_int_bits);
+                         exp_bias_scale, /*dest_x_offset=*/0, dest_int_bits,
+                         /*depth_pass_direction=*/0,
+                         resolve_info.color_edram_info.fill_half_pixel_offset !=
+                             0);
           }
         } else if (snap) {
           resolved = render_target_cache_->ResolveColorToSnapshot(
@@ -17438,7 +17480,9 @@ bool MetalCommandProcessor::IssueCopy() {
                       resolve_info.copy_dest_info.copy_dest_swap != 0,
                       canonical_raw_copy, assembly_snap, dest_pixel_format, rw,
                       rh, /*dest_y_offset=*/0, exp_bias_scale, assembly_x,
-                      dest_int_bits)) {
+                      dest_int_bits, /*depth_pass_direction=*/0,
+                      resolve_info.color_edram_info.fill_half_pixel_offset !=
+                          0)) {
                 assembly_snap = nullptr;
               }
             }
@@ -17991,7 +18035,9 @@ bool MetalCommandProcessor::IssueCopy() {
                             ? uint32_t(resolve_info.copy_dest_info
                                            .copy_dest_number)
                             : 0u,
-                        forwarding ? &forward : nullptr);
+                        forwarding ? &forward : nullptr,
+                        resolve_info.color_edram_info.fill_half_pixel_offset !=
+                            0);
                 if (writeback_encoded) {
                   color_snap_deferred_outer = false;
                 }
@@ -18013,7 +18059,8 @@ bool MetalCommandProcessor::IssueCopy() {
                     resolve_info.copy_dest_info.copy_dest_swap != 0,
                     canonical_raw_copy, snap, dest_pixel_format, rw, rh,
                     strip_y_offset, exp_bias_scale, /*dest_x_offset=*/0,
-                    dest_int_bits);
+                    dest_int_bits, /*depth_pass_direction=*/0,
+                    resolve_info.color_edram_info.fill_half_pixel_offset != 0);
                 color_snap_deferred_outer = false;
               }
               if (!writeback_encoded) {
@@ -18212,7 +18259,8 @@ bool MetalCommandProcessor::IssueCopy() {
               resolve_info.copy_dest_info.copy_dest_swap != 0,
               canonical_raw_copy, snap, dest_pixel_format, rw, rh,
               strip_y_offset, exp_bias_scale, /*dest_x_offset=*/0,
-              dest_int_bits);
+              dest_int_bits, /*depth_pass_direction=*/0,
+              resolve_info.color_edram_info.fill_half_pixel_offset != 0);
           color_snap_deferred_outer = false;
         }
       } else {
@@ -18523,7 +18571,8 @@ bool MetalCommandProcessor::IssueCopy() {
               /*dest_swap=*/false,
               /*raw_copy=*/false, snap, MTLPixelFormatR32Float, rw, rh,
               strip_y_offset, 1.0f, strip_x_offset, /*dest_int_bits=*/0,
-              last_depth_pass_direction_);
+              last_depth_pass_direction_,
+              resolve_info.depth_edram_info.fill_half_pixel_offset != 0);
         }
       } else if (snap) {
         resolved = render_target_cache_->ResolveDepthToSnapshot(
@@ -18657,7 +18706,9 @@ bool MetalCommandProcessor::IssueCopy() {
                         shared_memory_->GetBuffer(), rw, rh,
                         uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
                         depth_dest,
-                        depth_forward.texture ? &depth_forward : nullptr);
+                        depth_forward.texture ? &depth_forward : nullptr,
+                        resolve_info.depth_edram_info.fill_half_pixel_offset !=
+                            0);
                 if (writeback_encoded) {
                   depth_snap_deferred = false;
                 }
@@ -18679,7 +18730,8 @@ bool MetalCommandProcessor::IssueCopy() {
                     /*dest_swap=*/false,
                     /*raw_copy=*/false, snap, MTLPixelFormatR32Float, rw, rh,
                     strip_y_offset, 1.0f, strip_x_offset, /*dest_int_bits=*/0,
-                    last_depth_pass_direction_);
+                    last_depth_pass_direction_,
+                    resolve_info.depth_edram_info.fill_half_pixel_offset != 0);
                 depth_snap_deferred = false;
               }
               if (!writeback_encoded) {
@@ -18723,7 +18775,8 @@ bool MetalCommandProcessor::IssueCopy() {
                   /*dest_swap=*/false,
                   /*raw_copy=*/false, snap, MTLPixelFormatR32Float, rw, rh,
                   strip_y_offset, 1.0f, strip_x_offset, /*dest_int_bits=*/0,
-                  last_depth_pass_direction_);
+                  last_depth_pass_direction_,
+                  resolve_info.depth_edram_info.fill_half_pixel_offset != 0);
               depth_snap_deferred = false;
             }
             if (IssueCopyGpuResolveLog()) {
@@ -18859,7 +18912,8 @@ bool MetalCommandProcessor::IssueCopy() {
             /*dest_swap=*/false,
             /*raw_copy=*/false, snap, MTLPixelFormatR32Float, rw, rh,
             strip_y_offset, 1.0f, strip_x_offset, /*dest_int_bits=*/0,
-            last_depth_pass_direction_);
+            last_depth_pass_direction_,
+            resolve_info.depth_edram_info.fill_half_pixel_offset != 0);
         depth_snap_deferred = false;
       }
       render_target_cache_->EndDirectDepthResolve();

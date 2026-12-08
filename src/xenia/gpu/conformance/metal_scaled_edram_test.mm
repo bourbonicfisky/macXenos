@@ -400,8 +400,8 @@ TEST_CASE("Packed color snapshots retain every scaled subpixel",
     }
     [hdr_source replaceRegion:MTLRegionMake2D(0, 0, width, height)
         mipmapLevel:0 withBytes:hdr.data() bytesPerRow:width * 8];
-    // CanonicalResolveParams (29 words), identical to the production layout.
-    uint32_t params[29] = {};
+    // CanonicalResolveParams (30 words), identical to the production layout.
+    uint32_t params[30] = {};
     params[1] = 1;  // pitch in tiles
     params[5] = uint32_t(edram.size());
     params[10] = 2;  // source k_2_10_10_10
@@ -532,7 +532,7 @@ TEST_CASE("Direct extended color and fused resolves match canonical at scale",
     id<MTLBuffer> buf_dir = make_buf();
     id<MTLBuffer> buf_fused = make_buf();
 
-    uint32_t params[29] = {};
+    uint32_t params[30] = {};
     params[0] = 0;            // base
     params[1] = pitch_tiles;  // pitch
     params[2] = 0;            // msaa 1x
@@ -810,7 +810,7 @@ TEST_CASE("Direct depth and fused depth resolves match canonical at scale",
     id<MTLBuffer> buf_dir = make_buf();
     id<MTLBuffer> buf_fused = make_buf();
 
-    uint32_t params[29] = {};
+    uint32_t params[30] = {};
     params[0] = 0;  // base
     params[1] = 1;  // pitch
     params[2] = 0;  // msaa 1x
@@ -1819,6 +1819,202 @@ TEST_CASE("Scaled snapshot-fit DoF prefilter predicate and GPU kernel",
     CHECK((max_v - min_v) < 80);
     CHECK(min_v > 80);
     CHECK(max_v < 180);
+  }
+}
+
+TEST_CASE(
+    "Scaled canonical EDRAM pack fills half-pixel-offset origin subpixels",
+    "[metal][draw_resolution_scale]") {
+  for (uint32_t scale : {1u, 2u, 3u}) {
+    ScaledMsl msl;
+    if (!msl.Init(scale, scale)) {
+      return;
+    }
+    const uint32_t gw = 80u, gh = 16u;
+    const uint32_t hw = gw * scale, hh = gh * scale;
+    const uint32_t fill_px = scale >> 1u;
+    const uint32_t edram_words = hw * hh;
+    const uint32_t kSentinel = 0xFFFF00FFu;  // bright magenta (R=255,G=0,B=255,A=255)
+
+    MTLTextureDescriptor* td = [[MTLTextureDescriptor alloc] init];
+    td.textureType = MTLTextureType2D;
+    td.pixelFormat = MTLPixelFormatRGBA8Unorm;
+    td.width = hw;
+    td.height = hh;
+    td.storageMode = MTLStorageModeShared;
+    td.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> tex = [msl.device newTextureWithDescriptor:td];
+    REQUIRE(tex != nil);
+
+    std::vector<uint32_t> pixels(size_t(hw) * hh, 0u);
+    for (uint32_t y = 0; y < hh; ++y) {
+      for (uint32_t x = 0; x < hw; ++x) {
+        if (x < fill_px || y < fill_px) {
+          pixels[size_t(y) * hw + x] = kSentinel;
+        } else {
+          uint32_t r = (x * 7u + 13u) & 0xFFu;
+          uint32_t g = (y * 11u + 29u) & 0xFFu;
+          uint32_t b = ((x + y) * 5u + 41u) & 0xFFu;
+          pixels[size_t(y) * hw + x] = r | (g << 8) | (b << 16) | (0xFFu << 24);
+        }
+      }
+    }
+    [tex replaceRegion:MTLRegionMake2D(0, 0, hw, hh)
+           mipmapLevel:0
+             withBytes:pixels.data()
+           bytesPerRow:hw * 4u];
+
+    struct SurfaceParamsHost {
+      uint32_t base, pitch, msaa, is_depth, fmt_log2, words;
+    } sp{0u, 1u, 0u, 0u, 0u, edram_words};
+    uint32_t range[2] = {0u, 1u};
+    uint32_t color_format = 0u;  // k_8_8_8_8
+    uint32_t row_start = 0u;
+
+    auto run_pack = [&](uint32_t fill_axes) {
+      id<MTLBuffer> canonical =
+          [msl.device newBufferWithLength:edram_words * 4u
+                                  options:MTLResourceStorageModeShared];
+      std::memset(canonical.contents, 0, edram_words * 4u);
+      id<MTLCommandBuffer> cb = [msl.queue commandBuffer];
+      id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+      id<MTLComputePipelineState> pso = msl.Pipeline("pack_color_range");
+      [enc setComputePipelineState:pso];
+      [enc setTexture:tex atIndex:0];
+      [enc setBuffer:canonical offset:0 atIndex:0];
+      [enc setBytes:&sp length:sizeof(sp) atIndex:1];
+      [enc setBytes:&color_format length:sizeof(color_format) atIndex:2];
+      [enc setBytes:range length:sizeof(range) atIndex:3];
+      [enc setBytes:&row_start length:sizeof(row_start) atIndex:7];
+      [enc setBytes:&fill_axes length:sizeof(fill_axes) atIndex:8];
+      [enc dispatchThreads:MTLSizeMake(hw, hh, 1)
+          threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+      [enc endEncoding];
+      [cb commit];
+      [cb waitUntilCompleted];
+      REQUIRE(cb.status == MTLCommandBufferStatusCompleted);
+      std::vector<uint32_t> out(edram_words);
+      std::memcpy(out.data(), canonical.contents, edram_words * 4u);
+      return out;
+    };
+
+    const auto packed_nofill = run_pack(0u);
+    const auto packed_fill = run_pack(3u);
+    for (uint32_t y = 0; y < hh; ++y) {
+      for (uint32_t x = 0; x < hw; ++x) {
+        const uint32_t idx =
+            ScaledEdramOffsetBytes(x, y, 0u, 1u, 0u, false, 0u, 0u, scale,
+                                   scale) >>
+            2u;
+        const uint32_t expected_nofill = pixels[size_t(y) * hw + x];
+        const uint32_t rx = std::max(x, fill_px);
+        const uint32_t ry = std::max(y, fill_px);
+        const uint32_t expected_fill = pixels[size_t(ry) * hw + rx];
+        REQUIRE(packed_nofill[idx] == expected_nofill);
+        REQUIRE(packed_fill[idx] == expected_fill);
+      }
+    }
+  }
+}
+
+TEST_CASE(
+    "Scaled snapshot resolve fills half-pixel-offset origin subpixels",
+    "[metal][draw_resolution_scale]") {
+  for (uint32_t scale : {1u, 2u, 3u}) {
+    ScaledMsl msl;
+    if (!msl.Init(scale, scale)) {
+      return;
+    }
+    const uint32_t gw = 16u, gh = 8u;
+    const uint32_t hw = gw * scale, hh = gh * scale;
+    const uint32_t fill_px = scale >> 1u;
+    const uint32_t edram_words = 80u * scale * 16u * scale;
+    const uint32_t kSentinel = 0xFFFF00FFu;
+    const uint32_t source_y_guest = 8u;  // Test non-zero vertical strip offset.
+
+    std::vector<uint32_t> edram(edram_words, 0u);
+    auto pixel_color = [&](uint32_t x, uint32_t y) -> uint32_t {
+      uint32_t r = (x * 9u + 17u) & 0xFFu;
+      uint32_t g = (y * 13u + 23u) & 0xFFu;
+      uint32_t b = ((x + y) * 3u + 51u) & 0xFFu;
+      return r | (g << 8) | (b << 16) | (0xFFu << 24);
+    };
+    for (uint32_t y = 0; y < hh; ++y) {
+      for (uint32_t x = 0; x < hw; ++x) {
+        const uint32_t hy = source_y_guest * scale + y;
+        const uint32_t idx =
+            ScaledEdramOffsetBytes(x, hy, 0u, 1u, 0u, false, 0u, 0u, scale,
+                                   scale) >>
+            2u;
+        edram[idx] = (x < fill_px || y < fill_px) ? kSentinel
+                                                  : pixel_color(x, y);
+      }
+    }
+    id<MTLBuffer> canonical =
+        [msl.device newBufferWithBytes:edram.data()
+                                length:edram.size() * 4u
+                               options:MTLResourceStorageModeShared];
+
+    auto run_resolve = [&](uint32_t fill_hpo) {
+      MTLTextureDescriptor* sd = [[MTLTextureDescriptor alloc] init];
+      sd.textureType = MTLTextureType2DArray;
+      sd.pixelFormat = MTLPixelFormatRGBA8Unorm;
+      sd.width = hw;
+      sd.height = hh;
+      sd.arrayLength = 1;
+      sd.storageMode = MTLStorageModeShared;
+      sd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+      id<MTLTexture> snap = [msl.device newTextureWithDescriptor:sd];
+      REQUIRE(snap != nil);
+
+      uint32_t params[30] = {};
+      params[1] = 1u;  // pitch
+      params[5] = edram_words;
+      params[7] = source_y_guest;  // source_y
+      float bias = 1.0f;
+      std::memcpy(&params[13], &bias, 4);
+      params[14] = gw;
+      params[15] = gh;
+      params[29] = fill_hpo;
+      uint32_t origin[2] = {0u, 0u};
+
+      id<MTLCommandBuffer> cb = [msl.queue commandBuffer];
+      id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+      [enc setComputePipelineState:msl.Pipeline("resolve_canonical_color_cs")];
+      [enc setBuffer:canonical offset:0 atIndex:0];
+      [enc setBytes:params length:sizeof(params) atIndex:1];
+      [enc setBytes:origin length:sizeof(origin) atIndex:2];
+      [enc setTexture:snap atIndex:0];
+      [enc dispatchThreads:MTLSizeMake(hw, hh, 1)
+          threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+      [enc endEncoding];
+      [cb commit];
+      [cb waitUntilCompleted];
+      REQUIRE(cb.status == MTLCommandBufferStatusCompleted);
+
+      std::vector<uint32_t> out(size_t(hw) * hh, 0u);
+      [snap getBytes:out.data()
+            bytesPerRow:hw * 4u
+          bytesPerImage:0
+             fromRegion:MTLRegionMake2D(0, 0, hw, hh)
+            mipmapLevel:0
+                  slice:0];
+      return out;
+    };
+
+    const auto out_nofill = run_resolve(0u);
+    const auto out_fill = run_resolve(3u);
+    for (uint32_t y = 0; y < hh; ++y) {
+      for (uint32_t x = 0; x < hw; ++x) {
+        const uint32_t expected_nofill =
+            (x < fill_px || y < fill_px) ? kSentinel : pixel_color(x, y);
+        const uint32_t rx = std::max(x, fill_px);
+        const uint32_t ry = std::max(y, fill_px);
+        const uint32_t expected_fill = pixel_color(rx, ry);
+        REQUIRE(out_nofill[size_t(y) * hw + x] == expected_nofill);
+        REQUIRE(out_fill[size_t(y) * hw + x] == expected_fill);
+      }
+    }
   }
 }
 

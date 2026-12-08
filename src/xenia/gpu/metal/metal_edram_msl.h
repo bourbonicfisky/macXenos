@@ -372,6 +372,21 @@ struct AuthorityRangeParams {
   uint start_tiles;
   uint end_tiles;
 };
+// Clamps the origin subpixels [0, scale >> 1) of a resolution-scaled attachment
+// to scale >> 1 when packing an attachment whose origin was written with D3D9
+// half-pixel offset (PA_SU_VTX_CNTL::pix_center == kD3DZero). Matches the
+// resolve half-pixel-offset fill so in-EDRAM tile-strip passes (such as GTA V's
+// 23 1280x32 depth-restore draws) do not leave stale subpixel-0 seams at every
+// strip's top row and left column. Identity at 1x or when fill_axes == 0.
+inline uint2 xe_pack_fill_pixel(uint2 px, uint fill_axes, uint tex_w,
+                                uint tex_h) {
+  if (fill_axes == 0u) return px;
+  uint2 scale = uint2(XE_EDRAM_TILE_WIDTH_SAMPLES / 80u,
+                      XE_EDRAM_TILE_HEIGHT_SAMPLES / 16u);
+  uint2 fill = uint2((fill_axes & 1u) != 0u ? (scale.x >> 1u) : 0u,
+                     (fill_axes & 2u) != 0u ? (scale.y >> 1u) : 0u);
+  return min(max(px, fill), uint2(tex_w - 1u, tex_h - 1u));
+}
 inline uint xe_authority_tile_of(uint px, uint py, constant SurfaceParams& sp,
                                  uint sample) {
   uint2 sample_xy = uint2(px, py) << xe_edram_msaa_shifts(sp.msaa);
@@ -471,6 +486,7 @@ kernel void pack_color_range(
     constant uint& format [[buffer(2)]],
     constant AuthorityRangeParams& range [[buffer(3)]],
     constant uint& row_start [[buffer(7)]],
+    constant uint& fill_axes [[buffer(8)]],
     uint2 xe_tid [[thread_position_in_grid]]) {
   // The dispatch starts at the range's first texture row (row_start).
   uint2 gid = uint2(xe_tid.x, xe_tid.y + row_start);
@@ -480,7 +496,9 @@ kernel void pack_color_range(
                                    0u, 0u, 0u);
   uint idx = off >> 2u;
   if (idx < sp.words) {
-    canonical[idx] = xe_pack_color32_working(tex.read(gid), format);
+    uint2 rpx = xe_pack_fill_pixel(gid, fill_axes, tex.get_width(),
+                                   tex.get_height());
+    canonical[idx] = xe_pack_color32_working(tex.read(rpx), format);
   }
 }
 kernel void materialize_color64_range(
@@ -509,6 +527,7 @@ kernel void pack_color64_range(
     constant uint& format [[buffer(2)]],
     constant AuthorityRangeParams& range [[buffer(3)]],
     constant uint& row_start [[buffer(7)]],
+    constant uint& fill_axes [[buffer(8)]],
     uint2 xe_tid [[thread_position_in_grid]]) {
   // The dispatch starts at the range's first texture row (row_start).
   uint2 gid = uint2(xe_tid.x, xe_tid.y + row_start);
@@ -517,7 +536,9 @@ kernel void pack_color64_range(
   uint idx = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
                                    0u, 1u, 0u) >> 2u;
   if (idx + 1u < sp.words) {
-    uint2 words = xe_pack_color64(tex.read(gid), format);
+    uint2 rpx = xe_pack_fill_pixel(gid, fill_axes, tex.get_width(),
+                                   tex.get_height());
+    uint2 words = xe_pack_color64(tex.read(rpx), format);
     canonical[idx] = words.x;
     canonical[idx + 1u] = words.y;
   }
@@ -546,6 +567,7 @@ kernel void pack_color_raw_range(
     constant uint& format [[buffer(2)]],
     constant AuthorityRangeParams& range [[buffer(3)]],
     constant uint& row_start [[buffer(7)]],
+    constant uint& fill_axes [[buffer(8)]],
     uint2 xe_tid [[thread_position_in_grid]]) {
   // The dispatch starts at the range's first texture row (row_start).
   uint2 gid = uint2(xe_tid.x, xe_tid.y + row_start);
@@ -554,7 +576,9 @@ kernel void pack_color_raw_range(
   uint idx = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
                                    0u, 0u, 0u) >> 2u;
   if (idx < sp.words) {
-    canonical[idx] = xe_pack_color32_raw(tex.read(gid), format);
+    uint2 rpx = xe_pack_fill_pixel(gid, fill_axes, tex.get_width(),
+                                   tex.get_height());
+    canonical[idx] = xe_pack_color32_raw(tex.read(rpx), format);
   }
 }
 kernel void materialize_color64_raw_range(
@@ -583,6 +607,7 @@ kernel void pack_color64_raw_range(
     constant uint& format [[buffer(2)]],
     constant AuthorityRangeParams& range [[buffer(3)]],
     constant uint& row_start [[buffer(7)]],
+    constant uint& fill_axes [[buffer(8)]],
     uint2 xe_tid [[thread_position_in_grid]]) {
   // The dispatch starts at the range's first texture row (row_start).
   uint2 gid = uint2(xe_tid.x, xe_tid.y + row_start);
@@ -591,7 +616,9 @@ kernel void pack_color64_raw_range(
   uint idx = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
                                    0u, 1u, 0u) >> 2u;
   if (idx + 1u < sp.words) {
-    uint2 words = xe_pack_color64_raw(tex.read(gid), format);
+    uint2 rpx = xe_pack_fill_pixel(gid, fill_axes, tex.get_width(),
+                                   tex.get_height());
+    uint2 words = xe_pack_color64_raw(tex.read(rpx), format);
     canonical[idx] = words.x;
     canonical[idx + 1u] = words.y;
   }
@@ -723,6 +750,7 @@ kernel void pack_color_ms_range(
     constant uint& format [[buffer(2)]],
     constant AuthorityRangeParams& range [[buffer(3)]],
     constant uint& row_start [[buffer(7)]],
+    constant uint& fill_axes [[buffer(8)]],
     uint3 xe_tid [[thread_position_in_grid]]) {
   // The dispatch starts at the range's first texture row (row_start).
   uint3 gid = uint3(xe_tid.x, xe_tid.y + row_start, xe_tid.z);
@@ -734,8 +762,9 @@ kernel void pack_color_ms_range(
                                    0u, 0u, guest_sample);
   uint idx = off >> 2u;
   if (idx < sp.words) {
-    canonical[idx] = xe_pack_color32_working(
-        tex.read(uint2(gid.x, gid.y), gid.z), format);
+    uint2 rpx = xe_pack_fill_pixel(uint2(gid.x, gid.y), fill_axes,
+                                   tex.get_width(), tex.get_height());
+    canonical[idx] = xe_pack_color32_working(tex.read(rpx, gid.z), format);
   }
 }
 // pack_color_ms_range with one thread per pixel (see xe_pixel_sample_word).
@@ -746,17 +775,20 @@ kernel void pack_color_ms_range_px(
     constant uint& format [[buffer(2)]],
     constant AuthorityRangeParams& range [[buffer(3)]],
     constant uint& row_start [[buffer(7)]],
+    constant uint& fill_axes [[buffer(8)]],
     uint2 tid [[thread_position_in_grid]]) {
   uint2 px = uint2(tid.x, tid.y + row_start);
   if (px.x >= tex.get_width() || px.y >= tex.get_height() ||
       !xe_authority_in_range(px.x, px.y, sp, 0u, range)) return;
   uint idx0 = xe_edram_offset_bytes(px.x, px.y, sp.base, sp.pitch, sp.msaa,
                                     0u, 0u, 0u) >> 2u;
+  uint2 rpx = xe_pack_fill_pixel(px, fill_axes, tex.get_width(),
+                                 tex.get_height());
   for (uint ms = 0u; ms < tex.get_num_samples(); ++ms) {
     uint idx = xe_pixel_sample_word(
         idx0, xe_metal_sample_to_guest(sp.msaa, ms), 0u);
     if (idx < sp.words) {
-      canonical[idx] = xe_pack_color32_working(tex.read(px, ms), format);
+      canonical[idx] = xe_pack_color32_working(tex.read(rpx, ms), format);
     }
   }
 }
@@ -786,6 +818,7 @@ kernel void pack_color64_ms_range(
     constant uint& format [[buffer(2)]],
     constant AuthorityRangeParams& range [[buffer(3)]],
     constant uint& row_start [[buffer(7)]],
+    constant uint& fill_axes [[buffer(8)]],
     uint3 xe_tid [[thread_position_in_grid]]) {
   // The dispatch starts at the range's first texture row (row_start).
   uint3 gid = uint3(xe_tid.x, xe_tid.y + row_start, xe_tid.z);
@@ -796,8 +829,9 @@ kernel void pack_color64_ms_range(
   uint idx = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
                                    0u, 1u, guest_sample) >> 2u;
   if (idx + 1u < sp.words) {
-    uint2 words = xe_pack_color64(
-        tex.read(uint2(gid.x, gid.y), gid.z), format);
+    uint2 rpx = xe_pack_fill_pixel(uint2(gid.x, gid.y), fill_axes,
+                                   tex.get_width(), tex.get_height());
+    uint2 words = xe_pack_color64(tex.read(rpx, gid.z), format);
     canonical[idx] = words.x;
     canonical[idx + 1u] = words.y;
   }
@@ -810,17 +844,20 @@ kernel void pack_color64_ms_range_px(
     constant uint& format [[buffer(2)]],
     constant AuthorityRangeParams& range [[buffer(3)]],
     constant uint& row_start [[buffer(7)]],
+    constant uint& fill_axes [[buffer(8)]],
     uint2 tid [[thread_position_in_grid]]) {
   uint2 px = uint2(tid.x, tid.y + row_start);
   if (px.x >= tex.get_width() || px.y >= tex.get_height() ||
       !xe_authority_in_range(px.x, px.y, sp, 0u, range)) return;
   uint idx0 = xe_edram_offset_bytes(px.x, px.y, sp.base, sp.pitch, sp.msaa,
                                     0u, 1u, 0u) >> 2u;
+  uint2 rpx = xe_pack_fill_pixel(px, fill_axes, tex.get_width(),
+                                 tex.get_height());
   for (uint ms = 0u; ms < tex.get_num_samples(); ++ms) {
     uint idx = xe_pixel_sample_word(
         idx0, xe_metal_sample_to_guest(sp.msaa, ms), 1u);
     if (idx + 1u < sp.words) {
-      uint2 words = xe_pack_color64(tex.read(px, ms), format);
+      uint2 words = xe_pack_color64(tex.read(rpx, ms), format);
       canonical[idx] = words.x;
       canonical[idx + 1u] = words.y;
     }
@@ -850,6 +887,7 @@ kernel void pack_color_raw_ms_range(
     constant uint& format [[buffer(2)]],
     constant AuthorityRangeParams& range [[buffer(3)]],
     constant uint& row_start [[buffer(7)]],
+    constant uint& fill_axes [[buffer(8)]],
     uint3 xe_tid [[thread_position_in_grid]]) {
   // The dispatch starts at the range's first texture row (row_start).
   uint3 gid = uint3(xe_tid.x, xe_tid.y + row_start, xe_tid.z);
@@ -860,8 +898,9 @@ kernel void pack_color_raw_ms_range(
   uint idx = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
                                    0u, 0u, guest_sample) >> 2u;
   if (idx < sp.words) {
-    canonical[idx] = xe_pack_color32_raw(
-        tex.read(uint2(gid.x, gid.y), gid.z), format);
+    uint2 rpx = xe_pack_fill_pixel(uint2(gid.x, gid.y), fill_axes,
+                                   tex.get_width(), tex.get_height());
+    canonical[idx] = xe_pack_color32_raw(tex.read(rpx, gid.z), format);
   }
 }
 // pack_color_raw_ms_range with one thread per pixel (see xe_pixel_sample_word).
@@ -872,17 +911,20 @@ kernel void pack_color_raw_ms_range_px(
     constant uint& format [[buffer(2)]],
     constant AuthorityRangeParams& range [[buffer(3)]],
     constant uint& row_start [[buffer(7)]],
+    constant uint& fill_axes [[buffer(8)]],
     uint2 tid [[thread_position_in_grid]]) {
   uint2 px = uint2(tid.x, tid.y + row_start);
   if (px.x >= tex.get_width() || px.y >= tex.get_height() ||
       !xe_authority_in_range(px.x, px.y, sp, 0u, range)) return;
   uint idx0 = xe_edram_offset_bytes(px.x, px.y, sp.base, sp.pitch, sp.msaa,
                                     0u, 0u, 0u) >> 2u;
+  uint2 rpx = xe_pack_fill_pixel(px, fill_axes, tex.get_width(),
+                                 tex.get_height());
   for (uint ms = 0u; ms < tex.get_num_samples(); ++ms) {
     uint idx = xe_pixel_sample_word(
         idx0, xe_metal_sample_to_guest(sp.msaa, ms), 0u);
     if (idx < sp.words) {
-      canonical[idx] = xe_pack_color32_raw(tex.read(px, ms), format);
+      canonical[idx] = xe_pack_color32_raw(tex.read(rpx, ms), format);
     }
   }
 }
@@ -912,6 +954,7 @@ kernel void pack_color64_raw_ms_range(
     constant uint& format [[buffer(2)]],
     constant AuthorityRangeParams& range [[buffer(3)]],
     constant uint& row_start [[buffer(7)]],
+    constant uint& fill_axes [[buffer(8)]],
     uint3 xe_tid [[thread_position_in_grid]]) {
   // The dispatch starts at the range's first texture row (row_start).
   uint3 gid = uint3(xe_tid.x, xe_tid.y + row_start, xe_tid.z);
@@ -922,8 +965,9 @@ kernel void pack_color64_raw_ms_range(
   uint idx = xe_edram_offset_bytes(gid.x, gid.y, sp.base, sp.pitch, sp.msaa,
                                    0u, 1u, guest_sample) >> 2u;
   if (idx + 1u < sp.words) {
-    uint2 words = xe_pack_color64_raw(
-        tex.read(uint2(gid.x, gid.y), gid.z), format);
+    uint2 rpx = xe_pack_fill_pixel(uint2(gid.x, gid.y), fill_axes,
+                                   tex.get_width(), tex.get_height());
+    uint2 words = xe_pack_color64_raw(tex.read(rpx, gid.z), format);
     canonical[idx] = words.x;
     canonical[idx + 1u] = words.y;
   }
@@ -936,17 +980,20 @@ kernel void pack_color64_raw_ms_range_px(
     constant uint& format [[buffer(2)]],
     constant AuthorityRangeParams& range [[buffer(3)]],
     constant uint& row_start [[buffer(7)]],
+    constant uint& fill_axes [[buffer(8)]],
     uint2 tid [[thread_position_in_grid]]) {
   uint2 px = uint2(tid.x, tid.y + row_start);
   if (px.x >= tex.get_width() || px.y >= tex.get_height() ||
       !xe_authority_in_range(px.x, px.y, sp, 0u, range)) return;
   uint idx0 = xe_edram_offset_bytes(px.x, px.y, sp.base, sp.pitch, sp.msaa,
                                     0u, 1u, 0u) >> 2u;
+  uint2 rpx = xe_pack_fill_pixel(px, fill_axes, tex.get_width(),
+                                 tex.get_height());
   for (uint ms = 0u; ms < tex.get_num_samples(); ++ms) {
     uint idx = xe_pixel_sample_word(
         idx0, xe_metal_sample_to_guest(sp.msaa, ms), 1u);
     if (idx + 1u < sp.words) {
-      uint2 words = xe_pack_color64_raw(tex.read(px, ms), format);
+      uint2 words = xe_pack_color64_raw(tex.read(rpx, ms), format);
       canonical[idx] = words.x;
       canonical[idx + 1u] = words.y;
     }
@@ -1239,6 +1286,7 @@ kernel void pack_depth_ms_range(
     constant HostLaneParams& hl [[buffer(3)]],
     device float* lane [[buffer(4)]],
     constant uint& row_start [[buffer(5)]],
+    constant uint& fill_axes [[buffer(8)]],
     uint3 tid [[thread_position_in_grid]]) {
   // The dispatch starts at the range's first texture row (row_start).
   uint3 gid = uint3(tid.x, tid.y + row_start, tid.z);
@@ -1250,8 +1298,10 @@ kernel void pack_depth_ms_range(
                                    sp.is_depth, 0u, guest_sample);
   uint idx = off >> 2;
   if (idx >= sp.words) return;
-  float d = tex.read(uint2(gid.x, gid.y), gid.z);
-  uint s = sten.read(uint2(gid.x, gid.y), gid.z).r & 0xFFu;
+  uint2 rpx = xe_pack_fill_pixel(uint2(gid.x, gid.y), fill_axes,
+                                 tex.get_width(), tex.get_height());
+  float d = tex.read(rpx, gid.z);
+  uint s = sten.read(rpx, gid.z).r & 0xFFu;
   canonical[idx] =
       xe_pack_depth_stencil(xe_host_to_depth_d24(d, sp.is_depth), s);
   // Stage B: preserve the host-precision depth beside the packed word. Only
@@ -1269,19 +1319,22 @@ kernel void pack_depth_ms_range_px(
     constant HostLaneParams& hl [[buffer(3)]],
     device float* lane [[buffer(4)]],
     constant uint& row_start [[buffer(5)]],
+    constant uint& fill_axes [[buffer(8)]],
     uint2 tid [[thread_position_in_grid]]) {
   uint2 px = uint2(tid.x, tid.y + row_start);
   if (px.x >= tex.get_width() || px.y >= tex.get_height() ||
       !xe_authority_in_range(px.x, px.y, sp, 0u, range)) return;
   uint idx0 = xe_edram_offset_bytes(px.x, px.y, sp.base, sp.pitch, sp.msaa,
                                     sp.is_depth, 0u, 0u) >> 2;
+  uint2 rpx = xe_pack_fill_pixel(px, fill_axes, tex.get_width(),
+                                 tex.get_height());
   uint samples = tex.get_num_samples();
   for (uint ms = 0u; ms < samples; ++ms) {
     uint idx = xe_pixel_sample_word(
         idx0, xe_metal_sample_to_guest(sp.msaa, ms), 0u);
     if (idx >= sp.words) continue;
-    float d = tex.read(px, ms);
-    uint s = sten.read(px, ms).r & 0xFFu;
+    float d = tex.read(rpx, ms);
+    uint s = sten.read(rpx, ms).r & 0xFFu;
     canonical[idx] =
         xe_pack_depth_stencil(xe_host_to_depth_d24(d, sp.is_depth), s);
     if ((hl.mode & 1u) && sp.is_depth == 2u) lane[idx] = d;
@@ -1356,6 +1409,10 @@ struct CanonicalResolveParams {
   // used with this depth passes. 1: larger passes (GREATER/GEQUAL), 2: smaller
   // passes (LESS/LEQUAL), 0: unknown. 0 everywhere else.
   uint depth_pass_direction;
+  // Resolution-scaled half-pixel-offset fill (mirrors resolve.xesli
+  // half_pixel_offset_fill_source): bit 0 fills source.x < scale.x >> 1 from
+  // scale.x >> 1, bit 1 fills source.y < scale.y >> 1 from scale.y >> 1.
+  uint fill_half_pixel_offset;
 };
 // The draw resolution scale (host pixels per guest pixel) implied by the tile
 // geometry, and the host pixel a resolve reads for a guest pixel: the
@@ -1881,12 +1938,25 @@ kernel void resolve_canonical_color_packed_fwd(
 }
 // The snapshot is at the draw resolution scale: each of its host pixels copies
 // the same host pixel of the source block (dest/source/width/height are guest
-// pixels). Identity at 1x.
+// pixels). Identity at 1x. When fill_half_pixel_offset is set (D3D9 pixel
+// center kD3DZero with half_pixel_offset at scale > 1), origin subpixels
+// [0, scale >> 1) that half-pixel-offset shifting leaves uncovered copy from
+// scale >> 1, matching upstream resolve.xesli half_pixel_offset_fill_source.
 inline uint2 xe_resolve_snapshot_source(constant CanonicalResolveParams& p,
                                         uint2 host_dest, uint2 dest) {
   uint2 scale = xe_resolution_scale();
-  return uint2(p.source_x + dest.x, p.source_y + dest.y - p.dest_y) * scale +
-         host_dest % scale;
+  uint2 sub = host_dest % scale;
+  uint sx_px = (p.source_x + dest.x) * scale.x + sub.x;
+  uint local_y = (dest.y - p.dest_y) * scale.y + sub.y;
+  if (p.fill_half_pixel_offset != 0u) {
+    if ((p.fill_half_pixel_offset & 1u) != 0u) {
+      sx_px = max(sx_px, scale.x >> 1u);
+    }
+    if ((p.fill_half_pixel_offset & 2u) != 0u) {
+      local_y = max(local_y, scale.y >> 1u);
+    }
+  }
+  return uint2(sx_px, p.source_y * scale.y + local_y);
 }
 inline float4 xe_resolve_snapshot_value(float4 value,
                                         constant CanonicalResolveParams& p) {

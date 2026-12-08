@@ -255,7 +255,10 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   void MarkCurrentRasterTargetsWritten(uint32_t color_write_mask,
                                        bool depth_or_stencil_written,
                                        uint32_t host_y0 = 0,
-                                       uint32_t host_y1 = UINT32_MAX);
+                                       uint32_t host_y1 = UINT32_MAX,
+                                       uint32_t host_x0 = 0,
+                                       bool half_pixel_offset_fill_draw = false,
+                                       bool half_pixel_offset_clears_origin = false);
   // Pack census: classifies the materialized tiles this draw touches first
   // (see PackCensus::fate_*). `color_read_mask` has a bit per color slot
   // (1 << rt) whose old content the draw can observe; `full_width` is false
@@ -332,7 +335,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       uint64_t dest_pixel_format, uint32_t width, uint32_t height,
       uint32_t dest_y_offset, float exp_bias_scale,
       uint32_t dest_x_offset = 0, uint32_t dest_int_bits = 0,
-      uint32_t depth_pass_direction = 0);
+      uint32_t depth_pass_direction = 0, bool fill_half_pixel_offset = false);
   struct CanonicalScatterDest;
   // Direct colour resolve (reduce-edram-pass-traffic Lever 4, default on;
   // XE_METAL_DIRECT_COLOR_RESOLVE=0 rolls back): between Begin
@@ -440,7 +443,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       void* dest_snapshot, uint64_t dest_pixel_format, uint32_t dest_y_offset,
       void* destination_buffer, uint32_t width, uint32_t height,
       const CanonicalScatterDest& scatter, uint32_t dest_number = 0,
-      ResolveForward* forward = nullptr);
+      ResolveForward* forward = nullptr, bool fill_half_pixel_offset = false);
   bool ResolveCanonicalDepthFused(
       const void* command_buffer, uint32_t base_tiles, uint32_t pitch_tiles,
       uint32_t msaa_samples, uint32_t format, uint32_t source_x,
@@ -448,7 +451,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       uint32_t dest_y_offset, uint32_t depth_pass_direction,
       void* destination_buffer, uint32_t width, uint32_t height,
       uint32_t dest_endian, const CanonicalScatterDest& scatter,
-      ResolveForward* forward = nullptr);
+      ResolveForward* forward = nullptr, bool fill_half_pixel_offset = false);
   bool PerformCanonicalResolveClear(
       const void* command_buffer, uint32_t span_base,
       uint32_t row_length_used, uint32_t rows, uint32_t span_pitch,
@@ -800,6 +803,33 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     // Cached MTLPixelFormatX32_Stencil8 view of texture_ (msaa=false) or
     // msaa_texture_ (msaa=true). Non-owning pointer; retired on grow/destroy.
     void* EnsureStencilView(bool msaa);
+    // Bit 0: origin column [0, scale.x >> 1) was written with D3D9 half-pixel
+    // offset (kD3DZero) and needs subpixel fill when packed or directly
+    // resolved. Bit 1: same for origin row [0, scale.y >> 1).
+    uint8_t half_pixel_offset_fill_axes() const {
+      return half_pixel_offset_fill_axes_;
+    }
+    void set_half_pixel_offset_fill_axes(uint8_t axes) {
+      half_pixel_offset_fill_axes_ = axes & 3u;
+    }
+    void UpdateHalfPixelOffsetFillAxes(bool covers_x0, bool covers_y0,
+                                       bool d3d_zero_hpo,
+                                       bool clears_origin) {
+      if (covers_x0) {
+        if (d3d_zero_hpo) {
+          half_pixel_offset_fill_axes_ |= 1u;
+        } else if (clears_origin) {
+          half_pixel_offset_fill_axes_ &= uint8_t(~1u);
+        }
+      }
+      if (covers_y0) {
+        if (d3d_zero_hpo) {
+          half_pixel_offset_fill_axes_ |= 2u;
+        } else if (clears_origin) {
+          half_pixel_offset_fill_axes_ &= uint8_t(~2u);
+        }
+      }
+    }
 
    private:
     void RetireStencilView(void*& view);
@@ -812,6 +842,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint32_t msaa_texture_height_ = 0;
     void* stencil_view_ = nullptr;       // id<MTLTexture>, retained.
     void* msaa_stencil_view_ = nullptr;  // id<MTLTexture>, retained.
+    uint8_t half_pixel_offset_fill_axes_ = 0;
   };
 
   // Clears a freshly created texture to zero (color) / the far value (depth)

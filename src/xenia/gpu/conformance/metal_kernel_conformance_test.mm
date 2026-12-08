@@ -374,8 +374,10 @@ struct CanonicalResolveParamsHost {
   uint32_t dest_int_bits;
   // Scaled multisampled depth snapshots only; 0 = unknown test direction.
   uint32_t depth_pass_direction;
+  // Scaled half-pixel-offset origin fill mask; 0 = disabled.
+  uint32_t fill_half_pixel_offset;
 };
-static_assert(sizeof(CanonicalResolveParamsHost) == 29u * sizeof(uint32_t));
+static_assert(sizeof(CanonicalResolveParamsHost) == 30u * sizeof(uint32_t));
 
 // Host mirror of the shared MSL CanonicalClearParams (metal_edram_msl.h). The
 // clear scatter writes one clear word (two for 64bpp) at each declared
@@ -1190,9 +1192,12 @@ struct MetalCompute {
         [encoder setComputePipelineState:pipeline];
         NSUInteger tw = pipeline.threadExecutionWidth;
         NSUInteger th = pipeline.maxTotalThreadsPerThreadgroup / tw;
-        // Range kernels take their first texture row at buffer(7).
+        // Range kernels take their first texture row at buffer(7); pack range
+        // kernels also take fill_axes at buffer(8).
         static const uint32_t kXeRowStartZero = 0;
+        static const uint32_t kXeFillAxesZero = 0;
         [encoder setBytes:&kXeRowStartZero length:sizeof(kXeRowStartZero) atIndex:7];
+        [encoder setBytes:&kXeFillAxesZero length:sizeof(kXeFillAxesZero) atIndex:8];
         [encoder dispatchThreads:MTLSizeMake(w, h, 1u)
             threadsPerThreadgroup:MTLSizeMake(tw, th, 1u)];
       };
@@ -1294,9 +1299,12 @@ struct MetalCompute {
         [encoder setBuffer:range_buf offset:0 atIndex:3];
         NSUInteger tw = pack.threadExecutionWidth;
         NSUInteger th = pack.maxTotalThreadsPerThreadgroup / tw;
-        // Range kernels take their first texture row at buffer(7).
+        // Range kernels take their first texture row at buffer(7); pack range
+        // kernels also take fill_axes at buffer(8).
         static const uint32_t kXeRowStartZero = 0;
+        static const uint32_t kXeFillAxesZero = 0;
         [encoder setBytes:&kXeRowStartZero length:sizeof(kXeRowStartZero) atIndex:7];
+        [encoder setBytes:&kXeFillAxesZero length:sizeof(kXeFillAxesZero) atIndex:8];
         [encoder dispatchThreads:MTLSizeMake(w, h, num_samples)
             threadsPerThreadgroup:MTLSizeMake(tw, th, 1u)];
         [encoder setComputePipelineState:pack_px];
@@ -1612,11 +1620,12 @@ struct MetalCompute {
       [enc setBuffer:sp_buf offset:0 atIndex:1];
       if (range_kernel) {
         const uint32_t range[2] = {start_tiles, end_tiles};
-        const uint32_t hl_mode = 1u, row_start = 0u;
+        const uint32_t hl_mode = 1u, row_start = 0u, fill_axes = 0u;
         [enc setBytes:range length:sizeof(range) atIndex:2];
         [enc setBytes:&hl_mode length:sizeof(hl_mode) atIndex:3];
         [enc setBuffer:lane offset:0 atIndex:4];
         [enc setBytes:&row_start length:sizeof(row_start) atIndex:5];
+        [enc setBytes:&fill_axes length:sizeof(fill_axes) atIndex:8];
       }
       NSUInteger tw = pk.threadExecutionWidth;
       NSUInteger th = pk.maxTotalThreadsPerThreadgroup / tw;
