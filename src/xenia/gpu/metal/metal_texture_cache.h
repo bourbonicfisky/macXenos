@@ -134,8 +134,8 @@ class MetalTextureCache {
   // (PrepareSnapshotFit) and only consumed at bind time.
   // XE_METAL_SNAPSHOT_FIT=0 serves the raw snapshot as before.
   void SetSnapshotFitBlitter(
-      std::function<bool(void* src, void* dst, uint32_t width,
-                         uint32_t height)>
+      std::function<bool(void* src, void* dst, uint32_t width, uint32_t height,
+                         bool prefilter)>
           blitter) {
     snapshot_fit_blit_ = std::move(blitter);
   }
@@ -826,7 +826,8 @@ class MetalTextureCache {
                                uint32_t fetch_h, uint32_t guest_swizzle,
                                bool identity);
   void RetireFittedView(ResolvedTarget::FittedView& fitted);
-  std::function<bool(void*, void*, uint32_t, uint32_t)> snapshot_fit_blit_;
+  std::function<bool(void*, void*, uint32_t, uint32_t, bool)>
+      snapshot_fit_blit_;
   std::function<bool(void*, uint32_t, uint32_t)> snapshot_zero_;
   // Draw resolution scaling: column assemblies (see RegisterScaledAssembly),
   // keyed by the destination's x = 0 base. The texture is owned by the

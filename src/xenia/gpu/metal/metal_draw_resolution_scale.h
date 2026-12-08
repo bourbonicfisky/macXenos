@@ -102,6 +102,82 @@ inline bool MetalScaledAnisotropyEnabled() {
   return enabled;
 }
 
+// Small (<= 320x256) scaled color fitted views (e.g. Ultra Street Fighter IV
+// and Madden quarter-/eighth-res DoF blur chains: 320x180, 160x90) are sampled
+// by fixed-tap guest blur shaders whose normalized UV offsets space taps by
+// 2 * scale host texels. Pre-filtering the fitted copy with a scale-matched
+// 9-tap Gaussian kernel removes sub-guest-texel high frequencies so those taps
+// overlap smoothly while preserving full scaled resolution.
+// Default on (mode 1 = 0.5*scale offset, mode 2 = 0.75*scale); rollback is
+// XE_METAL_SCALED_FIT_PREFILTER=0.
+constexpr uint32_t kMetalSnapshotFitPrefilterMaxWidth = 320;
+constexpr uint32_t kMetalSnapshotFitPrefilterMaxHeight = 256;
+
+struct MetalScaledSnapshotFitPrefilterParams {
+  uint32_t width;
+  uint32_t height;
+  float offset_x;
+  float offset_y;
+};
+
+inline uint32_t MetalScaledSnapshotFitPrefilterMode() {
+  static const uint32_t mode = []() -> uint32_t {
+    const char* v = std::getenv("XE_METAL_SCALED_FIT_PREFILTER");
+    if (!v || !v[0]) return 1u;
+    return uint32_t(std::strtoul(v, nullptr, 10));
+  }();
+  return mode;
+}
+
+constexpr bool MetalScaledSnapshotFitWantsPrefilter(bool is_depth,
+                                                    uint32_t fetch_w,
+                                                    uint32_t fetch_h,
+                                                    uint32_t scale_x,
+                                                    uint32_t scale_y) {
+  return !is_depth && (scale_x > 1u || scale_y > 1u) &&
+         fetch_w <= kMetalSnapshotFitPrefilterMaxWidth &&
+         fetch_h <= kMetalSnapshotFitPrefilterMaxHeight;
+}
+
+constexpr float MetalScaledSnapshotFitPrefilterOffset(uint32_t scale,
+                                                      uint32_t mode) {
+  return float(scale) * ((mode >= 2u) ? 0.75f : 0.5f);
+}
+
+inline constexpr const char* kMetalSnapshotFitPrefilterMsl = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+struct FitPrefilterParams {
+  uint width;
+  uint height;
+  float offset_x;
+  float offset_y;
+};
+kernel void snapshot_fit_prefilter_cs(
+    texture2d_array<float, access::sample> src [[texture(0)]],
+    texture2d_array<float, access::write> dst [[texture(1)]],
+    constant FitPrefilterParams& p [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+  if (gid.x >= p.width || gid.y >= p.height) {
+    return;
+  }
+  constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_edge);
+  float2 center = float2(gid) + 0.5f;
+  float2 max_pos = float2(p.width, p.height) - 0.5f;
+  const float w[3] = {1.0f, 2.0f, 1.0f};
+  float4 acc = float4(0.0f);
+  for (int dy = -1; dy <= 1; ++dy) {
+    for (int dx = -1; dx <= 1; ++dx) {
+      float2 pos = clamp(center + float2(float(dx) * p.offset_x,
+                                         float(dy) * p.offset_y),
+                         float2(0.5f), max_pos);
+      acc += src.sample(s, pos, 0) * (w[dx + 1] * w[dy + 1]);
+    }
+  }
+  dst.write(acc * (1.0f / 16.0f), gid, 0);
+}
+)MSL";
+
 }  // namespace metal
 }  // namespace gpu
 }  // namespace xe

@@ -3465,7 +3465,8 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
   // by a cache clear returns to a valid resource rather than an empty entry.
   texture_cache_->SetNullTexture(null_texture_);
   texture_cache_->SetSnapshotFitBlitter(
-      [this](void* src, void* dst, uint32_t width, uint32_t height) {
+      [this](void* src, void* dst, uint32_t width, uint32_t height,
+             bool prefilter) {
         if (!src || !dst || !width || !height) {
           return false;
         }
@@ -3475,14 +3476,79 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
         if (!cb) {
           return false;
         }
+        id<MTLTexture> src_tex = (__bridge id<MTLTexture>)src;
+        id<MTLTexture> dst_tex = (__bridge id<MTLTexture>)dst;
+        const uint32_t prefilter_mode =
+            metal::MetalScaledSnapshotFitPrefilterMode();
+        if (prefilter && prefilter_mode > 0u &&
+            (draw_resolution_scale_x_ > 1u || draw_resolution_scale_y_ > 1u) &&
+            src_tex.textureType == MTLTextureType2DArray &&
+            dst_tex.textureType == MTLTextureType2DArray &&
+            (dst_tex.usage & MTLTextureUsageShaderWrite)) {
+          if (!snapshot_fit_prefilter_pso_) {
+            NSError* err = nil;
+            id<MTLLibrary> lib = [src_tex.device
+                newLibraryWithSource:
+                    [NSString stringWithUTF8String:
+                                  metal::kMetalSnapshotFitPrefilterMsl]
+                             options:nil
+                               error:&err];
+            id<MTLFunction> fn =
+                lib ? [lib newFunctionWithName:@"snapshot_fit_prefilter_cs"]
+                    : nil;
+            id<MTLComputePipelineState> pso =
+                fn ? [src_tex.device newComputePipelineStateWithFunction:fn
+                                                                   error:&err]
+                   : nil;
+            if (pso) {
+              snapshot_fit_prefilter_pso_ = (__bridge_retained void*)pso;
+            } else {
+              XELOGW("MetalSnapshotFitPrefilter: pipeline failed: {}",
+                     err ? err.localizedDescription.UTF8String : "?");
+            }
+          }
+          if (snapshot_fit_prefilter_pso_) {
+            const metal::MetalScaledSnapshotFitPrefilterParams params{
+                width,
+                height,
+                metal::MetalScaledSnapshotFitPrefilterOffset(
+                    draw_resolution_scale_x_, prefilter_mode),
+                metal::MetalScaledSnapshotFitPrefilterOffset(
+                    draw_resolution_scale_y_, prefilter_mode),
+            };
+            id<MTLComputePipelineState> pso =
+                (__bridge id<MTLComputePipelineState>)
+                    snapshot_fit_prefilter_pso_;
+            id<MTLComputeCommandEncoder> comp = [cb computeCommandEncoder];
+            comp.label = @"texcache:snapshot-fit-prefilter";
+            [comp setComputePipelineState:pso];
+            [comp setTexture:src_tex atIndex:0];
+            [comp setTexture:dst_tex atIndex:1];
+            [comp setBytes:&params length:sizeof(params) atIndex:0];
+            const NSUInteger tw = pso.threadExecutionWidth;
+            const NSUInteger th = std::max<NSUInteger>(
+                1, pso.maxTotalThreadsPerThreadgroup / tw);
+            [comp dispatchThreads:MTLSizeMake(width, height, 1)
+                threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
+            [comp endEncoding];
+            static uint64_t s_pf_count = 0;
+            if (++s_pf_count == 1u) {
+              XELOGI("MetalSnapshotFitPrefilter: engaged mode={} {}x{} "
+                     "offset=({:.2f},{:.2f})",
+                     prefilter_mode, width, height, params.offset_x,
+                     params.offset_y);
+            }
+            return true;
+          }
+        }
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
         blit.label = @"texcache:snapshot-fit";
-        [blit copyFromTexture:(__bridge id<MTLTexture>)src
+        [blit copyFromTexture:src_tex
                   sourceSlice:0
                   sourceLevel:0
                  sourceOrigin:MTLOriginMake(0, 0, 0)
                    sourceSize:MTLSizeMake(width, height, 1)
-                    toTexture:(__bridge id<MTLTexture>)dst
+                    toTexture:dst_tex
              destinationSlice:0
              destinationLevel:0
             destinationOrigin:MTLOriginMake(0, 0, 0)];
@@ -3636,6 +3702,7 @@ void MetalCommandProcessor::ShutdownDrawResources() {
   release(null_texture_);
   release(null_sampler_);
   release(snapshot_zero_buffer_);
+  release(snapshot_fit_prefilter_pso_);
   for (auto& pair : depth_stencil_states_) {
     release(pair.second);
   }

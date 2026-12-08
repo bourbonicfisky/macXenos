@@ -8,6 +8,7 @@
  */
 
 #include "xenia/gpu/metal/metal_texture_cache.h"
+#include "xenia/gpu/metal/metal_draw_resolution_scale.h"
 #include "xenia/gpu/metal/metal_edram_authority.h"
 #include "xenia/gpu/metal/metal_exact_cover_predicate.h"
 #include "xenia/gpu/gpu_flags.h"
@@ -1414,6 +1415,23 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
     }
   }
   const uint32_t sx = draw_resolution_scale_x_, sy = draw_resolution_scale_y_;
+  // Small (<= 320x256) scaled color fitted views (e.g. USF4 / Madden quarter-
+  // and eighth-res DoF blur chains: 320x180, 160x90) are sampled by fixed-tap
+  // guest blur shaders whose normalized UV offsets space taps by 2*scale host
+  // texels. Pre-filtering the fitted copy with a scale-matched 9-tap Gaussian
+  // kernel removes sub-guest-texel high frequencies so those taps overlap
+  // smoothly while preserving full scaled resolution.
+  const bool allow_prefilter_fmt =
+      src.pixelFormat == MTLPixelFormatRGBA8Unorm ||
+      src.pixelFormat == MTLPixelFormatBGRA8Unorm ||
+      src.pixelFormat == MTLPixelFormatRGB10A2Unorm ||
+      src.pixelFormat == MTLPixelFormatRG11B10Float ||
+      src.pixelFormat == MTLPixelFormatRG16Float ||
+      src.pixelFormat == MTLPixelFormatRGBA16Float;
+  const bool want_prefilter =
+      allow_prefilter_fmt &&
+      metal::MetalScaledSnapshotFitWantsPrefilter(rt.is_depth, fetch_w, fetch_h,
+                                                  sx, sy);
   if (!fv.texture) {
     uint32_t slot = AllocateSlot();
     if (!slot) {
@@ -1429,7 +1447,8 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
     desc.height = fetch_h * sy;
     desc.arrayLength = 1;
     desc.mipmapLevelCount = 1;
-    desc.usage = MTLTextureUsageShaderRead;
+    desc.usage = MTLTextureUsageShaderRead |
+                 (want_prefilter ? MTLTextureUsageShaderWrite : 0);
     // The texels the snapshot does not cover are zeroed once at creation
     // (deterministic stand-in for guest RAM the game does not sample); the
     // GPU blit below writes the covered rect. Discrete GPUs (texture heaps):
@@ -1479,7 +1498,7 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
     if (carried.texture) {
       snapshot_fit_blit_(carried.texture, fv.texture,
                          std::min(carried.width, fetch_w) * sx,
-                         std::min(carried.height, fetch_h) * sy);
+                         std::min(carried.height, fetch_h) * sy, false);
       RetireFittedView(carried);
     }
     static uint32_t s_fit_logs = 0;
@@ -1497,7 +1516,8 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
     SnapshotObjectDims(rt, &snap_w, &snap_h);
     const uint32_t copy_w = std::min(snap_w, fetch_w) * sx;
     const uint32_t copy_h = std::min(snap_h, fetch_h) * sy;
-    if (!snapshot_fit_blit_(rt.texture, fv.texture, copy_w, copy_h)) {
+    if (!snapshot_fit_blit_(rt.texture, fv.texture, copy_w, copy_h,
+                            want_prefilter)) {
       return false;
     }
     fv.source = rt.texture;

@@ -18,6 +18,7 @@
 
 #import <Metal/Metal.h>
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <set>
@@ -26,6 +27,7 @@
 
 #include "third_party/catch/include/catch.hpp"
 #include "xenia/gpu/edram_layout.h"
+#include "xenia/gpu/metal/metal_draw_resolution_scale.h"
 #include "xenia/gpu/metal/metal_edram_msl.h"
 #include "xenia/gpu/xenos.h"
 
@@ -1672,6 +1674,151 @@ TEST_CASE(
     [set addAllocation:heap];
     [set commit];
     CHECK(set.allocationCount == 1);
+  }
+}
+
+TEST_CASE("Scaled snapshot-fit DoF prefilter predicate and GPU kernel",
+          "[l1][metal][draw_resolution_scale][snapshot_fit_prefilter]") {
+  // Regression guard for Ultra Street Fighter IV (434307FC) 2x/3x DoF blur
+  // chain aliasing: small (<= 320x256) scaled color fitted views must engage
+  // the scale-matched 9-tap Gaussian prefilter while 1x, depth, and full-res
+  // targets stay raw blits.
+  CHECK(metal::MetalScaledSnapshotFitWantsPrefilter(false, 320, 180, 2, 2));
+  CHECK(metal::MetalScaledSnapshotFitWantsPrefilter(false, 160, 90, 3, 3));
+  CHECK(metal::MetalScaledSnapshotFitWantsPrefilter(false, 320, 256, 2, 2));
+  CHECK_FALSE(metal::MetalScaledSnapshotFitWantsPrefilter(true, 320, 180, 3, 3));
+  CHECK_FALSE(
+      metal::MetalScaledSnapshotFitWantsPrefilter(false, 320, 180, 1, 1));
+  CHECK_FALSE(
+      metal::MetalScaledSnapshotFitWantsPrefilter(false, 321, 180, 3, 3));
+  CHECK_FALSE(
+      metal::MetalScaledSnapshotFitWantsPrefilter(false, 1280, 720, 3, 3));
+  CHECK(metal::MetalScaledSnapshotFitPrefilterOffset(2, 1) == Approx(1.0f));
+  CHECK(metal::MetalScaledSnapshotFitPrefilterOffset(3, 1) == Approx(1.5f));
+  CHECK(metal::MetalScaledSnapshotFitPrefilterOffset(3, 2) == Approx(2.25f));
+
+  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+  if (!device) {
+    WARN("No Metal device available");
+    return;
+  }
+  NSError* err = nil;
+  id<MTLLibrary> lib = [device
+      newLibraryWithSource:
+          [NSString stringWithUTF8String:metal::kMetalSnapshotFitPrefilterMsl]
+                   options:nil
+                     error:&err];
+  REQUIRE(lib != nil);
+  id<MTLFunction> fn = [lib newFunctionWithName:@"snapshot_fit_prefilter_cs"];
+  REQUIRE(fn != nil);
+  id<MTLComputePipelineState> pso =
+      [device newComputePipelineStateWithFunction:fn error:&err];
+  REQUIRE(pso != nil);
+  id<MTLCommandQueue> queue = [device newCommandQueue];
+  REQUIRE(queue != nil);
+
+  for (uint32_t scale : {2u, 3u}) {
+    const uint32_t gw = 32, gh = 16;
+    const uint32_t hw = gw * scale, hh = gh * scale;
+    MTLTextureDescriptor* td = [[MTLTextureDescriptor alloc] init];
+    td.textureType = MTLTextureType2DArray;
+    td.pixelFormat = MTLPixelFormatRGBA8Unorm;
+    td.width = hw;
+    td.height = hh;
+    td.arrayLength = 1;
+    td.mipmapLevelCount = 1;
+    td.storageMode = MTLStorageModeShared;
+    td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+
+    id<MTLTexture> src = [device newTextureWithDescriptor:td];
+    id<MTLTexture> dst = [device newTextureWithDescriptor:td];
+    REQUIRE(src != nil);
+    REQUIRE(dst != nil);
+
+    // Top half: uniform color (must preserve DC level exactly).
+    // Bottom half: sub-guest-texel high-frequency stripes (must attenuate
+    // contrast so fixed-tap 2*scale guest blur shaders don't produce blocky
+    // bokeh aliasing).
+    std::vector<uint8_t> in_bytes(size_t(hw) * hh * 4u, 0u);
+    for (uint32_t y = 0; y < hh; ++y) {
+      for (uint32_t x = 0; x < hw; ++x) {
+        const size_t idx = (size_t(y) * hw + x) * 4u;
+        if (y < hh / 2u) {
+          in_bytes[idx + 0] = 64;
+          in_bytes[idx + 1] = 128;
+          in_bytes[idx + 2] = 192;
+          in_bytes[idx + 3] = 255;
+        } else {
+          // Alternating bright/dark host texels inside each guest texel.
+          const uint8_t v = ((x + y) & 1u) ? 240 : 16;
+          in_bytes[idx + 0] = v;
+          in_bytes[idx + 1] = v;
+          in_bytes[idx + 2] = v;
+          in_bytes[idx + 3] = 255;
+        }
+      }
+    }
+    [src replaceRegion:MTLRegionMake2D(0, 0, hw, hh)
+           mipmapLevel:0
+                 slice:0
+             withBytes:in_bytes.data()
+           bytesPerRow:hw * 4u
+         bytesPerImage:0];
+
+    const metal::MetalScaledSnapshotFitPrefilterParams params{
+        hw,
+        hh,
+        metal::MetalScaledSnapshotFitPrefilterOffset(scale, 1u),
+        metal::MetalScaledSnapshotFitPrefilterOffset(scale, 1u),
+    };
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> comp = [cb computeCommandEncoder];
+    [comp setComputePipelineState:pso];
+    [comp setTexture:src atIndex:0];
+    [comp setTexture:dst atIndex:1];
+    [comp setBytes:&params length:sizeof(params) atIndex:0];
+    const NSUInteger tw = pso.threadExecutionWidth;
+    const NSUInteger th =
+        std::max<NSUInteger>(1, pso.maxTotalThreadsPerThreadgroup / tw);
+    [comp dispatchThreads:MTLSizeMake(hw, hh, 1)
+        threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
+    [comp endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    REQUIRE(cb.status == MTLCommandBufferStatusCompleted);
+
+    std::vector<uint8_t> out_bytes(size_t(hw) * hh * 4u, 0u);
+    [dst getBytes:out_bytes.data()
+          bytesPerRow:hw * 4u
+        bytesPerImage:0
+           fromRegion:MTLRegionMake2D(0, 0, hw, hh)
+          mipmapLevel:0
+                slice:0];
+
+    // Interior uniform region (away from the midline seam) stays exact.
+    for (uint32_t y = 0; y < hh / 2u - scale; ++y) {
+      for (uint32_t x = 0; x < hw; ++x) {
+        const size_t idx = (size_t(y) * hw + x) * 4u;
+        CHECK(std::abs(int(out_bytes[idx + 0]) - 64) <= 1);
+        CHECK(std::abs(int(out_bytes[idx + 1]) - 128) <= 1);
+        CHECK(std::abs(int(out_bytes[idx + 2]) - 192) <= 1);
+        CHECK(out_bytes[idx + 3] == 255);
+      }
+    }
+    // Interior striped region must be strongly smoothed toward the midpoint
+    // (128), reducing peak-to-peak swing from 224 to well under 80.
+    int min_v = 255, max_v = 0;
+    for (uint32_t y = hh / 2u + scale; y < hh - scale; ++y) {
+      for (uint32_t x = scale; x < hw - scale; ++x) {
+        const int v = out_bytes[(size_t(y) * hw + x) * 4u];
+        min_v = std::min(min_v, v);
+        max_v = std::max(max_v, v);
+      }
+    }
+    INFO("scale=" << scale << " min_v=" << min_v << " max_v=" << max_v);
+    CHECK((max_v - min_v) < 80);
+    CHECK(min_v > 80);
+    CHECK(max_v < 180);
   }
 }
 
