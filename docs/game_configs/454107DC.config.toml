@@ -1,0 +1,7 @@
+# macXenos built-in per-title config: Burnout Revenge (454107DC).
+# The game plays its EA Trax menu and race soundtrack through the console's
+# music player (XMP title playlists), which is off by default (enable_xmp).
+# With it off, only the title screen XMA theme plays and World Tour menus and
+# races have no music.
+[APU]
+enable_xmp = true
