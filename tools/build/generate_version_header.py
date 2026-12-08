@@ -44,12 +44,21 @@ def _build_identity(source_root: Path) -> tuple[str, str, str]:
 # exported.
 TAG_PREFIXES = ("macxenos-", "internal-")
 
+# Release display versions for active release/experimental branches before a
+# final release tag is placed directly on HEAD.
+BRANCH_RELEASE_VERSIONS = {
+    "release/1.2": "1.2",
+    "patreon-experimental": "1.2 Experimental",
+}
+
 
 def release_version(source_root: Path, commit: str = "HEAD") -> tuple[str, bool]:
     """The version of `commit` and whether it is a release.
 
     A commit carrying a release or internal tag is that version ("1.0",
-    True). A later commit is a development build of the newest tagged
+    True). On a known release/experimental branch without a tag directly on
+    HEAD, uses BRANCH_RELEASE_VERSIONS ("1.2", "1.2 Experimental"). A later
+    commit on another branch is a development build of the newest tagged
     version before it, with the number of commits since ("1.0+3", False).
     MACXENOS_VERSION overrides both (a test build: "1.0-beta9-test6"), as a
     release only if it has no "+".
@@ -57,6 +66,7 @@ def release_version(source_root: Path, commit: str = "HEAD") -> tuple[str, bool]
     override = os.getenv("MACXENOS_VERSION", "").strip()
     if override:
         return override, "+" not in override and "-dev" not in override
+    described = None
     try:
         matches = [arg for prefix in TAG_PREFIXES
                    for arg in ("--match", prefix + "*")]
@@ -64,14 +74,35 @@ def release_version(source_root: Path, commit: str = "HEAD") -> tuple[str, bool]
             source_root, "describe", "--tags", "--long", *matches, commit
         )
     except (FileNotFoundError, subprocess.CalledProcessError):
-        return "dev", False
-    # <prefix><version>-<commits since>-g<hash>; the version may contain "-".
-    tag, since, _ = described.rsplit("-", 2)
-    version = next(tag[len(prefix):] for prefix in TAG_PREFIXES
-                   if tag.startswith(prefix))
-    if since == "0":
-        return version, True
-    return f"{version}+{since}", False
+        described = None
+
+    if described:
+        # <prefix><version>-<commits since>-g<hash>; the version may contain "-".
+        tag, since, _ = described.rsplit("-", 2)
+        version = next(tag[len(prefix):] for prefix in TAG_PREFIXES
+                       if tag.startswith(prefix))
+        if since == "0":
+            return version, True
+    else:
+        version, since = None, None
+
+    try:
+        head_commit = _git_output(source_root, "rev-parse", "HEAD")
+        target_commit = (
+            head_commit
+            if commit == "HEAD"
+            else _git_output(source_root, "rev-parse", commit)
+        )
+        if target_commit == head_commit:
+            branch = _git_output(source_root, "symbolic-ref", "--short", "-q", "HEAD")
+            if branch in BRANCH_RELEASE_VERSIONS:
+                return BRANCH_RELEASE_VERSIONS[branch], True
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        pass
+
+    if version is not None and since is not None:
+        return f"{version}+{since}", False
+    return "dev", False
 
 
 def build_number(source_root: Path, commit: str = "HEAD") -> str:
@@ -133,7 +164,20 @@ def main() -> None:
         help="print the version of COMMIT (default HEAD), whether it is a "
         "release (release|development) and its build number, then exit",
     )
+    parser.add_argument(
+        "--print-short-version",
+        metavar="COMMIT",
+        nargs="?",
+        const="HEAD",
+        help="print only the display version of COMMIT (default HEAD), then exit",
+    )
     args = parser.parse_args()
+    if args.print_short_version:
+        version, _ = release_version(
+            args.source_root.resolve(), args.print_short_version
+        )
+        print(version)
+        return
     if args.print_version:
         version, is_release = release_version(
             args.source_root.resolve(), args.print_version

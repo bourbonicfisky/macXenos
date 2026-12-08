@@ -107,7 +107,7 @@ COMMIT_FULL="$(get_define XE_BUILD_COMMIT)"
 # The version the built commit's release tags give it (macxenos-1.0 -> 1.0,
 # later commits 1.0+N), the same rule the app's version.h follows.
 TAG_VERSION="$(MACXENOS_VERSION= python3 "${REPO_ROOT}/tools/build/generate_version_header.py" \
-  --source-root "${REPO_ROOT}" --print-version "${COMMIT_FULL:-HEAD}" 2>/dev/null | cut -d' ' -f1)"
+  --source-root "${REPO_ROOT}" --print-short-version "${COMMIT_FULL:-HEAD}" 2>/dev/null)"
 SHORT_VERSION="${SHORT_VERSION_OVERRIDE:-${TAG_VERSION:-dev}}"
 # Sparkle compares CFBundleVersion to decide what is newer, so it must grow
 # with every release: the built commit's committer date, YYYYMMDDHHMM in
