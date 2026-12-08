@@ -1529,7 +1529,12 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
     if (op == "profileCreate") {
       const std::string gamertag = string_member("gamertag");
       if (kernel::xam::ProfileManager::IsGamertagValid(gamertag)) {
-        profiles->CreateProfile(gamertag, false);
+        // Auto-sign into Player 1 when slot 0 is empty (especially first-run
+        // profile creation, matching CreateProfileUI's autologin).
+        const bool autologin = !profiles->GetProfile(uint8_t(0));
+        if (profiles->CreateProfile(gamertag, autologin) && autologin) {
+          config::SaveConfig();
+        }
       }
     } else if (!account) {
       XELOGW("Blades: no profile {}", xuid_text);
@@ -1545,12 +1550,14 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
             profiles->Logout(uint8_t(slot));
           }
           profiles->Login(xuid, uint8_t(slot));
+          config::SaveConfig();
         }
       }
     } else if (op == "profileSignOut") {
       const uint8_t current = profiles->GetUserIndexAssignedToProfile(xuid);
       if (current < XUserMaxUserCount) {
         profiles->Logout(current);
+        config::SaveConfig();
       }
     } else if (op == "profileRename") {
       const std::string gamertag = string_member("gamertag");
@@ -1574,6 +1581,7 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
         const uint8_t current = profiles->GetUserIndexAssignedToProfile(xuid);
         if (current < XUserMaxUserCount) {
           profiles->Logout(current);
+          config::SaveConfig();
         }
         profiles->DeleteProfile(xuid);
       }

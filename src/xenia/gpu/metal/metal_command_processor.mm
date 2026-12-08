@@ -600,19 +600,10 @@ bool MetalTessellationGateOn() {
 // exactly -- rasterizing producers still rasterize, their exports stay
 // unrouted, and the unconditional gap report keeps counting them.
 bool MetalMemexportRasterGateOn() {
-  static const bool s_gate_on = [] {
+  static const int s_env = [] {
     const char* value = std::getenv("XE_METAL_MEMEXPORT_RASTER");
     if (!value || !value[0]) {
-      // Unset: the option. on / off, or auto = the title's hint (per-title
-      // files set it for the titles that need the route). Anything else
-      // reads as auto.
-      const std::string& mode = cvars::metal_memexport_raster_mode;
-      bool on = mode == "on"    ? true
-                : mode == "off" ? false
-                                : cvars::metal_memexport_raster;
-      XELOGI("Metal rasterizing memexport: mode={} title={} -> {}", mode,
-             cvars::metal_memexport_raster, on ? "on" : "off");
-      return on;
+      return -1;
     }
     MetalMemexportRasterGate gate = ParseMetalMemexportRasterGate(value);
     if (gate == MetalMemexportRasterGate::kMalformed) {
@@ -621,31 +612,59 @@ bool MetalMemexportRasterGateOn() {
           "(use 0 or 1)",
           value);
     }
-    return MetalMemexportRasterGateEngaged(gate);
+    return MetalMemexportRasterGateEngaged(gate) ? 1 : 0;
   }();
-  return s_gate_on;
+  bool on;
+  if (s_env >= 0) {
+    on = s_env == 1;
+  } else {
+    // Unset: the option. on / off, or auto = the title's hint (per-title
+    // files set it for the titles that need the route). Anything else reads
+    // as auto. Evaluated dynamically so live Settings changes take effect.
+    const std::string& mode = cvars::metal_memexport_raster_mode;
+    on = mode == "on"    ? true
+         : mode == "off" ? false
+                         : cvars::metal_memexport_raster;
+  }
+  static int s_logged = -1;
+  if (s_logged != int(on)) {
+    s_logged = int(on);
+    if (s_env >= 0) {
+      XELOGI("Metal rasterizing memexport: env={} -> {}", s_env,
+             on ? "on" : "off");
+    } else {
+      XELOGI("Metal rasterizing memexport: mode={} title={} -> {}",
+             cvars::metal_memexport_raster_mode, cvars::metal_memexport_raster,
+             on ? "on" : "off");
+    }
+  }
+  return on;
 }
 
 // Pixel-stage memexport gate (default on): metal_memexport_pixel, with
 // XE_METAL_MEMEXPORT_PIXEL=0/1 overriding; malformed values keep the option.
 bool MetalMemexportPixelGateOn() {
-  static const bool s_gate_on = [] {
+  static const int s_env = [] {
     const char* value = std::getenv("XE_METAL_MEMEXPORT_PIXEL");
-    bool on = cvars::metal_memexport_pixel;
-    if (value && value[0]) {
-      if ((value[0] == '0' || value[0] == '1') && !value[1]) {
-        on = value[0] == '1';
-      } else {
-        XELOGW(
-            "XE_METAL_MEMEXPORT_PIXEL='{}' is malformed; keeping "
-            "metal_memexport_pixel={} (use 0 or 1)",
-            value, on);
-      }
+    if (!value || !value[0]) {
+      return -1;
     }
-    XELOGI("Metal pixel-stage memexport: {}", on ? "on" : "off");
-    return on;
+    if ((value[0] == '0' || value[0] == '1') && !value[1]) {
+      return value[0] - '0';
+    }
+    XELOGW(
+        "XE_METAL_MEMEXPORT_PIXEL='{}' is malformed; keeping "
+        "metal_memexport_pixel={} (use 0 or 1)",
+        value, cvars::metal_memexport_pixel);
+    return -1;
   }();
-  return s_gate_on;
+  const bool on = s_env >= 0 ? s_env == 1 : cvars::metal_memexport_pixel;
+  static int s_logged = -1;
+  if (s_logged != int(on)) {
+    s_logged = int(on);
+    XELOGI("Metal pixel-stage memexport: {}", on ? "on" : "off");
+  }
+  return on;
 }
 
 // Pixel-stage memexport from a draw that binds NO render target (default on;
