@@ -60,6 +60,17 @@ DEFINE_bool(
     "as 1.1 did.",
     "APU");
 
+DEFINE_bool(
+    xma_frame_trim_sample_accurate, true,
+    "With xma_frame_trim, trim to the exact sample count reported in the XMA "
+    "frame header by carrying sub-subframe remainders (<128 samples) across "
+    "consecutive frames. Rounding trim_end to whole 128-sample subframes "
+    "chops up to 64 samples of live audio on looping sounds whose trim_end "
+    "falls mid-subframe (e.g. OutRun Online Arcade accelerator engine loops "
+    "with trim_end=64, GitHub issue 25). False restores whole-subframe "
+    "rounding.",
+    "APU");
+
 // Credits for most of this code goes to:
 // https://github.com/koolkdev/libertyv/blob/master/libav_wrapper/xma2dec.c
 
@@ -307,6 +318,7 @@ void XmaContextNew::ClearLocked(XMA_CONTEXT_DATA* data) {
     prev_trim_end_ = 0;
   }
   trim_deficit_blocks_ = 0;
+  trim_carryover_samples_ = 0;
 }
 
 void XmaContextNew::Disable() { set_is_enabled(false); }
@@ -621,6 +633,7 @@ void XmaContextNew::Decode(XMA_CONTEXT_DATA* data) {
     // A new codec context starts with no trim fields to carry over.
     prev_trim_start_ = 0;
     prev_trim_end_ = 0;
+    trim_carryover_samples_ = 0;
   }
   PreparePacket(packet_info.current_frame_size_, padding_start);
   if (DecodePacket(av_context_, av_packet_, av_frame_)) {
@@ -671,6 +684,9 @@ void XmaContextNew::Decode(XMA_CONTEXT_DATA* data) {
                                       kRawFrameBlocks - frame_total_blocks_);
         XELOGAPU("XmaContext {}: {} blocks of silence after the last frame",
                  id(), pad);
+        std::memset(raw_frame_.data() +
+                        size_t(frame_total_blocks_) * kOutputBytesPerBlock,
+                    0, size_t(pad) * kOutputBytesPerBlock);
         frame_total_blocks_ += uint8_t(pad);
         current_frame_remaining_subframes_ += uint8_t(pad);
         trim_deficit_blocks_ -= pad;
@@ -780,25 +796,27 @@ void XmaContextNew::ApplyFrameTrim(const XMA_CONTEXT_DATA* data,
   // sound's last frame is followed directly by the next sound's first when a
   // title queues a buffer again, so a field repeating the previous frame's
   // value is that leftover.
+  uint32_t trim_start = 0;
+  uint32_t trim_end = 0;
   const AVFrameSideData* side_data =
       av_frame_get_side_data(av_frame_, AV_FRAME_DATA_SKIP_SAMPLES);
   if (!side_data || side_data->size < 8) {
     prev_trim_start_ = 0;
     prev_trim_end_ = 0;
-    return;
+  } else {
+    trim_start = AV_RL32(side_data->data);
+    trim_end = AV_RL32(side_data->data + 4);
+    const uint32_t reported_start = trim_start;
+    const uint32_t reported_end = trim_end;
+    if (trim_start && trim_start == prev_trim_start_) {
+      trim_start = 0;
+    }
+    if (trim_end && trim_end == prev_trim_end_) {
+      trim_end = 0;
+    }
+    prev_trim_start_ = reported_start;
+    prev_trim_end_ = reported_end;
   }
-  uint32_t trim_start = AV_RL32(side_data->data);
-  uint32_t trim_end = AV_RL32(side_data->data + 4);
-  const uint32_t reported_start = trim_start;
-  const uint32_t reported_end = trim_end;
-  if (trim_start && trim_start == prev_trim_start_) {
-    trim_start = 0;
-  }
-  if (trim_end && trim_end == prev_trim_end_) {
-    trim_end = 0;
-  }
-  prev_trim_start_ = reported_start;
-  prev_trim_end_ = reported_end;
 
   if (cvars::xma_frame_trim_keep_counts) {
     // The console writes every subframe of every frame, and titles count
@@ -824,6 +842,7 @@ void XmaContextNew::ApplyFrameTrim(const XMA_CONTEXT_DATA* data,
         std::max(uint32_t(1), uint32_t(data->subframe_decode_count)) +
         OutputHeadroom(*data);
     if (2 * pass_blocks > data->output_buffer_block_count) {
+      trim_carryover_samples_ = 0;
       return;
     }
   }
@@ -831,14 +850,80 @@ void XmaContextNew::ApplyFrameTrim(const XMA_CONTEXT_DATA* data,
   // Where the sound sits in this decoder's output: its first sample comes
   // one subframe before trim_start (sample 384 of the first frame for the
   // usual 512, on every OutRun sound measured) and its last trim_end before
-  // the end of the last frame. Output goes in whole subframes, so the tail
-  // rounds to the nearest one: OutRun's engine loops then join pass to pass
-  // within 64 samples instead of through 13-22 ms of silence. A title that
-  // gives a start subframe has placed the start itself, and so has a loop
-  // jump with its own subframe skip.
+  // the end of the last frame. A title that gives a start subframe has placed
+  // the start itself, and so has a loop jump with its own subframe skip.
   constexpr uint32_t kSubframes = kSamplesPerFrame / kSamplesPerSubframe;
-  const bool start_placed = loop_start_frame || (cvars::xma_decode_subframe &&
-                                                 data->decode_subframe != 0);
+  const bool start_placed =
+      loop_start_frame ||
+      (cvars::xma_decode_subframe && data->decode_subframe != 0);
+
+  if (cvars::xma_frame_trim_sample_accurate) {
+    const bool is_stereo = bool(data->is_stereo);
+    if (start_placed || loop_end_frame || trim_carryover_stereo_ != is_stereo) {
+      trim_carryover_samples_ = 0;
+    }
+    const uint32_t lead_samples =
+        (start_placed || trim_start <= kSamplesPerSubframe)
+            ? 0u
+            : std::min(trim_start - kSamplesPerSubframe, kSamplesPerFrame);
+    const uint32_t tail_samples =
+        loop_end_frame ? 0u
+                       : std::min(trim_end, kSamplesPerFrame - lead_samples);
+    if (!lead_samples && !tail_samples && !trim_carryover_samples_) {
+      return;
+    }
+    const uint32_t bps = 2u << data->is_stereo;
+    const uint32_t valid_samples =
+        kSamplesPerFrame - lead_samples - tail_samples;
+    const uint32_t carry = trim_carryover_samples_;
+    const uint32_t total = carry + valid_samples;
+    uint8_t combined[(kSamplesPerFrame + kSamplesPerSubframe) * 4];
+    if (carry) {
+      std::memcpy(combined, trim_carryover_.data(), size_t(carry) * bps);
+    }
+    if (valid_samples) {
+      std::memcpy(combined + size_t(carry) * bps,
+                  raw_frame_.data() + size_t(lead_samples) * bps,
+                  size_t(valid_samples) * bps);
+    }
+    uint32_t emit_subframes = total / kSamplesPerSubframe;
+    uint32_t new_carry = total % kSamplesPerSubframe;
+    if (!more_follows && new_carry) {
+      std::memset(combined + size_t(total) * bps, 0,
+                  size_t(kSamplesPerSubframe - new_carry) * bps);
+      ++emit_subframes;
+      new_carry = 0;
+    }
+    const uint32_t emit_samples = emit_subframes * kSamplesPerSubframe;
+    if (emit_samples) {
+      std::memcpy(raw_frame_.data(), combined, size_t(emit_samples) * bps);
+    }
+    if (new_carry) {
+      std::memcpy(trim_carryover_.data(),
+                  combined + size_t(emit_samples) * bps,
+                  size_t(new_carry) * bps);
+    }
+    trim_carryover_samples_ = new_carry;
+    trim_carryover_stereo_ = is_stereo;
+    const uint8_t full_blocks = uint8_t(kSubframes << data->is_stereo);
+    const uint8_t emitted_blocks = uint8_t(emit_subframes << data->is_stereo);
+    if (full_blocks > emitted_blocks) {
+      trim_deficit_blocks_ += uint32_t(full_blocks - emitted_blocks);
+    } else if (emitted_blocks > full_blocks) {
+      const uint32_t excess = uint32_t(emitted_blocks - full_blocks);
+      trim_deficit_blocks_ =
+          trim_deficit_blocks_ > excess ? trim_deficit_blocks_ - excess : 0;
+    }
+    XELOGAPU(
+        "XmaContext {}: Sample trim {} {}: lead {} tail {} carry {}->{} "
+        "emit {} blocks",
+        id(), trim_start, trim_end, lead_samples, tail_samples, carry,
+        new_carry, emitted_blocks);
+    frame_total_blocks_ = emitted_blocks;
+    current_frame_remaining_subframes_ = emitted_blocks;
+    return;
+  }
+
   const uint32_t lead =
       (start_placed || trim_start <= kSamplesPerSubframe)
           ? 0
