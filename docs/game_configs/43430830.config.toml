@@ -1,0 +1,9 @@
+# macXenos built-in per-title config: Lost Planet 3 (43430830).
+# Vertex shaders export to memory with a render target bound
+# (MetalMemexportUnrouted class=rasterizing-vertex). With that export class off
+# (the Metal default), blizzard sky/volumetric passes exhibit severe banding
+# and geometry corruption. Routed, sky and opening scenes render smooth and
+# clean at 30.0 fps with 0 unrouted exports and 0 faults
+# (Mac Studio, release/1.2 99525222e, 2026-12-08).
+[GPU]
+metal_memexport_raster = true

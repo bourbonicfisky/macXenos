@@ -1,0 +1,9 @@
+# macXenos built-in per-title config: LEGO The Hobbit (57520844).
+# Same TT Games engine as LEGO Marvel Super Heroes (57520835): vertex shaders
+# export to memory with a render target bound (MetalMemexportUnrouted
+# class=rasterizing-vertex). With that export class off (the Metal default),
+# geometry renders as a broken shard explosion. Routed, the Erebor intro and
+# title sequence render clean at 30.0 fps with 0 unrouted exports and 0 faults
+# (Mac Studio, release/1.2 99525222e, 2026-12-08).
+[GPU]
+metal_memexport_raster = true
