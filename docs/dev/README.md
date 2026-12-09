@@ -21,13 +21,18 @@ gone; add new user-facing settings there, not as dialogs.
 frame's time goes (command processor, GPU, guest threads) per title, machine
 and commit, recorded at checkpoints so gains and regressions show up.
 
+## 1.3 To-Do
+
+Planned features and polish items tracked for the 1.3 release:
+[1.3_todo.md](1.3_todo.md) (showing achievements in the Blades dashboard).
+
 ## Moonshots
 
 Ambitious features recorded for one day, with what is already known:
 [moonshots.md](moonshots.md), kept in the private repository only (custom soundtracks, original Xbox games through
 XeFu, frame generation through MetalFX, exact EDRAM output merging, dialogue
 enhance, local networking through System Link, multiple dashboard
-styles).
+styles, Rock Band / Guitar Hero guitar controller support).
 
 ## System Link networking
 
