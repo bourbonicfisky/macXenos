@@ -49,6 +49,8 @@ TAG_PREFIXES = ("macxenos-", "internal-")
 BRANCH_RELEASE_VERSIONS = {
     "release/1.2": "1.2",
     "release/1.2.1": "1.2.1",
+    "release/1.3": "1.3",
+    "release/1.3-experimental": "1.3 Experimental",
     "patreon-experimental": "1.2 Experimental",
 }
 
