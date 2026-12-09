@@ -117,6 +117,15 @@ class MetalTextureCache {
                               uint32_t height, uint32_t x, uint32_t w,
                               uint32_t extent_start, uint32_t extent_length,
                               uint32_t wb_endian);
+  // Draw resolution scaling: attach the exact-sized RGBA8Unorm raw packed
+  // D24S8/D24FS8 companion snapshot to a registered depth resolve target so
+  // color-aliased k_8_8_8_8 depth+stencil restores sample at scaled resolution.
+  void SetResolvedTargetRawDepthTexture(uint32_t base, void* texture,
+                                        uint32_t width, uint32_t height,
+                                        uint32_t x, uint32_t w,
+                                        bool reset_coverage,
+                                        uint32_t wb_endian);
+  bool IsResolvedDepthTarget(uint32_t base) const;
   // XE_METAL_TIP_SNAP_VIEW: attach the derived 1x1 texel-(0,0) copy to the
   // registered resolve target at base (allocates/repoints its bindless slot).
   void RegisterResolvedTipView(uint32_t base, void* texture);
@@ -793,6 +802,15 @@ class MetalTextureCache {
       std::unordered_map<uint32_t, SwizzleView> swizzle_views;
     };
     FittedView fitted;
+    // Draw resolution scaling: raw packed D24S8/D24FS8 RGBA8Unorm companion
+    // snapshot (owned by the render-target cache).
+    void* raw_depth_texture = nullptr;
+    uint32_t raw_depth_slot = 0;
+    uint32_t raw_depth_width = 0;
+    uint32_t raw_depth_height = 0;
+    uint32_t raw_depth_covered_width = 0;
+    uint32_t raw_depth_endian = 0;
+    std::unordered_map<uint32_t, SwizzleView> raw_depth_swizzle_views;
     // DepthFetchIsComposite memo: the answer for one fetch shape, valid while
     // the registry is unchanged.
     mutable uint64_t composite_epoch = UINT64_MAX;
@@ -826,6 +844,7 @@ class MetalTextureCache {
                                uint32_t fetch_h, uint32_t guest_swizzle,
                                bool identity);
   void RetireFittedView(ResolvedTarget::FittedView& fitted);
+  void RetireRawDepthView(ResolvedTarget& target);
   std::function<bool(void*, void*, uint32_t, uint32_t, bool)>
       snapshot_fit_blit_;
   std::function<bool(void*, uint32_t, uint32_t)> snapshot_zero_;

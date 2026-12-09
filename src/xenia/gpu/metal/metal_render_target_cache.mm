@@ -682,6 +682,7 @@ void MetalRenderTargetCache::Shutdown() {
   release_compute_pipeline(canonical_depth_raw_resolve_pipeline_);
   release_compute_pipeline(canonical_color_snapshot_cs_pipeline_);
   release_compute_pipeline(canonical_depth_snapshot_cs_pipeline_);
+  release_compute_pipeline(canonical_depth_raw_rgba8_cs_pipeline_);
   release_compute_pipeline(canonical_color_packed_resolve_pipeline_);
   release_compute_pipeline(canonical_depth_raw_fwd_pipeline_);
   release_compute_pipeline(canonical_color_packed_fwd_pipeline_);
@@ -698,6 +699,7 @@ void MetalRenderTargetCache::Shutdown() {
   }
   for (uint32_t i = 0; i < 2u; ++i) {
     release_compute_pipeline(direct_depth_cs_pipelines_[i]);
+    release_compute_pipeline(direct_depth_raw_rgba8_cs_pipelines_[i]);
     release_compute_pipeline(direct_depth_raw_pipelines_[i]);
     release_compute_pipeline(direct_depth_raw_fwd_pipelines_[i]);
     release_compute_pipeline(direct_depth_fused_pipelines_[i]);
@@ -2179,13 +2181,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
         operations[0].start_tiles == mat_start &&
         operations[0].end_tiles == mat_end) {
       RenderTarget* src_rt = FindCanonicalAttachment(operations[0].attachment);
-      const bool src_needs_hpo_pack_fill =
-          src_rt && PackFillHpoEnabled() &&
-          (draw_resolution_scale_x() > 1 || draw_resolution_scale_y() > 1) &&
-          static_cast<MetalRenderTarget*>(src_rt)
-                  ->half_pixel_offset_fill_axes() != 0;
-      if (!src_needs_hpo_pack_fill &&
-          DirectTransferCompatible(src_rt, render_target)) {
+      if (DirectTransferCompatible(src_rt, render_target)) {
         auto* dst_mrt = static_cast<MetalRenderTarget*>(render_target);
         const bool dst_ms = rt_key.msaa_samples != xenos::MsaaSamples::k1X;
         id<MTLTexture> dst_tex =
@@ -2620,7 +2616,8 @@ bool MetalRenderTargetCache::PrepareCanonicalEdramForResolve(
 void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
     uint32_t color_write_mask, bool depth_or_stencil_written,
     uint32_t host_y0, uint32_t host_y1, uint32_t host_x0,
-    bool half_pixel_offset_fill_draw, bool half_pixel_offset_clears_origin) {
+    bool half_pixel_offset_fill_draw, bool half_pixel_offset_clears_origin,
+    bool half_tile_x_hpo_fill) {
   if (!sample_edram_raster_enabled_) {
     return;
   }
@@ -2690,9 +2687,10 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
     }
     if (draw_resolution_scale_x() > 1 || draw_resolution_scale_y() > 1) {
       static_cast<MetalRenderTarget*>(render_target)
-          ->UpdateHalfPixelOffsetFillAxes(host_x0 == 0, host_y0 == 0,
-                                          half_pixel_offset_fill_draw,
-                                          half_pixel_offset_clears_origin);
+          ->UpdateHalfPixelOffsetFillAxes(
+              host_x0 == 0, host_y0 == 0, half_pixel_offset_fill_draw,
+              half_pixel_offset_clears_origin,
+              slot > 0 && half_tile_x_hpo_fill);
     }
     static const bool s_mark_skip =
         MetalSwitchEnabled(cvars::metal_raster_mark_skip,
@@ -7032,6 +7030,149 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
   return true;
 }
 
+bool MetalRenderTargetCache::ResolveCanonicalDepthRawRgba8ToSnapshot(
+    const void* command_buffer, uint32_t base_tiles, uint32_t pitch_tiles,
+    uint32_t msaa_samples, uint32_t format, uint32_t source_x,
+    uint32_t source_y, uint32_t sample_select, void* dest_snapshot,
+    uint32_t width, uint32_t height, uint32_t dest_y_offset,
+    uint32_t dest_x_offset, bool fill_half_pixel_offset) {
+  if (!sample_edram_raster_enabled_ || !canonical_edram_ || !command_buffer ||
+      !dest_snapshot || !width || !height ||
+      !EnsureCanonicalMaterializePipeline()) {
+    return false;
+  }
+  id<MTLTexture> destination = (__bridge id<MTLTexture>)dest_snapshot;
+  if (!(destination.usage & MTLTextureUsageShaderWrite)) {
+    return false;
+  }
+  const uint32_t sx = draw_resolution_scale_x(), sy = draw_resolution_scale_y();
+  const uint32_t guest_dest_width = uint32_t(destination.width) / sx;
+  const uint32_t guest_dest_height = uint32_t(destination.height) / sy;
+  if (dest_y_offset >= guest_dest_height || dest_x_offset >= guest_dest_width) {
+    return false;
+  }
+  const uint32_t clipped_width =
+      std::min<uint32_t>(width, guest_dest_width - dest_x_offset);
+  const uint32_t clipped_height =
+      std::min<uint32_t>(height, guest_dest_height - dest_y_offset);
+  if (!clipped_width || !clipped_height) {
+    return false;
+  }
+  EdramSurfaceParams surface{
+      base_tiles, pitch_tiles, msaa_samples,
+      format == uint32_t(xenos::DepthRenderTargetFormat::kD24FS8) ? 2u : 1u,
+      0u, canonical_edram_size() / uint32_t(sizeof(uint32_t))};
+  uint32_t fill_hpo = 0u;
+  if (ResolveFillHpoEnabled() && (sx > 1 || sy > 1)) {
+    if (fill_half_pixel_offset) {
+      fill_hpo |= 3u;
+    }
+    const auto* direct_rt =
+        static_cast<const MetalRenderTarget*>(direct_depth_source_);
+    if (direct_rt && PackFillHpoEnabled()) {
+      fill_hpo |= direct_rt->half_pixel_offset_fill_axes();
+    }
+  }
+  struct ResolveParams {
+    EdramSurfaceParams surface;
+    uint32_t source_x, source_y, dest_y, sample_select;
+    uint32_t color_format;
+    uint32_t dest_swap;
+    uint32_t dest_red_only;
+    float exp_bias_scale;
+    uint32_t width, height;
+    uint32_t dest_format, dest_bpp_log2, dest_endian, raw_copy;
+    uint32_t scatter_enable;
+    uint32_t dest_base, dest_pitch_aligned;
+    uint32_t dest_offset_x, dest_offset_y, dest_extent_bytes;
+    uint32_t dest_number;
+    uint32_t dest_int_bits;
+    uint32_t depth_pass_direction;
+    uint32_t fill_half_pixel_offset;
+  } params{surface,
+           source_x - dest_x_offset,
+           source_y,
+           dest_y_offset,
+           sample_select,
+           uint32_t(xenos::ColorRenderTargetFormat::k_8_8_8_8),
+           0u,
+           0u,
+           1.0f,
+           dest_x_offset + clipped_width,
+           clipped_height,
+           0u,
+           0u,
+           0u,
+           0u,
+           0u,
+           0u,
+           0u,
+           0u,
+           0u,
+           0u,
+           0u,
+           0u,
+           0u,
+           fill_hpo};
+  static_assert(sizeof(ResolveParams) == 30u * sizeof(uint32_t));
+  struct {
+    ResolveParams params;
+    uint32_t scatter_unused[7];
+  } padded{params, {}};
+  const bool direct_depth = direct_depth_source_ != nullptr;
+  id<MTLTexture> direct_stencil = nil;
+  void* pipeline_ptr = nullptr;
+  if (direct_depth) {
+    direct_stencil = (__bridge id<MTLTexture>)EnsureDirectDepthStencilView();
+    if (!direct_stencil) {
+      return false;
+    }
+    const uint32_t idx = direct_depth_ms_ ? 1u : 0u;
+    if (!EnsureResolveForwardPipeline(
+            direct_depth_raw_rgba8_cs_pipelines_[idx],
+            direct_depth_ms_ ? "resolve_direct_depth_raw_rgba8_cs_ms"
+                             : "resolve_direct_depth_raw_rgba8_cs_1x")) {
+      return false;
+    }
+    pipeline_ptr = direct_depth_raw_rgba8_cs_pipelines_[idx];
+  } else {
+    if (!EnsureResolveForwardPipeline(
+            canonical_depth_raw_rgba8_cs_pipeline_,
+            "resolve_canonical_depth_raw_rgba8_cs")) {
+      return false;
+    }
+    pipeline_ptr = canonical_depth_raw_rgba8_cs_pipeline_;
+  }
+  const uint32_t origin[2] = {dest_x_offset * sx, dest_y_offset * sy};
+  id<MTLCommandBuffer> command = (__bridge id<MTLCommandBuffer>)command_buffer;
+  id<MTLComputeCommandEncoder> compute = [command computeCommandEncoder];
+  compute.label = direct_depth ? @"rtcache:direct-depth-raw-rgba8-cs"
+                               : @"rtcache:canonical-depth-raw-rgba8-cs";
+  id<MTLComputePipelineState> cs =
+      (__bridge id<MTLComputePipelineState>)pipeline_ptr;
+  [compute setComputePipelineState:cs];
+  if (direct_depth) {
+    [compute setTexture:(__bridge id<MTLTexture>)direct_depth_texture_
+                atIndex:1];
+    [compute setTexture:direct_stencil atIndex:2];
+  } else {
+    [compute setBuffer:(__bridge id<MTLBuffer>)canonical_edram_
+                offset:0
+               atIndex:0];
+  }
+  [compute setBytes:&padded length:sizeof(padded) atIndex:1];
+  [compute setBytes:origin length:sizeof(origin) atIndex:2];
+  [compute setTexture:destination atIndex:0];
+  MTLSize threads = MTLSizeMake(clipped_width * sx, clipped_height * sy, 1);
+  NSUInteger tw = cs.threadExecutionWidth;
+  NSUInteger th =
+      std::max<NSUInteger>(1, cs.maxTotalThreadsPerThreadgroup / tw);
+  [compute dispatchThreads:threads
+      threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
+  [compute endEncoding];
+  return true;
+}
+
 bool MetalRenderTargetCache::EnsureResolveForwardPipeline(void*& slot,
                                                           const char* name) {
   if (slot) {
@@ -8247,6 +8388,7 @@ bool MetalRenderTargetCache::EncodeDirectHostTransfer(
     uint32_t start_tiles, end_tiles;
     uint32_t format;
     uint32_t fmt_log2;
+    uint32_t src_fill_axes;
   };
   uint32_t fmt_param = 0;
   uint32_t fmt_log2 = 0;
@@ -8261,11 +8403,19 @@ bool MetalRenderTargetCache::EncodeDirectHostTransfer(
     fmt_param = uint32_t(dk.GetColorFormat());
     fmt_log2 = uint32_t(dk.Is64bpp());
   }
+  const uint32_t src_fill_axes =
+      (PackFillHpoEnabled() &&
+       (draw_resolution_scale_x() > 1 || draw_resolution_scale_y() > 1))
+          ? src_mrt->half_pixel_offset_fill_axes()
+          : 0u;
+  if (start_tiles <= dk.base_tiles && end_tiles > dk.base_tiles) {
+    dst_mrt->set_half_pixel_offset_fill_axes(0);
+  }
   DirectTransferParams params{
       dk.base_tiles,         dk.GetPitchTiles(), uint32_t(dk.msaa_samples),
       sk.base_tiles,         sk.GetPitchTiles(), uint32_t(sk.msaa_samples),
       start_tiles,           end_tiles,          fmt_param,
-      fmt_log2};
+      fmt_log2,              src_fill_axes};
   id<MTLCommandBuffer> command = (__bridge id<MTLCommandBuffer>)command_buffer;
   MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
   if (tight_pass) {
@@ -8381,6 +8531,7 @@ bool MetalRenderTargetCache::EncodeDirectHostTransfer(
   [encoder endEncoding];
   return true;
 }
+
 
 bool MetalRenderTargetCache::FlushPendingInPassMaterialize(
     uint32_t slot, const void* command_buffer) {
@@ -8586,6 +8737,7 @@ bool MetalRenderTargetCache::EncodePendingInPassMaterializes(
         uint32_t start_tiles, end_tiles;
         uint32_t format;
         uint32_t fmt_log2;
+        uint32_t src_fill_axes;
       };
       uint32_t fmt_param = 0;
       uint32_t fmt_log2 = 0;
@@ -8600,11 +8752,16 @@ bool MetalRenderTargetCache::EncodePendingInPassMaterializes(
         fmt_param = uint32_t(dk.GetColorFormat());
         fmt_log2 = uint32_t(dk.Is64bpp());
       }
+      const uint32_t src_fill_axes =
+          (PackFillHpoEnabled() &&
+           (draw_resolution_scale_x() > 1 || draw_resolution_scale_y() > 1))
+              ? src_mrt->half_pixel_offset_fill_axes()
+              : 0u;
       DirectTransferParams params{
           dk.base_tiles,         dk.GetPitchTiles(), uint32_t(dk.msaa_samples),
           sk.base_tiles,         sk.GetPitchTiles(), uint32_t(sk.msaa_samples),
           pm.start_tiles,        pm.end_tiles,       fmt_param,
-          fmt_log2};
+          fmt_log2,              src_fill_axes};
       MTLViewport vp{0.0, 0.0, double(pass_width), double(pass_height),
                      0.0, 1.0};
       MTLScissorRect sc{0, pm.row_start,
@@ -9282,7 +9439,7 @@ void MetalRenderTargetCache::NoteSnapshotStripContinuation(
       pixel_format == uint64_t(MTLPixelFormatR32Float) ? 1 : 0;
   for (const auto& pair : resolve_snapshots_) {
     const Snapshot& snap = pair.second;
-    if ((pair.first & kAssemblySnapshotKeyFlag) ||
+    if ((pair.first & (kAssemblySnapshotKeyFlag | kRawDepthSnapshotKeyFlag)) ||
         (pair.first & 1) != format_bit || !snap.texture ||
         snap.pixel_format != pixel_format || snap.width != width) {
       continue;
@@ -9331,6 +9488,17 @@ void* MetalRenderTargetCache::EnsureAssemblySnapshot(uint32_t base,
       kAssemblySnapshotKeyFlag | (uint64_t(base) << 1) |
           (pixel_format == uint64_t(MTLPixelFormatR32Float) ? 1 : 0),
       width, height, pixel_format);
+}
+
+void* MetalRenderTargetCache::EnsureRawDepthSnapshot(uint32_t base,
+                                                     uint32_t width,
+                                                     uint32_t height) {
+  if (!width || !height || !SnapshotComputeEnabled()) {
+    return nullptr;
+  }
+  return EnsureSnapshotTexture(
+      kRawDepthSnapshotKeyFlag | (uint64_t(base) << 1) | 1, width, height,
+      uint64_t(MTLPixelFormatRGBA8Unorm));
 }
 
 void MetalRenderTargetCache::EndDirectColorResolve() {
@@ -10402,15 +10570,15 @@ void* MetalRenderTargetCache::GetResolveSnapshot(uint32_t dest_base) const {
 
 void* MetalRenderTargetCache::FindContainingDepthTileSnapshot(
     uint32_t dest_base, uint32_t pitch, uint32_t width, uint32_t height,
-    uint32_t* x_out, uint32_t* y_out) const {
+    uint32_t* x_out, uint32_t* y_out, uint32_t* parent_base_out) const {
   if (!pitch || (pitch & 31)) {
     return nullptr;
   }
   const uint32_t tiles_per_row = pitch >> 5;
   for (const auto& pair : resolve_snapshots_) {
     const Snapshot& snap = pair.second;
-    if ((pair.first & kAssemblySnapshotKeyFlag) || !(pair.first & 1) ||
-        !snap.texture ||
+    if ((pair.first & (kAssemblySnapshotKeyFlag | kRawDepthSnapshotKeyFlag)) ||
+        !(pair.first & 1) || !snap.texture ||
         snap.pixel_format != uint64_t(MTLPixelFormatR32Float) ||
         snap.width != pitch) {
       continue;
@@ -10432,6 +10600,9 @@ void* MetalRenderTargetCache::FindContainingDepthTileSnapshot(
     }
     *x_out = x;
     *y_out = y;
+    if (parent_base_out) {
+      *parent_base_out = snap_base;
+    }
     return snap.texture;
   }
   return nullptr;
@@ -10443,8 +10614,8 @@ void* MetalRenderTargetCache::FindContainingSnapshot(
       std::getenv("XE_METAL_STRIP_PARENT_FORMAT"), true);
   for (const auto& pair : resolve_snapshots_) {
     const Snapshot& snap = pair.second;
-    if (pair.first & kAssemblySnapshotKeyFlag) {
-      // Column assemblies are not vertical-strip parents.
+    if (pair.first & (kAssemblySnapshotKeyFlag | kRawDepthSnapshotKeyFlag)) {
+      // Column assemblies and raw-depth companions are not strip parents.
       continue;
     }
     if (s_match_format && snap.pixel_format != pixel_format) {
@@ -10930,6 +11101,7 @@ bool MetalRenderTargetCache::EncodeCanonicalColorFragmentMaterialize(
   return true;
 }
 
+
 bool MetalRenderTargetCache::EncodeCanonicalColorMsaaMaterialize(
     const void* command_buffer, RenderTarget* render_target,
     uint32_t start_tiles, uint32_t end_tiles) {
@@ -11024,6 +11196,7 @@ bool MetalRenderTargetCache::EncodeCanonicalColorMsaaMaterialize(
   [encoder endEncoding];
   return true;
 }
+
 
 bool MetalRenderTargetCache::EncodeCanonicalColorMsaaPack(
     const void* command_buffer, RenderTarget* render_target,

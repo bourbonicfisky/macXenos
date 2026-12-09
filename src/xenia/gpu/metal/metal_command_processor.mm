@@ -13417,6 +13417,48 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   }
 
   // --- Marshal the constant buffers (b0-b4), matching the D3D12 backend. ---
+  // Color-aliased D24S8/D24FS8 depth+stencil restore at draw resolution scale
+  // (e.g. Far Cry 3's 32 40-guest-pixel half-tile-swapped strips sampling the
+  // resolved depth target as point-filtered k_8_8_8_8 color): skipping the
+  // even-scale +0.5 host-pixel shift keeps UV sampling dead-center on every
+  // host texel of the scaled raw depth snapshot, and bit 2 of
+  // half_pixel_offset_fill_axes fills the overhanging [40*S*k, +S>>1) columns.
+  // XE_METAL_DEPTH_RESTORE_HALF_TILE_HPO=0 rolls back both adjustments.
+  bool is_color_depth_restore = false;
+  if ((draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) &&
+      texture_cache_ && pixel_shader &&
+      prim_type == xenos::PrimitiveType::kRectangleList && index_count > 3 &&
+      normalized_color_mask == 0xFu && !norm_depth.z_enable &&
+      !norm_depth.z_write_enable && !norm_depth.stencil_enable) {
+    static const bool s_depth_restore_half_tile_hpo =
+        metal::ParseMetalEnvironmentFlag(
+            std::getenv("XE_METAL_DEPTH_RESTORE_HALF_TILE_HPO"), true);
+    if (s_depth_restore_half_tile_hpo &&
+        regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[0])
+                .color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8) {
+      const auto& ps_bindings =
+          pixel_shader->GetTextureBindingsAfterTranslation();
+      if (!ps_bindings.empty()) {
+        uint32_t single_fc = ps_bindings[0].fetch_constant;
+        bool single_texture = true;
+        for (size_t i = 1; i < ps_bindings.size(); ++i) {
+          if (ps_bindings[i].fetch_constant != single_fc) {
+            single_texture = false;
+            break;
+          }
+        }
+        if (single_texture) {
+          auto f0 = regs.GetTextureFetch(single_fc);
+          if (f0.format == xenos::TextureFormat::k_8_8_8_8 &&
+              f0.mag_filter == xenos::TextureFilter::kPoint &&
+              f0.min_filter == xenos::TextureFilter::kPoint &&
+              texture_cache_->IsResolvedDepthTarget(f0.base_address << 12)) {
+            is_color_depth_restore = true;
+          }
+        }
+      }
+    }
+  }
   MetalUploadAllocation system_alloc{};
   DxbcShaderTranslator::SystemConstants system_constants;
   std::memset(&system_constants, 0, sizeof(system_constants));
@@ -13462,6 +13504,9 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     // sample point. Host NDC Y points up (Metal's viewport maps +1 to the top
     // row), so moving down is a negative Y offset.
     for (uint32_t i = 0; i < 2; ++i) {
+      if (is_color_depth_restore) {
+        break;
+      }
       float shift = metal::MetalScaledPixelShiftHostPixels(
           i ? draw_resolution_scale_y_ : draw_resolution_scale_x_);
       if (shift != 0.0f && viewport_info.xy_extent[i]) {
@@ -15809,7 +15854,8 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     render_target_cache_->MarkCurrentRasterTargetsWritten(
         normalized_color_mask,
         norm_depth.z_write_enable || norm_depth.stencil_enable, draw_host_y0,
-        draw_host_y1, draw_host_x0, d3d_zero_hpo, hpo_clears_origin);
+        draw_host_y1, draw_host_x0, d3d_zero_hpo, hpo_clears_origin,
+        is_color_depth_restore);
   };
 
   // Post-encode memexport publication, shared by every draw path that can
@@ -18351,13 +18397,15 @@ bool MetalCommandProcessor::IssueCopy() {
           !resolve_info.copy_dest_info.copy_dest_array &&
           !resolve_info.copy_dest_info.copy_dest_slice;
       uint32_t narrow_join_x = 0;
+      uint32_t narrow_parent_base = 0;
       if (narrow_piece) {
         // FindContainingSnapshot's linear row count assumed x = 0; find the
         // parent again by tile position.
         uint32_t tile_x = 0, tile_y = 0;
         parent_snap = render_target_cache_->FindContainingDepthTileSnapshot(
             resolve_info.copy_dest_base, piece_dest_pitch, rw,
-            rh + (uint32_t(piece_dest.offset_y_div_8) << 3), &tile_x, &tile_y);
+            rh + (uint32_t(piece_dest.offset_y_div_8) << 3), &tile_x, &tile_y,
+            &narrow_parent_base);
         strip_y_offset = tile_y;
         narrow_join_x = tile_x;
       }
@@ -18407,6 +18455,15 @@ bool MetalCommandProcessor::IssueCopy() {
       void* snap = parent_snap;
       bool is_new_snapshot = false;
       uint32_t strip_x_offset = narrow_join_x;
+      uint32_t raw_depth_base = 0;
+      uint32_t raw_depth_w = 0;
+      uint32_t raw_depth_h = 0;
+      if (narrow_piece && parent_snap && narrow_parent_base &&
+          strip_y_offset == 0) {
+        raw_depth_base = narrow_parent_base;
+        raw_depth_w = piece_dest_pitch;
+        raw_depth_h = rh;
+      }
       // Column-strip depth destination (2026-10-03, Viva Pinata title
       // screen): the guest resolves a 1280-pitch scene depth as two 640x720
       // columns, the second at the tiled address of x = 640, and samples the
@@ -18505,6 +18562,11 @@ bool MetalCommandProcessor::IssueCopy() {
               snap = column_snap;
               strip_x_offset = x;
               strip_y_offset = y;
+              if (!y) {
+                raw_depth_base = base0;
+                raw_depth_w = dest_pitch;
+                raw_depth_h = rh;
+              }
               // The x = 0 column (re)registers the parent base; a later column
               // is a join and must not register.
               is_new_snapshot = !x && !y;
@@ -18517,6 +18579,11 @@ bool MetalCommandProcessor::IssueCopy() {
             resolve_info.copy_dest_base, rw, rh, MTLPixelFormatR32Float);
         is_new_snapshot = snap != nullptr;
         strip_y_offset = 0;
+        if (is_new_snapshot) {
+          raw_depth_base = resolve_info.copy_dest_base;
+          raw_depth_w = rw;
+          raw_depth_h = rh;
+        }
       }
       // Per-owner conversion (the span can be owned piecewise): depth owners
       // read directly, color owners (raw EDRAM bits, e.g. the restored trace
@@ -18915,6 +18982,46 @@ bool MetalCommandProcessor::IssueCopy() {
             last_depth_pass_direction_,
             resolve_info.depth_edram_info.fill_half_pixel_offset != 0);
         depth_snap_deferred = false;
+      }
+      // Draw resolution scaling: populate an exact-sized RGBA8Unorm companion
+      // holding the raw packed D24S8/D24FS8 depth+stencil words before
+      // EndDirectDepthResolve() so color-aliased k_8_8_8_8 restores read
+      // full-resolution depth and stencil instead of 1x guest RAM.
+      static const bool s_scaled_raw_depth_cover =
+          metal::ParseMetalEnvironmentFlag(
+              std::getenv("XE_METAL_SCALED_RAW_DEPTH_COVER"), true);
+      if (s_scaled_raw_depth_cover &&
+          (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) &&
+          resolved && raw_depth_base && raw_depth_w && raw_depth_h &&
+          strip_y_offset == 0 &&
+          render_target_cache_->sample_edram_raster_enabled() &&
+          !resolve_info.copy_dest_info.copy_dest_array &&
+          !resolve_info.copy_dest_info.copy_dest_slice) {
+        void* raw_depth_snap = render_target_cache_->EnsureRawDepthSnapshot(
+            raw_depth_base, raw_depth_w, raw_depth_h);
+        if (raw_depth_snap) {
+          PrepareTransferCommandBuffer(
+              uint32_t(metal::MetalTransferSite::kResolve));
+          if (render_target_cache_->ResolveCanonicalDepthRawRgba8ToSnapshot(
+                  frame_command_buffer_,
+                  resolve_info.depth_edram_info.base_tiles,
+                  resolve_info.depth_edram_info.pitch_tiles,
+                  uint32_t(resolve_info.depth_edram_info.msaa_samples),
+                  resolve_info.depth_edram_info.format,
+                  uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8)
+                      << 3,
+                  uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8)
+                      << 3,
+                  uint32_t(resolve_info.copy_dest_coordinate_info
+                               .copy_sample_select),
+                  raw_depth_snap, rw, rh, strip_y_offset, strip_x_offset,
+                  resolve_info.depth_edram_info.fill_half_pixel_offset != 0)) {
+            texture_cache_->SetResolvedTargetRawDepthTexture(
+                raw_depth_base, raw_depth_snap, raw_depth_w, raw_depth_h,
+                strip_x_offset, rw, is_new_snapshot,
+                uint32_t(resolve_info.copy_dest_info.copy_dest_endian));
+          }
+        }
       }
       render_target_cache_->EndDirectDepthResolve();
     }

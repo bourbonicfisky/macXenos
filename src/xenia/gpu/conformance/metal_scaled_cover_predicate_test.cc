@@ -181,6 +181,120 @@ TEST_CASE("Scaled cover: HDR alias preserves float representation only",
       TextureFormat::k_16_16_EXPAND, true));
 }
 
+TEST_CASE("Scaled cover: signed waiver covers float and packed 2_10_10_10 only",
+          "[metal][draw_resolution_scale]") {
+  using xenos::TextureFormat;
+  CHECK(metal::ScaledCoverPackedColorFormat(TextureFormat::k_2_10_10_10, true));
+  CHECK(metal::ScaledCoverPackedColorFormat(
+      TextureFormat::k_2_10_10_10_AS_16_16_16_16, true));
+  CHECK_FALSE(
+      metal::ScaledCoverPackedColorFormat(TextureFormat::k_2_10_10_10, false));
+  CHECK_FALSE(
+      metal::ScaledCoverPackedColorFormat(TextureFormat::k_8_8_8_8, true));
+
+  CHECK(metal::ScaledCoverFetchHasNoSnormView(
+      TextureFormat::k_16_16_16_16_FLOAT, false, false));
+  CHECK(metal::ScaledCoverFetchHasNoSnormView(TextureFormat::k_32_FLOAT, false,
+                                              false));
+  CHECK(metal::ScaledCoverFetchHasNoSnormView(TextureFormat::k_2_10_10_10,
+                                              false, true));
+  CHECK(metal::ScaledCoverFetchHasNoSnormView(
+      TextureFormat::k_2_10_10_10_AS_16_16_16_16, false, true));
+  CHECK_FALSE(metal::ScaledCoverFetchHasNoSnormView(
+      TextureFormat::k_2_10_10_10, false, false));
+  CHECK_FALSE(metal::ScaledCoverFetchHasNoSnormView(TextureFormat::k_8_8_8_8,
+                                                    true, true));
+}
+
+TEST_CASE(
+    "Scaled cover: raw depth companion serves k_8_8_8_8 depth restores only",
+    "[metal][draw_resolution_scale]") {
+  ResolvedFetchServiceInputs in{};
+  in.has_resolved_target = true;
+  in.exact.rt_is_depth = true;
+  in.exact.fetch_format = xenos::TextureFormat::k_8_8_8_8;
+
+  in.scaled = EligibleScaledCover();
+  in.scaled.rt_is_depth = true;
+  in.scaled.ram_backed = false;
+  in.scaled.from_raw_depth = true;
+  in.scaled.fetch_width = 1280;
+  in.scaled.fetch_height = 704;
+  in.scaled.fetch_pitch_texels = 1280;
+  in.scaled.snapshot_width = 1280;
+  in.scaled.snapshot_height = 704;
+  in.scaled.rows_written = 704;
+  in.scaled.allow_taller_snapshot = false;
+
+  CHECK(ClassifyResolvedFetch(in) ==
+        ResolvedFetchService::kScaledCoverSnapshot);
+
+  // Disabled at 1x, on signed fetches, or when raw depth companion is absent.
+  auto at_1x = in;
+  at_1x.scaled.scaled_session = false;
+  CHECK(ClassifyResolvedFetch(at_1x) == ResolvedFetchService::kRamContent);
+
+  auto signed_fetch = in;
+  signed_fetch.scaled.is_signed = true;
+  CHECK(ClassifyResolvedFetch(signed_fetch) ==
+        ResolvedFetchService::kRamContent);
+
+  auto no_raw_depth = in;
+  no_raw_depth.scaled.from_raw_depth = false;
+  CHECK(ClassifyResolvedFetch(no_raw_depth) ==
+        ResolvedFetchService::kRamContent);
+
+  // Incomplete column coverage (rows_written == 0) must fall back to RAM.
+  auto partial_cols = in;
+  partial_cols.scaled.rows_written = 0;
+  CHECK(ClassifyResolvedFetch(partial_cols) ==
+        ResolvedFetchService::kRamContent);
+}
+
+TEST_CASE(
+    "Exact cover refuses strip-padded taller snapshot so scaled cover fits",
+    "[metal][draw_resolution_scale]") {
+  // 1280x704 resolve living in a 1280x720 strip-padded RGBA8Unorm snapshot
+  // (Far Cry 3): ExactCover receives rt_height=0 (snapshot height != rt.height)
+  // so it refuses the un-fitted 720-row texture and lets ScaledCover fit 704.
+  ResolvedFetchServiceInputs in{};
+  in.has_resolved_target = true;
+  in.exact.rt_is_depth = false;
+  in.exact.color_bridge = false;
+  in.exact.ram_backed = true;
+  in.exact.full_rect = true;
+  in.exact.is_signed = false;
+  in.exact.snapshot_is_rgba8unorm = true;
+  in.exact.fetch_format = xenos::TextureFormat::k_8_8_8_8;
+  in.exact.fetch_tiled = true;
+  in.exact.fetch_dimension = xenos::DataDimension::k2DOrStacked;
+  in.exact.fetch_width = 1280;
+  in.exact.fetch_height = 704;
+  in.exact.fetch_pitch_texels = 1280;
+  in.exact.rt_width = 1280;
+  in.exact.rt_height = 0;  // backing snapshot is 720 != registered 704
+  in.exact.fetch_endianness = 2;
+  in.exact.wb_endian = 2;
+
+  in.scaled = EligibleScaledCover();
+  in.scaled.fetch_width = 1280;
+  in.scaled.fetch_height = 704;
+  in.scaled.fetch_pitch_texels = 1280;
+  in.scaled.snapshot_width = 1280;
+  in.scaled.snapshot_height = 720;
+  in.scaled.rows_written = 704;
+  in.scaled.allow_taller_snapshot = true;
+
+  CHECK(ClassifyResolvedFetch(in) ==
+        ResolvedFetchService::kScaledCoverSnapshot);
+  CHECK(metal::ScaledCoverNeedsFit(in.scaled));
+
+  // At 1x, falls back to exact 1280x704 RAM rather than sampling 720 rows.
+  auto at_1x = in;
+  at_1x.scaled.scaled_session = false;
+  CHECK(ClassifyResolvedFetch(at_1x) == ResolvedFetchService::kRamContent);
+}
+
 }  // namespace test
 }  // namespace gpu
 }  // namespace xe

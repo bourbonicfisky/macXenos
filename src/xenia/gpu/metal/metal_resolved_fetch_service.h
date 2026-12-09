@@ -83,6 +83,9 @@ inline ResolvedFetchService ClassifyResolvedFetch(
   if (in.exact.rt_is_depth &&
       in.exact.fetch_format != xenos::TextureFormat::k_24_8 &&
       in.exact.fetch_format != xenos::TextureFormat::k_24_8_FLOAT) {
+    if (in.scaled.from_raw_depth && ScaledCoverSnapshotEligible(in.scaled)) {
+      return ResolvedFetchService::kScaledCoverSnapshot;
+    }
     return ResolvedFetchService::kRamContent;
   }
   // One snapshot can stand in for a larger fetch only while the rest of the
