@@ -48,6 +48,7 @@ TAG_PREFIXES = ("macxenos-", "internal-")
 # final release tag is placed directly on HEAD.
 BRANCH_RELEASE_VERSIONS = {
     "release/1.2": "1.2",
+    "release/1.2.1": "1.2.1",
     "patreon-experimental": "1.2 Experimental",
 }
 
