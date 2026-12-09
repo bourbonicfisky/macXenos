@@ -514,6 +514,58 @@ void BladesModel::WriteSettings(StateWriter& w) {
   w.EndObject();
 }
 
+bool BladesModel::HasRestartRequiredSettingChanges() const {
+  if (baseline_.empty() || !cvar::ConfigVars) {
+    return false;
+  }
+  // Kept in sync with NEXT_LAUNCH in blades_ui/src/ui/settings-controls.tsx.
+  static const char* const kRestartSettings[] = {
+      "gpu",
+      "vsync",
+      "framerate_limit",
+      "draw_resolution_scale_x",
+      "draw_resolution_scale_y",
+      "anisotropic_override",
+      "fullscreen",
+      "window_guest_resolution_mode",
+      "metal_msaa_clear_fold",
+      "metal_memexport_raster_mode",
+      "metal_stencil_export",
+      "metal_resolve_span_coalesce",
+      "metal_raster_sync_skip",
+      "metal_raster_mark_skip",
+      "metal_fsr_half_precision",
+      "mvk_config_defaults",
+      "apu",
+      "audio_output_device",
+      "mic_input_device",
+      "mic_input_device_2",
+      "hid",
+      "xma_decoder",
+      "use_dedicated_xma_thread",
+      "apu_max_queued_frames",
+      "enable_xmp",
+      "guest_thread_qos",
+      "guest_thread_qos_class",
+      "ignore_thread_priorities",
+      "ignore_thread_affinities",
+      "ignore_trap_instructions",
+      "disable_context_promotion",
+  };
+  for (const char* name : kRestartSettings) {
+    auto base_it = baseline_.find(name);
+    if (base_it == baseline_.end()) {
+      continue;
+    }
+    auto var_it = cvar::ConfigVars->find(name);
+    if (var_it != cvar::ConfigVars->end() &&
+        var_it->second->config_value() != base_it->second) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void BladesModel::WriteControllers(StateWriter& w) {
   Emulator* emulator = window_.emulator();
   // Controllers, their remapping, and the controller hotkeys.

@@ -199,9 +199,9 @@ export function graphics(state: NativeState): BladeDef {
               setCvar("draw_resolution_scale_y", value);
             }}
           />
+          <NextLaunchNote names={["draw_resolution_scale_x", "draw_resolution_scale_y"]} />
           <Aside>{t("graphics.resolution.cost")}</Aside>
           <Aside>{t("graphics.resolution.outputNote")}</Aside>
-          <NextLaunchNote names={["draw_resolution_scale_x", "draw_resolution_scale_y"]} />
         </>
       )
     },

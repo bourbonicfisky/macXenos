@@ -2922,9 +2922,14 @@ xe::X_STATUS EmulatorWindow::RunTitle(
   // is still open or was stopped (last_media_path_ remembers it): after a
   // Stop the closed title's leftovers are all still here - its guest threads,
   // host workers calling into its unloaded code, the GPU command thread
-  // possibly inside one of its waits.
-  const bool booted_a_title =
-      emulator_->is_title_open() || !last_media_path_.empty();
+  // possibly inside one of its waits. Also re-exec if the user changed a
+  // startup-only setting (such as draw_resolution_scale_x/y) in Preferences
+  // before starting the first title of this process.
+  const bool settings_need_relaunch =
+      blades_model_ && blades_model_->HasRestartRequiredSettingChanges();
+  const bool booted_a_title = emulator_->is_title_open() ||
+                              !last_media_path_.empty() ||
+                              settings_need_relaunch;
 #else
   const bool booted_a_title = emulator_->is_title_open();
 #endif  // XE_PLATFORM_MAC

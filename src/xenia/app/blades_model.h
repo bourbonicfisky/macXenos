@@ -57,6 +57,11 @@ class BladesModel {
   // The action a kCloseThen result runs once Preferences has closed.
   std::function<void()> TakeDeferred() { return std::move(deferred_); }
 
+  // True when a startup-only setting (e.g. draw_resolution_scale_x/y, gpu,
+  // hid, apu) has changed since the first Preferences snapshot of this process,
+  // so launching a title needs a process re-exec to pick it up.
+  bool HasRestartRequiredSettingChanges() const;
+
  private:
   // The games the signed-in profiles have played: their title IDs by
   // lower-case name (for history recorded before IDs were kept) and the first
