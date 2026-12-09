@@ -156,6 +156,13 @@ class XmaContextNew : public XmaContext {
   // The trim fields the previous frame reported, to tell FFmpeg's leftovers.
   uint32_t prev_trim_start_ = 0;
   uint32_t prev_trim_end_ = 0;
+  // Sub-subframe carryover for sample-accurate frame trimming
+  // (--xma_frame_trim_sample_accurate): holds up to kSamplesPerSubframe - 1
+  // trailing samples (mono 2B or stereo 4B each) across consecutive frames so
+  // non-128-aligned trim_end values join seamlessly without chopping audio.
+  std::array<uint8_t, kSamplesPerSubframe * 4> trim_carryover_{};
+  uint32_t trim_carryover_samples_ = 0;
+  bool trim_carryover_stereo_ = false;
 
   int32_t remaining_subframe_blocks_in_output_buffer_ = 0;
   uint8_t current_frame_remaining_subframes_ = 0;
