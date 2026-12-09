@@ -485,6 +485,8 @@ void EmulatorWindow::StartLifecycleTest() {
 }
 
 void EmulatorWindow::EmulatorWindowListener::OnClosing(ui::UIEvent& e) {
+  emulator_window_.user_paused_ = false;
+  emulator_window_.dashboard_frozen_ = false;
   emulator_window_.FreezeGame(false);
   emulator_window_.app_context_.QuitFromUIThread();
 }
@@ -843,6 +845,12 @@ bool EmulatorWindow::Initialize() {
                          std::bind(&EmulatorWindow::InstallContent, this)));
     file_menu->AddChild(MenuItem::Create(MenuItem::Type::kSeparator));
     {
+      auto pause_item = MenuItem::Create(
+          MenuItem::Type::kString, "&Pause Emulation", "Ctrl+P",
+          std::bind(&EmulatorWindow::TogglePauseEmulation, this));
+      pause_menu_item_ = pause_item.get();
+      file_menu->AddChild(std::move(pause_item));
+
       auto stop_item =
           MenuItem::Create(MenuItem::Type::kString, "Stop Emulation",
                            std::bind(&EmulatorWindow::FileClose, this));
@@ -1141,6 +1149,12 @@ void EmulatorWindow::OnKeyDown(ui::KeyEvent& e) {
         return;
       }
       FileOpen();
+    } break;
+    case ui::VirtualKey::kP: {
+      if (!e.is_ctrl_pressed()) {
+        return;
+      }
+      TogglePauseEmulation();
     } break;
     case ui::VirtualKey::kMultiply: {
       CpuTimeScalarReset();
@@ -1600,6 +1614,8 @@ bool EmulatorWindow::FileOpen() {
 }
 
 void EmulatorWindow::FileClose() {
+  user_paused_ = false;
+  dashboard_frozen_ = false;
   FreezeGame(false);
   emulator_->TerminateTitle();
   // Back to the dashboard, as the console went when a game was quit.
@@ -1616,6 +1632,8 @@ void EmulatorWindow::FileClose() {
 }
 
 void EmulatorWindow::RelaunchLastTitle(bool warm) {
+  user_paused_ = false;
+  dashboard_frozen_ = false;
   FreezeGame(false);
 #if XE_PLATFORM_MAC
   if (last_media_path_.empty()) {
@@ -1646,9 +1664,18 @@ void EmulatorWindow::RelaunchLastTitle(bool warm) {
 void EmulatorWindow::UpdateLifecycleMenuState() {
   const bool running = emulator_->is_title_open();
   const bool have_media = !last_media_path_.empty();
-  // Stop only applies while a title is running; Reboot/Full Reboot need media
-  // to have been loaded (they re-exec the remembered path, from running OR
-  // stopped). Load/Open stays always-available.
+  if (!running) {
+    user_paused_ = false;
+    dashboard_frozen_ = false;
+  }
+  // Pause/Resume and Stop only apply while a title is running; Reboot/Full
+  // Reboot need media to have been loaded (they re-exec the remembered path,
+  // from running OR stopped). Load/Open stays always-available.
+  if (pause_menu_item_) {
+    pause_menu_item_->SetText(user_paused_ ? "&Resume Emulation"
+                                           : "&Pause Emulation");
+    pause_menu_item_->SetEnabled(running);
+  }
   if (stop_menu_item_) {
     stop_menu_item_->SetEnabled(running);
   }
@@ -1665,6 +1692,9 @@ void EmulatorWindow::UpdateLifecycleMenuState() {
 }
 
 void EmulatorWindow::FlushBeforeRelaunch() {
+  user_paused_ = false;
+  dashboard_frozen_ = false;
+  FreezeGame(false);
   // Quiesce the guest FIRST. graphics_system->Pause() below waits on the
   // command-processor worker from the UI thread (CallInThread + fence.Wait);
   // while a title is actively rendering the worker is mid-ExecutePrimaryBuffer
@@ -1999,7 +2029,7 @@ void EmulatorWindow::UpdateCursorVisibility() {
   const bool title_running = emulator_ && emulator_->is_title_open();
   const bool overlay_open = IsPreferencesVisible();
   const bool auto_hide =
-      cvars::hide_cursor_on_idle && title_running && !overlay_open;
+      cvars::hide_cursor_on_idle && title_running && !overlay_open && !user_paused_;
   window_->SetCursorVisibility(auto_hide
                                    ? ui::Window::CursorVisibility::kAutoHidden
                                    : ui::Window::CursorVisibility::kVisible);
@@ -2056,7 +2086,8 @@ void EmulatorWindow::ShowPreferences(const std::string& blade) {
       blades_raised_system_ui_ = true;
     }
     if (cvars::dashboard_freezes_game && emulator_->is_title_open()) {
-      FreezeGame(true);
+      dashboard_frozen_ = true;
+      UpdateGameFrozenState();
     }
     // A Guide still held from the press that opened it isn't a new press
     // (the page would close again).
@@ -2080,7 +2111,8 @@ void EmulatorWindow::HidePreferences() {
   blades_overlay_->Hide();
   blades_visible_ = false;
   UpdateCursorVisibility();
-  FreezeGame(false);
+  dashboard_frozen_ = false;
+  UpdateGameFrozenState();
   if (blades_raised_system_ui_) {
     blades_raised_system_ui_ = false;
     if (emulator_->kernel_state()) {
@@ -2100,6 +2132,8 @@ void EmulatorWindow::PrepareForQuit() {
   if (std::getenv("XE_LIFECYCLE_TEST_KEEP_FROZEN")) {
     return;
   }
+  user_paused_ = false;
+  dashboard_frozen_ = false;
   FreezeGame(false);
   // The process exits without the game getting to stop a rumble it started
   // (and the game runs on for a moment yet): hold the motors still from here.
@@ -2156,6 +2190,23 @@ void EmulatorWindow::FreezeGame(bool freeze) {
     game_frozen_ = false;
     XELOGI("Dashboard: game resumed");
   }
+}
+
+void EmulatorWindow::UpdateGameFrozenState() {
+  const bool should_freeze =
+      emulator_->is_title_open() && (user_paused_ || dashboard_frozen_);
+  FreezeGame(should_freeze);
+}
+
+void EmulatorWindow::TogglePauseEmulation() {
+  if (!emulator_->is_title_open()) {
+    return;
+  }
+  user_paused_ = !user_paused_;
+  UpdateGameFrozenState();
+  UpdateLifecycleMenuState();
+  UpdateTitle();
+  XELOGI("Emulation {} by user", user_paused_ ? "paused" : "resumed");
 }
 
 bool EmulatorWindow::CanDismissPreferences() const {
@@ -2347,6 +2398,10 @@ void EmulatorWindow::UpdateTitle() {
 
   if (Clock::guest_time_scalar() != 1.0) {
     sb.AppendFormat(" (@{:.2f}x)", Clock::guest_time_scalar());
+  }
+
+  if (user_paused_) {
+    sb.Append(" (Paused)");
   }
 
   if (initializing_shader_storage_) {

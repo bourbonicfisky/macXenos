@@ -139,6 +139,7 @@ class MacMenuItem final : public MenuItem {
   void* ns_menu_item() const { return ns_menu_item_; }  // NSMenuItem*
 
   void SetEnabled(bool enabled) override;
+  void SetText(const std::string& text) override;
 
   using MenuItem::OnSelected;
 

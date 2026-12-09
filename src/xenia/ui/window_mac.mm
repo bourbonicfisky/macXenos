@@ -550,6 +550,33 @@ void MacMenuItem::SetEnabled(bool enabled) {
   }
 }
 
+void MacMenuItem::SetText(const std::string& text) {
+  text_ = text;
+  @autoreleasepool {
+    NSString* title = MakeNativeMenuTitle(text);
+    NSMenuItem* item = (__bridge NSMenuItem*)ns_menu_item_;
+    if (item) {
+      item.title = title;
+      if (type_ == Type::kString) {
+        if (!hotkey_.empty()) {
+          NSString* shortcut =
+              [NSString stringWithUTF8String:hotkey_.c_str()];
+          NSString* full =
+              [NSString stringWithFormat:@"%@\t%@", title, shortcut];
+          item.attributedTitle =
+              [[NSAttributedString alloc] initWithString:full];
+        } else {
+          item.attributedTitle = nil;
+        }
+      }
+    }
+    NSMenu* menu = (__bridge NSMenu*)ns_menu_;
+    if (menu && type_ == Type::kPopup) {
+      menu.title = title;
+    }
+  }
+}
+
 void MacMenuItem::OnChildAdded(MenuItem* generic_child_item) {
   @autoreleasepool {
     auto child = static_cast<MacMenuItem*>(generic_child_item);

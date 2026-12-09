@@ -341,9 +341,11 @@ class EmulatorWindow {
   bool CanDismissPreferences() const;
   void HandlePreferencesMessage(const std::string& json);
   void PumpPreferencesController();
-  // Suspends the running game's threads and audio while the dashboard is
-  // open (dashboard_freezes_game), and resumes them.
+  // Suspends the running game's threads and audio while paused or while the
+  // dashboard is open (dashboard_freezes_game), and resumes them.
   void FreezeGame(bool freeze);
+  void UpdateGameFrozenState();
+  void TogglePauseEmulation();
   // Runs the unattended quit/switch/stop test when XE_LIFECYCLE_TEST asks for
   // one (tools/live_tests/lifecycle.sh).
   void StartLifecycleTest();
@@ -376,6 +378,7 @@ class EmulatorWindow {
   std::filesystem::path last_media_path_;
   // Non-owning pointers to the lifecycle menu items (owned by the menu tree),
   // kept so UpdateLifecycleMenuState can grey them per emulation state.
+  ui::MenuItem* pause_menu_item_ = nullptr;
   ui::MenuItem* stop_menu_item_ = nullptr;
   ui::MenuItem* reboot_menu_item_ = nullptr;
   ui::MenuItem* full_reboot_menu_item_ = nullptr;
@@ -410,6 +413,8 @@ class EmulatorWindow {
   std::filesystem::path default_screenshot_folder_;
   std::atomic<bool> blades_visible_{false};
   bool game_frozen_ = false;
+  bool user_paused_ = false;
+  bool dashboard_frozen_ = false;
   bool dashboard_sounds_downloading_ = false;
   // The gamer-picture download, while one runs, and what the last left.
   std::shared_ptr<void> gamer_pictures_progress_;
