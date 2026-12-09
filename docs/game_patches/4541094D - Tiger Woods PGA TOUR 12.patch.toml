@@ -1,0 +1,90 @@
+# macXenos built-in game patch: Tiger Woods PGA TOUR 12 (4541094D),
+# default.xex.
+# Contributed by ravenDS (macXenos #38 / commit 88df3135c8).
+# Quick Play crashed when the game moved from one hole to the next: the
+# screen faded to black, then the main thread called into data ("Code fetch
+# fault at 820BF258" / "820B4A9C", lr 828153E0). Before: the first hole
+# change crashed in 2 of 3 sessions.
+# The end of a hole stops the audio (830093E8, which holds the audio
+# object's lock throughout) and then waits up to 250 ms for a stream slot
+# still marked as playing (state 4, checked by 82FFBA88), in one of two
+# loops (83009140, 83009288; also called from 830094F8 and 83009558). In the
+# crash that slot was the music's (slot 0), the scorecard's track 2.1 s into
+# its 23.1 s: the stop (830090C0) stops only slots 2 and 3, so leaving the
+# scorecard before its music ends makes the loop run its full 250 ms, by the
+# game's own logic. Each pass takes the lock at 8328F7D8 and runs the audio
+# update (82FFEEB0), which queues every parameter of every active effect
+# chain, among other commands, into the audio engine's command queue
+# (82813B90 -> 827DE0E8): 0x4C0 bytes a pass with the 7 chains of the crash.
+# The queue is 0x40000 bytes (engine +0x28 start, +0xC4 size, +0xC8 used,
+# +0xCC high-water mark), and 827DE0E8 writes at start + used without
+# checking the size. The engine empties it in its processing pass
+# (827DE3C8), once per 256-sample audio frame (5.33 ms). So the queue holds
+# 215 passes of the loop, and the game relies on fewer than that between two
+# audio frames (~25 to 33 us/pass on Xbox 360 vs ~6 us/pass on Apple Silicon).
+# Overrunning the queue overwrites the effect chain manager that follows it in
+# the heap, and the next pass calls through a corrupted vtable pointer at
+# lr 828153E0.
+# Xenia and Xenia Canary crash here too (xenia-project/game-compatibility
+# #1165); xenia-canary/game-patches #526 makes the loop run once instead.
+# The patch makes each pass of both loops sleep 1 ms once it has left the
+# lock at 8328F7D8: their calls to 82DFA2A0 (830091FC, 83009344) go through
+# a stub in the zero padding after .text (830A3AC0-830A3AEB):
+#   mflr r12 / stw r12,-8(r1) / stwu r1,-0x60(r1) / bl 82DFA2A0 /
+#   li r3,1 / li r4,0 / bl SleepEx (82461F40) / addi r1,r1,0x60 /
+#   lwz r12,-8(r1) / mtlr r12 / blr
+# An audio frame then sees 4 or 5 passes (about 6 KB of commands) instead
+# of about 900 (about 1 MB). The loops still end when the stream stops
+# playing or after 250 ms, as before, and the stop holds the audio lock no
+# longer than the spinning did.
+# A file with this name in the storage root's patches/ folder replaces this
+# one (set is_enabled = false there to turn it off).
+title_name = "Tiger Woods PGA TOUR 12"
+title_id = "4541094D"
+hash = "0F6FF3982A0E265A"
+
+[[patch]]
+    name = "Pace the audio wait loops at the end of a hole (crash between holes)"
+    desc = "The end of a hole waits up to 250 ms for a playing stream, rerunning the audio update without a pause. Each update queues 0x4C0 bytes into a 256 KB command queue that the audio engine empties once per 5.33 ms audio frame and that has no size check, so a fast pass overruns it and corrupts the heap. Sleep 1 ms in each pass."
+    author = "ravenDS"
+    is_enabled = true
+
+    [[patch.be32]]
+        address = 0x830091FC
+        value = 0x4809A8C5
+    [[patch.be32]]
+        address = 0x83009344
+        value = 0x4809A77D
+    [[patch.be32]]
+        address = 0x830A3AC0
+        value = 0x7D8802A6
+    [[patch.be32]]
+        address = 0x830A3AC4
+        value = 0x9181FFF8
+    [[patch.be32]]
+        address = 0x830A3AC8
+        value = 0x9421FFA0
+    [[patch.be32]]
+        address = 0x830A3ACC
+        value = 0x4BD567D5
+    [[patch.be32]]
+        address = 0x830A3AD0
+        value = 0x38600001
+    [[patch.be32]]
+        address = 0x830A3AD4
+        value = 0x38800000
+    [[patch.be32]]
+        address = 0x830A3AD8
+        value = 0x4B3BE469
+    [[patch.be32]]
+        address = 0x830A3ADC
+        value = 0x38210060
+    [[patch.be32]]
+        address = 0x830A3AE0
+        value = 0x8181FFF8
+    [[patch.be32]]
+        address = 0x830A3AE4
+        value = 0x7D8803A6
+    [[patch.be32]]
+        address = 0x830A3AE8
+        value = 0x4E800020
