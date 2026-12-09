@@ -1,0 +1,32 @@
+# macXenos built-in game patch: Marvel vs. Capcom 2 (58410976, XBLA).
+# At boot the game runs a background asset-loader thread that pulls jobs from a
+# queue via Dequeue (0x823A72C0). When loading completes, the main thread calls
+# QueueShutdown (0x823A70D8), which sets q->closed = 1, releases the queue
+# semaphore, closes the semaphore handle, and then joins the loader thread
+# (ThreadJoin at 0x82309718). If the loader thread enters SemWait (0x82309638)
+# after CloseHandle, WaitForSingleObject returns WAIT_FAILED (-1) and SemWait
+# branches back unconditionally (0x8230965C: beq cr6, 0x8230964c), spinning
+# forever on the closed handle so ThreadJoin never returns and boot hangs on
+# the first screen (~50% of cold boots on Apple Silicon).
+#
+# Patching 0x8230965C to nop (0x60000000) lets SemWait return on WAIT_FAILED;
+# Dequeue immediately checks q->closed at 0x823A72EC and exits cleanly. A valid
+# INFINITE wait never returns WAIT_FAILED, so normal operation is unchanged.
+#
+# Disassembly: xenia-mac-evidence/handle-validate-20261114/mvc2-disasm/disasm.txt.
+# A file with this name in the storage root's patches/ folder replaces this one
+# (set is_enabled = false there to turn it off).
+
+title_name = "Marvel vs. Capcom 2"
+title_id = "58410976"
+hash = "9AF8D558AC1AEA4E"
+
+[[patch]]
+    name = "Fix boot hang when loader queue shuts down"
+    desc = "Do not spin forever in SemWait when WaitForSingleObject returns WAIT_FAILED on a closed handle during loader queue shutdown."
+    author = "macXenos"
+    is_enabled = true
+
+    [[patch.be32]]
+        address = 0x8230965C
+        value = 0x60000000

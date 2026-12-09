@@ -1,0 +1,14 @@
+# macXenos built-in per-title config: Wolfenstein: The New Order (425307F5).
+# Same idTech 5 engine as Rage (425307EC). The title culls meshes on occlusion
+# query results; with the default fast queries whole geometry in the opening
+# airplane and levels flashes in and out (macXenos #33). Strict queries wait
+# for the real GPU result and stop the disappearing/reappearing geometry.
+# Its virtual-texture page tables also need point-sampled fetches snapped to
+# texel centers so MegaTexture pages do not show seams (texture_point_snap is
+# off by default since it breaks other titles, Canary b709f6655).
+# readback_resolve = "fast" enables virtual-texture feedback readback on Vulkan
+# (no-op on Metal, which uses demand-driven publication).
+[GPU]
+occlusion_query = "strict"
+texture_point_snap = true
+readback_resolve = "fast"
