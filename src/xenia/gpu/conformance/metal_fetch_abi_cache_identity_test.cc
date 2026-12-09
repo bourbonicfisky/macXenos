@@ -176,8 +176,10 @@ TEST_CASE("The production fetch ABI revision is the current one",
   // 9 = the metallib key carries the pixel fetch pattern's content instead
   //     of its session-local index, so index-keyed revision-8 entries (which
   //     can hold another session's sign / scale / bias literals) are dropped.
+  // 12 = two-component tfetch1D coordinates (Canary PR #1129, 545407D4 UI):
+  //      identical ucode now emits 2D fetch coordinates instead of scalar 1D.
   // Each boundary is pinned by its own transition case below.
-  CHECK(MetalTranslatorConfig::kFetchAbiRevision == 11);
+  CHECK(MetalTranslatorConfig::kFetchAbiRevision == 12);
 }
 
 TEST_CASE("The revision-3 to revision-4 boundary discards, not filters",
