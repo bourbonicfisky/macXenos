@@ -263,6 +263,8 @@ if(APPLE)
     ${CMAKE_CURRENT_SOURCE_DIR}/alu_scalar_swizzle_census_case.cc
     # implement-metal-host-tessellation task 2.4: domain_as_vertex emission.
     ${CMAKE_CURRENT_SOURCE_DIR}/domain_as_vertex_translation_case.cc
+    # Two-component tfetch1D coordinates (Canary PR #1129, 545407D4 UI).
+    ${CMAKE_CURRENT_SOURCE_DIR}/tfetch1d_two_component_translation_case.cc
     ${PROJECT_SOURCE_DIR}/tools/build/src/test_suite_main.cc
     ${PROJECT_SOURCE_DIR}/src/xenia/base/console_app_main_posix.cc
   )

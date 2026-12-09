@@ -783,6 +783,11 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
   }
 
   uint32_t tfetch_index = instr.operands[1].storage_index;
+  xenos::FetchOpDimension coordinate_dimension =
+      instr.dimension == xenos::FetchOpDimension::k1D &&
+              instr.operands[0].component_count > 1
+          ? xenos::FetchOpDimension::k2D
+          : instr.dimension;
   // Static fetch record from the pipeline variant (Metal): the sign byte,
   // the integer scale bits and the exponent bias become literals, and the
   // compiler folds the SRV selection, the decode switch and the tails.
@@ -839,7 +844,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
     // be floored as expected, but the left/upper pixel is still sampled
     // instead.
     const float rounding_offset = point_snap ? 0.0f : kTextureCoordEpsilon;
-    switch (instr.dimension) {
+    switch (coordinate_dimension) {
       case xenos::FetchOpDimension::k1D:
         offsets[0] = instr.attributes.offset_x + rounding_offset;
         if (instr.opcode == FetchOpcode::kGetTextureWeights) {
@@ -909,7 +914,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
   uint32_t scaled_coord_shift_axes = 0;
   if (exact_scaled_pixel_position_ &&
       instr.opcode == FetchOpcode::kTextureFetch &&
-      instr.dimension == xenos::FetchOpDimension::k2D) {
+      coordinate_dimension == xenos::FetchOpDimension::k2D) {
     scaled_coord_shift[0] =
         ScaledPixelShiftHostPixels(draw_resolution_scale_x_) /
         float(draw_resolution_scale_x_);
@@ -930,7 +935,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
     // calculation with normalized coordinates (or, if a texture filled with LOD
     // indices is used, coordinates will need to be normalized as normally).
     if (!instr.attributes.unnormalized_coordinates) {
-      switch (instr.dimension) {
+      switch (coordinate_dimension) {
         case xenos::FetchOpDimension::k1D:
           size_needed_components |= used_result_nonzero_components & 0b0001;
           break;
@@ -948,7 +953,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
     // denormalization) and for offsets.
     size_needed_components |=
         offsets_not_zero | scaled_coord_shift_axes | (point_snap ? 0b0011 : 0);
-    switch (instr.dimension) {
+    switch (coordinate_dimension) {
       case xenos::FetchOpDimension::k1D:
         if (instr.attributes.unnormalized_coordinates) {
           size_needed_components |= 0b0001;
@@ -989,7 +994,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
   uint32_t size_and_is_3d_temp =
       size_needed_components ? PushSystemTemp() : UINT32_MAX;
   if (size_needed_components) {
-    switch (instr.dimension) {
+    switch (coordinate_dimension) {
       case xenos::FetchOpDimension::k1D:
         a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, 0b0001), dxbc::Src::LU(24),
                   dxbc::Src::LU(0),
@@ -1137,10 +1142,11 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
     bool coord_operand_temp_pushed = false;
     dxbc::Src coord_operand = LoadOperand(
         instr.operands[0],
-        (1 << xenos::GetFetchOpDimensionComponentCount(instr.dimension)) - 1,
+        (1 << xenos::GetFetchOpDimensionComponentCount(coordinate_dimension)) -
+            1,
         coord_operand_temp_pushed);
     uint32_t normalized_components = 0b0000;
-    switch (instr.dimension) {
+    switch (coordinate_dimension) {
       case xenos::FetchOpDimension::k1D:
         normalized_components = 0b0001;
         break;
@@ -1354,7 +1360,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
         }
       }
     }
-    switch (instr.dimension) {
+    switch (coordinate_dimension) {
       case xenos::FetchOpDimension::k1D:
         // Pad to 2D array coordinates.
         a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0110),
@@ -1712,7 +1718,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                      dxbc::Src::LU(UINT32_C(1) << 27));
             a_.OpIf(true, dxbc::Src::R(grad_v_temp, dxbc::Src::kWWWW));
           }
-          switch (instr.dimension) {
+          switch (coordinate_dimension) {
             case xenos::FetchOpDimension::k1D:
               grad_component_count = 1;
               break;
@@ -1797,7 +1803,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
           }
           // Release grad_v_scale_temp.
           PopSystemTemp();
-          if (instr.dimension == xenos::FetchOpDimension::k1D) {
+          if (coordinate_dimension == xenos::FetchOpDimension::k1D) {
             // Pad the gradients to 2D because 1D textures are fetched as 2D
             // arrays.
             a_.OpMov(dxbc::Dest::R(grad_h_lod_temp, 0b0010),

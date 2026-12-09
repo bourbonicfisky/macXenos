@@ -139,7 +139,10 @@ struct MetalTranslatorConfig {
   //  11 - PsParamGen adds xe_param_gen_window_offset (Canary e1f4a0d00:
   //       predicated-tiling window offsets carried in the EDRAM bases), a new
   //       system constant at offset 592 read by every PsParamGen pixel shader.
-  static constexpr uint32_t kFetchAbiRevision = 11;
+  //  12 - Two-component tfetch1D coordinates (Canary PR #1129, fixes 545407D4
+  //       Amped 3 UI/menus/map): identical ucode emits 2D fetch coordinates
+  //       instead of scalar 1D.
+  static constexpr uint32_t kFetchAbiRevision = 12;
 
   // Generation of the DXBC->DXIL conversion WRAPPER — how conversions are
   // produced, as distinct from which libdxilconv is loaded (that is
