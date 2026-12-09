@@ -519,12 +519,19 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // buffer's address says nothing about what it holds: Grand Theft Auto V
   // cycles three 1280x720 buffers that each take the scene depth (as 384 +
   // 336 row tiles) in one frame and the final colour in another, so a colour
-  // snapshot and a depth snapshot share a base. The first one found was the
-  // answer whatever its format, the depth strip was then refused as a
-  // mismatch, and the depth texture kept its first 384 rows only.
-  // XE_METAL_STRIP_PARENT_FORMAT=0 restores the search without the format.
+  // snapshot and a depth snapshot share a base. It also resolves sub-rectangles
+  // (e.g. the 352x344 cell phone rect at 05CDF000) inside a 1280x720 G-buffer
+  // range whose offset to strip 1 (05CEA000) is an exact multiple of the
+  // smaller snapshot's row pitch (32 rows). Filtering by format, `strip_width`
+  // and `strip_height` fit inside the loop prevents a mismatched snapshot in
+  // unordered-map order from hiding the real parent.
+  // XE_METAL_STRIP_PARENT_FORMAT=0 restores the search without format matching;
+  // XE_METAL_STRIP_PARENT_GEOMETRY=0 restores the search without width/height
+  // matching.
   void* FindContainingSnapshot(uint32_t dest_base, uint64_t pixel_format,
-                               uint32_t* y_offset_out) const;
+                               uint32_t* y_offset_out,
+                               uint32_t strip_width = 0,
+                               uint32_t strip_height = 0) const;
   // A resolve that FindContainingSnapshot did not place, whose destination
   // starts a whole number of rows into a snapshot of the same width and
   // format (at its end, or inside its padding) and runs past its bottom, is

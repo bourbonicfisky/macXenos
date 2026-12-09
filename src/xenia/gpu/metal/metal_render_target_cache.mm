@@ -9,6 +9,8 @@
 
 #include "xenia/gpu/metal/metal_xenos_sample_positions.h"
 #include "xenia/gpu/metal/metal_render_target_cache.h"
+
+#include "xenia/gpu/metal/metal_strip_parent.h"
 #include "xenia/gpu/metal/metal_pass_census.h"
 
 #import <Metal/Metal.h>
@@ -9420,6 +9422,12 @@ uint32_t SnapshotGuestBytesPerTexel(uint64_t pixel_format) {
     case MTLPixelFormatRGBA16Unorm:
     case MTLPixelFormatRGBA16Snorm:
       return 8;
+    case MTLPixelFormatR16Float:
+    case MTLPixelFormatR16Unorm:
+    case MTLPixelFormatRG8Unorm:
+      return 2;
+    case MTLPixelFormatR8Unorm:
+      return 1;
     default:
       return 4;
   }
@@ -10609,39 +10617,55 @@ void* MetalRenderTargetCache::FindContainingDepthTileSnapshot(
 }
 
 void* MetalRenderTargetCache::FindContainingSnapshot(
-    uint32_t dest_base, uint64_t pixel_format, uint32_t* y_offset_out) const {
+    uint32_t dest_base, uint64_t pixel_format, uint32_t* y_offset_out,
+    uint32_t strip_width, uint32_t strip_height) const {
   static const bool s_match_format = ParseMetalEnvironmentFlag(
       std::getenv("XE_METAL_STRIP_PARENT_FORMAT"), true);
+  static const bool s_match_geometry = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_STRIP_PARENT_GEOMETRY"), true);
+  void* best_texture = nullptr;
+  uint32_t best_base = 0;
+  uint32_t best_y = 0;
   for (const auto& pair : resolve_snapshots_) {
     const Snapshot& snap = pair.second;
     if (pair.first & (kAssemblySnapshotKeyFlag | kRawDepthSnapshotKeyFlag)) {
       // Column assemblies and raw-depth companions are not strip parents.
       continue;
     }
-    if (s_match_format && snap.pixel_format != pixel_format) {
+    if (!snap.texture) {
       continue;
     }
-    uint32_t snap_base = uint32_t(pair.first >> 1);
-    if (!snap.texture || dest_base <= snap_base) {
-      continue;
-    }
+    const uint32_t snap_base = uint32_t(pair.first >> 1);
     // Rows are 8 guest bytes per texel for the 64 bpp formats. With 4
     // assumed for those, Gears of War's 1280x208 RGBA16F strip (the bottom
     // of its 1280x720 scene copy, written right after the 1280x512 one) was
     // not found inside its parent, became its own snapshot, and a 2x fetch
     // of the whole copy showed stale rows below 512.
-    uint32_t row_bytes =
-        snap.width * SnapshotGuestBytesPerTexel(snap.pixel_format);
-    uint32_t extent = row_bytes * snap.height;
-    uint32_t offset = dest_base - snap_base;
-    if (offset < extent && (offset % row_bytes) == 0) {
+    metal::StripParentCandidate candidate{
+        snap_base, snap.width, snap.height, snap.pixel_format,
+        SnapshotGuestBytesPerTexel(snap.pixel_format)};
+    uint32_t strip_y = 0;
+    if (!metal::StripParentMatches(candidate, dest_base, pixel_format,
+                                   strip_width, strip_height, s_match_format,
+                                   s_match_geometry, &strip_y)) {
+      continue;
+    }
+    if (!s_match_geometry) {
       if (y_offset_out) {
-        *y_offset_out = offset / row_bytes;
+        *y_offset_out = strip_y;
       }
       return snap.texture;
     }
+    if (!best_texture || snap_base > best_base) {
+      best_texture = snap.texture;
+      best_base = snap_base;
+      best_y = strip_y;
+    }
   }
-  return nullptr;
+  if (best_texture && y_offset_out) {
+    *y_offset_out = best_y;
+  }
+  return best_texture;
 }
 
 void MetalRenderTargetCache::GetEdramOwnersForDump(

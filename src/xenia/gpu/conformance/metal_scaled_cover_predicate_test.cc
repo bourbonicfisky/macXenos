@@ -14,6 +14,7 @@
 
 #include "third_party/catch/include/catch.hpp"
 #include "xenia/gpu/metal/metal_resolved_fetch_service.h"
+#include "xenia/gpu/metal/metal_strip_parent.h"
 
 namespace xe {
 namespace gpu {
@@ -293,6 +294,50 @@ TEST_CASE(
   auto at_1x = in;
   at_1x.scaled.scaled_session = false;
   CHECK(ClassifyResolvedFetch(at_1x) == ResolvedFetchService::kRamContent);
+}
+
+TEST_CASE("Strip parent skips narrower inner snapshot inside a 1280x720 buffer",
+          "[metal][draw_resolution_scale]") {
+  // GTA V resolves a 352x344 cell-phone sub-rect at 0x05CDF000 inside the
+  // 1280x720 G-buffer 0 at 0x05B0A000. Strip 1 (1280x336 at 0x05CEA000) is
+  // 0xB000 bytes (32 * 352 * 4) past 0x05CDF000 and 0x1E0000 bytes
+  // (384 * 1280 * 4) past 0x05B0A000. Matching geometry inside the loop skips
+  // the 352-wide snapshot so 0x05CEA000 still joins 0x05B0A000 at y=384.
+  constexpr uint64_t kRgba8 = 70;
+  constexpr uint64_t kR16F = 25;
+  metal::StripParentCandidate phone{0x05CDF000u, 352u, 344u, kRgba8, 4u};
+  metal::StripParentCandidate gbuf0{0x05B0A000u, 1280u, 720u, kRgba8, 4u};
+
+  uint32_t y = 0;
+  // Without geometry matching, the 352-wide phone snapshot falsely matches at
+  // y=32 (which the caller then rejects by width, abandoning the search).
+  CHECK(metal::StripParentMatches(phone, 0x05CEA000u, kRgba8, 1280u, 336u,
+                                  /*match_format=*/true,
+                                  /*match_geometry=*/false, &y));
+  CHECK(y == 32u);
+
+  // With geometry matching, the 352-wide phone snapshot is skipped and the
+  // 1280-wide G-buffer parent matches at y=384.
+  CHECK_FALSE(metal::StripParentMatches(phone, 0x05CEA000u, kRgba8, 1280u, 336u,
+                                        /*match_format=*/true,
+                                        /*match_geometry=*/true, &y));
+  CHECK(metal::StripParentMatches(gbuf0, 0x05CEA000u, kRgba8, 1280u, 336u,
+                                  /*match_format=*/true,
+                                  /*match_geometry=*/true, &y));
+  CHECK(y == 384u);
+
+  // A strip that overflows the parent's height (including dest offset_y) is
+  // skipped rather than falsely matched.
+  CHECK_FALSE(metal::StripParentMatches(gbuf0, 0x05CEA000u, kRgba8, 1280u, 344u,
+                                        /*match_format=*/true,
+                                        /*match_geometry=*/true, &y));
+
+  // Adjacent 16-bpp (2 B/texel) 256x256 shadow maps 0x20000 bytes apart do not
+  // falsely match as y=128 strips.
+  metal::StripParentCandidate shadow0{0x04C72000u, 256u, 256u, kR16F, 2u};
+  CHECK_FALSE(metal::StripParentMatches(shadow0, 0x04C92000u, kR16F, 256u, 256u,
+                                        /*match_format=*/true,
+                                        /*match_geometry=*/true, &y));
 }
 
 }  // namespace test

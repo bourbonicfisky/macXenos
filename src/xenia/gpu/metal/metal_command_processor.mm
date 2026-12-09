@@ -17165,8 +17165,12 @@ bool MetalCommandProcessor::IssueCopy() {
             break;
         }
         uint32_t strip_y_offset = 0;
+        const uint32_t strip_dest_offset_y =
+            uint32_t(resolve_info.copy_dest_coordinate_info.offset_y_div_8)
+            << 3;
         void* parent_snap = render_target_cache_->FindContainingSnapshot(
-            resolve_info.copy_dest_base, dest_pixel_format, &strip_y_offset);
+            resolve_info.copy_dest_base, dest_pixel_format, &strip_y_offset, rw,
+            rh + strip_dest_offset_y);
         // Half-pass placement audit (XE_METAL_RESOLVE_LOG=1): the guest splits
         // 720p into EDRAM-capacity halves; each half's resolve must land at
         // its own dest rows. Log the raw placement inputs for big resolves.
@@ -18347,9 +18351,11 @@ bool MetalCommandProcessor::IssueCopy() {
       // existing (full-height) snapshot, convert into that snapshot at the row
       // offset — shaders sample the FIRST strip's base as the whole buffer.
       uint32_t strip_y_offset = 0;
+      const uint32_t depth_strip_dest_offset_y =
+          uint32_t(resolve_info.copy_dest_coordinate_info.offset_y_div_8) << 3;
       void* parent_snap = render_target_cache_->FindContainingSnapshot(
           resolve_info.copy_dest_base, uint64_t(MTLPixelFormatR32Float),
-          &strip_y_offset);
+          &strip_y_offset, rw, rh + depth_strip_dest_offset_y);
       static const bool s_resolve_log_d =
           std::getenv("XE_METAL_RESOLVE_LOG") != nullptr;
       if (s_resolve_log_d) {
