@@ -300,6 +300,37 @@ VirtualKey TranslateMacKeyCode(uint16_t key_code) {
       return VirtualKey::kOem7;
     case 0x0A:  // kVK_ISO_Section (the extra ISO key left of Z / by 1)
       return VirtualKey::kOem102;
+    // ANSI keypad keys (Numpad * / + / - / digits).
+    case 0x41:  // kVK_ANSI_KeypadDecimal
+      return VirtualKey::kDecimal;
+    case 0x43:  // kVK_ANSI_KeypadMultiply
+      return VirtualKey::kMultiply;
+    case 0x45:  // kVK_ANSI_KeypadPlus
+      return VirtualKey::kAdd;
+    case 0x4B:  // kVK_ANSI_KeypadDivide
+      return VirtualKey::kDivide;
+    case 0x4E:  // kVK_ANSI_KeypadMinus
+      return VirtualKey::kSubtract;
+    case 0x52:  // kVK_ANSI_Keypad0
+      return VirtualKey::kNumpad0;
+    case 0x53:  // kVK_ANSI_Keypad1
+      return VirtualKey::kNumpad1;
+    case 0x54:  // kVK_ANSI_Keypad2
+      return VirtualKey::kNumpad2;
+    case 0x55:  // kVK_ANSI_Keypad3
+      return VirtualKey::kNumpad3;
+    case 0x56:  // kVK_ANSI_Keypad4
+      return VirtualKey::kNumpad4;
+    case 0x57:  // kVK_ANSI_Keypad5
+      return VirtualKey::kNumpad5;
+    case 0x58:  // kVK_ANSI_Keypad6
+      return VirtualKey::kNumpad6;
+    case 0x59:  // kVK_ANSI_Keypad7
+      return VirtualKey::kNumpad7;
+    case 0x5B:  // kVK_ANSI_Keypad8
+      return VirtualKey::kNumpad8;
+    case 0x5C:  // kVK_ANSI_Keypad9
+      return VirtualKey::kNumpad9;
     default:
       return VirtualKey::kNone;
   }

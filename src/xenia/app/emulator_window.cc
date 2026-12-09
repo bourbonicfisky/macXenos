@@ -944,13 +944,13 @@ bool EmulatorWindow::Initialize() {
   debug_menu->AddChild(MenuItem::Create(MenuItem::Type::kSeparator));
   {
     debug_menu->AddChild(MenuItem::Create(
-        MenuItem::Type::kString, "&Reset Time Scalar", "Numpad *",
+        MenuItem::Type::kString, "&Reset Time Scalar", "Ctrl+0 / Numpad *",
         std::bind(&EmulatorWindow::CpuTimeScalarReset, this)));
     debug_menu->AddChild(MenuItem::Create(
-        MenuItem::Type::kString, "Time Scalar /= 2", "Numpad -",
+        MenuItem::Type::kString, "Time Scalar /= 2", "Ctrl+- / Numpad -",
         std::bind(&EmulatorWindow::CpuTimeScalarSetHalf, this)));
     debug_menu->AddChild(MenuItem::Create(
-        MenuItem::Type::kString, "Time Scalar *= 2", "Numpad +",
+        MenuItem::Type::kString, "Time Scalar *= 2", "Ctrl+= / Numpad +",
         std::bind(&EmulatorWindow::CpuTimeScalarSetDouble, this)));
   }
 #if XE_OPTION_PROFILING
@@ -1145,10 +1145,28 @@ void EmulatorWindow::OnKeyDown(ui::KeyEvent& e) {
     case ui::VirtualKey::kMultiply: {
       CpuTimeScalarReset();
     } break;
+    case ui::VirtualKey::k0: {
+      if (!e.is_ctrl_pressed()) {
+        return;
+      }
+      CpuTimeScalarReset();
+    } break;
     case ui::VirtualKey::kSubtract: {
       CpuTimeScalarSetHalf();
     } break;
+    case ui::VirtualKey::kOemMinus: {
+      if (!e.is_ctrl_pressed()) {
+        return;
+      }
+      CpuTimeScalarSetHalf();
+    } break;
     case ui::VirtualKey::kAdd: {
+      CpuTimeScalarSetDouble();
+    } break;
+    case ui::VirtualKey::kOemPlus: {
+      if (!e.is_ctrl_pressed()) {
+        return;
+      }
       CpuTimeScalarSetDouble();
     } break;
 
