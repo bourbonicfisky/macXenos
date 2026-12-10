@@ -1,0 +1,12 @@
+# macXenos built-in per-title config: Grand Theft Auto V (545408A7).
+# GTA V's Hi-Z min/max depth pyramid (640x360 -> 320x180 -> 160x90 -> 80x45)
+# pre-shifts coordinates by -1 guest texel in the vertex shader and adds
+# OffsetX=1, OffsetY=1 on tfetch2D, while its 7e3 HDR edge-AA and downsample
+# passes combine guest-space getWeights2D / edge masks with tfetch2D OffsetX=1
+# and +-0.5. Dividing fetch offsets by the draw resolution scale shifts the
+# 80x45 tile bounds grid off silhouette edges and breaks 7e3 software filtering
+# at 2x and 3x, causing rainbow/black 16x16 silhouette blocks and gray stipple
+# around trees and characters. Keeping fetch offsets in guest texel space
+# eliminates those artifacts while preserving full 2x/3x scene resolution.
+[GPU]
+draw_resolution_scaled_texture_offsets = false

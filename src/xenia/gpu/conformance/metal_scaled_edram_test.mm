@@ -1687,6 +1687,10 @@ TEST_CASE("Scaled snapshot-fit DoF prefilter predicate and GPU kernel",
   CHECK(metal::MetalScaledSnapshotFitWantsPrefilter(false, 320, 180, 2, 2));
   CHECK(metal::MetalScaledSnapshotFitWantsPrefilter(false, 160, 90, 3, 3));
   CHECK(metal::MetalScaledSnapshotFitWantsPrefilter(false, 320, 256, 2, 2));
+  CHECK_FALSE(
+      metal::MetalScaledSnapshotFitWantsPrefilter(false, 320, 180, 3, 3, true));
+  CHECK_FALSE(
+      metal::MetalScaledSnapshotFitWantsPrefilter(false, 160, 90, 2, 2, true));
   CHECK_FALSE(metal::MetalScaledSnapshotFitWantsPrefilter(true, 320, 180, 3, 3));
   CHECK_FALSE(
       metal::MetalScaledSnapshotFitWantsPrefilter(false, 320, 180, 1, 1));

@@ -1421,15 +1421,43 @@ void MetalTextureCache::RetireFittedView(ResolvedTarget::FittedView& fitted) {
 
 bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
                                              uint32_t fetch_w,
-                                             uint32_t fetch_h) {
+                                             uint32_t fetch_h,
+                                             bool point_sampled) {
+  const uint32_t sx = draw_resolution_scale_x_, sy = draw_resolution_scale_y_;
+  const MTLPixelFormat src_format = MTLPixelFormat(rt.texture_pixel_format);
+  // Small (<= 320x256) linearly sampled scaled color fitted views (e.g. USF4 /
+  // Madden quarter- and eighth-res DoF blur chains: 320x180, 160x90) are
+  // sampled by fixed-tap guest blur shaders whose normalized UV offsets space
+  // taps by 2*scale host texels. Pre-filtering the fitted copy with a
+  // scale-matched 9-tap Gaussian kernel removes sub-guest-texel high
+  // frequencies so those taps overlap smoothly while preserving full scaled
+  // resolution. Never prefilter point-sampled targets (e.g. GTA V's Hi-Z
+  // min/max depth pyramid), where linear blending corrupts discrete bounds.
+  const bool allow_prefilter_fmt =
+      src_format == MTLPixelFormatRGBA8Unorm ||
+      src_format == MTLPixelFormatBGRA8Unorm ||
+      src_format == MTLPixelFormatRGB10A2Unorm ||
+      src_format == MTLPixelFormatRG11B10Float ||
+      src_format == MTLPixelFormatRG16Float ||
+      src_format == MTLPixelFormatRGBA16Float;
+  const bool may_prefilter =
+      allow_prefilter_fmt &&
+      metal::MetalScaledSnapshotFitWantsPrefilter(rt.is_depth, fetch_w, fetch_h,
+                                                  sx, sy, false);
+  const bool want_prefilter =
+      allow_prefilter_fmt &&
+      metal::MetalScaledSnapshotFitWantsPrefilter(rt.is_depth, fetch_w, fetch_h,
+                                                  sx, sy, point_sampled);
   ResolvedTarget::FittedView& current = rt.fitted;
   // Steady state (every draw sampling a fitted view): the view already holds
-  // this snapshot generation at these dims. A view is only ever blitted from
-  // a source of its own pixel format (a mismatch retires it first), so the
-  // format check below cannot fail here; skip its Objective-C reads.
+  // this snapshot generation at these dims and prefilter mode. A view is only
+  // ever blitted from a source of its own pixel format (a mismatch retires it
+  // first), so the format check below cannot fail here; skip its Objective-C
+  // reads.
   if (current.texture && current.width == fetch_w &&
       current.height == fetch_h && current.source == rt.texture &&
-      current.source_generation == rt.generation) {
+      current.source_generation == rt.generation &&
+      current.prefiltered == want_prefilter) {
     return true;
   }
   id<MTLTexture> src = (__bridge id<MTLTexture>)rt.texture;
@@ -1449,24 +1477,6 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
       }
     }
   }
-  const uint32_t sx = draw_resolution_scale_x_, sy = draw_resolution_scale_y_;
-  // Small (<= 320x256) scaled color fitted views (e.g. USF4 / Madden quarter-
-  // and eighth-res DoF blur chains: 320x180, 160x90) are sampled by fixed-tap
-  // guest blur shaders whose normalized UV offsets space taps by 2*scale host
-  // texels. Pre-filtering the fitted copy with a scale-matched 9-tap Gaussian
-  // kernel removes sub-guest-texel high frequencies so those taps overlap
-  // smoothly while preserving full scaled resolution.
-  const bool allow_prefilter_fmt =
-      src.pixelFormat == MTLPixelFormatRGBA8Unorm ||
-      src.pixelFormat == MTLPixelFormatBGRA8Unorm ||
-      src.pixelFormat == MTLPixelFormatRGB10A2Unorm ||
-      src.pixelFormat == MTLPixelFormatRG11B10Float ||
-      src.pixelFormat == MTLPixelFormatRG16Float ||
-      src.pixelFormat == MTLPixelFormatRGBA16Float;
-  const bool want_prefilter =
-      allow_prefilter_fmt &&
-      metal::MetalScaledSnapshotFitWantsPrefilter(rt.is_depth, fetch_w, fetch_h,
-                                                  sx, sy);
   if (!fv.texture) {
     uint32_t slot = AllocateSlot();
     if (!slot) {
@@ -1483,7 +1493,7 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
     desc.arrayLength = 1;
     desc.mipmapLevelCount = 1;
     desc.usage = MTLTextureUsageShaderRead |
-                 (want_prefilter ? MTLTextureUsageShaderWrite : 0);
+                 (may_prefilter ? MTLTextureUsageShaderWrite : 0);
     // The texels the snapshot does not cover are zeroed once at creation
     // (deterministic stand-in for guest RAM the game does not sample); the
     // GPU blit below writes the covered rect. Discrete GPUs (texture heaps):
@@ -1530,6 +1540,7 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
     fv.height = fetch_h;
     fv.source = nullptr;
     fv.source_generation = 0;
+    fv.prefiltered = false;
     if (carried.texture) {
       snapshot_fit_blit_(carried.texture, fv.texture,
                          std::min(carried.width, fetch_w) * sx,
@@ -1546,7 +1557,8 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
           rt.width, rt.height, rt.is_depth, slot);
     }
   }
-  if (fv.source != rt.texture || fv.source_generation != rt.generation) {
+  if (fv.source != rt.texture || fv.source_generation != rt.generation ||
+      fv.prefiltered != want_prefilter) {
     uint32_t snap_w = 0, snap_h = 0;
     SnapshotObjectDims(rt, &snap_w, &snap_h);
     const uint32_t copy_w = std::min(snap_w, fetch_w) * sx;
@@ -1557,6 +1569,7 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
     }
     fv.source = rt.texture;
     fv.source_generation = rt.generation;
+    fv.prefiltered = want_prefilter;
   }
   return true;
 }
@@ -1614,7 +1627,10 @@ void MetalTextureCache::PrepareSnapshotFit(
   if (!SnapshotFitApplies(rit->second, fetch_w, fetch_h, in.covered_r32f)) {
     return;
   }
-  EnsureFittedSnapshot(rit->second, fetch_w, fetch_h);
+  const bool point_sampled =
+      fetch.mag_filter == xenos::TextureFilter::kPoint &&
+      fetch.min_filter == xenos::TextureFilter::kPoint;
+  EnsureFittedSnapshot(rit->second, fetch_w, fetch_h, point_sampled);
 }
 
 uint32_t MetalTextureCache::GetTextureSlot(

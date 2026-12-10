@@ -133,8 +133,9 @@ constexpr bool MetalScaledSnapshotFitWantsPrefilter(bool is_depth,
                                                     uint32_t fetch_w,
                                                     uint32_t fetch_h,
                                                     uint32_t scale_x,
-                                                    uint32_t scale_y) {
-  return !is_depth && (scale_x > 1u || scale_y > 1u) &&
+                                                    uint32_t scale_y,
+                                                    bool point_sampled = false) {
+  return !is_depth && !point_sampled && (scale_x > 1u || scale_y > 1u) &&
          fetch_w <= kMetalSnapshotFitPrefilterMaxWidth &&
          fetch_h <= kMetalSnapshotFitPrefilterMaxHeight;
 }

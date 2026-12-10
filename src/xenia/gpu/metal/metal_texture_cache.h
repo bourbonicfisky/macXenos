@@ -799,6 +799,7 @@ class MetalTextureCache {
       uint32_t height = 0;
       void* source = nullptr;  // snapshot object the content came from
       uint32_t source_generation = 0;
+      bool prefiltered = false;
       std::unordered_map<uint32_t, SwizzleView> swizzle_views;
     };
     FittedView fitted;
@@ -839,7 +840,7 @@ class MetalTextureCache {
                              uint32_t fetch_w, uint32_t fetch_h,
                              uint32_t fetch_pitch) const;
   bool EnsureFittedSnapshot(ResolvedTarget& rt, uint32_t fetch_w,
-                            uint32_t fetch_h);
+                            uint32_t fetch_h, bool point_sampled);
   uint32_t ServeFittedSnapshot(ResolvedTarget& rt, uint32_t fetch_w,
                                uint32_t fetch_h, uint32_t guest_swizzle,
                                bool identity);
