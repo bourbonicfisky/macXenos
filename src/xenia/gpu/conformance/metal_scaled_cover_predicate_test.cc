@@ -14,6 +14,7 @@
 
 #include "third_party/catch/include/catch.hpp"
 #include "xenia/gpu/metal/metal_resolved_fetch_service.h"
+#include "xenia/gpu/metal/metal_strip_parent.h"
 
 namespace xe {
 namespace gpu {
@@ -179,6 +180,164 @@ TEST_CASE("Scaled cover: HDR alias preserves float representation only",
       TextureFormat::k_16_16_16_16, true));
   CHECK_FALSE(metal::ScaledCoverRGBA16FloatFormat(
       TextureFormat::k_16_16_EXPAND, true));
+}
+
+TEST_CASE("Scaled cover: signed waiver covers float and packed 2_10_10_10 only",
+          "[metal][draw_resolution_scale]") {
+  using xenos::TextureFormat;
+  CHECK(metal::ScaledCoverPackedColorFormat(TextureFormat::k_2_10_10_10, true));
+  CHECK(metal::ScaledCoverPackedColorFormat(
+      TextureFormat::k_2_10_10_10_AS_16_16_16_16, true));
+  CHECK_FALSE(
+      metal::ScaledCoverPackedColorFormat(TextureFormat::k_2_10_10_10, false));
+  CHECK_FALSE(
+      metal::ScaledCoverPackedColorFormat(TextureFormat::k_8_8_8_8, true));
+
+  CHECK(metal::ScaledCoverFetchHasNoSnormView(
+      TextureFormat::k_16_16_16_16_FLOAT, false, false));
+  CHECK(metal::ScaledCoverFetchHasNoSnormView(TextureFormat::k_32_FLOAT, false,
+                                              false));
+  CHECK(metal::ScaledCoverFetchHasNoSnormView(TextureFormat::k_2_10_10_10,
+                                              false, true));
+  CHECK(metal::ScaledCoverFetchHasNoSnormView(
+      TextureFormat::k_2_10_10_10_AS_16_16_16_16, false, true));
+  CHECK_FALSE(metal::ScaledCoverFetchHasNoSnormView(
+      TextureFormat::k_2_10_10_10, false, false));
+  CHECK_FALSE(metal::ScaledCoverFetchHasNoSnormView(TextureFormat::k_8_8_8_8,
+                                                    true, true));
+}
+
+TEST_CASE(
+    "Scaled cover: raw depth companion serves k_8_8_8_8 depth restores only",
+    "[metal][draw_resolution_scale]") {
+  ResolvedFetchServiceInputs in{};
+  in.has_resolved_target = true;
+  in.exact.rt_is_depth = true;
+  in.exact.fetch_format = xenos::TextureFormat::k_8_8_8_8;
+
+  in.scaled = EligibleScaledCover();
+  in.scaled.rt_is_depth = true;
+  in.scaled.ram_backed = false;
+  in.scaled.from_raw_depth = true;
+  in.scaled.fetch_width = 1280;
+  in.scaled.fetch_height = 704;
+  in.scaled.fetch_pitch_texels = 1280;
+  in.scaled.snapshot_width = 1280;
+  in.scaled.snapshot_height = 704;
+  in.scaled.rows_written = 704;
+  in.scaled.allow_taller_snapshot = false;
+
+  CHECK(ClassifyResolvedFetch(in) ==
+        ResolvedFetchService::kScaledCoverSnapshot);
+
+  // Disabled at 1x, on signed fetches, or when raw depth companion is absent.
+  auto at_1x = in;
+  at_1x.scaled.scaled_session = false;
+  CHECK(ClassifyResolvedFetch(at_1x) == ResolvedFetchService::kRamContent);
+
+  auto signed_fetch = in;
+  signed_fetch.scaled.is_signed = true;
+  CHECK(ClassifyResolvedFetch(signed_fetch) ==
+        ResolvedFetchService::kRamContent);
+
+  auto no_raw_depth = in;
+  no_raw_depth.scaled.from_raw_depth = false;
+  CHECK(ClassifyResolvedFetch(no_raw_depth) ==
+        ResolvedFetchService::kRamContent);
+
+  // Incomplete column coverage (rows_written == 0) must fall back to RAM.
+  auto partial_cols = in;
+  partial_cols.scaled.rows_written = 0;
+  CHECK(ClassifyResolvedFetch(partial_cols) ==
+        ResolvedFetchService::kRamContent);
+}
+
+TEST_CASE(
+    "Exact cover refuses strip-padded taller snapshot so scaled cover fits",
+    "[metal][draw_resolution_scale]") {
+  // 1280x704 resolve living in a 1280x720 strip-padded RGBA8Unorm snapshot
+  // (Far Cry 3): ExactCover receives rt_height=0 (snapshot height != rt.height)
+  // so it refuses the un-fitted 720-row texture and lets ScaledCover fit 704.
+  ResolvedFetchServiceInputs in{};
+  in.has_resolved_target = true;
+  in.exact.rt_is_depth = false;
+  in.exact.color_bridge = false;
+  in.exact.ram_backed = true;
+  in.exact.full_rect = true;
+  in.exact.is_signed = false;
+  in.exact.snapshot_is_rgba8unorm = true;
+  in.exact.fetch_format = xenos::TextureFormat::k_8_8_8_8;
+  in.exact.fetch_tiled = true;
+  in.exact.fetch_dimension = xenos::DataDimension::k2DOrStacked;
+  in.exact.fetch_width = 1280;
+  in.exact.fetch_height = 704;
+  in.exact.fetch_pitch_texels = 1280;
+  in.exact.rt_width = 1280;
+  in.exact.rt_height = 0;  // backing snapshot is 720 != registered 704
+  in.exact.fetch_endianness = 2;
+  in.exact.wb_endian = 2;
+
+  in.scaled = EligibleScaledCover();
+  in.scaled.fetch_width = 1280;
+  in.scaled.fetch_height = 704;
+  in.scaled.fetch_pitch_texels = 1280;
+  in.scaled.snapshot_width = 1280;
+  in.scaled.snapshot_height = 720;
+  in.scaled.rows_written = 704;
+  in.scaled.allow_taller_snapshot = true;
+
+  CHECK(ClassifyResolvedFetch(in) ==
+        ResolvedFetchService::kScaledCoverSnapshot);
+  CHECK(metal::ScaledCoverNeedsFit(in.scaled));
+
+  // At 1x, falls back to exact 1280x704 RAM rather than sampling 720 rows.
+  auto at_1x = in;
+  at_1x.scaled.scaled_session = false;
+  CHECK(ClassifyResolvedFetch(at_1x) == ResolvedFetchService::kRamContent);
+}
+
+TEST_CASE("Strip parent skips narrower inner snapshot inside a 1280x720 buffer",
+          "[metal][draw_resolution_scale]") {
+  // GTA V resolves a 352x344 cell-phone sub-rect at 0x05CDF000 inside the
+  // 1280x720 G-buffer 0 at 0x05B0A000. Strip 1 (1280x336 at 0x05CEA000) is
+  // 0xB000 bytes (32 * 352 * 4) past 0x05CDF000 and 0x1E0000 bytes
+  // (384 * 1280 * 4) past 0x05B0A000. Matching geometry inside the loop skips
+  // the 352-wide snapshot so 0x05CEA000 still joins 0x05B0A000 at y=384.
+  constexpr uint64_t kRgba8 = 70;
+  constexpr uint64_t kR16F = 25;
+  metal::StripParentCandidate phone{0x05CDF000u, 352u, 344u, kRgba8, 4u};
+  metal::StripParentCandidate gbuf0{0x05B0A000u, 1280u, 720u, kRgba8, 4u};
+
+  uint32_t y = 0;
+  // Without geometry matching, the 352-wide phone snapshot falsely matches at
+  // y=32 (which the caller then rejects by width, abandoning the search).
+  CHECK(metal::StripParentMatches(phone, 0x05CEA000u, kRgba8, 1280u, 336u,
+                                  /*match_format=*/true,
+                                  /*match_geometry=*/false, &y));
+  CHECK(y == 32u);
+
+  // With geometry matching, the 352-wide phone snapshot is skipped and the
+  // 1280-wide G-buffer parent matches at y=384.
+  CHECK_FALSE(metal::StripParentMatches(phone, 0x05CEA000u, kRgba8, 1280u, 336u,
+                                        /*match_format=*/true,
+                                        /*match_geometry=*/true, &y));
+  CHECK(metal::StripParentMatches(gbuf0, 0x05CEA000u, kRgba8, 1280u, 336u,
+                                  /*match_format=*/true,
+                                  /*match_geometry=*/true, &y));
+  CHECK(y == 384u);
+
+  // A strip that overflows the parent's height (including dest offset_y) is
+  // skipped rather than falsely matched.
+  CHECK_FALSE(metal::StripParentMatches(gbuf0, 0x05CEA000u, kRgba8, 1280u, 344u,
+                                        /*match_format=*/true,
+                                        /*match_geometry=*/true, &y));
+
+  // Adjacent 16-bpp (2 B/texel) 256x256 shadow maps 0x20000 bytes apart do not
+  // falsely match as y=128 strips.
+  metal::StripParentCandidate shadow0{0x04C72000u, 256u, 256u, kR16F, 2u};
+  CHECK_FALSE(metal::StripParentMatches(shadow0, 0x04C92000u, kR16F, 256u, 256u,
+                                        /*match_format=*/true,
+                                        /*match_geometry=*/true, &y));
 }
 
 }  // namespace test

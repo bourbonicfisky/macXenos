@@ -1,0 +1,9 @@
+# macXenos built-in per-title config: LEGO The Lord of the Rings (5752081D).
+# Same TT Games engine as LEGO Marvel Super Heroes (57520835): vertex shaders
+# export to memory with a render target bound (MetalMemexportUnrouted
+# class=rasterizing-vertex). With that export class off (the Metal default),
+# character and scene geometry breaks into polygon shards. Routed, the prologue
+# battle and HUD render clean at 30.0 fps with 0 unrouted exports and 0 faults
+# (Mac Studio, release/1.2 99525222e, 2026-12-08).
+[GPU]
+metal_memexport_raster = true

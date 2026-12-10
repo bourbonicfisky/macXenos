@@ -255,7 +255,11 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   void MarkCurrentRasterTargetsWritten(uint32_t color_write_mask,
                                        bool depth_or_stencil_written,
                                        uint32_t host_y0 = 0,
-                                       uint32_t host_y1 = UINT32_MAX);
+                                       uint32_t host_y1 = UINT32_MAX,
+                                       uint32_t host_x0 = 0,
+                                       bool half_pixel_offset_fill_draw = false,
+                                       bool half_pixel_offset_clears_origin = false,
+                                       bool half_tile_x_hpo_fill = false);
   // Pack census: classifies the materialized tiles this draw touches first
   // (see PackCensus::fate_*). `color_read_mask` has a bit per color slot
   // (1 << rt) whose old content the draw can observe; `full_width` is false
@@ -332,7 +336,18 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       uint64_t dest_pixel_format, uint32_t width, uint32_t height,
       uint32_t dest_y_offset, float exp_bias_scale,
       uint32_t dest_x_offset = 0, uint32_t dest_int_bits = 0,
-      uint32_t depth_pass_direction = 0);
+      uint32_t depth_pass_direction = 0, bool fill_half_pixel_offset = false);
+  // Draw resolution scaling: resolve raw packed D24S8/D24FS8 depth+stencil
+  // words into an RGBA8Unorm snapshot texture at host draw-resolution scale,
+  // reading either the active direct depth+stencil attachment or canonical
+  // EDRAM. Used when a title restores depth+stencil by sampling the resolved
+  // depth buffer as k_8_8_8_8 color (Far Cry 3, GTA IV).
+  bool ResolveCanonicalDepthRawRgba8ToSnapshot(
+      const void* command_buffer, uint32_t base_tiles, uint32_t pitch_tiles,
+      uint32_t msaa_samples, uint32_t format, uint32_t source_x,
+      uint32_t source_y, uint32_t sample_select, void* dest_snapshot,
+      uint32_t width, uint32_t height, uint32_t dest_y_offset,
+      uint32_t dest_x_offset = 0, bool fill_half_pixel_offset = false);
   // Zero-copy RT-to-snapshot texture swap for full-surface 1:1 direct color
   // resolves that immediately clear the source RT (resolve_info.IsClearingColor).
   // Swaps backing MTLTexture views in O(1) with zero GPU work or copy bandwidth.
@@ -452,7 +467,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       void* dest_snapshot, uint64_t dest_pixel_format, uint32_t dest_y_offset,
       void* destination_buffer, uint32_t width, uint32_t height,
       const CanonicalScatterDest& scatter, uint32_t dest_number = 0,
-      ResolveForward* forward = nullptr);
+      ResolveForward* forward = nullptr, bool fill_half_pixel_offset = false);
   bool ResolveCanonicalDepthFused(
       const void* command_buffer, uint32_t base_tiles, uint32_t pitch_tiles,
       uint32_t msaa_samples, uint32_t format, uint32_t source_x,
@@ -460,7 +475,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       uint32_t dest_y_offset, uint32_t depth_pass_direction,
       void* destination_buffer, uint32_t width, uint32_t height,
       uint32_t dest_endian, const CanonicalScatterDest& scatter,
-      ResolveForward* forward = nullptr);
+      ResolveForward* forward = nullptr, bool fill_half_pixel_offset = false);
   struct SnapshotScatterParams {
     uint32_t width;
     uint32_t height;
@@ -539,18 +554,29 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // snapshots. `base` is the destination's x = 0 base; width is its pitch.
   void* EnsureAssemblySnapshot(uint32_t base, uint32_t width, uint32_t height,
                                uint64_t pixel_format);
+  // Draw resolution scaling: exact-sized RGBA8Unorm companion snapshot holding
+  // raw packed D24S8/D24FS8 words of a depth resolve, isolated from color and
+  // R32Float depth snapshots by kRawDepthSnapshotKeyFlag.
+  void* EnsureRawDepthSnapshot(uint32_t base, uint32_t width, uint32_t height);
   void* GetResolveSnapshot(uint32_t dest_base) const;
   // The snapshot of `pixel_format` that holds `dest_base` a whole number of
   // rows below its own base: the parent a later vertical strip joins. A
   // buffer's address says nothing about what it holds: Grand Theft Auto V
   // cycles three 1280x720 buffers that each take the scene depth (as 384 +
   // 336 row tiles) in one frame and the final colour in another, so a colour
-  // snapshot and a depth snapshot share a base. The first one found was the
-  // answer whatever its format, the depth strip was then refused as a
-  // mismatch, and the depth texture kept its first 384 rows only.
-  // XE_METAL_STRIP_PARENT_FORMAT=0 restores the search without the format.
+  // snapshot and a depth snapshot share a base. It also resolves sub-rectangles
+  // (e.g. the 352x344 cell phone rect at 05CDF000) inside a 1280x720 G-buffer
+  // range whose offset to strip 1 (05CEA000) is an exact multiple of the
+  // smaller snapshot's row pitch (32 rows). Filtering by format, `strip_width`
+  // and `strip_height` fit inside the loop prevents a mismatched snapshot in
+  // unordered-map order from hiding the real parent.
+  // XE_METAL_STRIP_PARENT_FORMAT=0 restores the search without format matching;
+  // XE_METAL_STRIP_PARENT_GEOMETRY=0 restores the search without width/height
+  // matching.
   void* FindContainingSnapshot(uint32_t dest_base, uint64_t pixel_format,
-                               uint32_t* y_offset_out) const;
+                               uint32_t* y_offset_out,
+                               uint32_t strip_width = 0,
+                               uint32_t strip_height = 0) const;
   // A resolve that FindContainingSnapshot did not place, whose destination
   // starts a whole number of rows into a snapshot of the same width and
   // format (at its end, or inside its padding) and runs past its bottom, is
@@ -567,8 +593,8 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // returns it and the tile's texel position, or nullptr.
   void* FindContainingDepthTileSnapshot(uint32_t dest_base, uint32_t pitch,
                                         uint32_t width, uint32_t height,
-                                        uint32_t* x_out,
-                                        uint32_t* y_out) const;
+                                        uint32_t* x_out, uint32_t* y_out,
+                                        uint32_t* parent_base_out = nullptr) const;
 
   // Frees textures retired mid-frame (a snapshot that had to grow). They cannot
   // be released at retire time because draws already encoded into the open frame
@@ -902,6 +928,38 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     // Cached MTLPixelFormatX32_Stencil8 view of texture_ (msaa=false) or
     // msaa_texture_ (msaa=true). Non-owning pointer; retired on grow/destroy.
     void* EnsureStencilView(bool msaa);
+    // Bit 0: origin column [0, scale.x >> 1) was written with D3D9 half-pixel
+    // offset (kD3DZero) and needs subpixel fill when packed or directly
+    // resolved. Bit 1: same for origin row [0, scale.y >> 1). Bit 2: every
+    // 40-guest-pixel half-tile X boundary [40*scale.x*k, +scale.x>>1) needs
+    // fill (color-aliased depth+stencil strip restores).
+    uint8_t half_pixel_offset_fill_axes() const {
+      return half_pixel_offset_fill_axes_;
+    }
+    void set_half_pixel_offset_fill_axes(uint8_t axes) {
+      half_pixel_offset_fill_axes_ = axes & 7u;
+    }
+    void UpdateHalfPixelOffsetFillAxes(bool covers_x0, bool covers_y0,
+                                       bool d3d_zero_hpo, bool clears_origin,
+                                       bool half_tile_x_fill = false) {
+      if (covers_x0) {
+        if (d3d_zero_hpo) {
+          half_pixel_offset_fill_axes_ |= 1u;
+        } else if (clears_origin) {
+          half_pixel_offset_fill_axes_ &= uint8_t(~(1u | 4u));
+        }
+      }
+      if (covers_y0) {
+        if (d3d_zero_hpo) {
+          half_pixel_offset_fill_axes_ |= 2u;
+        } else if (clears_origin) {
+          half_pixel_offset_fill_axes_ &= uint8_t(~2u);
+        }
+      }
+      if (d3d_zero_hpo && half_tile_x_fill) {
+        half_pixel_offset_fill_axes_ |= 4u;
+      }
+    }
 
    private:
     void RetireStencilView(void*& view);
@@ -914,6 +972,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint32_t msaa_texture_height_ = 0;
     void* stencil_view_ = nullptr;       // id<MTLTexture>, retained.
     void* msaa_stencil_view_ = nullptr;  // id<MTLTexture>, retained.
+    uint8_t half_pixel_offset_fill_axes_ = 0;
     void* array_view_ = nullptr;         // id<MTLTexture> 2DArray view of texture_.
     // Non-owning pointers into cache_.vrs_map_cache_ while this RT holds
     // hardware VRS physical-space content.
@@ -1492,6 +1551,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // XE_METAL_SNAPSHOT_COMPUTE: compute twins of the snapshot resolve passes.
   void* canonical_color_snapshot_cs_pipeline_ = nullptr;
   void* canonical_depth_snapshot_cs_pipeline_ = nullptr;
+  void* canonical_depth_raw_rgba8_cs_pipeline_ = nullptr;
   // Direct colour resolve: the source attachment and texture while a scope
   // is open, and the 8 variant kernels (index = (raw<<2) | (is64<<1) | ms).
   void* direct_color_source_ = nullptr;   // MetalRenderTarget*
@@ -1524,6 +1584,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   void* direct_depth_stencil_ = nullptr;  // id<MTLTexture>, retained
   bool direct_depth_ms_ = false;
   void* direct_depth_cs_pipelines_[2] = {};
+  void* direct_depth_raw_rgba8_cs_pipelines_[2] = {};
   void* direct_depth_raw_pipelines_[2] = {};
   void* direct_depth_raw_fwd_pipelines_[2] = {};
   void* direct_depth_fused_pipelines_[2] = {};
@@ -1669,6 +1730,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>>
       snapshot_strip_heights_;
   static constexpr uint64_t kAssemblySnapshotKeyFlag = uint64_t(1) << 40;
+  static constexpr uint64_t kRawDepthSnapshotKeyFlag = uint64_t(1) << 41;
   // The snapshot texture at `snap_key`, created or replaced (exact-size reuse,
   // in-flight-safe retirement) at the draw resolution scale.
   static bool SnapshotComputeEnabled();

@@ -133,6 +133,8 @@ class EmulatorWindow {
   void SetFullscreen(bool fullscreen);
   void ToggleFullscreen();
   void SetInitializingShaderStorage(bool initializing);
+  void ShowSlowDiskNotification(double mb_per_sec,
+                                const std::string& storage_location);
 
   void TakeScreenshot();
   void ExportScreenshot(const xe::ui::RawImage& image, bool notify = true,

@@ -108,6 +108,7 @@ extern "C" void objc_autoreleasePoolPop(void*);
 
 DECLARE_int32(draw_resolution_scale_x);
 DECLARE_int32(draw_resolution_scale_y);
+DECLARE_bool(resolve_resolution_scale_fill_half_pixel_offset);
 
 DEFINE_bool(
     metal_present_format_convert, true,
@@ -600,19 +601,10 @@ bool MetalTessellationGateOn() {
 // exactly -- rasterizing producers still rasterize, their exports stay
 // unrouted, and the unconditional gap report keeps counting them.
 bool MetalMemexportRasterGateOn() {
-  static const bool s_gate_on = [] {
+  static const int s_env = [] {
     const char* value = std::getenv("XE_METAL_MEMEXPORT_RASTER");
     if (!value || !value[0]) {
-      // Unset: the option. on / off, or auto = the title's hint (per-title
-      // files set it for the titles that need the route). Anything else
-      // reads as auto.
-      const std::string& mode = cvars::metal_memexport_raster_mode;
-      bool on = mode == "on"    ? true
-                : mode == "off" ? false
-                                : cvars::metal_memexport_raster;
-      XELOGI("Metal rasterizing memexport: mode={} title={} -> {}", mode,
-             cvars::metal_memexport_raster, on ? "on" : "off");
-      return on;
+      return -1;
     }
     MetalMemexportRasterGate gate = ParseMetalMemexportRasterGate(value);
     if (gate == MetalMemexportRasterGate::kMalformed) {
@@ -621,31 +613,59 @@ bool MetalMemexportRasterGateOn() {
           "(use 0 or 1)",
           value);
     }
-    return MetalMemexportRasterGateEngaged(gate);
+    return MetalMemexportRasterGateEngaged(gate) ? 1 : 0;
   }();
-  return s_gate_on;
+  bool on;
+  if (s_env >= 0) {
+    on = s_env == 1;
+  } else {
+    // Unset: the option. on / off, or auto = the title's hint (per-title
+    // files set it for the titles that need the route). Anything else reads
+    // as auto. Evaluated dynamically so live Settings changes take effect.
+    const std::string& mode = cvars::metal_memexport_raster_mode;
+    on = mode == "on"    ? true
+         : mode == "off" ? false
+                         : cvars::metal_memexport_raster;
+  }
+  static int s_logged = -1;
+  if (s_logged != int(on)) {
+    s_logged = int(on);
+    if (s_env >= 0) {
+      XELOGI("Metal rasterizing memexport: env={} -> {}", s_env,
+             on ? "on" : "off");
+    } else {
+      XELOGI("Metal rasterizing memexport: mode={} title={} -> {}",
+             cvars::metal_memexport_raster_mode, cvars::metal_memexport_raster,
+             on ? "on" : "off");
+    }
+  }
+  return on;
 }
 
 // Pixel-stage memexport gate (default on): metal_memexport_pixel, with
 // XE_METAL_MEMEXPORT_PIXEL=0/1 overriding; malformed values keep the option.
 bool MetalMemexportPixelGateOn() {
-  static const bool s_gate_on = [] {
+  static const int s_env = [] {
     const char* value = std::getenv("XE_METAL_MEMEXPORT_PIXEL");
-    bool on = cvars::metal_memexport_pixel;
-    if (value && value[0]) {
-      if ((value[0] == '0' || value[0] == '1') && !value[1]) {
-        on = value[0] == '1';
-      } else {
-        XELOGW(
-            "XE_METAL_MEMEXPORT_PIXEL='{}' is malformed; keeping "
-            "metal_memexport_pixel={} (use 0 or 1)",
-            value, on);
-      }
+    if (!value || !value[0]) {
+      return -1;
     }
-    XELOGI("Metal pixel-stage memexport: {}", on ? "on" : "off");
-    return on;
+    if ((value[0] == '0' || value[0] == '1') && !value[1]) {
+      return value[0] - '0';
+    }
+    XELOGW(
+        "XE_METAL_MEMEXPORT_PIXEL='{}' is malformed; keeping "
+        "metal_memexport_pixel={} (use 0 or 1)",
+        value, cvars::metal_memexport_pixel);
+    return -1;
   }();
-  return s_gate_on;
+  const bool on = s_env >= 0 ? s_env == 1 : cvars::metal_memexport_pixel;
+  static int s_logged = -1;
+  if (s_logged != int(on)) {
+    s_logged = int(on);
+    XELOGI("Metal pixel-stage memexport: {}", on ? "on" : "off");
+  }
+  return on;
 }
 
 // Pixel-stage memexport from a draw that binds NO render target (default on;
@@ -3457,7 +3477,8 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
   // by a cache clear returns to a valid resource rather than an empty entry.
   texture_cache_->SetNullTexture(null_texture_);
   texture_cache_->SetSnapshotFitBlitter(
-      [this](void* src, void* dst, uint32_t width, uint32_t height) {
+      [this](void* src, void* dst, uint32_t width, uint32_t height,
+             bool prefilter) {
         if (!src || !dst || !width || !height) {
           return false;
         }
@@ -3467,14 +3488,79 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
         if (!cb) {
           return false;
         }
+        id<MTLTexture> src_tex = (__bridge id<MTLTexture>)src;
+        id<MTLTexture> dst_tex = (__bridge id<MTLTexture>)dst;
+        const uint32_t prefilter_mode =
+            metal::MetalScaledSnapshotFitPrefilterMode();
+        if (prefilter && prefilter_mode > 0u &&
+            (draw_resolution_scale_x_ > 1u || draw_resolution_scale_y_ > 1u) &&
+            src_tex.textureType == MTLTextureType2DArray &&
+            dst_tex.textureType == MTLTextureType2DArray &&
+            (dst_tex.usage & MTLTextureUsageShaderWrite)) {
+          if (!snapshot_fit_prefilter_pso_) {
+            NSError* err = nil;
+            id<MTLLibrary> lib = [src_tex.device
+                newLibraryWithSource:
+                    [NSString stringWithUTF8String:
+                                  metal::kMetalSnapshotFitPrefilterMsl]
+                             options:nil
+                               error:&err];
+            id<MTLFunction> fn =
+                lib ? [lib newFunctionWithName:@"snapshot_fit_prefilter_cs"]
+                    : nil;
+            id<MTLComputePipelineState> pso =
+                fn ? [src_tex.device newComputePipelineStateWithFunction:fn
+                                                                   error:&err]
+                   : nil;
+            if (pso) {
+              snapshot_fit_prefilter_pso_ = (__bridge_retained void*)pso;
+            } else {
+              XELOGW("MetalSnapshotFitPrefilter: pipeline failed: {}",
+                     err ? err.localizedDescription.UTF8String : "?");
+            }
+          }
+          if (snapshot_fit_prefilter_pso_) {
+            const metal::MetalScaledSnapshotFitPrefilterParams params{
+                width,
+                height,
+                metal::MetalScaledSnapshotFitPrefilterOffset(
+                    draw_resolution_scale_x_, prefilter_mode),
+                metal::MetalScaledSnapshotFitPrefilterOffset(
+                    draw_resolution_scale_y_, prefilter_mode),
+            };
+            id<MTLComputePipelineState> pso =
+                (__bridge id<MTLComputePipelineState>)
+                    snapshot_fit_prefilter_pso_;
+            id<MTLComputeCommandEncoder> comp = [cb computeCommandEncoder];
+            comp.label = @"texcache:snapshot-fit-prefilter";
+            [comp setComputePipelineState:pso];
+            [comp setTexture:src_tex atIndex:0];
+            [comp setTexture:dst_tex atIndex:1];
+            [comp setBytes:&params length:sizeof(params) atIndex:0];
+            const NSUInteger tw = pso.threadExecutionWidth;
+            const NSUInteger th = std::max<NSUInteger>(
+                1, pso.maxTotalThreadsPerThreadgroup / tw);
+            [comp dispatchThreads:MTLSizeMake(width, height, 1)
+                threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
+            [comp endEncoding];
+            static uint64_t s_pf_count = 0;
+            if (++s_pf_count == 1u) {
+              XELOGI("MetalSnapshotFitPrefilter: engaged mode={} {}x{} "
+                     "offset=({:.2f},{:.2f})",
+                     prefilter_mode, width, height, params.offset_x,
+                     params.offset_y);
+            }
+            return true;
+          }
+        }
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
         blit.label = @"texcache:snapshot-fit";
-        [blit copyFromTexture:(__bridge id<MTLTexture>)src
+        [blit copyFromTexture:src_tex
                   sourceSlice:0
                   sourceLevel:0
                  sourceOrigin:MTLOriginMake(0, 0, 0)
                    sourceSize:MTLSizeMake(width, height, 1)
-                    toTexture:(__bridge id<MTLTexture>)dst
+                    toTexture:dst_tex
              destinationSlice:0
              destinationLevel:0
             destinationOrigin:MTLOriginMake(0, 0, 0)];
@@ -3628,6 +3714,7 @@ void MetalCommandProcessor::ShutdownDrawResources() {
   release(null_texture_);
   release(null_sampler_);
   release(snapshot_zero_buffer_);
+  release(snapshot_fit_prefilter_pso_);
   for (auto& pair : depth_stencil_states_) {
     release(pair.second);
   }
@@ -14085,6 +14172,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   pending_pass_bound_ = pass_bound;
   // Host scissor rows of this draw (pack census dirty rows); whole range
   // until the scissor is applied below.
+  uint32_t draw_host_x0 = 0;
   uint32_t draw_host_y0 = 0, draw_host_y1 = UINT32_MAX;
   bool draw_full_width = true;  // the scissor spans the render width
   // Attribution aid: XE_METAL_PASS_SPLIT_EVERY=<n> ends the open pass every n
@@ -14206,6 +14294,48 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   }
 
   // --- Marshal the constant buffers (b0-b4), matching the D3D12 backend. ---
+  // Color-aliased D24S8/D24FS8 depth+stencil restore at draw resolution scale
+  // (e.g. Far Cry 3's 32 40-guest-pixel half-tile-swapped strips sampling the
+  // resolved depth target as point-filtered k_8_8_8_8 color): skipping the
+  // even-scale +0.5 host-pixel shift keeps UV sampling dead-center on every
+  // host texel of the scaled raw depth snapshot, and bit 2 of
+  // half_pixel_offset_fill_axes fills the overhanging [40*S*k, +S>>1) columns.
+  // XE_METAL_DEPTH_RESTORE_HALF_TILE_HPO=0 rolls back both adjustments.
+  bool is_color_depth_restore = false;
+  if ((draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) &&
+      texture_cache_ && pixel_shader &&
+      prim_type == xenos::PrimitiveType::kRectangleList && index_count > 3 &&
+      normalized_color_mask == 0xFu && !norm_depth.z_enable &&
+      !norm_depth.z_write_enable && !norm_depth.stencil_enable) {
+    static const bool s_depth_restore_half_tile_hpo =
+        metal::ParseMetalEnvironmentFlag(
+            std::getenv("XE_METAL_DEPTH_RESTORE_HALF_TILE_HPO"), true);
+    if (s_depth_restore_half_tile_hpo &&
+        regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[0])
+                .color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8) {
+      const auto& ps_bindings =
+          pixel_shader->GetTextureBindingsAfterTranslation();
+      if (!ps_bindings.empty()) {
+        uint32_t single_fc = ps_bindings[0].fetch_constant;
+        bool single_texture = true;
+        for (size_t i = 1; i < ps_bindings.size(); ++i) {
+          if (ps_bindings[i].fetch_constant != single_fc) {
+            single_texture = false;
+            break;
+          }
+        }
+        if (single_texture) {
+          auto f0 = regs.GetTextureFetch(single_fc);
+          if (f0.format == xenos::TextureFormat::k_8_8_8_8 &&
+              f0.mag_filter == xenos::TextureFilter::kPoint &&
+              f0.min_filter == xenos::TextureFilter::kPoint &&
+              texture_cache_->IsResolvedDepthTarget(f0.base_address << 12)) {
+            is_color_depth_restore = true;
+          }
+        }
+      }
+    }
+  }
   MetalUploadAllocation system_alloc{};
   DxbcShaderTranslator::SystemConstants system_constants;
   std::memset(&system_constants, 0, sizeof(system_constants));
@@ -14251,6 +14381,9 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     // sample point. Host NDC Y points up (Metal's viewport maps +1 to the top
     // row), so moving down is a negative Y offset.
     for (uint32_t i = 0; i < 2; ++i) {
+      if (is_color_depth_restore) {
+        break;
+      }
       float shift = metal::MetalScaledPixelShiftHostPixels(
           i ? draw_resolution_scale_y_ : draw_resolution_scale_x_);
       if (shift != 0.0f && viewport_info.xy_extent[i]) {
@@ -14905,6 +15038,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         std::memcpy(fs.scissor, scissor_values, sizeof(scissor_values));
         fs.scissor_valid = true;
       }
+      draw_host_x0 = uint32_t(metal_scissor.x);
       draw_host_y0 = uint32_t(metal_scissor.y);
       draw_host_y1 = uint32_t(metal_scissor.y + metal_scissor.height);
       draw_full_width = metal_scissor.x == 0 &&
@@ -16568,10 +16702,47 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
               index_count <= 6,
           draw_host_y0, draw_host_y1);
     }
+    const bool d3d_zero_hpo =
+        cvars::half_pixel_offset &&
+        cvars::resolve_resolution_scale_fill_half_pixel_offset &&
+        regs.Get<reg::PA_SU_VTX_CNTL>().pix_center ==
+            xenos::PixelCenter::kD3DZero &&
+        !regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable;
+    bool hpo_clears_origin =
+        !d3d_zero_hpo &&
+        !(pixel_shader && pixel_shader->kills_pixels()) &&
+        !regs.Get<reg::RB_COLORCONTROL>().alpha_test_enable &&
+        !norm_depth.stencil_enable &&
+        !(norm_depth.z_enable &&
+          norm_depth.zfunc != xenos::CompareFunction::kAlways) &&
+        (prim_type == xenos::PrimitiveType::kRectangleList || index_count <= 6);
+    if (hpo_clears_origin && normalized_color_mask) {
+      for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+        const uint32_t rt_mask = (normalized_color_mask >> (i * 4)) & 0xFu;
+        if (!rt_mask) {
+          continue;
+        }
+        auto blend = regs.Get<reg::RB_BLENDCONTROL>(
+            reg::RB_BLENDCONTROL::rt_register_indices[i]);
+        const bool replace =
+            rt_mask == 0xFu &&
+            blend.color_srcblend == xenos::BlendFactor::kOne &&
+            blend.color_destblend == xenos::BlendFactor::kZero &&
+            blend.color_comb_fcn == xenos::BlendOp::kAdd &&
+            blend.alpha_srcblend == xenos::BlendFactor::kOne &&
+            blend.alpha_destblend == xenos::BlendFactor::kZero &&
+            blend.alpha_comb_fcn == xenos::BlendOp::kAdd;
+        if (!replace) {
+          hpo_clears_origin = false;
+          break;
+        }
+      }
+    }
     render_target_cache_->MarkCurrentRasterTargetsWritten(
         normalized_color_mask,
         norm_depth.z_write_enable || norm_depth.stencil_enable, draw_host_y0,
-        draw_host_y1);
+        draw_host_y1, draw_host_x0, d3d_zero_hpo, hpo_clears_origin,
+        is_color_depth_restore);
   };
 
   // Post-encode memexport publication, shared by every draw path that can
@@ -17928,8 +18099,12 @@ bool MetalCommandProcessor::IssueCopy() {
             break;
         }
         uint32_t strip_y_offset = 0;
+        const uint32_t strip_dest_offset_y =
+            uint32_t(resolve_info.copy_dest_coordinate_info.offset_y_div_8)
+            << 3;
         void* parent_snap = render_target_cache_->FindContainingSnapshot(
-            resolve_info.copy_dest_base, dest_pixel_format, &strip_y_offset);
+            resolve_info.copy_dest_base, dest_pixel_format, &strip_y_offset, rw,
+            rh + strip_dest_offset_y);
         // Half-pass placement audit (XE_METAL_RESOLVE_LOG=1): the guest splits
         // 720p into EDRAM-capacity halves; each half's resolve must land at
         // its own dest rows. Log the raw placement inputs for big resolves.
@@ -18289,6 +18464,7 @@ bool MetalCommandProcessor::IssueCopy() {
                              .copy_sample_select);
             if (direct_color && resolve_info.IsClearingColor() &&
                 !parent_snap && strip_y_offset == 0u && !array_dest &&
+                resolve_info.color_edram_info.fill_half_pixel_offset == 0 &&
                 render_target_cache_->TrySwapDirectColorResolveSnapshot(
                     resolve_info.copy_dest_base,
                     resolve_info.color_edram_info.format, src_x, src_y,
@@ -18309,7 +18485,9 @@ bool MetalCommandProcessor::IssueCopy() {
                            resolve_info.copy_dest_info.copy_dest_swap != 0,
                            canonical_raw_copy, snap, dest_pixel_format, rw, rh,
                            strip_y_offset, exp_bias_scale, /*dest_x_offset=*/0,
-                           dest_int_bits);
+                           dest_int_bits, /*depth_pass_direction=*/0,
+                           resolve_info.color_edram_info
+                                   .fill_half_pixel_offset != 0);
             }
           }
         } else if (snap) {
@@ -18394,7 +18572,9 @@ bool MetalCommandProcessor::IssueCopy() {
                       resolve_info.copy_dest_info.copy_dest_swap != 0,
                       canonical_raw_copy, assembly_snap, dest_pixel_format, rw,
                       rh, /*dest_y_offset=*/0, exp_bias_scale, assembly_x,
-                      dest_int_bits)) {
+                      dest_int_bits, /*depth_pass_direction=*/0,
+                      resolve_info.color_edram_info.fill_half_pixel_offset !=
+                          0)) {
                 assembly_snap = nullptr;
               }
             }
@@ -19014,7 +19194,9 @@ bool MetalCommandProcessor::IssueCopy() {
                             ? uint32_t(resolve_info.copy_dest_info
                                            .copy_dest_number)
                             : 0u,
-                        forwarding ? &forward : nullptr);
+                        forwarding ? &forward : nullptr,
+                        resolve_info.color_edram_info.fill_half_pixel_offset !=
+                            0);
                 if (writeback_encoded) {
                   color_snap_deferred_outer = false;
                 }
@@ -19036,7 +19218,8 @@ bool MetalCommandProcessor::IssueCopy() {
                     resolve_info.copy_dest_info.copy_dest_swap != 0,
                     canonical_raw_copy, snap, dest_pixel_format, rw, rh,
                     strip_y_offset, exp_bias_scale, /*dest_x_offset=*/0,
-                    dest_int_bits);
+                    dest_int_bits, /*depth_pass_direction=*/0,
+                    resolve_info.color_edram_info.fill_half_pixel_offset != 0);
                 color_snap_deferred_outer = false;
               }
               if (!writeback_encoded) {
@@ -19240,7 +19423,8 @@ bool MetalCommandProcessor::IssueCopy() {
               resolve_info.copy_dest_info.copy_dest_swap != 0,
               canonical_raw_copy, snap, dest_pixel_format, rw, rh,
               strip_y_offset, exp_bias_scale, /*dest_x_offset=*/0,
-              dest_int_bits);
+              dest_int_bits, /*depth_pass_direction=*/0,
+              resolve_info.color_edram_info.fill_half_pixel_offset != 0);
           color_snap_deferred_outer = false;
         }
       } else {
@@ -19281,9 +19465,11 @@ bool MetalCommandProcessor::IssueCopy() {
       // existing (full-height) snapshot, convert into that snapshot at the row
       // offset — shaders sample the FIRST strip's base as the whole buffer.
       uint32_t strip_y_offset = 0;
+      const uint32_t depth_strip_dest_offset_y =
+          uint32_t(resolve_info.copy_dest_coordinate_info.offset_y_div_8) << 3;
       void* parent_snap = render_target_cache_->FindContainingSnapshot(
           resolve_info.copy_dest_base, uint64_t(MTLPixelFormatR32Float),
-          &strip_y_offset);
+          &strip_y_offset, rw, rh + depth_strip_dest_offset_y);
       static const bool s_resolve_log_d =
           std::getenv("XE_METAL_RESOLVE_LOG") != nullptr;
       if (s_resolve_log_d) {
@@ -19331,13 +19517,15 @@ bool MetalCommandProcessor::IssueCopy() {
           !resolve_info.copy_dest_info.copy_dest_array &&
           !resolve_info.copy_dest_info.copy_dest_slice;
       uint32_t narrow_join_x = 0;
+      uint32_t narrow_parent_base = 0;
       if (narrow_piece) {
         // FindContainingSnapshot's linear row count assumed x = 0; find the
         // parent again by tile position.
         uint32_t tile_x = 0, tile_y = 0;
         parent_snap = render_target_cache_->FindContainingDepthTileSnapshot(
             resolve_info.copy_dest_base, piece_dest_pitch, rw,
-            rh + (uint32_t(piece_dest.offset_y_div_8) << 3), &tile_x, &tile_y);
+            rh + (uint32_t(piece_dest.offset_y_div_8) << 3), &tile_x, &tile_y,
+            &narrow_parent_base);
         strip_y_offset = tile_y;
         narrow_join_x = tile_x;
       }
@@ -19387,6 +19575,15 @@ bool MetalCommandProcessor::IssueCopy() {
       void* snap = parent_snap;
       bool is_new_snapshot = false;
       uint32_t strip_x_offset = narrow_join_x;
+      uint32_t raw_depth_base = 0;
+      uint32_t raw_depth_w = 0;
+      uint32_t raw_depth_h = 0;
+      if (narrow_piece && parent_snap && narrow_parent_base &&
+          strip_y_offset == 0) {
+        raw_depth_base = narrow_parent_base;
+        raw_depth_w = piece_dest_pitch;
+        raw_depth_h = rh;
+      }
       // Column-strip depth destination (2026-10-03, Viva Pinata title
       // screen): the guest resolves a 1280-pitch scene depth as two 640x720
       // columns, the second at the tiled address of x = 640, and samples the
@@ -19485,6 +19682,11 @@ bool MetalCommandProcessor::IssueCopy() {
               snap = column_snap;
               strip_x_offset = x;
               strip_y_offset = y;
+              if (!y) {
+                raw_depth_base = base0;
+                raw_depth_w = dest_pitch;
+                raw_depth_h = rh;
+              }
               // The x = 0 column (re)registers the parent base; a later column
               // is a join and must not register.
               is_new_snapshot = !x && !y;
@@ -19512,6 +19714,11 @@ bool MetalCommandProcessor::IssueCopy() {
             /*full_overwrite=*/true);
         is_new_snapshot = snap != nullptr;
         strip_y_offset = 0;
+        if (is_new_snapshot) {
+          raw_depth_base = resolve_info.copy_dest_base;
+          raw_depth_w = rw;
+          raw_depth_h = rh;
+        }
       }
       // Per-owner conversion (the span can be owned piecewise): depth owners
       // read directly, color owners (raw EDRAM bits, e.g. the restored trace
@@ -19615,7 +19822,8 @@ bool MetalCommandProcessor::IssueCopy() {
               /*dest_swap=*/false,
               /*raw_copy=*/false, snap, MTLPixelFormatR32Float, rw, rh,
               strip_y_offset, 1.0f, strip_x_offset, /*dest_int_bits=*/0,
-              last_depth_pass_direction_);
+              last_depth_pass_direction_,
+              resolve_info.depth_edram_info.fill_half_pixel_offset != 0);
         }
       } else if (snap) {
         resolved = render_target_cache_->ResolveDepthToSnapshot(
@@ -19790,7 +19998,9 @@ bool MetalCommandProcessor::IssueCopy() {
                         shared_memory_->GetBuffer(), rw, rh,
                         uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
                         depth_dest,
-                        depth_forward.texture ? &depth_forward : nullptr);
+                        depth_forward.texture ? &depth_forward : nullptr,
+                        resolve_info.depth_edram_info.fill_half_pixel_offset !=
+                            0);
                 if (writeback_encoded) {
                   depth_snap_deferred = false;
                 }
@@ -19812,7 +20022,8 @@ bool MetalCommandProcessor::IssueCopy() {
                     /*dest_swap=*/false,
                     /*raw_copy=*/false, snap, MTLPixelFormatR32Float, rw, rh,
                     strip_y_offset, 1.0f, strip_x_offset, /*dest_int_bits=*/0,
-                    last_depth_pass_direction_);
+                    last_depth_pass_direction_,
+                    resolve_info.depth_edram_info.fill_half_pixel_offset != 0);
                 depth_snap_deferred = false;
               }
               if (!writeback_encoded) {
@@ -19856,7 +20067,8 @@ bool MetalCommandProcessor::IssueCopy() {
                   /*dest_swap=*/false,
                   /*raw_copy=*/false, snap, MTLPixelFormatR32Float, rw, rh,
                   strip_y_offset, 1.0f, strip_x_offset, /*dest_int_bits=*/0,
-                  last_depth_pass_direction_);
+                  last_depth_pass_direction_,
+                  resolve_info.depth_edram_info.fill_half_pixel_offset != 0);
               depth_snap_deferred = false;
             }
             if (IssueCopyGpuResolveLog()) {
@@ -19992,8 +20204,49 @@ bool MetalCommandProcessor::IssueCopy() {
             /*dest_swap=*/false,
             /*raw_copy=*/false, snap, MTLPixelFormatR32Float, rw, rh,
             strip_y_offset, 1.0f, strip_x_offset, /*dest_int_bits=*/0,
-            last_depth_pass_direction_);
+            last_depth_pass_direction_,
+            resolve_info.depth_edram_info.fill_half_pixel_offset != 0);
         depth_snap_deferred = false;
+      }
+      // Draw resolution scaling: populate an exact-sized RGBA8Unorm companion
+      // holding the raw packed D24S8/D24FS8 depth+stencil words before
+      // EndDirectDepthResolve() so color-aliased k_8_8_8_8 restores read
+      // full-resolution depth and stencil instead of 1x guest RAM.
+      static const bool s_scaled_raw_depth_cover =
+          metal::ParseMetalEnvironmentFlag(
+              std::getenv("XE_METAL_SCALED_RAW_DEPTH_COVER"), true);
+      if (s_scaled_raw_depth_cover &&
+          (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) &&
+          resolved && raw_depth_base && raw_depth_w && raw_depth_h &&
+          strip_y_offset == 0 &&
+          render_target_cache_->sample_edram_raster_enabled() &&
+          !resolve_info.copy_dest_info.copy_dest_array &&
+          !resolve_info.copy_dest_info.copy_dest_slice) {
+        void* raw_depth_snap = render_target_cache_->EnsureRawDepthSnapshot(
+            raw_depth_base, raw_depth_w, raw_depth_h);
+        if (raw_depth_snap) {
+          PrepareTransferCommandBuffer(
+              uint32_t(metal::MetalTransferSite::kResolve));
+          if (render_target_cache_->ResolveCanonicalDepthRawRgba8ToSnapshot(
+                  frame_command_buffer_,
+                  resolve_info.depth_edram_info.base_tiles,
+                  resolve_info.depth_edram_info.pitch_tiles,
+                  uint32_t(resolve_info.depth_edram_info.msaa_samples),
+                  resolve_info.depth_edram_info.format,
+                  uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8)
+                      << 3,
+                  uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8)
+                      << 3,
+                  uint32_t(resolve_info.copy_dest_coordinate_info
+                               .copy_sample_select),
+                  raw_depth_snap, rw, rh, strip_y_offset, strip_x_offset,
+                  resolve_info.depth_edram_info.fill_half_pixel_offset != 0)) {
+            texture_cache_->SetResolvedTargetRawDepthTexture(
+                raw_depth_base, raw_depth_snap, raw_depth_w, raw_depth_h,
+                strip_x_offset, rw, is_new_snapshot,
+                uint32_t(resolve_info.copy_dest_info.copy_dest_endian));
+          }
+        }
       }
       render_target_cache_->EndDirectDepthResolve();
     }

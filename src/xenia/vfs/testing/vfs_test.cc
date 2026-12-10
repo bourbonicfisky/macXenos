@@ -24,6 +24,7 @@
 #include "xenia/vfs/devices/xcontent_container_device.h"
 #include "xenia/vfs/entry.h"
 #include "xenia/vfs/file.h"
+#include "xenia/vfs/slow_disk_monitor.h"
 
 #include "third_party/catch/include/catch.hpp"
 
@@ -450,6 +451,152 @@ TEST_CASE("Package license entries", "[xcontent_license]") {
   }
 
   cvars::honor_package_licenses = honor;
+}
+
+TEST_CASE("SlowDiskMonitor detects sustained slow reads without false alarms",
+          "[slow_disk]") {
+  constexpr uint64_t kKiB = 1024ULL;
+  constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+  constexpr uint64_t kMs = 1'000'000ULL;
+  constexpr uint64_t kSec = 1'000'000'000ULL;
+
+  SECTION("Fast reads never trigger") {
+    SlowDiskMonitor monitor;
+    uint64_t t = 1 * kSec;
+    // 350 MiB/s over 3 seconds of active reading.
+    for (int i = 0; i < 300; ++i) {
+      const uint64_t dt = 10 * kMs;
+      REQUIRE_FALSE(monitor.RecordRead(3500 * kKiB, t, t + dt).has_value());
+      t += dt;
+    }
+    REQUIRE_FALSE(monitor.is_triggered());
+  }
+
+  SECTION("Small fast metadata reads never false-trigger") {
+    SlowDiskMonitor monitor;
+    uint64_t t = 1 * kSec;
+    // 4 KiB taking 1 ms each (4 MiB/s effective if naively measured).
+    for (int i = 0; i < 5000; ++i) {
+      REQUIRE_FALSE(monitor.RecordRead(4 * kKiB, t, t + 1 * kMs).has_value());
+      t += 1 * kMs;
+    }
+    REQUIRE_FALSE(monitor.is_triggered());
+  }
+
+  SECTION("Sustained slow reads (~3.3 MiB/s) trigger once until Reset") {
+    SlowDiskMonitor monitor;
+    uint64_t t = 10 * kSec;
+    std::optional<SlowDiskReport> triggered;
+    // 1 MiB every 300 ms (~3.33 MiB/s) -> triggers at 7th read (2.1 s, 7 MiB).
+    for (int i = 0; i < 12; ++i) {
+      const uint64_t dt = 300 * kMs;
+      auto report = monitor.RecordRead(1 * kMiB, t, t + dt);
+      t += dt;
+      if (report) {
+        REQUIRE_FALSE(triggered.has_value());
+        triggered = report;
+      }
+    }
+    REQUIRE(triggered.has_value());
+    REQUIRE(monitor.is_triggered());
+    REQUIRE(triggered->mb_per_sec == Approx(10.0 / 3.0).margin(0.05));
+    REQUIRE(triggered->active_seconds == Approx(2.1).margin(0.01));
+
+    // Additional slow reads do not re-trigger before Reset().
+    REQUIRE_FALSE(monitor.RecordRead(1 * kMiB, t, t + 5 * kSec).has_value());
+
+    monitor.Reset();
+    REQUIRE_FALSE(monitor.is_triggered());
+    auto after_reset = monitor.RecordRead(4 * kMiB, t, t + 3 * kSec);
+    REQUIRE(after_reset.has_value());
+  }
+
+  SECTION("Severely stalled mount triggers at stalled_window_seconds") {
+    SlowDiskMonitor monitor;
+    uint64_t t = 1 * kSec;
+    // 16 KiB reads each stalling 250 ms (~0.06 MiB/s, < 4 MiB total).
+    std::optional<SlowDiskReport> triggered;
+    for (int i = 0; i < 20; ++i) {
+      auto report = monitor.RecordRead(16 * kKiB, t, t + 250 * kMs);
+      t += 250 * kMs;
+      if (report) {
+        triggered = report;
+        break;
+      }
+    }
+    REQUIRE(triggered.has_value());
+    REQUIRE(triggered->active_seconds == Approx(3.0).margin(0.01));
+    REQUIRE(triggered->mb_per_sec < 1.0);
+  }
+
+  SECTION("Overlapping concurrent reads do not double-count wall time") {
+    SlowDiskMonitor monitor;
+    // Two threads concurrently stream 3.75 MiB every 500 ms over 2.0 s ->
+    // 30 MiB total in 2.0 s wall time = 15 MiB/s (naive sum would be 4.0 s =
+    // 7.5 MiB/s and false-trigger).
+    uint64_t t = 1 * kSec;
+    for (int i = 0; i < 4; ++i) {
+      REQUIRE_FALSE(
+          monitor.RecordRead(3840 * kKiB, t, t + 500 * kMs).has_value());
+      REQUIRE_FALSE(
+          monitor.RecordRead(3840 * kKiB, t, t + 500 * kMs).has_value());
+      t += 500 * kMs;
+    }
+    REQUIRE_FALSE(monitor.is_triggered());
+
+    // Partial overlap across two threads: staggered 500 ms intervals over 2.0 s
+    // -> 24 MiB in 2.0 s = 12 MiB/s.
+    monitor.Reset();
+    REQUIRE_FALSE(
+        monitor.RecordRead(6 * kMiB, 10 * kSec, 10 * kSec + 750 * kMs)
+            .has_value());
+    REQUIRE_FALSE(
+        monitor.RecordRead(6 * kMiB, 10 * kSec + 250 * kMs, 11 * kSec)
+            .has_value());
+    REQUIRE_FALSE(
+        monitor.RecordRead(6 * kMiB, 11 * kSec, 11 * kSec + 750 * kMs)
+            .has_value());
+    REQUIRE_FALSE(
+        monitor.RecordRead(6 * kMiB, 11 * kSec + 250 * kMs, 12 * kSec)
+            .has_value());
+    REQUIRE_FALSE(monitor.is_triggered());
+  }
+
+  SECTION("Idle gap resets window so isolated hiccups do not accumulate") {
+    SlowDiskMonitor monitor;
+    // Two isolated 1.2 s slow bursts separated by 20 s of idle time.
+    REQUIRE_FALSE(
+        monitor.RecordRead(2 * kMiB, 1 * kSec, 2 * kSec + 200 * kMs)
+            .has_value());
+    REQUIRE_FALSE(
+        monitor.RecordRead(2 * kMiB, 25 * kSec, 26 * kSec + 200 * kMs)
+            .has_value());
+    REQUIRE_FALSE(monitor.is_triggered());
+  }
+
+  SECTION("Mid-session slowdown after a fast initial load is still caught") {
+    SlowDiskMonitor monitor;
+    // Fast initial load: 100 MiB in 2.0 s (50 MiB/s) -> resets window.
+    REQUIRE_FALSE(
+        monitor.RecordRead(100 * kMiB, 1 * kSec, 3 * kSec).has_value());
+    // Later slowdown: 6 MiB in 2.5 s (2.4 MiB/s) -> triggers immediately.
+    auto report =
+        monitor.RecordRead(6 * kMiB, 4 * kSec, 6 * kSec + 500 * kMs);
+    REQUIRE(report.has_value());
+    REQUIRE(report->mb_per_sec == Approx(2.4).margin(0.05));
+  }
+}
+
+TEST_CASE("FormatStorageLocation produces concise labels", "[slow_disk]") {
+  REQUIRE(FormatStorageLocation(
+              "/Volumes/NAS/Emulation/Xbox 360/Rock Band.iso") ==
+          "/Volumes/NAS");
+  REQUIRE(FormatStorageLocation("/Volumes/Plex/Game/default.xex") ==
+          "/Volumes/Plex");
+  REQUIRE(FormatStorageLocation("//fileserver/games/Halo3.iso") ==
+          "//fileserver/games");
+  REQUIRE(FormatStorageLocation("/Users/alex/Games/Halo3.iso") == "Games");
+  REQUIRE(FormatStorageLocation("").empty());
 }
 
 }  // namespace xe::vfs::test

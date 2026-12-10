@@ -8,6 +8,15 @@
 "description": "Enable cache mount",
 "changed": false
 },
+"warn_slow_disk": {
+"name": "warn_slow_disk",
+"category": "Storage",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Show a warning notification if game storage read speeds are low.",
+"changed": false
+},
 "jit_precompile_functions": {
 "name": "jit_precompile_functions",
 "category": "CPU",

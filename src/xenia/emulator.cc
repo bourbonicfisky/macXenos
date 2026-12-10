@@ -89,6 +89,10 @@ DECLARE_bool(enable_early_precompilation);
 DECLARE_bool(honor_package_licenses);
 
 DEFINE_bool(mount_cache, true, "Enable cache mount", "Storage");
+DEFINE_bool(
+    warn_slow_disk, true,
+    "Show a warning notification if game storage read speeds are low.",
+    "Storage");
 
 // Set by a title-to-title relaunch (XamLoaderLaunchTitle of a module in a
 // package the title opened from its disc with XamContentOpenFile). Internal;
@@ -424,9 +428,58 @@ X_STATUS Emulator::TerminateTitle() {
   title_id_ = std::nullopt;
   title_name_ = "";
   title_version_ = "";
+  game_mount_path_.clear();
+  ResetSlowDiskMonitor();
   kernel_state_->title_license_mask_ = 0;
   on_terminate();
   return X_STATUS_SUCCESS;
+}
+
+void Emulator::ResetSlowDiskMonitor() {
+  vfs::SlowDiskMonitorConfig config;
+  if (const char* env = std::getenv("XE_SLOW_DISK_THRESHOLD_MBPS");
+      env && *env) {
+    char* end = nullptr;
+    const double val = std::strtod(env, &end);
+    if (end != env && val > 0.0) {
+      config.threshold_mb_per_sec = val;
+    }
+  }
+  if (const char* env = std::getenv("XE_SLOW_DISK_MIN_SECONDS"); env && *env) {
+    char* end = nullptr;
+    const double val = std::strtod(env, &end);
+    if (end != env && val > 0.0) {
+      config.min_active_seconds = val;
+      config.stalled_window_seconds = std::max(val, 0.05);
+      config.min_window_bytes = 32ULL * 1024;
+    }
+  }
+  slow_disk_monitor_.Reset(config);
+  slow_disk_monitor_enabled_.store(cvars::warn_slow_disk,
+                                   std::memory_order_release);
+}
+
+void Emulator::RecordDiskRead(const vfs::Device* device, size_t bytes_read,
+                              uint64_t start_ns, uint64_t end_ns) {
+  if (!is_slow_disk_monitor_active() || !device || game_mount_path_.empty() ||
+      device->mount_path() != game_mount_path_) {
+    return;
+  }
+  const auto report =
+      slow_disk_monitor_.RecordRead(bytes_read, start_ns, end_ns);
+  if (!report) {
+    return;
+  }
+  const std::string location = vfs::FormatStorageLocation(launch_path_);
+  XELOGW(
+      "SlowDisk: game storage ({}) read speed is {:.1f} MB/s ({:.1f} MiB in "
+      "{:.1f}s) -- slow network or external drives can cause long loading "
+      "times and stuttering",
+      location.empty() ? xe::path_to_utf8(launch_path_) : location,
+      report->mb_per_sec,
+      static_cast<double>(report->total_bytes) / (1024.0 * 1024.0),
+      report->active_seconds);
+  on_slow_disk(report->mb_per_sec, location);
 }
 
 const std::unique_ptr<vfs::Device> Emulator::CreateVfsDevice(
@@ -515,6 +568,7 @@ X_STATUS Emulator::MountPath(const std::filesystem::path& path,
     XELOGE("Unable to register the input file to {}.", mount_path);
     return X_STATUS_NO_SUCH_FILE;
   }
+  game_mount_path_ = std::string(mount_path);
 
   file_system_->UnregisterSymbolicLink(kDefaultPartitionSymbolicLink);
   file_system_->UnregisterSymbolicLink(kDefaultGameSymbolicLink);
@@ -604,6 +658,8 @@ Emulator::FileSignatureType Emulator::GetFileSignature(
 X_STATUS Emulator::LaunchPath(const std::filesystem::path& path) {
   X_STATUS mount_result = X_STATUS_SUCCESS;
   launch_path_ = path;
+  game_mount_path_.clear();
+  ResetSlowDiskMonitor();
   kernel_state_->title_license_mask_ = 0;
 
   switch (GetFileSignature(path)) {
@@ -769,6 +825,7 @@ X_STATUS Emulator::LaunchDiscPackage(const std::filesystem::path& path,
   if (!file_system_->RegisterDevice(std::move(device))) {
     return X_STATUS_NO_SUCH_FILE;
   }
+  game_mount_path_ = std::string(kPackageMountPath);
   file_system_->UnregisterSymbolicLink(kDefaultPartitionSymbolicLink);
   file_system_->UnregisterSymbolicLink(kDefaultGameSymbolicLink);
   file_system_->RegisterSymbolicLink(kDefaultGameSymbolicLink,

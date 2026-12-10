@@ -38,6 +38,14 @@
 #include "xenia/gpu/metal/metal_dxil_store.h"
 #include "xenia/ui/metal/metal_provider.h"
 
+// Translator cvars that change the emitted DXBC for identical ucode. Declared
+// here rather than through their owners' headers (render_target_cache.h and
+// the DXBC translator units) to keep this file's dependencies narrow.
+DECLARE_bool(draw_resolution_scaled_texture_offsets);
+DECLARE_bool(use_fuzzy_alpha_epsilon);
+DECLARE_bool(dxbc_assume_unsigned_fetches);
+DECLARE_bool(dxbc_switch);
+
 // 3.6b — size-based bounds, configurable. Not age-based: a large title touched
 // rarely is the thing worth evicting, and its age says nothing about its cost.
 // One exact rollback switch per mechanism, so a regression bisects to one
@@ -319,7 +327,17 @@ MetalPipelineStorageIdentity ComputeMetalPipelineStorageIdentity(
     uint32_t implicit_lod : 2;
     // --texture_point_snap changes the emitted texture coordinates.
     uint32_t texture_point_snap : 1;
-    uint32_t reserved : 6;
+    // Translator cvars a per-title game config can set. Each encodes 1 only
+    // for its NON-default value, so identities written under defaults are
+    // unchanged and existing caches stay valid. Without these, GTA V's config
+    // (draw_resolution_scaled_texture_offsets = false at 2x/3x) was served
+    // metallibs translated with scaled offsets by an earlier session: 100%
+    // metallib hits, and the fix never reached the GPU.
+    uint32_t unscaled_texture_offsets : 1;
+    uint32_t fuzzy_alpha_epsilon : 1;
+    uint32_t assume_unsigned_fetches : 1;
+    uint32_t no_dxbc_switch : 1;
+    uint32_t reserved : 2;
   } schema = {};
   schema.vendor_apple = 1;
   schema.bindless_resources_used = MetalTranslatorConfig::kBindlessResourcesUsed;
@@ -359,10 +377,20 @@ MetalPipelineStorageIdentity ComputeMetalPipelineStorageIdentity(
   schema.deferred_kill = MetalDeferredKillEnabled() ? 1 : 0;
   schema.implicit_lod = cvars::dxbc_implicit_lod ? 3 : 0;
   schema.texture_point_snap = cvars::texture_point_snap ? 1 : 0;
+  schema.fuzzy_alpha_epsilon = cvars::use_fuzzy_alpha_epsilon ? 1 : 0;
+  schema.assume_unsigned_fetches = cvars::dxbc_assume_unsigned_fetches ? 1 : 0;
+  schema.no_dxbc_switch = cvars::dxbc_switch ? 0 : 1;
   schema.draw_resolution_scale_x_minus_1 =
       std::max(draw_resolution_scale_x, uint32_t(1)) - 1;
   schema.draw_resolution_scale_y_minus_1 =
       std::max(draw_resolution_scale_y, uint32_t(1)) - 1;
+  // The offset cvar only changes the emitted code at a scale (the translator
+  // reverts no axis at 1x), so 1x identities do not depend on it.
+  schema.unscaled_texture_offsets =
+      ((draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) &&
+       !cvars::draw_resolution_scaled_texture_offsets)
+          ? 1
+          : 0;
   // The exact scaled pixel position changes the pixel position the translator
   // emits, at a scale only (1x encodes as before).
   if ((draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) &&

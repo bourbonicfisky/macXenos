@@ -523,6 +523,7 @@ class MetalCommandProcessor : public CommandProcessor {
   void* null_buffer_ = nullptr;            // id<MTLBuffer> stand-in for inactive CBVs
   void* null_texture_ = nullptr;           // id<MTLTexture> 1x1, for unbound samples
   void* null_sampler_ = nullptr;           // id<MTLSamplerState>
+  void* snapshot_fit_prefilter_pso_ = nullptr;  // id<MTLComputePipelineState>
 
   // Real guest samplers: filters/clamps/aniso packed into a key ->
   // sampler-heap slot, created on first use (states retained until shutdown).

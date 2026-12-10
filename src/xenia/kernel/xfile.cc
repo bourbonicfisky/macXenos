@@ -11,8 +11,10 @@
 #include "xenia/vfs/virtual_file_system.h"
 
 #include <algorithm>
+#include <chrono>
 
 #include "xenia/base/byte_stream.h"
+#include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 
 namespace xe {
@@ -171,6 +173,17 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address,
                     buffer_length,
                     byte_offset < file_size ? file_size - byte_offset : 0)));
           }
+          auto* emulator =
+              kernel_state() ? kernel_state()->emulator() : nullptr;
+          const bool measure_disk =
+              emulator && emulator->is_slow_disk_monitor_active();
+          const uint64_t read_start_ns =
+              measure_disk
+                  ? uint64_t(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count())
+                  : 0;
           result = file_->ReadSync(
               std::span<uint8_t>(
                   buffer_physical_heap
@@ -180,6 +193,15 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address,
                       : memory()->TranslateVirtual(buffer_guest_address),
                   buffer_length),
               size_t(byte_offset), &bytes_read);
+          if (measure_disk && XSUCCEEDED(result) && bytes_read > 0 &&
+              file_->entry()) {
+            const uint64_t read_end_ns = uint64_t(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count());
+            emulator->RecordDiskRead(file_->entry()->device(), bytes_read,
+                                     read_start_ns, read_end_ns);
+          }
           if (XSUCCEEDED(result)) {
             if (buffer_physical_heap) {
               // The bytes the file supplied replace whatever the GPU may

@@ -1,0 +1,9 @@
+# macXenos built-in per-title config: Jeopardy! (545108AE).
+# Vertex shaders export skinned character meshes to memory with a render target
+# bound (MetalMemexportUnrouted class=rasterizing-vertex). With that export
+# class off (the Metal default), contestants collapse into stretched brown
+# polygons. Routed, all three contestant avatars and the studio set render
+# clean at 60.0 fps with 0 unrouted exports and 0 faults
+# (Mac Studio, release/1.2 99525222e, 2026-12-08).
+[GPU]
+metal_memexport_raster = true

@@ -9,6 +9,8 @@
 
 #include "xenia/kernel/xam/ui/signin_ui.h"
 
+#include "xenia/config.h"
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -186,6 +188,9 @@ void SigninUI::OnDraw(ImGuiIO& io) {
         }
       }
       profile_manager_->LoginMultiple(profile_map);
+      if (!profile_map.empty()) {
+        config::SaveConfig();
+      }
 
       ImGui::CloseCurrentPopup();
       Close();
@@ -234,6 +239,16 @@ void SigninUI::ReloadProfiles(bool first_draw) {
           chosen_xuids_[j] = xuid;
         }
       }
+    }
+
+    // When a single user is requested, none is signed into that slot yet, and
+    // there is exactly one unsigned profile available, pre-select it so OK
+    // signs them straight in.
+    if (users_needed_ == 1 && chosen_slots_[0] != XUserIndexAny &&
+        chosen_xuids_[0] == 0 && profile_data_.size() == 1 &&
+        profile_manager->GetUserIndexAssignedToProfile(
+            profile_data_[0].first) == XUserIndexAny) {
+      chosen_xuids_[0] = profile_data_[0].first;
     }
   }
 }

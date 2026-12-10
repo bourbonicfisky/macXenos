@@ -2429,6 +2429,27 @@ void EmulatorWindow::SetInitializingShaderStorage(bool initializing) {
   UpdateTitle();
 }
 
+void EmulatorWindow::ShowSlowDiskNotification(
+    double mb_per_sec, const std::string& storage_location) {
+  if (!imgui_drawer()) {
+    return;
+  }
+  const std::string description =
+      storage_location.empty()
+          ? fmt::format(
+                "Game storage read speed is slow ({:.1f} MB/s). Slow network "
+                "or external drives can cause long loading times and "
+                "stuttering; consider moving the game to faster local storage.",
+                mb_per_sec)
+          : fmt::format(
+                "Reading game data from {} is slow ({:.1f} MB/s). Slow network "
+                "or external drives can cause long loading times and "
+                "stuttering; consider moving the game to faster local storage.",
+                storage_location, mb_per_sec);
+  new xe::ui::HostNotificationWindow(imgui_drawer(), "Slow Disk Speed Detected",
+                                     description, 0);
+}
+
 // Notes:
 // SDL and XInput both support the guide button
 //
@@ -2974,9 +2995,14 @@ xe::X_STATUS EmulatorWindow::RunTitle(
   // is still open or was stopped (last_media_path_ remembers it): after a
   // Stop the closed title's leftovers are all still here - its guest threads,
   // host workers calling into its unloaded code, the GPU command thread
-  // possibly inside one of its waits.
-  const bool booted_a_title =
-      emulator_->is_title_open() || !last_media_path_.empty();
+  // possibly inside one of its waits. Also re-exec if the user changed a
+  // startup-only setting (such as draw_resolution_scale_x/y) in Preferences
+  // before starting the first title of this process.
+  const bool settings_need_relaunch =
+      blades_model_ && blades_model_->HasRestartRequiredSettingChanges();
+  const bool booted_a_title = emulator_->is_title_open() ||
+                              !last_media_path_.empty() ||
+                              settings_need_relaunch;
 #else
   const bool booted_a_title = emulator_->is_title_open();
 #endif  // XE_PLATFORM_MAC

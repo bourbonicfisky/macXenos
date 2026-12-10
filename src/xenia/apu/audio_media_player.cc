@@ -244,7 +244,23 @@ void AudioMediaPlayer::Play() {
 
   AVFormatContext* formatContext = nullptr;
   AVCodecContext* codecContext = nullptr;
-  InitializeAndOpenAvCodec(song_buffer, formatContext, codecContext);
+  const int32_t codec_ret =
+      InitializeAndOpenAvCodec(song_buffer, formatContext, codecContext);
+  if (codec_ret < 0 || !codecContext) {
+    XELOGE("AudioMediaPlayer: failed to open codec for song {:08X} ({:X})",
+           uint32_t(active_song_->handle), codec_ret);
+    if (codecContext) {
+      avcodec_free_context(&codecContext);
+    }
+    if (formatContext) {
+      if (formatContext->pb) {
+        av_freep(&formatContext->pb->buffer);
+        avio_context_free(&formatContext->pb);
+      }
+      avformat_close_input(&formatContext);
+    }
+    return;
+  }
 
   if (!SetupDriver(codecContext->sample_rate,
                    codecContext->ch_layout.nb_channels)) {
@@ -592,9 +608,9 @@ bool AudioMediaPlayer::SetupDriver(uint32_t sample_rate, uint32_t channels) {
   }
 
   if (!driver_->Initialize()) {
-    driver_semaphore_.reset();
     driver_->Shutdown();
     driver_.reset();
+    driver_semaphore_.reset();
     return false;
   }
 
@@ -604,12 +620,13 @@ bool AudioMediaPlayer::SetupDriver(uint32_t sample_rate, uint32_t channels) {
 void AudioMediaPlayer::DeleteDriver() {
   std::unique_lock<xe_mutex> guard(driver_mutex_);
   if (driver_) {
-    if (driver_semaphore_) {
-      driver_semaphore_.reset();
-    }
-
+    // Shut down the driver before releasing driver_semaphore_: SDL's audio
+    // callback releases the semaphore until SDL_DestroyAudioStream returns.
     driver_->Shutdown();
     driver_.reset();
+  }
+  if (driver_semaphore_) {
+    driver_semaphore_.reset();
   }
 }
 

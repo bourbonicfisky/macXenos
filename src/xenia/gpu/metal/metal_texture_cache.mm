@@ -8,6 +8,7 @@
  */
 
 #include "xenia/gpu/metal/metal_texture_cache.h"
+#include "xenia/gpu/metal/metal_draw_resolution_scale.h"
 #include "xenia/gpu/metal/metal_edram_authority.h"
 #include "xenia/gpu/metal/metal_exact_cover_predicate.h"
 #include "xenia/gpu/gpu_flags.h"
@@ -652,6 +653,10 @@ bool MetalTextureCache::RetireResolvedTargetsNaming(void* texture) {
       it = resolved_targets_.erase(it);
       named = true;
     } else {
+      if (it->second.raw_depth_texture == texture) {
+        RetireRawDepthView(it->second);
+        named = true;
+      }
       ++it;
     }
   }
@@ -1051,6 +1056,14 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
       !rt.is_depth && !s_color_bridge && rt.ram_backed) {
     covered_r32f = false;
   }
+  // Exact-cover serves rt.texture directly without a fitted copy, so the
+  // backing texture's guest dimensions must match BOTH the registered writeback
+  // extent and the fetch dimensions. Otherwise a 1280x704 resolve stored in a
+  // 1280x720 strip-padded snapshot (e.g. Far Cry 3) would match rt.height==704
+  // and sample the un-fitted 720-row texture with normalized UVs, squishing Y
+  // by 704/720 and pulling 16 black rows into the bottom of the frame.
+  uint32_t snap_w = 0, snap_h = 0;
+  SnapshotObjectDims(rt, &snap_w, &snap_h);
   out->exact = ExactCoverInputs{
       rt.is_depth,
       s_color_bridge,
@@ -1067,8 +1080,8 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
       fetch_w,
       fetch_h,
       uint32_t(fetch.pitch) << 5,
-      rt.width,
-      rt.height,
+      (rt.width == snap_w) ? rt.width : 0u,
+      (rt.height == snap_h) ? rt.height : 0u,
       uint32_t(fetch.endianness),
       rt.wb_endian};
   out->covered_r32f = covered_r32f;
@@ -1096,9 +1109,8 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
         std::getenv("XE_METAL_SCALED_COVER_EXTENDED_FMT"), true);
     static const bool s_aligned_pitch_cover = ParseMetalEnvironmentFlag(
         std::getenv("XE_METAL_SCALED_COVER_ALIGNED_PITCH"), true);
-    const bool fetch_is_packed_color = s_packed_cover &&
-        (fetch.format == xenos::TextureFormat::k_2_10_10_10 ||
-         fetch.format == xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16);
+    const bool fetch_is_packed_color =
+        ScaledCoverPackedColorFormat(fetch.format, s_packed_cover);
     const bool fetch_is_rg16_float =
         fetch.format == xenos::TextureFormat::k_16_16_FLOAT ||
         (s_expand_cover &&
@@ -1168,22 +1180,28 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
     scaled.scaled_session = true;
     scaled.rt_is_depth = rt.is_depth;
     scaled.ram_backed = rt.ram_backed;
-    // A signed fetch of a float format reads the same texels as an unsigned
-    // one (no SNORM view exists for it; the RAM upload makes one RGBA16Float
-    // or R32Float texture for both), so the snapshot stands in for it too.
+    // A signed fetch of a float or packed 2_10_10_10 format reads the same
+    // texels as an unsigned one (no SNORM view exists in Metal; the RAM upload
+    // makes one RGBA16Float, R32Float, or RGB10A2Unorm texture for both), so
+    // the snapshot stands in for it too.
     // Project Gotham Racing 3 binds its 1024x600 RGBA16F scene copy signed
     // for the tone-map chain: served from 1x RAM, the whole picture at a 2x
     // draw scale was the 1x image with every pixel doubled.
+    // Far Cry 3 binds its 1280x704 k_2_10_10_10 scene copy both signed and
+    // unsigned in the same post-process chain: refusing the signed fetch mixed
+    // a 1x RAM copy with the 2x RGB10A2Unorm snapshot and forced a 3.6 MB
+    // FAMILY-LOAD every frame.
     // XE_METAL_SCALED_COVER_SIGNED_FLOAT=0 restores the refusal.
     static const bool s_signed_float_cover = ParseMetalEnvironmentFlag(
         std::getenv("XE_METAL_SCALED_COVER_SIGNED_FLOAT"), true);
-    const bool fetch_is_float =
-        fetch_is_rgba16_float || fetch_is_rg16_float ||
-        fetch.format == xenos::TextureFormat::k_32_FLOAT ||
+    const bool fetch_has_no_snorm_view =
+        ScaledCoverFetchHasNoSnormView(fetch.format, s_expand_cover,
+                                       s_packed_cover) ||
+        fetch_is_rg16_float ||
         (s_ext_fmt_cover &&
          fetch.format == xenos::TextureFormat::k_32_32_FLOAT);
     scaled.is_signed =
-        is_signed && !(s_signed_float_cover && fetch_is_float) &&
+        is_signed && !(s_signed_float_cover && fetch_has_no_snorm_view) &&
         !native_signed_snapshot;
     scaled.snapshot_format_matches_fetch = format_matches;
     scaled.fetch_tiled = bool(fetch.tiled);
@@ -1216,7 +1234,7 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
       scaled.snapshot_format_matches_fetch =
           match_scaled_format(assembly_format, &assembly_native_signed);
       scaled.is_signed =
-          is_signed && !(s_signed_float_cover && fetch_is_float) &&
+          is_signed && !(s_signed_float_cover && fetch_has_no_snorm_view) &&
           !assembly_native_signed;
       scaled.snapshot_width = assembly.width;
       scaled.snapshot_height = assembly.height;
@@ -1242,6 +1260,25 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
                                    !scaled.from_assembly &&
                                    SnapshotFitEnabled() &&
                                    bool(snapshot_fit_blit_);
+    // Scaled raw packed D24S8/D24FS8 RGBA8Unorm companion for depth resolves
+    // fetched as k_8_8_8_8 color (e.g. Far Cry 3 / GTA IV depth+stencil
+    // restores). XE_METAL_SCALED_RAW_DEPTH_COVER=0 restores 1x RAM.
+    static const bool s_scaled_raw_depth_cover = ParseMetalEnvironmentFlag(
+        std::getenv("XE_METAL_SCALED_RAW_DEPTH_COVER"), true);
+    if (s_scaled_raw_depth_cover && rt.is_depth && rt.raw_depth_texture &&
+        fetch.format == xenos::TextureFormat::k_8_8_8_8) {
+      scaled.from_raw_depth = true;
+      scaled.from_assembly = false;
+      scaled.is_signed = is_signed;
+      scaled.snapshot_format_matches_fetch = true;
+      scaled.snapshot_width = rt.raw_depth_width;
+      scaled.snapshot_height = rt.raw_depth_height;
+      scaled.rows_written = rt.raw_depth_covered_width >= rt.raw_depth_width
+                                ? rt.raw_depth_height
+                                : 0;
+      scaled.wb_endian = rt.raw_depth_endian;
+      scaled.allow_taller_snapshot = false;
+    }
   }
   out->has_resolved_target = true;
   return true;
@@ -1482,15 +1519,43 @@ void MetalTextureCache::RetireFittedView(ResolvedTarget::FittedView& fitted) {
 
 bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
                                              uint32_t fetch_w,
-                                             uint32_t fetch_h) {
+                                             uint32_t fetch_h,
+                                             bool point_sampled) {
+  const uint32_t sx = draw_resolution_scale_x_, sy = draw_resolution_scale_y_;
+  const MTLPixelFormat src_format = MTLPixelFormat(rt.texture_pixel_format);
+  // Small (<= 320x256) linearly sampled scaled color fitted views (e.g. USF4 /
+  // Madden quarter- and eighth-res DoF blur chains: 320x180, 160x90) are
+  // sampled by fixed-tap guest blur shaders whose normalized UV offsets space
+  // taps by 2*scale host texels. Pre-filtering the fitted copy with a
+  // scale-matched 9-tap Gaussian kernel removes sub-guest-texel high
+  // frequencies so those taps overlap smoothly while preserving full scaled
+  // resolution. Never prefilter point-sampled targets (e.g. GTA V's Hi-Z
+  // min/max depth pyramid), where linear blending corrupts discrete bounds.
+  const bool allow_prefilter_fmt =
+      src_format == MTLPixelFormatRGBA8Unorm ||
+      src_format == MTLPixelFormatBGRA8Unorm ||
+      src_format == MTLPixelFormatRGB10A2Unorm ||
+      src_format == MTLPixelFormatRG11B10Float ||
+      src_format == MTLPixelFormatRG16Float ||
+      src_format == MTLPixelFormatRGBA16Float;
+  const bool may_prefilter =
+      allow_prefilter_fmt &&
+      metal::MetalScaledSnapshotFitWantsPrefilter(rt.is_depth, fetch_w, fetch_h,
+                                                  sx, sy, false);
+  const bool want_prefilter =
+      allow_prefilter_fmt &&
+      metal::MetalScaledSnapshotFitWantsPrefilter(rt.is_depth, fetch_w, fetch_h,
+                                                  sx, sy, point_sampled);
   ResolvedTarget::FittedView& current = rt.fitted;
   // Steady state (every draw sampling a fitted view): the view already holds
-  // this snapshot generation at these dims. A view is only ever blitted from
-  // a source of its own pixel format (a mismatch retires it first), so the
-  // format check below cannot fail here; skip its Objective-C reads.
+  // this snapshot generation at these dims and prefilter mode. A view is only
+  // ever blitted from a source of its own pixel format (a mismatch retires it
+  // first), so the format check below cannot fail here; skip its Objective-C
+  // reads.
   if (current.texture && current.width == fetch_w &&
       current.height == fetch_h && current.source == rt.texture &&
-      current.source_generation == rt.generation) {
+      current.source_generation == rt.generation &&
+      current.prefiltered == want_prefilter) {
     return true;
   }
   id<MTLTexture> src = (__bridge id<MTLTexture>)rt.texture;
@@ -1510,7 +1575,6 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
       }
     }
   }
-  const uint32_t sx = draw_resolution_scale_x_, sy = draw_resolution_scale_y_;
   if (!fv.texture) {
     uint32_t slot = AllocateSlot();
     if (!slot) {
@@ -1526,7 +1590,8 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
     desc.height = fetch_h * sy;
     desc.arrayLength = 1;
     desc.mipmapLevelCount = 1;
-    desc.usage = MTLTextureUsageShaderRead;
+    desc.usage = MTLTextureUsageShaderRead |
+                 (may_prefilter ? MTLTextureUsageShaderWrite : 0);
     // The texels the snapshot does not cover are zeroed once at creation
     // (deterministic stand-in for guest RAM the game does not sample); the
     // GPU blit below writes the covered rect. Discrete GPUs (texture heaps):
@@ -1573,10 +1638,11 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
     fv.height = fetch_h;
     fv.source = nullptr;
     fv.source_generation = 0;
+    fv.prefiltered = false;
     if (carried.texture) {
       snapshot_fit_blit_(carried.texture, fv.texture,
                          std::min(carried.width, fetch_w) * sx,
-                         std::min(carried.height, fetch_h) * sy);
+                         std::min(carried.height, fetch_h) * sy, false);
       RetireFittedView(carried);
     }
     static uint32_t s_fit_logs = 0;
@@ -1589,16 +1655,19 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
           rt.width, rt.height, rt.is_depth, slot);
     }
   }
-  if (fv.source != rt.texture || fv.source_generation != rt.generation) {
+  if (fv.source != rt.texture || fv.source_generation != rt.generation ||
+      fv.prefiltered != want_prefilter) {
     uint32_t snap_w = 0, snap_h = 0;
     SnapshotObjectDims(rt, &snap_w, &snap_h);
     const uint32_t copy_w = std::min(snap_w, fetch_w) * sx;
     const uint32_t copy_h = std::min(snap_h, fetch_h) * sy;
-    if (!snapshot_fit_blit_(rt.texture, fv.texture, copy_w, copy_h)) {
+    if (!snapshot_fit_blit_(rt.texture, fv.texture, copy_w, copy_h,
+                            want_prefilter)) {
       return false;
     }
     fv.source = rt.texture;
     fv.source_generation = rt.generation;
+    fv.prefiltered = want_prefilter;
   }
   return true;
 }
@@ -1656,7 +1725,10 @@ void MetalTextureCache::PrepareSnapshotFit(
   if (!SnapshotFitApplies(rit->second, fetch_w, fetch_h, in.covered_r32f)) {
     return;
   }
-  EnsureFittedSnapshot(rit->second, fetch_w, fetch_h);
+  const bool point_sampled =
+      fetch.mag_filter == xenos::TextureFilter::kPoint &&
+      fetch.min_filter == xenos::TextureFilter::kPoint;
+  EnsureFittedSnapshot(rit->second, fetch_w, fetch_h, point_sampled);
 }
 
 uint32_t MetalTextureCache::GetTextureSlot(
@@ -1893,7 +1965,21 @@ uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
         // reads the same channels the RAM path would.
         uint32_t guest_swizzle = fetch.swizzle & 0xFFF;
         if (service == ResolvedFetchService::kScaledCoverSnapshot &&
-            service_in.scaled.from_assembly) {
+            service_in.scaled.from_raw_depth && rt.raw_depth_texture) {
+          ResolvedTarget& rt_mut = rit->second;
+          if (GuestSwizzleIsIdentity(guest_swizzle)) {
+            active_textures_.push_back(rt_mut.raw_depth_texture);
+            return rt_mut.raw_depth_slot;
+          }
+          uint32_t raw_swz_slot = GetSwizzledSnapshotSlot(
+              rt_mut.raw_depth_texture, guest_swizzle,
+              rt_mut.raw_depth_swizzle_views);
+          if (raw_swz_slot) {
+            return raw_swz_slot;
+          }
+          ClearBindingAllocationFailure();
+        } else if (service == ResolvedFetchService::kScaledCoverSnapshot &&
+                   service_in.scaled.from_assembly) {
           // The column assembly at this base, same swizzle handling. On a view
           // failure, fall through to the RAM path (it holds the columns).
           auto assembly_it =
@@ -3401,6 +3487,9 @@ void MetalTextureCache::RegisterResolvedTarget(uint32_t base, void* texture,
     ++it->second.generation;
     it->second.width = width;
     it->second.height = height;
+    if (!is_depth || texture_changed) {
+      RetireRawDepthView(it->second);
+    }
     it->second.is_depth = is_depth;
     it->second.requires_fetch_swizzle = requires_fetch_swizzle;
     it->second.guest_extent_start = normalized_extent_start;
@@ -3906,6 +3995,71 @@ void MetalTextureCache::RetireResolvedTarget(ResolvedTarget& target) {
   }
   target.tip_swizzle_views.clear();
   RetireFittedView(target.fitted);
+  RetireRawDepthView(target);
+}
+
+void MetalTextureCache::RetireRawDepthView(ResolvedTarget& target) {
+  uint64_t retire_submission = RetireSubmission();
+  if (target.raw_depth_slot) {
+    RetireSlot(retire_submission, target.raw_depth_slot);
+  }
+  for (auto& swizzle_view : target.raw_depth_swizzle_views) {
+    RetireSlot(retire_submission, swizzle_view.second.slot);
+    retired_textures_.emplace_back(retire_submission,
+                                   swizzle_view.second.view);
+  }
+  target.raw_depth_swizzle_views.clear();
+  target.raw_depth_texture = nullptr;
+  target.raw_depth_slot = 0;
+  target.raw_depth_width = 0;
+  target.raw_depth_height = 0;
+  target.raw_depth_covered_width = 0;
+  target.raw_depth_endian = 0;
+}
+
+void MetalTextureCache::SetResolvedTargetRawDepthTexture(
+    uint32_t base, void* texture, uint32_t width, uint32_t height, uint32_t x,
+    uint32_t w, bool reset_coverage, uint32_t wb_endian) {
+  auto it = resolved_targets_.find(base);
+  if (it == resolved_targets_.end() || !it->second.is_depth) {
+    return;
+  }
+  ResolvedTarget& rt = it->second;
+  if (!texture || !width || !height) {
+    RetireRawDepthView(rt);
+    return;
+  }
+  if (rt.raw_depth_texture != texture) {
+    uint32_t new_slot = AllocateSlot();
+    if (!new_slot) {
+      return;
+    }
+    RetireRawDepthView(rt);
+    WriteSlotDescriptor(new_slot, texture);
+    rt.raw_depth_texture = texture;
+    rt.raw_depth_slot = new_slot;
+    rt.raw_depth_width = width;
+    rt.raw_depth_height = height;
+    rt.raw_depth_covered_width = 0;
+    rt.raw_depth_endian = wb_endian;
+    ++registry_epoch_;
+  }
+  if (reset_coverage || rt.raw_depth_width != width ||
+      rt.raw_depth_height != height || rt.raw_depth_endian != wb_endian) {
+    rt.raw_depth_width = width;
+    rt.raw_depth_height = height;
+    rt.raw_depth_endian = wb_endian;
+    rt.raw_depth_covered_width = (x == 0) ? std::min(w, width) : 0;
+  } else if (x <= rt.raw_depth_covered_width) {
+    rt.raw_depth_covered_width =
+        std::min(width, std::max(rt.raw_depth_covered_width, x + w));
+  }
+}
+
+bool MetalTextureCache::IsResolvedDepthTarget(uint32_t base) const {
+  auto it = resolved_targets_.find(base);
+  return it != resolved_targets_.end() && it->second.is_depth &&
+         it->second.texture != nullptr;
 }
 
 uint32_t MetalTextureCache::InvalidateRange(uint32_t base, uint32_t length,

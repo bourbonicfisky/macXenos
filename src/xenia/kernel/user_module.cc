@@ -9,6 +9,8 @@
 
 #include "xenia/kernel/user_module.h"
 
+#include <chrono>
+
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
@@ -115,9 +117,26 @@ X_STATUS UserModule::LoadFromFile(const std::string_view path) {
 
     // Read entire file into memory.
     // Ugh.
+    auto* emulator = kernel_state() ? kernel_state()->emulator() : nullptr;
+    const bool measure_disk =
+        emulator && emulator->is_slow_disk_monitor_active();
+    const uint64_t read_start_ns =
+        measure_disk
+            ? uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           std::chrono::steady_clock::now().time_since_epoch())
+                           .count())
+            : 0;
     size_t bytes_read = 0;
     result = file->ReadSync(std::span<uint8_t>(buffer.data(), buffer.size()), 0,
                             &bytes_read);
+    if (measure_disk && XSUCCEEDED(result) && bytes_read > 0) {
+      const uint64_t read_end_ns =
+          uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                       std::chrono::steady_clock::now().time_since_epoch())
+                       .count());
+      emulator->RecordDiskRead(fs_entry->device(), bytes_read, read_start_ns,
+                               read_end_ns);
+    }
     if (XFAILED(result)) {
       return result;
     }

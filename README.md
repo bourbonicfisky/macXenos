@@ -24,6 +24,10 @@ and Xenia Edge contributors. This project covers only the Mac-specific work.
 
 Website and downloads: [macxenos.com](https://macxenos.com)
 
+Support development and try preliminary experimental builds (with MetalFX frame
+generation and texture upscaling) on
+[Patreon](https://www.patreon.com/dmug).
+
 ## About the name
 
 Out of respect for the Xenia projects, the name is related to Xenia. Xenia
@@ -41,7 +45,14 @@ macXenos.
   the picture to your window or display.
 - **Internal resolution scaling.** Games can render at a higher resolution
   than the Xbox 360 did.
-- **Frame generation through Metal 4** is planned.
+- **Mac-to-Mac networking (System Link).** Play LAN multiplayer games between
+  Macs over Ethernet or Wi-Fi (see the
+  [System Link compatibility list](docs/system_link_compatibility.md)).
+- **USB microphone support.** Plug in a USB or macOS microphone for games like
+  *Rock Band*.
+- **Preliminary experimental builds on [Patreon](https://www.patreon.com/dmug).**
+  Early experimental releases include **MetalFX frame generation** and **texture
+  upscaling**.
 
 The older Vulkan renderer (through MoltenVK) is kept for developers to compare
 against; use Metal.

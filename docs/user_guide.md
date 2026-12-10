@@ -173,7 +173,7 @@ Folder…** and paste the path.
 | Profiles, downloads and title updates | `content/` | **System > Storage > Content folder** |
 | Games' hard drive installs (the console's cache drives) | Application Support itself (`cache`, `cache0`, `cache1`) | **System > Game installs** |
 | Game library details: the list of your game folders, what was found in them and what you played | `game_folders.toml`, `game_index.toml`, `recent.toml`, `library/` | |
-| Shader cache, rebuilt if deleted | `cache_host/` | |
+| Shader cache, rebuilt if deleted. A new version of macXenos deletes the compiled shaders and rebuilds them, so the first few minutes of each game after an update may stutter | `cache_host/` | |
 | The log from the last run | `xenia.log` | |
 | Game patches you add | `patches/` | |
 | Screenshots (**F12**), one folder per game | `~/Pictures/macXenos` | `screenshot_path` in the config file |

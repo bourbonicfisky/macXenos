@@ -94,3 +94,6 @@ The internal resolution scale (Graphics > Resolution scale) renders the game at 
 | Sonic Generations | 30 | 30 | 30 | 30 | 30 | 30 | 30 |
 | Tales of Vesperia | 30 | – | 30 | – | 30 | 30 | 30 |
 | Ultra Street Fighter IV | 60 | 40 | 60 | 60 | 60 | 60 | 60 |
+
+> [!NOTE]
+> **Grand Theft Auto V:** the rainbow edge corruption at 2x and 3x is fixed in **1.2.1**. Thin seam lines can still appear in places.

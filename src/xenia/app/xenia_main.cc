@@ -20,6 +20,7 @@
 
 #include "xenia/app/discord/discord_presence.h"
 #include "xenia/app/emulator_window.h"
+#include "xenia/app/host_cache_version.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/debugging.h"
@@ -39,6 +40,8 @@
 #include "xenia/ui/windowed_app.h"
 #include "xenia/ui/windowed_app_context.h"
 #include "xenia/vfs/devices/host_path_device.h"
+
+#include "version.h"  // XE_BUILD_VERSION / XE_BUILD_COMMIT (generated)
 
 #if XE_PLATFORM_MAC
 #include "xenia/app/storage_migration_mac.h"
@@ -131,6 +134,13 @@ DEFINE_path(
     "under the storage root, or, if available, the cache directory preferred "
     "for the OS, will be used.",
     "Storage");
+DEFINE_bool(
+    cache_version_reset, true,
+    "Delete the compiled shader caches (host cache metal/ and shaders/local/) "
+    "when a different macXenos build wrote them, so an upgrade never runs "
+    "shaders compiled by older code. They rebuild as games run. Turn off only "
+    "when switching between builds on purpose (development).",
+    "Storage");
 
 DEFINE_path(
     install_root, "",
@@ -150,6 +160,7 @@ DEFINE_bool(mount_memory_unit, false, "Enable memory unit (MU) mount",
             "Storage");
 
 DECLARE_bool(force_mount_devkit);
+DECLARE_bool(headless);
 
 DEFINE_transient_path(target, "",
                       "Specifies the target .xex or .iso to execute.",
@@ -662,6 +673,40 @@ bool EmulatorApp::OnInitialize() {
   }
   cache_root = std::filesystem::absolute(cache_root);
   XELOGI("Host cache root: {}", cache_root);
+  if (cvars::cache_version_reset) {
+    const std::string stamp =
+        HostCacheVersionStamp(XE_BUILD_VERSION, XE_BUILD_COMMIT);
+    const HostCacheVersionResult result =
+        ReconcileHostCacheVersion(cache_root, stamp);
+    using Action = HostCacheVersionResult::Action;
+    switch (result.action) {
+      case Action::kCurrent:
+        break;
+      case Action::kStamped:
+        XELOGI("Host cache: stamped for {}", stamp);
+        break;
+      case Action::kCleared:
+        XELOGI(
+            "Host cache: shader caches from {} deleted for {} ({:.1f} MiB); "
+            "shaders rebuild as games run",
+            result.previous_stamp.empty() ? "an unstamped build"
+                                          : result.previous_stamp,
+            stamp, result.bytes_removed / (1024.0 * 1024.0));
+        break;
+      case Action::kDeferredInUse:
+        XELOGW(
+            "Host cache: written by {}, but another macXenos instance is "
+            "using it; kept until the next launch",
+            result.previous_stamp.empty() ? "an unstamped build"
+                                          : result.previous_stamp);
+        break;
+      case Action::kFailed:
+        for (const std::string& failure : result.failures) {
+          XELOGW("Host cache: {}; retrying next launch", failure);
+        }
+        break;
+    }
+  }
   // System Link between copies of macXenos: copies compare this in their
   // hello (kernel/xam/xnet_protocol.h).
   XELOGI("System Link networking protocol v{} ({}){}, version mismatch: {}",
@@ -983,6 +1028,19 @@ void EmulatorApp::EmulatorThread() {
       [this](bool initializing) {
         app_context().CallInUIThread([this, initializing]() {
           emulator_window_->SetInitializingShaderStorage(initializing);
+        });
+      });
+
+  emulator_->on_slow_disk.AddListener(
+      [this](double mb_per_sec, const std::string& storage_location) {
+        if (cvars::headless || !emulator_window_) {
+          return;
+        }
+        app_context().CallInUIThread([this, mb_per_sec, storage_location]() {
+          if (emulator_window_) {
+            emulator_window_->ShowSlowDiskNotification(mb_per_sec,
+                                                       storage_location);
+          }
         });
       });
 
