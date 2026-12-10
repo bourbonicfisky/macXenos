@@ -68,7 +68,7 @@ The internal resolution scale (Graphics > Resolution scale) renders the game at 
 | Gears of War 3 | 30 | 26 | 30 | 30 | 30 | 30 | 30 |
 | Gears of War: Judgment | 30 | 30 | 30 | 30 | 30 | 30 | 30 |
 | Grand Theft Auto IV *(uncapped)* | 60 | 25 | 60 | 60 | 60 | 36 | 57 |
-| Grand Theft Auto V *(use 1x for now)* | 30 | 26 | 30 | 30 | 30 | 29 | 30 |
+| Grand Theft Auto V | 30 | 26 | 30 | 30 | 30 | 29 | 30 |
 | Halo 3 | 30 | 30 | 30 | 30 | 30 | 30 | 30 |
 | Halo 3: ODST | 30 | 30 | 28 | 28 | 30 | 30 | 30 |
 | Halo 4 | 30 | 30 | 30 | 30 | 30 | 30 | 30 |
@@ -95,5 +95,5 @@ The internal resolution scale (Graphics > Resolution scale) renders the game at 
 | Tales of Vesperia | 30 | – | 30 | – | 30 | 30 | 30 |
 | Ultra Street Fighter IV | 60 | 40 | 60 | 60 | 60 | 60 | 60 |
 
-> [!WARNING]
-> **Grand Theft Auto V:** Recommended at **1x (720p)** in 1.2 — running at 2x or 3x can show rainbow corruption along outdoor tree, building and sky edges. A fix for outdoor 2x/3x scaling is planned for **1.2.1**.
+> [!NOTE]
+> **Grand Theft Auto V:** the rainbow edge corruption at 2x and 3x is fixed in **1.2.1**. Thin seam lines can still appear in places.

@@ -226,7 +226,7 @@ smoother.
 | GoldenEye 007: Reloaded | First mission | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Grand Slam Tennis 2 | Centre Court, waiting to serve | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | Fixed in 1.2: in 1.1 it could stop on the "Loading..." controls screen |
 | Grand Theft Auto IV | Opening drive | 60 <sup>h</sup> | 60 <sup>a</sup> | 60 <sup>h</sup> | 60 <sup>h</sup> | Now holds the console's 60 refresh rate (54-55 in October) |
-| Grand Theft Auto V | Prologue, first control in the bank | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | Runs from Disc 2; Disc 1 is read from the image beside it. Recommended at **1x (720p)** for now — 2x/3x can show rainbow edge artifacts outdoors (fix planned for 1.2.1) |
+| Grand Theft Auto V | Prologue, first control in the bank | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | Runs from Disc 2; Disc 1 is read from the image beside it. 2x/3x fixed in 1.2.1; thin seam lines can remain |
 | Gray Matter | New game, Sam's bedroom | 198 <sup>a</sup> | 294 <sup>a</sup> | 186 <sup>a</sup> | 299 <sup>a</sup> | Doesn't cap its own frame rate (see below) |
 | Green Lantern: Rise of the Manhunters | First control on the Oa plaza | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Greg Hastings Paintball 2 | The tutorial field | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
