@@ -670,6 +670,8 @@ bool COMMAND_PROCESSOR::ExecutePacketType3(uint32_t packet) XE_RESTRICT {
         auto path = trace_frame_path_ / file_name;
         if (OpenTrace(path, title_id, frame_index, false)) {
           InitializeTrace();
+        } else {
+          trace_state_ = TraceState::kDisabled;
         }
       }
     }
@@ -2549,6 +2551,8 @@ uint32_t COMMAND_PROCESSOR::ExecutePrimaryBuffer(uint32_t read_index,
     auto path = trace_stream_path_ / file_name;
     if (OpenTrace(path, title_id, counter_, true)) {
       InitializeTrace();
+    } else {
+      trace_state_ = TraceState::kDisabled;
     }
   }
 #endif
