@@ -16,6 +16,18 @@
 #include "xenia/gpu/command_processor.h"
 #include "xenia/ui/metal/metal_provider.h"
 
+// Translator cvars the durable cache identity (metal_pipeline_storage.mm)
+// reads. Their owners (render_target_cache.cc, dxbc_shader_translator*.cc) are
+// not in this closure; defaults match production.
+DEFINE_bool(draw_resolution_scaled_texture_offsets, true,
+            "Conformance stub; see render_target_cache.cc.", "GPU");
+DEFINE_bool(use_fuzzy_alpha_epsilon, false,
+            "Conformance stub; see dxbc_shader_translator_om.cc.", "GPU");
+DEFINE_bool(dxbc_assume_unsigned_fetches, false,
+            "Conformance stub; see dxbc_shader_translator.cc.", "GPU");
+DEFINE_bool(dxbc_switch, true,
+            "Conformance stub; see dxbc_shader_translator.cc.", "GPU");
+
 namespace xe {
 namespace gpu {
 

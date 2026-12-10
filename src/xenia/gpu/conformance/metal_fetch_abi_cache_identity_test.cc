@@ -37,6 +37,11 @@
 #include "xenia/gpu/metal/metal_converter_options.h"
 #include "xenia/gpu/metal/metal_pipeline_storage.h"
 
+DECLARE_bool(draw_resolution_scaled_texture_offsets);
+DECLARE_bool(use_fuzzy_alpha_epsilon);
+DECLARE_bool(dxbc_assume_unsigned_fetches);
+DECLARE_bool(dxbc_switch);
+
 namespace xe {
 namespace gpu {
 namespace test {
@@ -514,6 +519,59 @@ TEST_CASE("The mulsc rounding mode participates in the cache identity",
   cvars::mulsc_round_toward_zero = saved;
   CHECK(nearest.translator_schema != toward_zero.translator_schema);
   CHECK(nearest != toward_zero);
+}
+
+TEST_CASE("Scaled texture offsets participate in the identity at a scale",
+          "[cache_identity]") {
+  // GTA V's game config turns draw_resolution_scaled_texture_offsets off at
+  // 2x/3x. The translator bakes the setting into the DXBC, so a cache written
+  // with offsets scaled must not be served with them unscaled. At 1x the
+  // translator reverts no axis, so the 1x identity must not move.
+  const bool saved = cvars::draw_resolution_scaled_texture_offsets;
+  cvars::draw_resolution_scaled_texture_offsets = true;
+  const auto scaled_3x =
+      metal::ComputeMetalPipelineStorageIdentity(nullptr, 3, 3);
+  const auto scaled_1x = metal::ComputeMetalPipelineStorageIdentity(nullptr);
+  cvars::draw_resolution_scaled_texture_offsets = false;
+  const auto unscaled_3x =
+      metal::ComputeMetalPipelineStorageIdentity(nullptr, 3, 3);
+  const auto unscaled_1x = metal::ComputeMetalPipelineStorageIdentity(nullptr);
+  cvars::draw_resolution_scaled_texture_offsets = saved;
+  CHECK(scaled_3x.translator_schema != unscaled_3x.translator_schema);
+  CHECK(scaled_1x.translator_schema == unscaled_1x.translator_schema);
+}
+
+TEST_CASE("Translator cvars change identity only at non-default values",
+          "[cache_identity]") {
+  // Each bit encodes the NON-default value, so caches written under defaults
+  // keep their identity across this schema change.
+  const bool saved_fuzzy = cvars::use_fuzzy_alpha_epsilon;
+  const bool saved_unsigned = cvars::dxbc_assume_unsigned_fetches;
+  const bool saved_switch = cvars::dxbc_switch;
+  cvars::use_fuzzy_alpha_epsilon = false;
+  cvars::dxbc_assume_unsigned_fetches = false;
+  cvars::dxbc_switch = true;
+  const uint32_t defaults =
+      metal::ComputeMetalPipelineStorageIdentity(nullptr).translator_schema;
+  cvars::use_fuzzy_alpha_epsilon = true;
+  const uint32_t fuzzy =
+      metal::ComputeMetalPipelineStorageIdentity(nullptr).translator_schema;
+  cvars::use_fuzzy_alpha_epsilon = false;
+  cvars::dxbc_assume_unsigned_fetches = true;
+  const uint32_t assume_unsigned =
+      metal::ComputeMetalPipelineStorageIdentity(nullptr).translator_schema;
+  cvars::dxbc_assume_unsigned_fetches = false;
+  cvars::dxbc_switch = false;
+  const uint32_t no_switch =
+      metal::ComputeMetalPipelineStorageIdentity(nullptr).translator_schema;
+  cvars::use_fuzzy_alpha_epsilon = saved_fuzzy;
+  cvars::dxbc_assume_unsigned_fetches = saved_unsigned;
+  cvars::dxbc_switch = saved_switch;
+  CHECK(fuzzy != defaults);
+  CHECK(assume_unsigned != defaults);
+  CHECK(no_switch != defaults);
+  CHECK(fuzzy != assume_unsigned);
+  CHECK(assume_unsigned != no_switch);
 }
 
 TEST_CASE("The production dxilconv generation is the current one",
