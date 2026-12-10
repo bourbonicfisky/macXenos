@@ -796,7 +796,12 @@ std::string CommandProcessor::BuildTraceFileName(uint32_t title_id,
 bool CommandProcessor::OpenTrace(const std::filesystem::path& path,
                                  uint32_t title_id, uint32_t frame_index,
                                  bool streaming) {
-  std::filesystem::path output_path = path;
+  std::filesystem::path base_path = path;
+  if (!base_path.is_absolute() && kernel_state_ && kernel_state_->emulator() &&
+      !kernel_state_->emulator()->storage_root().empty()) {
+    base_path = kernel_state_->emulator()->storage_root() / base_path;
+  }
+  std::filesystem::path output_path = base_path;
   for (uint32_t duplicate = 2;; ++duplicate) {
     std::error_code exists_error;
     bool artifact_exists = std::filesystem::exists(output_path, exists_error);
@@ -816,15 +821,17 @@ bool CommandProcessor::OpenTrace(const std::filesystem::path& path,
     if (!artifact_exists) {
       break;
     }
-    output_path = path.parent_path() /
-                  fmt::format("{}_{}{}", path.stem().string(), duplicate,
-                              path.extension().string());
+    output_path = base_path.parent_path() /
+                  fmt::format("{}_{}{}", base_path.stem().string(), duplicate,
+                              base_path.extension().string());
   }
   if (!trace_writer_.Open(output_path, title_id)) {
     XELOGE("Failed to open GPU trace {}", xe::path_to_utf8(output_path));
     return false;
   }
-  active_trace_path_ = std::filesystem::absolute(output_path);
+  std::error_code abs_error;
+  auto abs_path = std::filesystem::absolute(output_path, abs_error);
+  active_trace_path_ = abs_error ? output_path : abs_path;
   active_trace_title_id_ = title_id;
   active_trace_frame_index_ = frame_index;
   active_trace_width_ = last_swap_width_;
