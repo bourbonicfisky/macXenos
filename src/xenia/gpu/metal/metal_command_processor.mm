@@ -8819,8 +8819,16 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
     return op == xenos::BlendOp::kAdd || op == xenos::BlendOp::kSubtract ||
            op == xenos::BlendOp::kRevSubtract;
   };
+  // A colour target is written at every covered sample only if neither the
+  // depth test nor the stencil test can reject one. Frostbite 2 (Need for
+  // Speed: The Run, Army of Two: The Devil's Cartel) draws stencil-masked
+  // fullscreen quads: taken as exact-replace overwrites, their pass skipped
+  // the load, and every rejected sample showed stale Apple tile memory
+  // (32x32 blocks of other images). The depth/stencil slot above already
+  // requires both tests to pass unconditionally.
   for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets &&
-                      edram_mode == xenos::EdramMode::kColorDepth;
+                      edram_mode == xenos::EdramMode::kColorDepth &&
+                      ds_always_passes;
        ++i) {
     if (!pixel_shader || !pixel_shader->writes_color_target(i)) {
       continue;

@@ -1,0 +1,9 @@
+# macXenos built-in per-title config: Army of Two: The Devil's Cartel (454109AB).
+# Frostbite 2, like Need for Speed: The Run (4541094A): its vertex shaders
+# export to memory with a render target bound (MetalMemexportUnrouted
+# class=rasterizing-vertex, 16 ranges of mostly 256 KB). With that export
+# class off (the Metal default) the 3D scene shows wrong-colour (green and
+# purple) noisy textures; routed, the warnings stop and the textures render.
+# (GitHub #45, M1 Pro, 1.2; not reproduced here: no disc in the library.)
+[GPU]
+metal_memexport_raster = true
