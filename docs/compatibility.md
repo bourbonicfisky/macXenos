@@ -4,8 +4,8 @@
 
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
-These are the games macXenos is tested with regularly: 402 of them, plus the
-56 Xbox Live Arcade games further down. Each one is started automatically,
+These are the games macXenos is tested with regularly: 405 of them, plus the
+64 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -68,7 +68,10 @@ smoother.
 | AFL Live 2 | Single match, CPU vs CPU (random teams and venue) | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Afro Samurai | Village tutorial fight | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Alan Wake | Opening nightmare on the mountain road | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
+| Army of Two | Mission 1, the Somalia training camp | – | – | 30 <sup>i</sup> | – |  |
+| Army of Two: The Devil's Cartel | The training hangar after the opening cutscenes | – | – | 30 <sup>i</sup> | – | Fixed in 1.2.2: the checkerboard of shuffled tiles and the green and purple false colour |
 | Assassin's Creed | The Animus tutorial crowd | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>a</sup> |  |
+| Assassin's Creed: Brotherhood | Ezio's first control, the Vault under the Vatican | – | – | 30 <sup>i</sup> | – |  |
 | Assassin's Creed II | Story mode opening | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> |  |
 | Assassin's Creed III | Opening, Desmond at the cave entrance | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>i</sup> | 60 <sup>a</sup> | This scene runs at 60 |
 | Banjo-Kazooie: Nuts & Bolts | Spiral Mountain | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | Occasionally freezes at the boot logo or after the menu loads |
@@ -458,11 +461,19 @@ smoother.
 
 ## Xbox Live Arcade
 
-56 Xbox Live Arcade games are tested too, in the same way, with the same
+64 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
+| 0 Day Attack on Earth | Single player, New York Day 1 | – | – | 60 <sup>i</sup> | – |  |
+| 1942: Joint Strike | Stage 1 over the Pacific islands | – | – | 60 <sup>i</sup> | – |  |
+| 3D Ultra Minigolf Adventures | Tournament, Traveler Course hole 1 | – | – | 60 <sup>i</sup> | – |  |
+| 3D Ultra Minigolf Adventures 2 | Tournament, Haunted Manor hole 1 | – | – | 60 <sup>i</sup> | – |  |
+| A Kingdom for Keflings | New game, the village from above | – | – | 60 <sup>i</sup> | – |  |
+| Abyss Odyssey | Katrien, the night camp above the Abyss | – | – | 30 <sup>i</sup> | – |  |
+| Aces of the Galaxy | Solo game, the Destroyed card after the idle ship is lost | – | – | 95 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| Are You Smarter Than a 5th Grader? Make the Grade | Single player, choosing a classmate | – | – | 32 <sup>i</sup> | – | Runs at about 32 fps rather than 30 |
 | Awesomenauts | First-run tutorial, Lonestar at his base | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | Blade Kitten | First control, after the opening cutscene | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | Half the screen can flash white in the opening cutscene |
 | Bliss Island | Adventure game, the Fruit Smoothie mini-game | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
