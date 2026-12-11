@@ -182,7 +182,7 @@ smoother.
 | F.E.A.R. | Instant Action, Distribution | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>d</sup> |  |
 | F1 2011 | Time Trial, Melbourne | 30 <sup>b</sup> | – | 30 <sup>d</sup> | 30 <sup>a</sup> |  |
 | Fable II | Childhood, Bowerstone at night | 30 <sup>a</sup> | 30 <sup>b</sup> | 28 <sup>a</sup> | 30 <sup>a</sup> |  |
-| Fable III | New game, the Prince's bedroom | 30 <sup>h</sup> | 30 <sup>c</sup> | 30 <sup>c</sup> | 30 <sup>a</sup> | Fixed in 1.2: in 1.1 and earlier it could stop on a black screen loading after character select |
+| Fable III | New game, the Prince's bedroom | 30 <sup>h</sup> | 30 <sup>c</sup> | 30 <sup>c</sup> | 30 <sup>a</sup> | Fixed in 1.2: in 1.1 and earlier it could stop on a black screen loading after character select. Some textures (the rug and the books on the bookcase in the opening bedroom) can glow green or orange or go black, in about half of starts on the M5 Max; not seen on the M1 Max |
 | Family Games (demo disc) | The Kung Fu Panda demo, Po on the walkway above the river at first control | 60 <sup>f</sup> | – | – | – | Fixed in 1.2: in 1.1 no demo started from the menu. A rare crash in the Kung Fu Panda demo's opening (1 of 7 tests) is fixed with a built-in game patch |
 | Fallout: New Vegas | Doc Mitchell's house | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Far Cry 2 | Opening taxi ride | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
@@ -205,7 +205,7 @@ smoother.
 | Forza Horizon 2 | Drive to the Festival | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Forza Motorsport 2 | Exhibition race, on the grid | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | Some menu text is missing letters |
 | Forza Motorsport 3 | The opening race, the Audi R8 on the start straight | 60 <sup>a</sup> | 60 <sup>a</sup> | 58 <sup>a</sup> | 60 <sup>b</sup> |  |
-| Forza Motorsport 4 | First race, cockpit view | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | In cockpit view the windshield and side windows are flat grey |
+| Forza Motorsport 4 | First race, cockpit view | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | In cockpit view the windshield and side windows are flat grey. Fixed in 1.2.2: in 1.2 and 1.2.1 races fell to about 40 fps and the audio broke up |
 | Frontlines: Fuel of War | First mission, defending the crash site | 47 <sup>a</sup> | 46 <sup>b</sup> | 50 <sup>a</sup> | 47 <sup>a</sup> | The game paces itself at about 46-50, in menus and videos too |
 | Fuel | Career, The Leap of Faith | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Full Auto | A Gauntlet race | 54 <sup>a</sup> | – | 30 <sup>a</sup> | 49 <sup>a</sup> |  |
@@ -371,7 +371,7 @@ smoother.
 | Need for Speed: Carbon | Quick Race, the grid of a circuit race | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>c</sup> |  |
 | Need for Speed: Most Wanted | Quick Race, Ironwood Estates, on the start line | 60 <sup>a</sup> | 60 <sup>c</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | Need for Speed: ProStreet | Race Day, Portland, on the grid | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> |  |
-| Need for Speed: The Run | Stage 1, the car-crusher escape | 30 <sup>a</sup> | 30 <sup>d</sup> | 29 <sup>b</sup> | 30 <sup>a</sup> | Sometimes stops in this opening scene |
+| Need for Speed: The Run | Stage 1, the car-crusher escape | 30 <sup>a</sup> | 30 <sup>d</sup> | 29 <sup>b</sup> | 30 <sup>a</sup> | Sometimes stops in this opening scene. Fixed in 1.2.2: in 1.2 and 1.2.1 a checkerboard of shuffled tiles flashed over the picture |
 | NHL 10 | Play Now, CPU vs CPU | – | – | 60 <sup>d</sup> | 60 <sup>d</sup> |  |
 | NHL 15 | Play Now, CPU vs CPU | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> | Replays and goal cut-ins run at 30 |
 | Ninja Gaiden II | First fight, the shop balcony in Tokyo | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
@@ -424,7 +424,7 @@ smoother.
 | Stranglehold | Hong Kong marketplace | 30 <sup>b</sup> | 31 <sup>a</sup> | 32 <sup>a</sup> | 29 <sup>a</sup> | Runs a little above its 30 limit, not yet explained |
 | Surf's Up | Championship, the first surf run | 30 <sup>e</sup> | 30 <sup>e</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | In 1.0.2 and 1.1, Create Game stops on the menu background (fixed for 1.2); the test continues without saving |
 | Tales of Vesperia | Zaphias, the Lower Quarter | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
-| Tekken Tag Tournament 2 | Practice mode | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | VS screens show one name over all four portraits. Can stop during a load (rare) |
+| Tekken Tag Tournament 2 | Practice mode | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | VS screens show one name over all four portraits. Can stop during a load (rare). Fixed in 1.2.2: music and sound effects cut out and stuttered |
 | Test Drive Unlimited | O'ahu, the first rental car | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Tetris Evolution | Marathon game | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | Thrillville: Off the Rails | New game, the first park | 60 <sup>f</sup> | – | – | – | Fixed in 1.2: in 1.1 it usually closed before showing a picture |
