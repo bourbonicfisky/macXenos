@@ -56,6 +56,7 @@
 #include "xenia/kernel/xam/xdbf/spa_info.h"
 #include "xenia/kernel/xbdm/xbdm_module.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_module.h"
+#include "xenia/kernel/xboxkrnl/xboxkrnl_video.h"
 #include "xenia/memory.h"
 #include "xenia/ui/file_picker.h"
 #include "xenia/ui/imgui_dialog.h"
@@ -2627,6 +2628,7 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
         [this]() { on_shader_storage_initialization(false); });
   }
 
+  kernel::xboxkrnl::ApplyTitleVdGlobalDevice(kernel_state_.get());
   auto main_thread = kernel_state_->LaunchModule(module);
   if (!main_thread) {
     return X_STATUS_UNSUCCESSFUL;

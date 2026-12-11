@@ -1,0 +1,10 @@
+# macXenos built-in per-title config: Forza Motorsport 4 (4D530910).
+# With VdGlobalDevice starting null (the console's value, since 1.2) the game
+# adds a full-screen 1280x720 resolve every frame and samples it back; on the
+# M1 Max the race falls from 60 to 37-45 fps (command processor 11.7 -> 20.4
+# ms/frame for the same ~2450 draws), and the stutter is heard as broken audio.
+# The resolve shows nothing on screen (frames match to 0.25%, mirrors and HUD
+# intact). Starting it at a zeroed block, as 1.1 did, keeps the race at 60.
+# (release/1.2.2, M1 Max, 2026-12-10)
+[Kernel]
+kernel_vd_global_device_preset = true
