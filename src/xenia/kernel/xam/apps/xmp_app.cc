@@ -16,19 +16,57 @@
 
 #include "xenia/apu/audio_media_player.h"
 
+#include <chrono>
+
 namespace xe {
 namespace kernel {
 namespace xam {
 namespace apps {
 
+namespace {
+
+// Some titles poll an XMP query in a tight loop on a worker thread (Atrain
+// spawns 82437FD0 to call XMPGetPlaybackController forever), so a query made
+// off the main thread may sleep to keep that loop from starving real threads.
+// Sleeping on every call is wrong for titles that make the query as part of
+// periodic work: Tekken Tag Tournament 2's sound thread (nuscMain) asks for
+// the playback controller on every mix tick, and a 10 ms sleep per tick left
+// about 30% of its 256-sample frames silent. Only a thread that has made
+// kPollStreak calls in a row, each within kPollGap of the previous call
+// returning, is throttled.
+struct PollThrottle {
+  std::chrono::steady_clock::time_point last_return;
+  uint32_t streak = 0;
+};
+
+constexpr auto kPollGap = std::chrono::milliseconds(1);
+constexpr uint32_t kPollStreak = 4;
+
+void ThrottleTightPoll(PollThrottle& throttle,
+                       std::chrono::milliseconds delay) {
+  if (XThread::GetCurrentThread()->main_thread()) {
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (throttle.last_return.time_since_epoch().count() &&
+      now - throttle.last_return < kPollGap) {
+    ++throttle.streak;
+  } else {
+    throttle.streak = 0;
+  }
+  if (throttle.streak >= kPollStreak) {
+    xe::threading::Sleep(delay);
+  }
+  throttle.last_return = std::chrono::steady_clock::now();
+}
+
+}  // namespace
+
 XmpApp::XmpApp(KernelState* kernel_state) : App(kernel_state, 0xFA) {}
 
 X_HRESULT XmpApp::XMPGetStatus(uint32_t state_ptr) {
-  if (!XThread::GetCurrentThread()->main_thread()) {
-    // Some stupid games will hammer this on a thread - induce a delay
-    // here to keep from starving real threads.
-    xe::threading::Sleep(std::chrono::milliseconds(1));
-  }
+  thread_local PollThrottle throttle;
+  ThrottleTightPoll(throttle, std::chrono::milliseconds(1));
 
   if (!state_ptr) {
     return X_E_INVALIDARG;
@@ -423,10 +461,9 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
 
       *playback_controller_locked = !media_player->IsTitleInPlaybackControl();
 
-      if (!XThread::GetCurrentThread()->main_thread()) {
-        // Atrain spawns a thread 82437FD0 to call this in a tight loop forever.
-        xe::threading::Sleep(std::chrono::milliseconds(10));
-      }
+      // Atrain spawns a thread 82437FD0 to call this in a tight loop forever.
+      thread_local PollThrottle throttle;
+      ThrottleTightPoll(throttle, std::chrono::milliseconds(10));
 
       // Assert if game is not in control of playback.
       assert_true(media_player->GetPlaybackController() ==
