@@ -14,9 +14,14 @@
 
 namespace xe {
 namespace kernel {
+class KernelState;
 namespace xboxkrnl {
 
 void VdQueryVideoMode(X_VIDEO_MODE* video_mode, bool is_internal_resolution);
+
+// Applies the title's kernel_vd_global_device_preset after its per-title
+// config loads, before its first thread runs.
+void ApplyTitleVdGlobalDevice(KernelState* kernel_state);
 
 }  // namespace xboxkrnl
 }  // namespace kernel

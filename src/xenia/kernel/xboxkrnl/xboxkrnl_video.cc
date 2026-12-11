@@ -30,6 +30,13 @@ UPDATE_from_uint32(kernel_display_gamma_type, 2020, 12, 31, 13, 1);
 DEFINE_double(kernel_display_gamma_power, 2.22222233,
               "Display gamma to use with kernel_display_gamma_type 3.",
               "Kernel");
+DEFINE_bool(
+    kernel_vd_global_device_preset, false,
+    "Start VdGlobalDevice pointing at a zeroed block instead of null, as "
+    "macXenos did before 1.2. A per-title setting: with null (the console's "
+    "value) Forza Motorsport 4 adds a full-screen resolve every frame that "
+    "costs about a third of its frame rate here.",
+    "Kernel");
 
 static std::pair<uint32_t, uint32_t> CalculateScaledAspectRatio(
     uint32_t fb_x, uint32_t fb_y, bool forced_widescreen) {
@@ -555,6 +562,31 @@ void VdSwap_entry(
 DECLARE_XBOXKRNL_EXPORT3(VdSwap, kVideo, kImplemented, kHighFrequency,
                          kImportant);
 
+namespace {
+constexpr uint32_t kVdGlobalDeviceAddress = 0x801E6FC4;
+uint32_t vd_global_device_preset_block_ = 0;
+}  // namespace
+
+void ApplyTitleVdGlobalDevice(KernelState* kernel_state) {
+  auto memory = kernel_state->memory();
+  auto device = memory->TranslateVirtual<xe::be<uint32_t>*>(
+      kVdGlobalDeviceAddress);
+  if (cvars::kernel_vd_global_device_preset) {
+    if (*device == 0) {
+      if (!vd_global_device_preset_block_) {
+        vd_global_device_preset_block_ =
+            memory->SystemHeapAlloc(40, 32, kSystemHeapPhysical);
+      }
+      *device = vd_global_device_preset_block_;
+      XELOGI("VdGlobalDevice starts at the preset block {:08X}",
+             vd_global_device_preset_block_);
+    }
+  } else if (vd_global_device_preset_block_ &&
+             *device == vd_global_device_preset_block_) {
+    *device = 0;
+  }
+}
+
 void RegisterVideoExports(xe::cpu::ExportResolver* export_resolver,
                           KernelState* kernel_state) {
   auto memory = kernel_state->memory();
@@ -562,7 +594,7 @@ void RegisterVideoExports(xe::cpu::ExportResolver* export_resolver,
   // VdGlobalDevice (4b)
   // Pointer to the title's D3D device. D3D stores the device here when it
   // creates it and checks it's null before, so it starts null.
-  const uint32_t pVdGlobalDevice = 0x801E6FC4;
+  const uint32_t pVdGlobalDevice = kVdGlobalDeviceAddress;
   export_resolver->SetVariableMapping("xboxkrnl.exe", ordinals::VdGlobalDevice,
                                       pVdGlobalDevice);
   xe::store_and_swap<uint32_t>(memory->TranslateVirtual(pVdGlobalDevice), 0);
