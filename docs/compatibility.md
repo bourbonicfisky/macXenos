@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-125 Xbox Live Arcade games further down. Each one is started automatically,
+144 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-125 Xbox Live Arcade games are tested too, in the same way, with the same
+144 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -568,9 +568,28 @@ columns and the same build letters.
 | MONOPOLY PLUS | Classic rules against the AI, the city board | 60 <sup>i</sup> | – | – | – |  |
 | Monster Jam Battlegrounds | Forest event, the truck at the start line | 60 <sup>i</sup> | – | – | – |  |
 | Mortal Kombat Arcade Kollection | Mortal Kombat, the attract loop | 54 <sup>a</sup> | 54 <sup>b</sup> | 54 <sup>a</sup> | 52 <sup>a</sup> | Runs at 54, the original arcade board's rate |
+| Mr. DRILLER Online | Pause menu over the India stage | 60 <sup>i</sup> | – | – | – |  |
+| Ms. Splosion Man | Level 1-1, the lab platform | 30 <sup>i</sup> | – | – | – |  |
+| Mutant Storm Empire | Results panel over the live arena | 60 <sup>i</sup> | – | – | – |  |
+| Mutant Storm Reloaded | Pause menu over the first room | 60 <sup>i</sup> | – | – | – |  |
+| N+ | Pause menu over Episode 0, Level 0 | 60 <sup>i</sup> | – | – | – |  |
+| Narco Terror | The first level, the junkyard | 30 <sup>i</sup> | – | – | – |  |
+| Naughty Bear: Panic in Paradise | "Punish Cuddles", the resort | 60 <sup>i</sup> | – | – | – |  |
 | NBA Jam | Play Now, Celtics vs Lakers in a live game | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | Tested as the trial |
 | NBA Jam: On Fire Edition | Jam Now, a game in the Heat arena | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
+| NBA Unrivaled | Exhibition, CPU play around the idle player | 60 <sup>i</sup> | – | – | – |  |
+| NEOGEO BATTLE COLISEUM | Pause menu over the first CPU fight | 60 <sup>i</sup> | – | – | – |  |
+| NEW RALLY-X | Pause menu over round 1 | 60 <sup>i</sup> | – | – | – |  |
+| Nexuiz | Start menu over a match on Tension | 31 <sup>i</sup> | – | – | – | Runs at about 31 fps rather than 30 |
+| NFL Blitz | The first tip card over the field | 60 <sup>i</sup> | – | – | – |  |
+| NiGHTS into dreams... | Pause menu over the first course | 30 <sup>i</sup> | – | – | – |  |
+| NIN2-JUMP | Spring stage 1 | 60 <sup>i</sup> | – | – | – |  |
+| Novadrome | Wrecking Ball event, CPU drones fighting | 43 <sup>i</sup> | – | – | – | Drops to 40-48 fps when a fight passes about 11,000 draws (one run of two held 60) |
+| Omega Five | Pause menu over stage 1 | 60 <sup>i</sup> | – | – | – |  |
 | Orcs Must Die! | The Hallway, the first level | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
+| Outland | The opening, the treehouse | 60 <sup>i</sup> | – | – | – |  |
+| Outpost Kaloki X | The first tutorial message over the station | 60 <sup>i</sup> | – | – | – |  |
+| PAC-MAN | Pause menu over the maze | 60 <sup>i</sup> | – | – | – |  |
 | PAC-MAN Championship Edition | Championship Mode, the replay after the run | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Prison Architect: Xbox 360 Edition | Prison Stories chapter 1, the canteen | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | Tested as the trial |
 | R-Type Dimensions | R-Type stage 1, in 3D | 43 <sup>a</sup> | 60 <sup>b</sup> | 41 <sup>a</sup> | 60 <sup>a</sup> |  |
