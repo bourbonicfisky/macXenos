@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-144 Xbox Live Arcade games further down. Each one is started automatically,
+159 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-144 Xbox Live Arcade games are tested too, in the same way, with the same
+159 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -501,6 +501,21 @@ columns and the same build letters.
 | AstroPop Deluxe | Classic mode, level 1 board | – | – | 60 <sup>i</sup> | – |  |
 | Awesomenauts | First-run tutorial, Lonestar at his base | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | Axel & Pixel | Spring chapter 1, the dream valley | – | – | 60 <sup>i</sup> | – |  |
+| Babel Rising | Level 1, the tutorial prompt | – | – | 60 <sup>i</sup> | – |  |
+| Band of Bugs | Tutorial 1, the first dialog | – | – | 60 <sup>i</sup> | – |  |
+| Bang Bang Racing | The first race | – | – | 59 <sup>i</sup> | – |  |
+| Bangai-O HD: Missile Fury | Tutorial, Basic Controls | – | – | 60 <sup>i</sup> | – |  |
+| Banjo-Kazooie | Spiral Mountain | – | – | 30 <sup>i</sup> | – |  |
+| Banjo-Tooie | Spiral Mountain | – | – | 30 <sup>i</sup> | – |  |
+| Bankshot Billiards 2 | 8-Ball, the table | – | – | 30 <sup>i</sup> | – |  |
+| Batman: Arkham Origins Blackgate - Deluxe Edition | The rooftop tutorial | – | – | 30 <sup>i</sup> | – |  |
+| Batman: The Telltale Series - Episode 1 | Episode 1, the gauntlet prompt | – | – | 30 <sup>i</sup> | – |  |
+| Battle Academy | Tutorial, the help card over the map | – | – | 150 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| Battle: Los Angeles | Level 1, first control | – | – | 60 <sup>i</sup> | – | Some surfaces draw as rainbow or green noise, different ones each run (3 of 4 runs) |
+| Battlestar Galactica | Mission "33", in flight | – | – | 60 <sup>i</sup> | – |  |
+| Battlezone | Pause menu over the first battle | – | – | 60 <sup>i</sup> | – |  |
+| Bejeweled 2 Deluxe | Classic mode, the board | – | – | 60 <sup>i</sup> | – |  |
+| Bejeweled 3 | Classic mode, the board | – | – | 60 <sup>i</sup> | – |  |
 | Blade Kitten | First control, after the opening cutscene | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | Half the screen can flash white in the opening cutscene |
 | Bliss Island | Adventure game, the Fruit Smoothie mini-game | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Brain Challenge | Brain Test, the Balance rule demo | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
