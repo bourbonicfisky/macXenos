@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-205 Xbox Live Arcade games further down. Each one is started automatically,
+217 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-205 Xbox Live Arcade games are tested too, in the same way, with the same
+217 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -516,8 +516,20 @@ columns and the same build letters.
 | Battlezone | Pause menu over the first battle | – | – | 60 <sup>i</sup> | – |  |
 | Bejeweled 2 Deluxe | Classic mode, the board | – | – | 60 <sup>i</sup> | – |  |
 | Bejeweled 3 | Classic mode, the board | – | – | 60 <sup>i</sup> | – |  |
+| Bejeweled Blitz LIVE | Pause menu over a Classic game | – | – | 60 <sup>i</sup> | – |  |
+| Bellator: MMA Onslaught | Pause menu over a Super Fight | – | – | 60 <sup>i</sup> | – |  |
+| Ben 10: The Rise of Hex | Level 1, at first control | – | – | 356 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| Beyond Good & Evil HD | The first fight | – | – | 60 <sup>i</sup> | – |  |
+| Bionic Commando Rearmed 2 | The Puerto Calao pier | – | – | 60 <sup>i</sup> | – |  |
+| Black Knight Sword | The first stage | – | – | 30 <sup>i</sup> | – |  |
 | Blade Kitten | First control, after the opening cutscene | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | Half the screen can flash white in the opening cutscene |
 | Bliss Island | Adventure game, the Fruit Smoothie mini-game | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
+| Blood Knights | Chapter 1, at first control | – | – | 30 <sup>i</sup> | – |  |
+| Blood of the Werewolf | Level 1, the first room | – | – | 60 <sup>i</sup> | – |  |
+| Bloodforge | At first control, after the intro | – | – | 30 <sup>i</sup> | – |  |
+| BloodRayne: Betrayal | Chapter 1, the graveyard | – | – | 60 <sup>i</sup> | – |  |
+| Bloody Good Time | Arcade Mode, round 1 | – | – | 30 <sup>i</sup> | – |  |
+| Bomberman Battlefest | Pause menu over Battle round 1 | – | – | 60 <sup>i</sup> | – |  |
 | Brain Challenge | Brain Test, the Balance rule demo | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Brothers: A Tale of Two Sons | The village lane at dusk | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Bubble Bobble Neo! | Pause menu over round 1 | – | – | 60 <sup>i</sup> | – |  |
