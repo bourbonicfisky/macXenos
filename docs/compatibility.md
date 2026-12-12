@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-109 Xbox Live Arcade games further down. Each one is started automatically,
+125 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-109 Xbox Live Arcade games are tested too, in the same way, with the same
+125 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -510,8 +510,24 @@ columns and the same build letters.
 | Call of Juarez: Gunslinger | Episode 1, the road by the ruined barn | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> |  |
 | Castle Crashers | The castle bar, after the opening cutscene | 55 <sup>b</sup> | 56 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> | Runs a little under its 60 limit, not yet explained |
 | DeathSpank: Thongs of Virtue | The prison camp kitchen | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
+| Dragon's Lair | Pause menu over the game | – | – | – | 60 <sup>i</sup> |  |
+| Dream Chronicles | The first dream room, under the tutorial dialog | – | – | – | 30 <sup>i</sup> |  |
+| Droplitz | Pause menu over the board | – | – | – | 60 <sup>i</sup> |  |
+| DuckTales: Remastered | The Money Bin hallway, Scrooge idle | – | – | – | 60 <sup>i</sup> |  |
+| Duke Nukem 3D | Hollywood Holocaust, the rooftop | – | – | – | 60 <sup>i</sup> |  |
+| Duke Nukem: Manhattan Project | Pause menu over the first alley | – | – | – | 600 <sup>i</sup> | Doesn't cap its own frame rate (see below) |
+| Dungeon Defenders | The Tavern hub | – | – | – | 30 <sup>i</sup> |  |
+| Dungeon Fighter LIVE: Fall of Hendon Myre | The tutorial forest | – | – | – | 60 <sup>i</sup> |  |
+| Dungeons & Dragons: Chronicles of Mystara | Pause menu over the first stage | – | – | – | 60 <sup>i</sup> |  |
+| Dustforce | The Nexus hub at the Tutorial door | – | – | – | 60 <sup>i</sup> |  |
+| E4: Every Extend Extra Extreme | The first stage in play | – | – | – | 60 <sup>i</sup> |  |
 | Earthworm Jim HD | New Junk City, the start of the level | 57 <sup>b</sup> | 56 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> |  |
 | Ecco the Dolphin | Home Bay, the first level | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
+| Eets: Chowdown | Tutorial level 1 | – | – | – | 60 <sup>i</sup> |  |
+| Elements of Destruction | Sunny Day Farm | – | – | – | 30 <sup>i</sup> |  |
+| Enclevement Experiment | Round 1 instructions | – | – | – | 60 <sup>i</sup> |  |
+| EXIT | The training stage | – | – | – | 60 <sup>i</sup> |  |
+| EXIT 2 | The training stage | – | – | – | 60 <sup>i</sup> |  |
 | Flashback | The Titan jungle, by the waterfall | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Frogger | The arcade game, the frog waiting on the bank | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Frogger 2 | Story mode, the first jungle island | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | Tested as the trial |
