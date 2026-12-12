@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-84 Xbox Live Arcade games further down. Each one is started automatically,
+109 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-84 Xbox Live Arcade games are tested too, in the same way, with the same
+109 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -475,12 +475,37 @@ columns and the same build letters.
 | A Kingdom for Keflings | New game, the village from above | – | – | 60 <sup>i</sup> | – |  |
 | Abyss Odyssey | Katrien, the night camp above the Abyss | – | – | 30 <sup>i</sup> | – |  |
 | Aces of the Galaxy | Solo game, the Destroyed card after the idle ship is lost | – | – | 95 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| After Burner Climax | Stage 1, pause menu over the ocean | – | – | 60 <sup>i</sup> | – |  |
+| Age of Booty | Tutorial, the hex map at the Pirate Lair | – | – | 60 <sup>i</sup> | – |  |
+| Alan Wake's American Nightmare | First control, the motel hillside at night | – | – | 30 <sup>i</sup> | – |  |
+| Alien Breed 2: Assault | "Ignition", the deck beside burning wreckage | – | – | 30 <sup>i</sup> | – |  |
+| Alien Breed 3: Descent | "Subversion", the engine-deck corridor | – | – | 30 <sup>i</sup> | – |  |
+| Alien Breed Evolution | Episode 1, the dark crew quarters | – | – | 30 <sup>i</sup> | – |  |
+| Alien Hominid HD | Level 1, the street by the FBI building | – | – | 60 <sup>i</sup> | – |  |
+| Alien Spidy | Training 1, the forest hillside | – | – | 200 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| All Zombies Must Die! | First control, the town square at night | – | – | 30 <sup>i</sup> | – |  |
+| Altered Beast | Pause menu over stage 1 | – | – | 60 <sup>i</sup> | – |  |
+| Amy | First control, the dark train corridor | – | – | 69 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| Ancients of Ooga | "The Last Chief", the opening scene | – | – | 30 <sup>i</sup> | – |  |
+| Anna - Extended Edition | First person, in front of the old sawmill | – | – | 60 <sup>i</sup> | – |  |
+| Anomaly: Warzone Earth | Mission 1, the tactical map | – | – | 60 <sup>i</sup> | – | The 3D battlefield is washed out pink and white |
+| Apples to Apples | Single-player puzzle, the letter board | – | – | 60 <sup>i</sup> | – |  |
+| Aqua | Prologue, the sea between snowy islands | – | – | 197 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
 | Are You Smarter Than a 5th Grader? Make the Grade | Single player, choosing a classmate | – | – | 32 <sup>i</sup> | – | Runs at about 32 fps rather than 30 |
+| Arkadian Warriors | The town square by the oracle | – | – | 60 <sup>i</sup> | – |  |
+| Arkanoid Live! | Pause menu over round 1 | – | – | 60 <sup>i</sup> | – |  |
+| Assassin's Creed Liberation HD | New Orleans 1735, "Catch the chicken!" | – | – | 60 <sup>i</sup> | – |  |
+| Assault Heroes | Area 1, the jeep on the beach | – | – | 60 <sup>i</sup> | – |  |
+| Assault Heroes 2 | Area 1 at night, by the burning wreck | – | – | 60 <sup>i</sup> | – |  |
+| Asteroids & Asteroids Deluxe | Pause menu over the playfield | – | – | 60 <sup>i</sup> | – |  |
+| AstroPop Deluxe | Classic mode, level 1 board | – | – | 60 <sup>i</sup> | – |  |
 | Awesomenauts | First-run tutorial, Lonestar at his base | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
+| Axel & Pixel | Spring chapter 1, the dream valley | – | – | 60 <sup>i</sup> | – |  |
 | Blade Kitten | First control, after the opening cutscene | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | Half the screen can flash white in the opening cutscene |
 | Bliss Island | Adventure game, the Fruit Smoothie mini-game | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Brain Challenge | Brain Test, the Balance rule demo | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Brothers: A Tale of Two Sons | The village lane at dusk | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
+| Bubble Bobble Neo! | Pause menu over round 1 | – | – | 60 <sup>i</sup> | – |  |
 | Call of Duty Classic | Camp Toccoa, the training ground | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | Call of Juarez: Gunslinger | Episode 1, the road by the ruined barn | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> |  |
 | Castle Crashers | The castle bar, after the opening cutscene | 55 <sup>b</sup> | 56 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> | Runs a little under its 60 limit, not yet explained |
