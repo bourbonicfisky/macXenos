@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-204 Xbox Live Arcade games further down. Each one is started automatically,
+205 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-204 Xbox Live Arcade games are tested too, in the same way, with the same
+205 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -631,6 +631,7 @@ columns and the same build letters.
 | Peggle 2 | The first board, under the tutorial bubble | 30 <sup>i</sup> | – | – | – |  |
 | Penny Arcade Adventures: Episode One | Pause menu over the yard | 60 <sup>i</sup> | – | – | – |  |
 | Penny Arcade Adventures: Episode Two | Tycho's dialog over the suburb | 60 <sup>i</sup> | – | – | – |  |
+| Perfect Dark | The Carrington Institute | 60 <sup>i</sup> | – | – | – |  |
 | Phantasy Star II | The intro text | 60 <sup>i</sup> | – | – | – |  |
 | Phantom Breaker: Battle Grounds | Pause menu over stage 1 | 60 <sup>i</sup> | – | – | – |  |
 | Pid | The first area | 196 <sup>i</sup> | – | – | – | Doesn't cap its own frame rate (see below) |
