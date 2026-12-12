@@ -4,8 +4,8 @@
 
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
-These are the games macXenos is tested with regularly: 402 of them, plus the
-56 Xbox Live Arcade games further down. Each one is started automatically,
+These are the games macXenos is tested with regularly: 407 of them, plus the
+178 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -68,9 +68,14 @@ smoother.
 | AFL Live 2 | Single match, CPU vs CPU (random teams and venue) | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Afro Samurai | Village tutorial fight | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Alan Wake | Opening nightmare on the mountain road | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
+| Army of Two | Mission 1, the Somalia training camp | – | – | 30 <sup>i</sup> | – |  |
+| Army of Two: The Devil's Cartel | The training hangar after the opening cutscenes | – | – | 30 <sup>i</sup> | – | Fixed in 1.2.2: the checkerboard of shuffled tiles and the green and purple false colour |
 | Assassin's Creed | The Animus tutorial crowd | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>a</sup> |  |
+| Assassin's Creed: Brotherhood | Ezio's first control, the Vault under the Vatican | – | – | 30 <sup>i</sup> | – |  |
 | Assassin's Creed II | Story mode opening | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> |  |
 | Assassin's Creed III | Opening, Desmond at the cave entrance | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>i</sup> | 60 <sup>a</sup> | This scene runs at 60 |
+| Assassin's Creed: Revelations | Story mode, Animus Island after the recap | 30 <sup>i</sup> | – | – | – |  |
+| Assassin's Creed: Rogue | New game, the North Atlantic forest intro | 60 <sup>i</sup> | – | – | – | This scene runs at 60 |
 | Banjo-Kazooie: Nuts & Bolts | Spiral Mountain | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | Occasionally freezes at the boot logo or after the menu loads |
 | Batman: Arkham Asylum | Intensive Treatment, escorting the Joker | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> |  |
 | Batman: Arkham Origins | Blackgate rooftop | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>a</sup> |  |
@@ -458,27 +463,110 @@ smoother.
 
 ## Xbox Live Arcade
 
-56 Xbox Live Arcade games are tested too, in the same way, with the same
+178 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
+| 0 Day Attack on Earth | Single player, New York Day 1 | – | – | 60 <sup>i</sup> | – |  |
+| 1942: Joint Strike | Stage 1 over the Pacific islands | – | – | 60 <sup>i</sup> | – |  |
+| 3D Ultra Minigolf Adventures | Tournament, Traveler Course hole 1 | – | – | 60 <sup>i</sup> | – |  |
+| 3D Ultra Minigolf Adventures 2 | Tournament, Haunted Manor hole 1 | – | – | 60 <sup>i</sup> | – |  |
+| A Kingdom for Keflings | New game, the village from above | – | – | 60 <sup>i</sup> | – |  |
+| Abyss Odyssey | Katrien, the night camp above the Abyss | – | – | 30 <sup>i</sup> | – |  |
+| Aces of the Galaxy | Solo game, the Destroyed card after the idle ship is lost | – | – | 95 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| After Burner Climax | Stage 1, pause menu over the ocean | – | – | 60 <sup>i</sup> | – |  |
+| Age of Booty | Tutorial, the hex map at the Pirate Lair | – | – | 60 <sup>i</sup> | – |  |
+| Alan Wake's American Nightmare | First control, the motel hillside at night | – | – | 30 <sup>i</sup> | – |  |
+| Alien Breed 2: Assault | "Ignition", the deck beside burning wreckage | – | – | 30 <sup>i</sup> | – |  |
+| Alien Breed 3: Descent | "Subversion", the engine-deck corridor | – | – | 30 <sup>i</sup> | – |  |
+| Alien Breed Evolution | Episode 1, the dark crew quarters | – | – | 30 <sup>i</sup> | – |  |
+| Alien Hominid HD | Level 1, the street by the FBI building | – | – | 60 <sup>i</sup> | – |  |
+| Alien Spidy | Training 1, the forest hillside | – | – | 200 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| All Zombies Must Die! | First control, the town square at night | – | – | 30 <sup>i</sup> | – |  |
+| Altered Beast | Pause menu over stage 1 | – | – | 60 <sup>i</sup> | – |  |
+| Amy | First control, the dark train corridor | – | – | 69 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| Ancients of Ooga | "The Last Chief", the opening scene | – | – | 30 <sup>i</sup> | – |  |
+| Anna - Extended Edition | First person, in front of the old sawmill | – | – | 60 <sup>i</sup> | – |  |
+| Anomaly: Warzone Earth | Mission 1, the tactical map | – | – | 60 <sup>i</sup> | – | The 3D battlefield is washed out pink and white |
+| Apples to Apples | Single-player puzzle, the letter board | – | – | 60 <sup>i</sup> | – |  |
+| Aqua | Prologue, the sea between snowy islands | – | – | 197 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| Are You Smarter Than a 5th Grader? Make the Grade | Single player, choosing a classmate | – | – | 32 <sup>i</sup> | – | Runs at about 32 fps rather than 30 |
+| Arkadian Warriors | The town square by the oracle | – | – | 60 <sup>i</sup> | – |  |
+| Arkanoid Live! | Pause menu over round 1 | – | – | 60 <sup>i</sup> | – |  |
+| Assassin's Creed Liberation HD | New Orleans 1735, "Catch the chicken!" | – | – | 60 <sup>i</sup> | – |  |
+| Assault Heroes | Area 1, the jeep on the beach | – | – | 60 <sup>i</sup> | – |  |
+| Assault Heroes 2 | Area 1 at night, by the burning wreck | – | – | 60 <sup>i</sup> | – |  |
+| Asteroids & Asteroids Deluxe | Pause menu over the playfield | – | – | 60 <sup>i</sup> | – |  |
+| AstroPop Deluxe | Classic mode, level 1 board | – | – | 60 <sup>i</sup> | – |  |
 | Awesomenauts | First-run tutorial, Lonestar at his base | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
+| Axel & Pixel | Spring chapter 1, the dream valley | – | – | 60 <sup>i</sup> | – |  |
+| Babel Rising | Level 1, the tutorial prompt | – | – | 60 <sup>i</sup> | – |  |
+| Band of Bugs | Tutorial 1, the first dialog | – | – | 60 <sup>i</sup> | – |  |
+| Bang Bang Racing | The first race | – | – | 59 <sup>i</sup> | – |  |
+| Bangai-O HD: Missile Fury | Tutorial, Basic Controls | – | – | 60 <sup>i</sup> | – |  |
+| Banjo-Kazooie | Spiral Mountain | – | – | 30 <sup>i</sup> | – |  |
+| Banjo-Tooie | Spiral Mountain | – | – | 30 <sup>i</sup> | – |  |
+| Bankshot Billiards 2 | 8-Ball, the table | – | – | 30 <sup>i</sup> | – |  |
+| Batman: Arkham Origins Blackgate - Deluxe Edition | The rooftop tutorial | – | – | 30 <sup>i</sup> | – |  |
+| Batman: The Telltale Series - Episode 1 | Episode 1, the gauntlet prompt | – | – | 30 <sup>i</sup> | – |  |
+| Battle Academy | Tutorial, the help card over the map | – | – | 150 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| Battle: Los Angeles | Level 1, first control | – | – | 60 <sup>i</sup> | – | Some surfaces draw as rainbow or green noise, different ones each run (3 of 4 runs) |
+| Battlestar Galactica | Mission "33", in flight | – | – | 60 <sup>i</sup> | – |  |
+| Battlezone | Pause menu over the first battle | – | – | 60 <sup>i</sup> | – |  |
+| Bejeweled 2 Deluxe | Classic mode, the board | – | – | 60 <sup>i</sup> | – |  |
+| Bejeweled 3 | Classic mode, the board | – | – | 60 <sup>i</sup> | – |  |
 | Blade Kitten | First control, after the opening cutscene | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | Half the screen can flash white in the opening cutscene |
 | Bliss Island | Adventure game, the Fruit Smoothie mini-game | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Brain Challenge | Brain Test, the Balance rule demo | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Brothers: A Tale of Two Sons | The village lane at dusk | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
+| Bubble Bobble Neo! | Pause menu over round 1 | – | – | 60 <sup>i</sup> | – |  |
 | Call of Duty Classic | Camp Toccoa, the training ground | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | Call of Juarez: Gunslinger | Episode 1, the road by the ruined barn | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> |  |
 | Castle Crashers | The castle bar, after the opening cutscene | 55 <sup>b</sup> | 56 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> | Runs a little under its 60 limit, not yet explained |
 | DeathSpank: Thongs of Virtue | The prison camp kitchen | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
+| Dragon's Lair | Pause menu over the game | – | – | – | 60 <sup>i</sup> |  |
+| Dream Chronicles | The first dream room, under the tutorial dialog | – | – | – | 30 <sup>i</sup> |  |
+| Droplitz | Pause menu over the board | – | – | – | 60 <sup>i</sup> |  |
+| DuckTales: Remastered | The Money Bin hallway, Scrooge idle | – | – | – | 60 <sup>i</sup> |  |
+| Duke Nukem 3D | Hollywood Holocaust, the rooftop | – | – | – | 60 <sup>i</sup> |  |
+| Duke Nukem: Manhattan Project | Pause menu over the first alley | – | – | – | 600 <sup>i</sup> | Doesn't cap its own frame rate (see below) |
+| Dungeon Defenders | The Tavern hub | – | – | – | 30 <sup>i</sup> |  |
+| Dungeon Fighter LIVE: Fall of Hendon Myre | The tutorial forest | – | – | – | 60 <sup>i</sup> |  |
+| Dungeons & Dragons: Chronicles of Mystara | Pause menu over the first stage | – | – | – | 60 <sup>i</sup> |  |
+| Dustforce | The Nexus hub at the Tutorial door | – | – | – | 60 <sup>i</sup> |  |
+| E4: Every Extend Extra Extreme | The first stage in play | – | – | – | 60 <sup>i</sup> |  |
 | Earthworm Jim HD | New Junk City, the start of the level | 57 <sup>b</sup> | 56 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> |  |
 | Ecco the Dolphin | Home Bay, the first level | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
+| Eets: Chowdown | Tutorial level 1 | – | – | – | 60 <sup>i</sup> |  |
+| Elements of Destruction | Sunny Day Farm | – | – | – | 30 <sup>i</sup> |  |
+| Enclevement Experiment | Round 1 instructions | – | – | – | 60 <sup>i</sup> |  |
+| EXIT | The training stage | – | – | – | 60 <sup>i</sup> |  |
+| EXIT 2 | The training stage | – | – | – | 60 <sup>i</sup> |  |
+| Fable II Pub Games | The Fortune's Tower tutorial betting step | – | – | – | 60 <sup>i</sup> |  |
+| Far Cry 3: Blood Dragon | After the landing, under the first tutorial box | – | – | – | 30 <sup>i</sup> |  |
+| Far Cry Classic | Training, in the dark bunker tunnel | – | – | – | 30 <sup>i</sup> | The Training load hung once in 4 runs |
+| Feeding Frenzy | Stage 1, the angelfish idle | – | – | – | 60 <sup>i</sup> | A black box covers the HUD left of the score |
+| Feeding Frenzy 2 | Story Mode level 1, the butterfly fish idle | – | – | – | 60 <sup>i</sup> | A black box covers the HUD left of the score |
+| Fighting Vipers | Pause menu over the stage 1 fight | – | – | – | 60 <sup>i</sup> |  |
+| Final Exam | The tutorial street | – | – | – | 30 <sup>i</sup> |  |
+| Final Fight: Double Impact | Final Fight stage 1, Guy idle at the start | – | – | – | 60 <sup>i</sup> |  |
 | Flashback | The Titan jungle, by the waterfall | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
+| Flock! | The level-select hub over the island | – | – | – | 31 <sup>i</sup> | Runs at about 31 fps rather than 30 |
+| Foul Play | The prologue stage set, under the opening dialog | – | – | – | 60 <sup>i</sup> |  |
 | Frogger | The arcade game, the frog waiting on the bank | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Frogger 2 | Story mode, the first jungle island | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | Tested as the trial |
 | Frogger: Hyper Arcade Edition | Tile Capture, a party game against three CPU frogs | 247 <sup>a</sup> | 238 <sup>a</sup> | 167 <sup>b</sup> | 256 <sup>a</sup> | Tested as the trial. Doesn't cap its own frame rate (see below) |
 | From Dust | The first scene, the tribe on the night shore | 31 <sup>a</sup> | 32 <sup>b</sup> | 30 <sup>a</sup> | 41 <sup>a</sup> |  |
+| FunTown Mahjong | The first hand, behind the rules panel | – | – | – | 358 <sup>i</sup> | Doesn't cap its own frame rate (see below) |
+| Galaga | Pause menu over stage 1 | – | – | – | 60 <sup>i</sup> |  |
+| Galaga Legions | Adventure area 1 gameplay | – | – | – | 60 <sup>i</sup> |  |
+| Galaga Legions DX | Pause menu over the first wave | – | – | – | 60 <sup>i</sup> |  |
+| Gatling Gears | The Bootcamp prologue, the mech idle | – | – | – | 120 <sup>i</sup> | Doesn't cap its own frame rate (see below) |
+| Gauntlet | Level 1, the player idle | – | – | – | 60 <sup>i</sup> |  |
+| Gel: Set & Match | The Action Mode tutorial board | – | – | – | 60 <sup>i</sup> |  |
+| Geometry Wars 3: Dimensions | Level 1, the ship idle on the sphere | – | – | – | 60 <sup>i</sup> |  |
+| Geometry Wars: Retro Evolved | Pause menu over the arena | – | – | – | 60 <sup>i</sup> |  |
 | Guardian Heroes | Story mode, the tavern at the start of stage 1 | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Guardians of Middle-Earth | Training match, first lesson card | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Halo: Spartan Assault | Mission A-1, the outpost on an icy moon | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
@@ -492,12 +580,50 @@ columns and the same build letters.
 | KOF SKY STAGE | Pause menu over stage 1 | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Lara Croft and the Guardian of Light | The Temple of Light entrance, the first bomb prompt | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Marvel Puzzle Quest: Dark Reign | The first match board | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
+| Marvel vs. Capcom Origins | Arcade mode, pause menu over the first fight | 60 <sup>i</sup> | – | – | – |  |
+| Masquerade: The Baubles of Doom | Medium, the town square after the opening movie | 60 <sup>i</sup> | – | – | – |  |
 | Matt Hazard: Blood Bath and Beyond | The Hate Boat, the pool deck | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
+| Max: The Curse of Brotherhood | New game, Max on the canyon ledge | 30 <sup>i</sup> | – | – | – |  |
 | Mega Man 10 | Solar Man's stage, the first room | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | Tested as the trial |
+| Mercury Hg | Discovery Mode, the tutorial board | 60 <sup>i</sup> | – | – | – |  |
+| Merv Griffin's Crosswords | Local game, pause menu in round 1 | 60 <sup>i</sup> | – | – | – |  |
+| Metal Slug 3 | Single player, pause menu in mission 1 | 60 <sup>i</sup> | – | – | – | Pausing early in mission 1 froze the game in 1 of 4 runs |
+| Metal Slug XX | Combat Mission, pause menu in mission 1 | 60 <sup>i</sup> | – | – | – |  |
+| Microbot | The first level, the bot idle | 30 <sup>i</sup> | – | – | – |  |
+| Military Madness: Nectaris | Normal campaign, the first lunar map | 60 <sup>i</sup> | – | – | – |  |
+| Minecraft: Story Mode - Episode 1 | Trial, free roam in the treehouse | 30 <sup>i</sup> | – | – | – |  |
+| Minecraft: Xbox 360 Edition | New Peaceful world, the player idle by a lake | 60 <sup>i</sup> | – | – | – |  |
+| Minesweeper Flags | Game against the CPU, pause menu over the board | 60 <sup>i</sup> | – | – | – |  |
+| Missile Command | A game in progress, pause menu over the bases | 60 <sup>i</sup> | – | – | – |  |
+| Monaco: What's Yours Is Mine | Trial, The Prison Break, the Locksmith in his cell | 60 <sup>i</sup> | – | – | – |  |
+| Monday Night Combat | Exhibition Blitz, the Assault in the spawn room | 60 <sup>i</sup> | – | – | – |  |
+| Monkey Island 2: LeChuck's Revenge Special Edition | New game, Guybrush and Largo on the bridge | 60 <sup>i</sup> | – | – | – |  |
+| MONOPOLY DEAL | Tutorial, the first page over the card table | 60 <sup>i</sup> | – | – | – |  |
+| MONOPOLY PLUS | Classic rules against the AI, the city board | 60 <sup>i</sup> | – | – | – |  |
+| Monster Jam Battlegrounds | Forest event, the truck at the start line | 60 <sup>i</sup> | – | – | – |  |
 | Mortal Kombat Arcade Kollection | Mortal Kombat, the attract loop | 54 <sup>a</sup> | 54 <sup>b</sup> | 54 <sup>a</sup> | 52 <sup>a</sup> | Runs at 54, the original arcade board's rate |
+| Mr. DRILLER Online | Pause menu over the India stage | 60 <sup>i</sup> | – | – | – |  |
+| Ms. Splosion Man | Level 1-1, the lab platform | 30 <sup>i</sup> | – | – | – |  |
+| Mutant Storm Empire | Results panel over the live arena | 60 <sup>i</sup> | – | – | – |  |
+| Mutant Storm Reloaded | Pause menu over the first room | 60 <sup>i</sup> | – | – | – |  |
+| N+ | Pause menu over Episode 0, Level 0 | 60 <sup>i</sup> | – | – | – |  |
+| Narco Terror | The first level, the junkyard | 30 <sup>i</sup> | – | – | – |  |
+| Naughty Bear: Panic in Paradise | "Punish Cuddles", the resort | 60 <sup>i</sup> | – | – | – |  |
 | NBA Jam | Play Now, Celtics vs Lakers in a live game | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | Tested as the trial |
 | NBA Jam: On Fire Edition | Jam Now, a game in the Heat arena | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
+| NBA Unrivaled | Exhibition, CPU play around the idle player | 60 <sup>i</sup> | – | – | – |  |
+| NEOGEO BATTLE COLISEUM | Pause menu over the first CPU fight | 60 <sup>i</sup> | – | – | – |  |
+| NEW RALLY-X | Pause menu over round 1 | 60 <sup>i</sup> | – | – | – |  |
+| Nexuiz | Start menu over a match on Tension | 31 <sup>i</sup> | – | – | – | Runs at about 31 fps rather than 30 |
+| NFL Blitz | The first tip card over the field | 60 <sup>i</sup> | – | – | – |  |
+| NiGHTS into dreams... | Pause menu over the first course | 30 <sup>i</sup> | – | – | – |  |
+| NIN2-JUMP | Spring stage 1 | 60 <sup>i</sup> | – | – | – |  |
+| Novadrome | Wrecking Ball event, CPU drones fighting | 43 <sup>i</sup> | – | – | – | Drops to 40-48 fps when a fight passes about 11,000 draws (one run of two held 60) |
+| Omega Five | Pause menu over stage 1 | 60 <sup>i</sup> | – | – | – |  |
 | Orcs Must Die! | The Hallway, the first level | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
+| Outland | The opening, the treehouse | 60 <sup>i</sup> | – | – | – |  |
+| Outpost Kaloki X | The first tutorial message over the station | 60 <sup>i</sup> | – | – | – |  |
+| PAC-MAN | Pause menu over the maze | 60 <sup>i</sup> | – | – | – |  |
 | PAC-MAN Championship Edition | Championship Mode, the replay after the run | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Prison Architect: Xbox 360 Edition | Prison Stories chapter 1, the canteen | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | Tested as the trial |
 | R-Type Dimensions | R-Type stage 1, in 3D | 43 <sup>a</sup> | 60 <sup>b</sup> | 41 <sup>a</sup> | 60 <sup>a</sup> |  |
@@ -507,6 +633,7 @@ columns and the same build letters.
 | Sam & Max: Beyond Time and Space | Episode 1, first control in the office | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Samurai Shodown II | Round 1, paused | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Scarygirl | Scarygirl's tree house, first control | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | Tested as the trial |
+| The Secret of Monkey Island: Special Edition | New game, Guybrush on the dock at night | 60 <sup>i</sup> | – | – | – |  |
 | SEGA Bass Fishing | Arcade Mode, the Lodge | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | Serious Sam 3: BFE | Broken Wings demo, the Cairo park | 16 <sup>b</sup> | 14 <sup>a</sup> | 6 <sup>d</sup> | 11 <sup>d</sup> | Tested as the trial. The buildings behind the park can render solid black, and the level runs at about 15 on the M4 Macs and 6 on the M1 Max |
 | Snoopy Flying Ace | Mission 1, the Frozen Fjord ring race | 31 <sup>a</sup> | 31 <sup>a</sup> | 31 <sup>b</sup> | 31 <sup>a</sup> | Tested as the trial |
