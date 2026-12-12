@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-159 Xbox Live Arcade games further down. Each one is started automatically,
+178 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-159 Xbox Live Arcade games are tested too, in the same way, with the same
+178 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -543,11 +543,30 @@ columns and the same build letters.
 | Enclevement Experiment | Round 1 instructions | – | – | – | 60 <sup>i</sup> |  |
 | EXIT | The training stage | – | – | – | 60 <sup>i</sup> |  |
 | EXIT 2 | The training stage | – | – | – | 60 <sup>i</sup> |  |
+| Fable II Pub Games | The Fortune's Tower tutorial betting step | – | – | – | 60 <sup>i</sup> |  |
+| Far Cry 3: Blood Dragon | After the landing, under the first tutorial box | – | – | – | 30 <sup>i</sup> |  |
+| Far Cry Classic | Training, in the dark bunker tunnel | – | – | – | 30 <sup>i</sup> | The Training load hung once in 4 runs |
+| Feeding Frenzy | Stage 1, the angelfish idle | – | – | – | 60 <sup>i</sup> | A black box covers the HUD left of the score |
+| Feeding Frenzy 2 | Story Mode level 1, the butterfly fish idle | – | – | – | 60 <sup>i</sup> | A black box covers the HUD left of the score |
+| Fighting Vipers | Pause menu over the stage 1 fight | – | – | – | 60 <sup>i</sup> |  |
+| Final Exam | The tutorial street | – | – | – | 30 <sup>i</sup> |  |
+| Final Fight: Double Impact | Final Fight stage 1, Guy idle at the start | – | – | – | 60 <sup>i</sup> |  |
 | Flashback | The Titan jungle, by the waterfall | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
+| Flock! | The level-select hub over the island | – | – | – | 31 <sup>i</sup> | Runs at about 31 fps rather than 30 |
+| Foul Play | The prologue stage set, under the opening dialog | – | – | – | 60 <sup>i</sup> |  |
 | Frogger | The arcade game, the frog waiting on the bank | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Frogger 2 | Story mode, the first jungle island | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | Tested as the trial |
 | Frogger: Hyper Arcade Edition | Tile Capture, a party game against three CPU frogs | 247 <sup>a</sup> | 238 <sup>a</sup> | 167 <sup>b</sup> | 256 <sup>a</sup> | Tested as the trial. Doesn't cap its own frame rate (see below) |
 | From Dust | The first scene, the tribe on the night shore | 31 <sup>a</sup> | 32 <sup>b</sup> | 30 <sup>a</sup> | 41 <sup>a</sup> |  |
+| FunTown Mahjong | The first hand, behind the rules panel | – | – | – | 358 <sup>i</sup> | Doesn't cap its own frame rate (see below) |
+| Galaga | Pause menu over stage 1 | – | – | – | 60 <sup>i</sup> |  |
+| Galaga Legions | Adventure area 1 gameplay | – | – | – | 60 <sup>i</sup> |  |
+| Galaga Legions DX | Pause menu over the first wave | – | – | – | 60 <sup>i</sup> |  |
+| Gatling Gears | The Bootcamp prologue, the mech idle | – | – | – | 120 <sup>i</sup> | Doesn't cap its own frame rate (see below) |
+| Gauntlet | Level 1, the player idle | – | – | – | 60 <sup>i</sup> |  |
+| Gel: Set & Match | The Action Mode tutorial board | – | – | – | 60 <sup>i</sup> |  |
+| Geometry Wars 3: Dimensions | Level 1, the ship idle on the sphere | – | – | – | 60 <sup>i</sup> |  |
+| Geometry Wars: Retro Evolved | Pause menu over the arena | – | – | – | 60 <sup>i</sup> |  |
 | Guardian Heroes | Story mode, the tavern at the start of stage 1 | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Guardians of Middle-Earth | Training match, first lesson card | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Halo: Spartan Assault | Mission A-1, the outpost on an icy moon | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
