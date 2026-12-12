@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-178 Xbox Live Arcade games further down. Each one is started automatically,
+204 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-178 Xbox Live Arcade games are tested too, in the same way, with the same
+204 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -623,9 +623,34 @@ columns and the same build letters.
 | Orcs Must Die! | The Hallway, the first level | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Outland | The opening, the treehouse | 60 <sup>i</sup> | – | – | – |  |
 | Outpost Kaloki X | The first tutorial message over the station | 60 <sup>i</sup> | – | – | – |  |
+| Pacific Rim | Pause menu over the tutorial battle | 60 <sup>i</sup> | – | – | – |  |
 | PAC-MAN | Pause menu over the maze | 60 <sup>i</sup> | – | – | – |  |
 | PAC-MAN Championship Edition | Championship Mode, the replay after the run | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
+| Panzer General: Allied Assault | The tutorial board | 60 <sup>i</sup> | – | – | – |  |
+| Peggle | Stage 1-1, the board before the first shot | 60 <sup>i</sup> | – | – | – |  |
+| Peggle 2 | The first board, under the tutorial bubble | 30 <sup>i</sup> | – | – | – |  |
+| Penny Arcade Adventures: Episode One | Pause menu over the yard | 60 <sup>i</sup> | – | – | – |  |
+| Penny Arcade Adventures: Episode Two | Tycho's dialog over the suburb | 60 <sup>i</sup> | – | – | – |  |
+| Phantasy Star II | The intro text | 60 <sup>i</sup> | – | – | – |  |
+| Phantom Breaker: Battle Grounds | Pause menu over stage 1 | 60 <sup>i</sup> | – | – | – |  |
+| Pid | The first area | 196 <sup>i</sup> | – | – | – | Doesn't cap its own frame rate (see below) |
+| The Pinball Arcade | Arabian Nights, ball 1 | 60 <sup>i</sup> | – | – | – |  |
+| Pinball FX | Pause menu over the Speed Machine table | 60 <sup>i</sup> | – | – | – |  |
+| Pinball FX2 | The Secrets of the Deep table's attract tour | 60 <sup>i</sup> | – | – | – |  |
+| Pirates vs Ninjas Dodgeball | Pause menu over Booty Island | 60 <sup>i</sup> | – | – | – |  |
+| Plants vs. Zombies | Level 1-1, the tutorial lawn | 60 <sup>i</sup> | – | – | – |  |
+| Poker Night at the Inventory 2 | The tutorial card over the table | 30 <sup>i</sup> | – | – | – |  |
+| Poker Smash | The Action Mode tutorial board | 201 <sup>i</sup> | – | – | – | Doesn't cap its own frame rate (see below) |
+| Polar Panic | Pause menu over Chapter 1, Stage 1 | 60 <sup>i</sup> | – | – | – |  |
+| Pool Nation | A Free Play table | 60 <sup>i</sup> | – | – | – |  |
+| Portal: Still Alive | The first test chamber, at the first portal | 30 <sup>i</sup> | – | – | – |  |
+| PowerUp Forever | Pause menu over Arcade mode | 30 <sup>i</sup> | – | – | – |  |
 | Prison Architect: Xbox 360 Edition | Prison Stories chapter 1, the canteen | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | Tested as the trial |
+| Puddle | Pause panel over Coffee Break | 60 <sup>i</sup> | – | – | – |  |
+| Putty Squad | The tutorial card over the Training Gym | 33 <sup>i</sup> | – | – | – | Runs at about 33 fps in the level rather than 30 |
+| Puzzle Arcade | The 35-piece jigsaw board (trial) | 50 <sup>i</sup> | – | – | – | Runs at 45-52 fps against its 60 cap |
+| PUZZLE BOBBLE Live! | Pause menu over zone A-1 | 60 <sup>i</sup> | – | – | – |  |
+| Puzzle Chronicles | The tutorial prompt over the village map | 600 <sup>i</sup> | – | – | – | Doesn't cap its own frame rate (see below) |
 | R-Type Dimensions | R-Type stage 1, in 3D | 43 <sup>a</sup> | 60 <sup>b</sup> | 41 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Rez HD | Pause menu over Area 1 | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | RISK | World Domination, a game between three computer players | 60 <sup>c</sup> | – | – | – | Tested as the trial |
@@ -639,6 +664,7 @@ columns and the same build letters.
 | Snoopy Flying Ace | Mission 1, the Frozen Fjord ring race | 31 <sup>a</sup> | 31 <sup>a</sup> | 31 <sup>b</sup> | 31 <sup>a</sup> | Tested as the trial |
 | Sonic & Knuckles | Mushroom Hill Zone, act 1 | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | SoulCalibur II HD Online | Arcade fight, Mitsurugi vs Cassandra | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
+| Super Puzzle Fighter II Turbo HD Remix | Pause menu over Arcade mode | 60 <sup>i</sup> | – | – | – |  |
 | Super Street Fighter II Turbo HD Remix | Training mode, Ryu vs Ken | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | Teenage Mutant Ninja Turtles 1989 Arcade | Pause menu over Scene 1 | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Trials Evolution | First career event, on the start ramp | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
