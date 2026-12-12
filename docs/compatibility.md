@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-217 Xbox Live Arcade games further down. Each one is started automatically,
+222 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-217 Xbox Live Arcade games are tested too, in the same way, with the same
+222 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -579,6 +579,11 @@ columns and the same build letters.
 | Gel: Set & Match | The Action Mode tutorial board | – | – | – | 60 <sup>i</sup> |  |
 | Geometry Wars 3: Dimensions | Level 1, the ship idle on the sphere | – | – | – | 60 <sup>i</sup> |  |
 | Geometry Wars: Retro Evolved | Pause menu over the arena | – | – | – | 60 <sup>i</sup> |  |
+| Geometry Wars: Retro Evolved 2 | Deadline mode, the ship idle | – | – | – | 60 <sup>i</sup> |  |
+| Ghostbusters: Sanctum of Slime | The Training Day lobby | – | – | – | 60 <sup>i</sup> |  |
+| Giana Sisters: Twisted Dreams | Level 1, the cavern | – | – | – | 30 <sup>i</sup> |  |
+| Gin Rummy | The card table | – | – | – | 60 <sup>i</sup> |  |
+| Girl Fight | Pause menu over round 1 | – | – | – | 60 <sup>i</sup> |  |
 | Guardian Heroes | Story mode, the tavern at the start of stage 1 | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Guardians of Middle-Earth | Training match, first lesson card | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Halo: Spartan Assault | Mission A-1, the outpost on an icy moon | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
