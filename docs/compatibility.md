@@ -4,8 +4,8 @@
 
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
-These are the games macXenos is tested with regularly: 405 of them, plus the
-64 Xbox Live Arcade games further down. Each one is started automatically,
+These are the games macXenos is tested with regularly: 407 of them, plus the
+84 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -74,6 +74,8 @@ smoother.
 | Assassin's Creed: Brotherhood | Ezio's first control, the Vault under the Vatican | – | – | 30 <sup>i</sup> | – |  |
 | Assassin's Creed II | Story mode opening | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> |  |
 | Assassin's Creed III | Opening, Desmond at the cave entrance | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>i</sup> | 60 <sup>a</sup> | This scene runs at 60 |
+| Assassin's Creed: Revelations | Story mode, Animus Island after the recap | 30 <sup>i</sup> | – | – | – |  |
+| Assassin's Creed: Rogue | New game, the North Atlantic forest intro | 60 <sup>i</sup> | – | – | – | This scene runs at 60 |
 | Banjo-Kazooie: Nuts & Bolts | Spiral Mountain | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | Occasionally freezes at the boot logo or after the menu loads |
 | Batman: Arkham Asylum | Intensive Treatment, escorting the Joker | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> |  |
 | Batman: Arkham Origins | Blackgate rooftop | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>a</sup> |  |
@@ -461,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-64 Xbox Live Arcade games are tested too, in the same way, with the same
+84 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -503,8 +505,27 @@ columns and the same build letters.
 | KOF SKY STAGE | Pause menu over stage 1 | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Lara Croft and the Guardian of Light | The Temple of Light entrance, the first bomb prompt | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Marvel Puzzle Quest: Dark Reign | The first match board | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
+| Marvel vs. Capcom Origins | Arcade mode, pause menu over the first fight | 60 <sup>i</sup> | – | – | – |  |
+| Masquerade: The Baubles of Doom | Medium, the town square after the opening movie | 60 <sup>i</sup> | – | – | – |  |
 | Matt Hazard: Blood Bath and Beyond | The Hate Boat, the pool deck | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
+| Max: The Curse of Brotherhood | New game, Max on the canyon ledge | 30 <sup>i</sup> | – | – | – |  |
 | Mega Man 10 | Solar Man's stage, the first room | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | Tested as the trial |
+| Mercury Hg | Discovery Mode, the tutorial board | 60 <sup>i</sup> | – | – | – |  |
+| Merv Griffin's Crosswords | Local game, pause menu in round 1 | 60 <sup>i</sup> | – | – | – |  |
+| Metal Slug 3 | Single player, pause menu in mission 1 | 60 <sup>i</sup> | – | – | – | Pausing early in mission 1 froze the game in 1 of 4 runs |
+| Metal Slug XX | Combat Mission, pause menu in mission 1 | 60 <sup>i</sup> | – | – | – |  |
+| Microbot | The first level, the bot idle | 30 <sup>i</sup> | – | – | – |  |
+| Military Madness: Nectaris | Normal campaign, the first lunar map | 60 <sup>i</sup> | – | – | – |  |
+| Minecraft: Story Mode - Episode 1 | Trial, free roam in the treehouse | 30 <sup>i</sup> | – | – | – |  |
+| Minecraft: Xbox 360 Edition | New Peaceful world, the player idle by a lake | 60 <sup>i</sup> | – | – | – |  |
+| Minesweeper Flags | Game against the CPU, pause menu over the board | 60 <sup>i</sup> | – | – | – |  |
+| Missile Command | A game in progress, pause menu over the bases | 60 <sup>i</sup> | – | – | – |  |
+| Monaco: What's Yours Is Mine | Trial, The Prison Break, the Locksmith in his cell | 60 <sup>i</sup> | – | – | – |  |
+| Monday Night Combat | Exhibition Blitz, the Assault in the spawn room | 60 <sup>i</sup> | – | – | – |  |
+| Monkey Island 2: LeChuck's Revenge Special Edition | New game, Guybrush and Largo on the bridge | 60 <sup>i</sup> | – | – | – |  |
+| MONOPOLY DEAL | Tutorial, the first page over the card table | 60 <sup>i</sup> | – | – | – |  |
+| MONOPOLY PLUS | Classic rules against the AI, the city board | 60 <sup>i</sup> | – | – | – |  |
+| Monster Jam Battlegrounds | Forest event, the truck at the start line | 60 <sup>i</sup> | – | – | – |  |
 | Mortal Kombat Arcade Kollection | Mortal Kombat, the attract loop | 54 <sup>a</sup> | 54 <sup>b</sup> | 54 <sup>a</sup> | 52 <sup>a</sup> | Runs at 54, the original arcade board's rate |
 | NBA Jam | Play Now, Celtics vs Lakers in a live game | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | Tested as the trial |
 | NBA Jam: On Fire Edition | Jam Now, a game in the Heat arena | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
@@ -518,6 +539,7 @@ columns and the same build letters.
 | Sam & Max: Beyond Time and Space | Episode 1, first control in the office | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Samurai Shodown II | Round 1, paused | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Scarygirl | Scarygirl's tree house, first control | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | Tested as the trial |
+| The Secret of Monkey Island: Special Edition | New game, Guybrush on the dock at night | 60 <sup>i</sup> | – | – | – |  |
 | SEGA Bass Fishing | Arcade Mode, the Lodge | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | Serious Sam 3: BFE | Broken Wings demo, the Cairo park | 16 <sup>b</sup> | 14 <sup>a</sup> | 6 <sup>d</sup> | 11 <sup>d</sup> | Tested as the trial. The buildings behind the park can render solid black, and the level runs at about 15 on the M4 Macs and 6 on the M1 Max |
 | Snoopy Flying Ace | Mission 1, the Frozen Fjord ring race | 31 <sup>a</sup> | 31 <sup>a</sup> | 31 <sup>b</sup> | 31 <sup>a</sup> | Tested as the trial |
