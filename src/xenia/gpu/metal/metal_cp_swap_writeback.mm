@@ -5063,7 +5063,151 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
         (present_source_path == std::string_view("fb-snapshot") ||
          present_source_path ==
              std::string_view("fb-snapshot-ram-fallback-failed"));
-    if (swizzle_source) {
+    // Fused single-pass presentation (swizzle + 256-entry guest gamma ramp)
+    // directly from source_rt into mailbox. Eliminates the intermediate swizzle
+    // render pass, the full-frame pre-ramp blit, and up to two 4K private
+    // scratch textures (63.3 MiB at 3x). Exact rollback: XE_METAL_FUSED_PRESENT=0.
+    bool fused_present_done = false;
+    const bool source_is_2d_or_array =
+        source_rt && (source_rt.textureType == MTLTextureType2D ||
+                      source_rt.textureType == MTLTextureType2DArray);
+    if (metal::GetMetalEnvFlags().fused_present && source_is_2d_or_array &&
+        source_rt != mailbox && source_rt.pixelFormat == mailbox.pixelFormat &&
+        (source_rt.usage & MTLTextureUsageShaderRead) != 0 &&
+        source_rt.width >= present_width &&
+        source_rt.height >= present_height &&
+        mailbox.width == present_width && mailbox.height == present_height &&
+        cvars::metal_guest_gamma_ramp && !PwlGammaSelected()) {
+      id<MTLDevice> dev = mailbox.device;
+      const bool source_is_array =
+          source_rt.textureType == MTLTextureType2DArray;
+      static std::unordered_map<uint64_t, void*> s_fused_pipelines;
+      void*& fused_slot =
+          s_fused_pipelines[(uint64_t(mailbox.pixelFormat) << 1) |
+                            (source_is_array ? 1u : 0u)];
+      if (!fused_slot) {
+        NSString* fused_src = [[kMetalPresentSwizzleShader
+            stringByAppendingString:kMetalGammaRampShader]
+            stringByAppendingString:@R"METAL(
+  fragment float4 xe_fused_present_2d(XeGammaVOut in [[stage_in]],
+                                      texture2d<float> src [[texture(0)]],
+                                      const device uint* ramp [[buffer(0)]],
+                                      constant uint& swz [[buffer(1)]]) {
+    float4 c = src.read(uint2(in.pos.xy));
+    return xe_gamma_apply(xe_swz_apply(c, swz), ramp);
+  }
+  fragment float4 xe_fused_present_array(XeGammaVOut in [[stage_in]],
+                                         texture2d_array<float> src [[texture(0)]],
+                                         const device uint* ramp [[buffer(0)]],
+                                         constant uint& swz [[buffer(1)]]) {
+    float4 c = src.read(uint2(in.pos.xy), 0, 0);
+    return xe_gamma_apply(xe_swz_apply(c, swz), ramp);
+  }
+)METAL"];
+        NSError* err = nil;
+        id<MTLLibrary> lib = [dev newLibraryWithSource:fused_src
+                                               options:nil
+                                                 error:&err];
+        if (lib) {
+          MTLRenderPipelineDescriptor* d =
+              [[MTLRenderPipelineDescriptor alloc] init];
+          d.vertexFunction = [lib newFunctionWithName:@"xe_gamma_vs"];
+          d.fragmentFunction =
+              [lib newFunctionWithName:(source_is_array
+                                            ? @"xe_fused_present_array"
+                                            : @"xe_fused_present_2d")];
+          d.colorAttachments[0].pixelFormat = mailbox.pixelFormat;
+          id<MTLRenderPipelineState> ps =
+              [dev newRenderPipelineStateWithDescriptor:d error:&err];
+          if (ps) {
+            fused_slot = (__bridge_retained void*)ps;
+          }
+        }
+        if (!fused_slot) {
+          XELOGE(
+              "MetalFusedPresent: pipeline creation failed for format {}: {}",
+              uint64_t(mailbox.pixelFormat),
+              err ? err.localizedDescription.UTF8String : "unknown");
+        }
+      }
+      if (!gamma_ramp_buffer_) {
+        id<MTLBuffer> buf =
+            [dev newBufferWithLength:kGammaRampTableBytes
+                             options:MTLResourceStorageModeShared];
+        if (buf) {
+          buf.label = @"cp:gamma-ramp-256";
+          gamma_ramp_buffer_ = (__bridge_retained void*)buf;
+        }
+      }
+      id<MTLBuffer> ramp_buffer = (__bridge id<MTLBuffer>)gamma_ramp_buffer_;
+      const bool ramp_ring = SwapLifetimeEnabled();
+      if (ramp_ring) {
+        void*& slot = gamma_ramp_ring_[swap_count_ % kGammaRampRing];
+        if (!slot) {
+          id<MTLBuffer> buf =
+              [dev newBufferWithLength:kGammaRampTableBytes
+                               options:MTLResourceStorageModeShared];
+          if (buf) {
+            buf.label = @"cp:gamma-ramp-256-ring";
+            slot = (__bridge_retained void*)buf;
+          }
+        }
+        if (slot) {
+          ramp_buffer = (__bridge id<MTLBuffer>)slot;
+        }
+      }
+      if (fused_slot && ramp_buffer) {
+        if (ramp_ring) {
+          std::memcpy(ramp_buffer.contents, gamma_ramp_256_entry_table(),
+                      kGammaRampTableBytes);
+          gamma_ramp_dirty_ = false;
+          ++gamma_ramp_uploads_;
+        } else {
+          assert_false(gamma_ramp_upload_in_flight_);
+          if (gamma_ramp_dirty_) {
+            std::memcpy(ramp_buffer.contents, gamma_ramp_256_entry_table(),
+                        kGammaRampTableBytes);
+            gamma_ramp_dirty_ = false;
+            ++gamma_ramp_uploads_;
+          }
+        }
+        MTLRenderPassDescriptor* pass =
+            [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = mailbox;
+        pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> enc = [command_buffer
+            renderCommandEncoderWithDescriptor:metal::
+                                                   MetalApplyXenosSamplePositions(
+                                                       pass)];
+        [enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)
+                                        fused_slot];
+        [enc setFragmentTexture:source_rt atIndex:0];
+        [enc setFragmentBuffer:ramp_buffer offset:0 atIndex:0];
+        uint32_t swz =
+            swizzle_source ? present_guest_swizzle : kIdentityGuestSwizzle;
+        [enc setFragmentBytes:&swz length:sizeof(swz) atIndex:1];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                vertexStart:0
+                vertexCount:3];
+        [enc endEncoding];
+        gamma_ramp_upload_in_flight_ = !ramp_ring;
+        ++gamma_ramp_applications_;
+        fused_present_done = true;
+        if (swizzle_source) {
+          static uint32_t s_fused_swz_logged = 0;
+          if (s_fused_swz_logged < 4) {
+            ++s_fused_swz_logged;
+            XELOGI(
+                "MetalPresentSwizzle: fb {:08X} presented through fused "
+                "swizzle+gamma {:03X} ({}x{}, format {})",
+                frontbuffer_ptr, present_guest_swizzle, present_width,
+                present_height, uint64_t(mailbox.pixelFormat));
+          }
+        }
+      }
+    }
+    if (!fused_present_done && swizzle_source) {
       // Render the snapshot through the guest swap swizzle into a private
       // copy of the same format; every path below (format conversion, gamma
       // ramp, plain blit) then consumes the copy unchanged.
@@ -5160,7 +5304,10 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
         }
       }
     }
-    if (source_rt && source_rt.pixelFormat != mailbox.pixelFormat) {
+    if (fused_present_done) {
+      // Swizzle (if any) and 256-entry guest gamma ramp already written to
+      // mailbox in one pass above.
+    } else if (source_rt && source_rt.pixelFormat != mailbox.pixelFormat) {
       // Debug visualization (XE_METAL_PRESENT_BASE of a non-BGRA8 snapshot,
       // e.g. an R32Float depth snapshot): a blit between different formats is
       // invalid, render grayscale (.r) into the mailbox instead.
@@ -5435,6 +5582,11 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
     if (source_rt && swap_post_effect != SwapPostEffect::kNone) {
       EncodeSwapFxaa((__bridge void*)command_buffer, (__bridge void*)mailbox,
                      swap_post_effect == SwapPostEffect::kFxaaExtreme);
+    }
+    if (GpuBusyTimingEnabled()) {
+      [command_buffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+        NoteGpuBusyInterval(cb.GPUStartTime, cb.GPUEndTime);
+      }];
     }
     [command_buffer commit];
     if (SwapLifetimeEnabled() && !trace_writer_.is_open() &&
