@@ -1,0 +1,10 @@
+# macXenos built-in per-title config: Costume Quest (58410A79).
+# The title emits rasterizing-vertex memory exports
+# (MetalMemexportUnrouted class=rasterizing-vertex, 12-16 reports). With the
+# rasterizing export class off (the Metal default), the title screen and 2D
+# artwork render with scrambled white/red tile-block noise and vertical bars,
+# and dialog scenes show exploded geometry. Routed, the title screen and artwork
+# render cleanly with 0 unrouted reports and 0 GPU faults.
+# (M1 Max, refactor/metal-debloat-1.3, 1x A/B off vs on, 2026-12-13)
+[GPU]
+metal_memexport_raster = true
