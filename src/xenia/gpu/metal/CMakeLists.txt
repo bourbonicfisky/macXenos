@@ -39,6 +39,9 @@ add_library(xenia-gpu-metal-backend STATIC
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_graphics_system.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_edram_msl.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_command_processor.mm
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal_cp_draw.mm
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal_cp_resolve.mm
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal_cp_swap_writeback.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_encode_stream.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_pipeline_cache.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_dxil_store.mm
