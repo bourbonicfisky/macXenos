@@ -46,6 +46,7 @@
 #if XE_PLATFORM_MAC
 #include "xenia/app/storage_migration_mac.h"
 #include "xenia/base/system.h"
+#include "xenia/ui/updater_mac.h"
 #endif
 
 // Available audio systems:
@@ -118,8 +119,9 @@ DEFINE_transient_path(
 DEFINE_path(
     storage_root, "",
     "Root path for persistent internal data storage (config, etc.), or empty "
-    "to use the path preferred for the OS, such as the documents folder, or "
-    "the emulator executable directory if portable.txt is present in it.",
+    "to use the path preferred for the OS, such as Application Support on "
+    "macOS, or the folder next to macXenos.app (or executable directory) if "
+    "portable.txt is present in it.",
     "Storage");
 DEFINE_path(
     content_root, "",
@@ -595,21 +597,38 @@ bool EmulatorApp::OnInitialize() {
   [[maybe_unused]] bool mac_default_folders = false;
   if (storage_root.empty()) {
     storage_root = xe::filesystem::GetExecutableFolder();
+#if XE_PLATFORM_MAC
+    const MacPortableStorageResolution portable =
+        ResolveMacPortableStorageRoot(storage_root, cvars::portable);
+    if (portable.is_portable) {
+      storage_root = portable.storage_root;
+      if (portable.inside_app_bundle) {
+        XELOGW(
+            "Portable mode is using {} inside macXenos.app; automatic updates "
+            "are paused so Sparkle will not overwrite it. Move portable.txt "
+            "and your portable config/data next to macXenos.app.",
+            storage_root);
+        xe::ui::SetMacUpdaterPortableInsideBundle(true);
+      }
+    } else {
+      const std::filesystem::path legacy =
+          xe::filesystem::GetUserFolder() / "Xenia";
+      storage_root = xe::filesystem::GetMacStorageFolder();
+      ReportMigrationFailures("files from the old storage folder",
+                              CopyLegacyStorage(legacy, storage_root), legacy);
+      mac_default_folders = true;
+    }
+#else
     if (!cvars::portable &&
         !std::filesystem::exists(storage_root / "portable.txt")) {
       storage_root = xe::filesystem::GetUserFolder();
 #if XE_PLATFORM_ANDROID
       // TODO(Triang3l): Point to the app's external storage "files" directory.
-#elif XE_PLATFORM_MAC
-      const std::filesystem::path legacy = storage_root / "Xenia";
-      storage_root = xe::filesystem::GetMacStorageFolder();
-      ReportMigrationFailures("files from the old storage folder",
-                              CopyLegacyStorage(legacy, storage_root), legacy);
-      mac_default_folders = true;
 #else
       storage_root = storage_root / "Xenia";
 #endif
     }
+#endif
   }
   storage_root = std::filesystem::absolute(storage_root);
   XELOGI("Storage root: {}", storage_root);

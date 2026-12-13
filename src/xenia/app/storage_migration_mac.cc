@@ -298,5 +298,55 @@ MigrationReport MoveSavesToDefaultFolder(const fs::path& content_root,
   return report;
 }
 
+std::filesystem::path GetMacAppBundleParent(
+    const std::filesystem::path& exec_folder) {
+  std::filesystem::path normalized = exec_folder;
+  if (normalized.filename().empty() && normalized.has_parent_path()) {
+    normalized = normalized.parent_path();
+  }
+  if (normalized.filename() == "MacOS" &&
+      normalized.parent_path().filename() == "Contents" &&
+      normalized.parent_path().parent_path().extension() == ".app") {
+    return normalized.parent_path().parent_path().parent_path();
+  }
+  return {};
+}
+
+MacPortableStorageResolution ResolveMacPortableStorageRoot(
+    const std::filesystem::path& exec_folder, bool portable_flag) {
+  MacPortableStorageResolution result;
+  const std::filesystem::path bundle_parent = GetMacAppBundleParent(exec_folder);
+  std::error_code ec;
+  if (!bundle_parent.empty()) {
+    if (std::filesystem::exists(bundle_parent / "portable.txt", ec)) {
+      result.is_portable = true;
+      result.inside_app_bundle = false;
+      result.storage_root = bundle_parent;
+      return result;
+    }
+    ec.clear();
+    if (std::filesystem::exists(exec_folder / "portable.txt", ec)) {
+      result.is_portable = true;
+      result.inside_app_bundle = true;
+      result.storage_root = exec_folder;
+      return result;
+    }
+    if (portable_flag) {
+      result.is_portable = true;
+      result.inside_app_bundle = false;
+      result.storage_root = bundle_parent;
+      return result;
+    }
+    return result;
+  }
+  if (portable_flag ||
+      std::filesystem::exists(exec_folder / "portable.txt", ec)) {
+    result.is_portable = true;
+    result.inside_app_bundle = false;
+    result.storage_root = exec_folder;
+  }
+  return result;
+}
+
 }  // namespace app
 }  // namespace xe

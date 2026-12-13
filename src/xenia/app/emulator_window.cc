@@ -399,10 +399,7 @@ void EmulatorWindow::OnEmulatorInitialized() {
   UpdateLifecycleMenuState();
   // When the user can see that the emulator isn't initializing anymore (the
   // menu isn't disabled), enter fullscreen if requested.
-  // Metal-backend bring-up: auto-fullscreen-on-launch is disabled because the
-  // config persists fullscreen=true on exit, making it impossible to escape while
-  // iterating. Toggle fullscreen manually instead. TODO: revert before upstream.
-  if (false && cvars::fullscreen) {
+  if (cvars::fullscreen) {
     SetFullscreen(true);
   }
 
@@ -951,6 +948,17 @@ bool EmulatorWindow::Initialize() {
   }
   debug_menu->AddChild(MenuItem::Create(MenuItem::Type::kSeparator));
   {
+#if XE_PLATFORM_MAC
+    debug_menu->AddChild(MenuItem::Create(
+        MenuItem::Type::kString, "&Reset Time Scalar", "⌘0 / ⌃0",
+        std::bind(&EmulatorWindow::CpuTimeScalarReset, this)));
+    debug_menu->AddChild(MenuItem::Create(
+        MenuItem::Type::kString, "Time Scalar /= 2", "⌘- / ⌃-",
+        std::bind(&EmulatorWindow::CpuTimeScalarSetHalf, this)));
+    debug_menu->AddChild(MenuItem::Create(
+        MenuItem::Type::kString, "Time Scalar *= 2", "⌘= / ⌃=",
+        std::bind(&EmulatorWindow::CpuTimeScalarSetDouble, this)));
+#else
     debug_menu->AddChild(MenuItem::Create(
         MenuItem::Type::kString, "&Reset Time Scalar", "Ctrl+0 / Numpad *",
         std::bind(&EmulatorWindow::CpuTimeScalarReset, this)));
@@ -960,6 +968,7 @@ bool EmulatorWindow::Initialize() {
     debug_menu->AddChild(MenuItem::Create(
         MenuItem::Type::kString, "Time Scalar *= 2", "Ctrl+= / Numpad +",
         std::bind(&EmulatorWindow::CpuTimeScalarSetDouble, this)));
+#endif
   }
 #if XE_OPTION_PROFILING
   debug_menu->AddChild(MenuItem::Create(MenuItem::Type::kSeparator));
@@ -2015,8 +2024,6 @@ void EmulatorWindow::SetFullscreen(bool fullscreen_) {
   if (window_->IsFullscreen() == fullscreen_) {
     return;
   }
-
-  OVERRIDE_bool(fullscreen, fullscreen_);
 
   window_->SetFullscreen(fullscreen_);
   UpdateCursorVisibility();

@@ -488,13 +488,20 @@ void InitializeLogging(const std::string_view app_name) {
 #if XE_PLATFORM_MAC
     // Inside a signed .app bundle the executable folder is sealed (writing
     // there breaks the signature and /Applications is often read-only), so
-    // log in the default storage root instead. Bare dev binaries keep
-    // logging next to the executable.
+    // log next to the .app bundle in portable mode or in the default storage
+    // root otherwise. Bare dev binaries keep logging next to the executable.
     if (log_folder.filename() == "MacOS" &&
         log_folder.parent_path().filename() == "Contents" &&
         log_folder.parent_path().parent_path().extension() == ".app") {
-      log_folder = xe::filesystem::GetMacStorageFolder();
-      std::filesystem::create_directories(log_folder);
+      const auto bundle_parent =
+          log_folder.parent_path().parent_path().parent_path();
+      std::error_code ec;
+      if (std::filesystem::exists(bundle_parent / "portable.txt", ec)) {
+        log_folder = bundle_parent;
+      } else {
+        log_folder = xe::filesystem::GetMacStorageFolder();
+      }
+      std::filesystem::create_directories(log_folder, ec);
     }
 #endif  // XE_PLATFORM_MAC
     log_file = xe::filesystem::OpenFile(log_folder / file_name,

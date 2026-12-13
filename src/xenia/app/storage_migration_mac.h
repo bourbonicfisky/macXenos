@@ -64,6 +64,28 @@ MigrationReport MoveSavesToDefaultFolder(
     const std::filesystem::path& save_root,
     const RenameFunction& rename = nullptr);
 
+// Result of checking macOS portable-mode storage for an executable folder.
+// On macOS, a packaged app lives at `<dir>/macXenos.app/Contents/MacOS/macXenos`.
+// Putting portable.txt inside Contents/MacOS/ breaks the bundle signature and
+// gets wiped when Sparkle replaces macXenos.app on update. Portable mode for an
+// app bundle therefore uses `<dir>` (next to macXenos.app) while still
+// recognizing a legacy portable.txt inside Contents/MacOS/ so existing setups
+// keep working and can be warned before an in-place update.
+struct MacPortableStorageResolution {
+  bool is_portable = false;
+  bool inside_app_bundle = false;
+  std::filesystem::path storage_root;
+};
+
+// Returns the parent directory of the enclosing `*.app` bundle if `exec_folder`
+// is `<parent>/<name>.app/Contents/MacOS`, or an empty path otherwise.
+std::filesystem::path GetMacAppBundleParent(
+    const std::filesystem::path& exec_folder);
+
+// Resolves whether macOS portable mode is active and which directory it uses.
+MacPortableStorageResolution ResolveMacPortableStorageRoot(
+    const std::filesystem::path& exec_folder, bool portable_flag);
+
 }  // namespace app
 }  // namespace xe
 
