@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-266 Xbox Live Arcade games further down. Each one is started automatically,
+284 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-266 Xbox Live Arcade games are tested too, in the same way, with the same
+284 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -554,7 +554,23 @@ columns and the same build letters.
 | Centipede & Millipede | The Centipede Evolved attract loop | – | – | 60 <sup>i</sup> | – |  |
 | Chessmaster LIVE | An Instant Game on the 3D board | – | – | 60 <sup>i</sup> | – |  |
 | Child of Light | Chapter 1, Aurora in the dark forest | – | – | 60 <sup>i</sup> | – |  |
+| Choplifter HD | The Training Day mission, on the rooftop pad | – | – | 30 <sup>i</sup> | – |  |
+| Cloning Clyde | Level 1, the cloning facility | – | – | 30 <sup>i</sup> | – |  |
+| Coffeetime Crosswords | The first Normal Challenge puzzle | – | – | 60 <sup>i</sup> | – |  |
+| Comic Jumper: The Adventures of Captain Smiley | Level 1, the bank hall | – | – | 30 <sup>i</sup> | – |  |
+| Comix Zone | Episode 1, the first panel | – | – | 60 <sup>i</sup> | – |  |
+| Commanders: Attack of the Genos | Mission 1, the first turn | – | – | 30 <sup>i</sup> | – |  |
+| Contra | Pause menu over stage 1 | – | – | 60 <sup>i</sup> | – |  |
+| Contrast | Chapter 1, Didi's attic | – | – | 30 <sup>i</sup> | – |  |
+| Counter-Strike: Global Offensive | The Weapons Course range | – | – | 30 <sup>i</sup> | – |  |
+| Crazy Machines Elements | The first Rigid Basics puzzle | – | – | 30 <sup>i</sup> | – |  |
+| Crazy Taxi | A 10-minute shift, the first street | – | – | 60 <sup>i</sup> | – |  |
+| CrazyMouse | Pause menu over Story stage 1 | – | – | 60 <sup>i</sup> | – |  |
+| Crimson Alliance | Fall of Byzan, the first hall | – | – | 30 <sup>i</sup> | – |  |
 | Crystal Defenders | The first tutorial card | – | – | 60 <sup>i</sup> | – |  |
+| Crystal Quest | Wave 1 | – | – | 60 <sup>i</sup> | – | One of two test runs averaged 56 fps |
+| Cyberball 2072 | A Rookie League match | – | – | 60 <sup>i</sup> | – |  |
+| Daytona USA | Pause menu over a Beginner race | – | – | 60 <sup>i</sup> | – |  |
 | DeathSpank: Thongs of Virtue | The prison camp kitchen | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Dragon's Lair | Pause menu over the game | – | – | – | 60 <sup>i</sup> |  |
 | Dream Chronicles | The first dream room, under the tutorial dialog | – | – | – | 30 <sup>i</sup> |  |
@@ -565,6 +581,7 @@ columns and the same build letters.
 | Dungeon Defenders | The Tavern hub | – | – | – | 30 <sup>i</sup> |  |
 | Dungeon Fighter LIVE: Fall of Hendon Myre | The tutorial forest | – | – | – | 60 <sup>i</sup> |  |
 | Dungeons & Dragons: Chronicles of Mystara | Pause menu over the first stage | – | – | – | 60 <sup>i</sup> |  |
+| Dungeons & Dragons: Daggerdale | The first level, the mine yard | – | – | 30 <sup>i</sup> | – | Says no save device is selected; plays on without saving |
 | Dustforce | The Nexus hub at the Tutorial door | – | – | – | 60 <sup>i</sup> |  |
 | E4: Every Extend Extra Extreme | The first stage in play | – | – | – | 60 <sup>i</sup> |  |
 | Earthworm Jim HD | New Junk City, the start of the level | 57 <sup>b</sup> | 56 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> |  |
@@ -626,6 +643,7 @@ columns and the same build letters.
 | Metal Slug 3 | Single player, pause menu in mission 1 | 60 <sup>i</sup> | – | – | – | Pausing early in mission 1 froze the game in 1 of 4 runs |
 | Metal Slug XX | Combat Mission, pause menu in mission 1 | 60 <sup>i</sup> | – | – | – |  |
 | Microbot | The first level, the bot idle | 30 <sup>i</sup> | – | – | – |  |
+| Might & Magic: Clash of Heroes | A Quick Battle board | – | – | 60 <sup>i</sup> | – |  |
 | Military Madness: Nectaris | Normal campaign, the first lunar map | 60 <sup>i</sup> | – | – | – |  |
 | Minecraft: Story Mode - Episode 1 | Trial, free roam in the treehouse | 30 <sup>i</sup> | – | – | – |  |
 | Minecraft: Xbox 360 Edition | New Peaceful world, the player idle by a lake | 60 <sup>i</sup> | – | – | – |  |
