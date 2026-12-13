@@ -810,12 +810,19 @@ struct ResolveInfo {
   // tracking changes to the shared semantics (the Metal backend carried such a
   // duplicate, so upstream resolve-semantics work would not have reached it).
   bool IsColorRawCopySafe() const {
+    const auto src_format =
+        xenos::ColorRenderTargetFormat(color_edram_info.format);
+    if (src_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
+      // Xenos hardware decodes k_8_8_8_8_GAMMA EDRAM sources from PWL gamma to
+      // linear during resolve (titles that want raw PWL-encoded bytes re-alias
+      // the surface as plain k_8_8_8_8 before resolving).
+      return false;
+    }
     return !copy_dest_info.copy_dest_exp_bias &&
            xenos::IsSingleCopySampleSelected(
                copy_dest_coordinate_info.copy_sample_select) &&
            xenos::IsColorResolveFormatBitwiseEquivalent(
-               xenos::ColorRenderTargetFormat(color_edram_info.format),
-               xenos::ColorFormat(copy_dest_info.copy_dest_format));
+               src_format, xenos::ColorFormat(copy_dest_info.copy_dest_format));
   }
 
   ResolveCopyShaderIndex GetCopyShader(

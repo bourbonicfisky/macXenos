@@ -180,11 +180,40 @@ inline uint xe_f32_to_f16_ext(float v) {
   }
   return h;
 }
+inline float xe_pwl_gamma_to_linear(float gamma) {
+  gamma = saturate(gamma);
+  float scale, offset;
+  if (gamma >= 96.0 / 255.0) {
+    if (gamma >= 192.0 / 255.0) {
+      scale = 8.0 / 1024.0;
+      offset = -1024.0;
+    } else {
+      scale = 4.0 / 1024.0;
+      offset = -256.0;
+    }
+  } else {
+    if (gamma >= 64.0 / 255.0) {
+      scale = 2.0 / 1024.0;
+      offset = -64.0;
+    } else {
+      scale = 1.0 / 1024.0;
+      offset = 0.0;
+    }
+  }
+  float linear_value = gamma * (255.0 * 1024.0) * scale + offset;
+  linear_value += trunc(linear_value * scale);
+  return linear_value * (1.0 / 1023.0);
+}
 inline float4 xe_unpack_color32(uint word, uint format) {
   switch (format) {
     default:
     case 0u:
       return xe_unpack_8888(word);
+    case 1u: {
+      float4 c = xe_unpack_8888(word);
+      return float4(xe_pwl_gamma_to_linear(c.r), xe_pwl_gamma_to_linear(c.g),
+                    xe_pwl_gamma_to_linear(c.b), c.a);
+    }
     case 2u:
       return float4(float(word & 0x3FFu) / 1023.0,
                     float((word >> 10u) & 0x3FFu) / 1023.0,
@@ -1479,17 +1508,17 @@ inline float4 xe_resolve_color_finish(float4 value,
     // Formats without alpha read 1.0 before exponent bias. k_8_A and k_8_B
     // keep the red/blue exchange below.
     if (p.dest_format == 2u) {
-      bool has_alpha = p.color_format == 0u || p.color_format == 2u ||
-                       p.color_format == 3u || p.color_format == 5u ||
-                       p.color_format == 7u;
+      bool has_alpha = p.color_format == 0u || p.color_format == 1u ||
+                       p.color_format == 2u || p.color_format == 3u ||
+                       p.color_format == 5u || p.color_format == 7u;
       value.r = has_alpha ? value.a : p.exp_bias_scale;
       return value;
     }
     // The resolve red-only packing path selects blue on swap only when the
     // source format actually stores a blue component. R/RG sources retain R.
-    if (p.color_format == 0u || p.color_format == 2u ||
-        p.color_format == 3u || p.color_format == 5u ||
-        p.color_format == 7u) {
+    if (p.color_format == 0u || p.color_format == 1u ||
+        p.color_format == 2u || p.color_format == 3u ||
+        p.color_format == 5u || p.color_format == 7u) {
       value.r = value.b;
     } else if (p.color_format == 15u) {
       // Swapped 64bpp red-only resolves advance to the second stored dword;

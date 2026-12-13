@@ -551,15 +551,15 @@ bool MetalRenderTargetCache::TrySwapDirectColorResolveSnapshot(
   }
   const xenos::ColorRenderTargetFormat storage_format =
       xenos::GetStorageColorFormat(xenos::ColorRenderTargetFormat(format));
-  const xenos::ColorRenderTargetFormat effective_storage =
-      storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA
-          ? xenos::ColorRenderTargetFormat::k_8_8_8_8
-          : storage_format;
-  if (direct_color_rt_format_ != uint32_t(effective_storage) ||
-      (effective_storage != xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
-       effective_storage != xenos::ColorRenderTargetFormat::k_2_10_10_10 &&
-       effective_storage != xenos::ColorRenderTargetFormat::k_32_FLOAT &&
-       effective_storage != xenos::ColorRenderTargetFormat::k_32_32_FLOAT)) {
+  if (storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
+    // k_8_8_8_8_GAMMA resolves decode PWL gamma -> linear and cannot raw-swap.
+    return false;
+  }
+  if (direct_color_rt_format_ != uint32_t(storage_format) ||
+      (storage_format != xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
+       storage_format != xenos::ColorRenderTargetFormat::k_2_10_10_10 &&
+       storage_format != xenos::ColorRenderTargetFormat::k_32_FLOAT &&
+       storage_format != xenos::ColorRenderTargetFormat::k_32_32_FLOAT)) {
     return false;
   }
   auto* target = static_cast<MetalRenderTarget*>(direct_color_source_);
@@ -633,7 +633,7 @@ bool MetalRenderTargetCache::TrySwapDirectColorResolveSnapshot(
   ++s_swap_hits;
   if (s_swap_hits <= 8 || (s_swap_hits & 1023) == 0) {
     XELOGI("MetalResolveZeroCopySwap: hits={} latest={:08X} {}x{} fmt={}",
-           s_swap_hits, dest_base, width, height, uint32_t(effective_storage));
+           s_swap_hits, dest_base, width, height, uint32_t(storage_format));
   }
   return true;
 }
@@ -653,12 +653,6 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
           ? xenos::ColorRenderTargetFormat::k_8_8_8_8
           : xenos::GetStorageColorFormat(
                 xenos::ColorRenderTargetFormat(format));
-  // Gamma changes render-time transfer behavior, not the raw EDRAM packing.
-  // Canonical resolve reads the stored bytes just like plain 8_8_8_8 (matching
-  // the existing resolve shader's gamma-storage behavior).
-  if (storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
-    storage_format = xenos::ColorRenderTargetFormat::k_8_8_8_8;
-  }
   if (!sample_edram_raster_enabled_ || !canonical_edram_ || !command_buffer ||
       !dest_snapshot || !width || !height ||
       (!is_depth && !IsCanonicalColorFormatSupported(storage_format)) ||
@@ -811,6 +805,7 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
           !direct_color_ms_ && !raw_copy && !dest_swap &&
           exp_bias_scale == 1.0f && dest_int_bits == 0u &&
           effective_sample_select == 0u && params.dest_format == 0u &&
+          storage_format != xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
           direct_color_rt_format_ == uint32_t(storage_format) && fmt_compat &&
           destination.textureType == MTLTextureType2DArray &&
           EnsureVrsPipelines();
@@ -1495,9 +1490,6 @@ bool MetalRenderTargetCache::ResolveCanonicalColorToBuffer(
     ResolveForward* forward) {
   xenos::ColorRenderTargetFormat storage_format =
       xenos::GetStorageColorFormat(xenos::ColorRenderTargetFormat(format));
-  if (storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
-    storage_format = xenos::ColorRenderTargetFormat::k_8_8_8_8;
-  }
   if (!sample_edram_raster_enabled_ || !canonical_edram_ || !command_buffer ||
       !destination_buffer || !width || !height || dest_bpp_log2 > 4u ||
       !IsCanonicalColorFormatSupported(storage_format) ||
@@ -3775,9 +3767,6 @@ bool MetalRenderTargetCache::ResolveCanonicalColorFused(
   }
   xenos::ColorRenderTargetFormat storage_format =
       xenos::GetStorageColorFormat(xenos::ColorRenderTargetFormat(format));
-  if (storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
-    storage_format = xenos::ColorRenderTargetFormat::k_8_8_8_8;
-  }
   if (!IsCanonicalColorFormatSupported(storage_format)) {
     return false;
   }

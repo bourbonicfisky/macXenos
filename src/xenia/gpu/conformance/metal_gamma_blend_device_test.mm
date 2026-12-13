@@ -21,6 +21,7 @@
 #include <string>
 
 #include "third_party/catch/include/catch.hpp"
+#include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/metal/metal_edram_msl.h"
 #include "xenia/gpu/xenos.h"
 
@@ -384,6 +385,105 @@ TEST_CASE(
       CHECK(int(actual) == int(expected));
     }
     CHECK(int(ColorByte(replaced, 3)) == int(expected_alpha));
+  }
+}
+
+TEST_CASE("k_8_8_8_8_GAMMA resolve decodes PWL gamma to linear and disables raw copy",
+          "[l1][metal][gamma][resolve]") {
+  // Shared raw-copy predicate must exclude k_8_8_8_8_GAMMA sources (so
+  // resolves decode PWL gamma to linear) while still allowing re-aliased
+  // k_8_8_8_8 raw copies.
+  {
+    draw_util::ResolveInfo info = {};
+    info.copy_dest_info.copy_dest_format = xenos::ColorFormat::k_8_8_8_8;
+    info.copy_dest_info.copy_dest_exp_bias = 0;
+    info.copy_dest_coordinate_info.copy_sample_select =
+        xenos::CopySampleSelect::k0;
+    info.color_edram_info.format =
+        uint32_t(xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA);
+    CHECK_FALSE(info.IsColorRawCopySafe());
+
+    info.color_edram_info.format =
+        uint32_t(xenos::ColorRenderTargetFormat::k_8_8_8_8);
+    CHECK(info.IsColorRawCopySafe());
+  }
+
+  @autoreleasepool {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (!device) {
+      WARN("No Metal device available; skipping gamma resolve GPU test");
+      return;
+    }
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    REQUIRE(queue != nil);
+
+    std::string source = kEdramMsl;
+    source += R"(
+kernel void test_gamma_resolve_unpack(
+    device float4* out_gamma [[buffer(0)]],
+    device float4* out_plain [[buffer(1)]],
+    uint tid [[thread_position_in_grid]]) {
+  if (tid >= 256u) return;
+  uint b = tid;
+  uint a = 255u - tid;
+  uint word = b | (b << 8u) | (b << 16u) | (a << 24u);
+  out_gamma[tid] = xe_unpack_color32(word, 1u);
+  out_plain[tid] = xe_unpack_color32(word, 0u);
+}
+)";
+    NSError* error = nil;
+    id<MTLLibrary> library =
+        [device newLibraryWithSource:[NSString stringWithUTF8String:source.c_str()]
+                             options:nil
+                               error:&error];
+    INFO("MSL compile error: "
+         << (error ? [[error localizedDescription] UTF8String] : "none"));
+    REQUIRE(library != nil);
+    id<MTLFunction> fn =
+        [library newFunctionWithName:@"test_gamma_resolve_unpack"];
+    REQUIRE(fn != nil);
+    id<MTLComputePipelineState> pso =
+        [device newComputePipelineStateWithFunction:fn error:&error];
+    REQUIRE(pso != nil);
+
+    id<MTLBuffer> out_gamma =
+        [device newBufferWithLength:256u * 4u * sizeof(float)
+                            options:MTLResourceStorageModeShared];
+    id<MTLBuffer> out_plain =
+        [device newBufferWithLength:256u * 4u * sizeof(float)
+                            options:MTLResourceStorageModeShared];
+    REQUIRE(out_gamma != nil);
+    REQUIRE(out_plain != nil);
+
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setComputePipelineState:pso];
+    [enc setBuffer:out_gamma offset:0 atIndex:0];
+    [enc setBuffer:out_plain offset:0 atIndex:1];
+    [enc dispatchThreads:MTLSizeMake(256, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    [enc endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    REQUIRE(cb.status == MTLCommandBufferStatusCompleted);
+
+    const float* g = static_cast<const float*>(out_gamma.contents);
+    const float* p = static_cast<const float*>(out_plain.contents);
+    for (uint32_t b = 0; b < 256u; ++b) {
+      const float expected_linear = xenos::PWLGammaToLinear(float(b) / 255.0f);
+      const float expected_plain = float(b) / 255.0f;
+      const float expected_alpha = float(255u - b) / 255.0f;
+      CAPTURE(b, expected_linear);
+      CHECK(std::fabs(g[b * 4 + 0] - expected_linear) < 1e-5f);
+      CHECK(std::fabs(g[b * 4 + 1] - expected_linear) < 1e-5f);
+      CHECK(std::fabs(g[b * 4 + 2] - expected_linear) < 1e-5f);
+      CHECK(std::fabs(g[b * 4 + 3] - expected_alpha) < 1e-5f);
+      CHECK(std::fabs(p[b * 4 + 0] - expected_plain) < 1e-5f);
+      CHECK(std::fabs(p[b * 4 + 3] - expected_alpha) < 1e-5f);
+    }
+    // Exact endpoints.
+    CHECK(g[0] == 0.0f);
+    CHECK(g[255 * 4 + 0] == 1.0f);
   }
 }
 
