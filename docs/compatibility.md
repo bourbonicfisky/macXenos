@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-324 Xbox Live Arcade games further down. Each one is started automatically,
+328 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-324 Xbox Live Arcade games are tested too, in the same way, with the same
+328 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -741,9 +741,13 @@ columns and the same build letters.
 | Quake Arena Arcade | Pause menu over the training arena | 60 <sup>i</sup> | – | – | – | The arena is washed out (pinkish-white) |
 | Quantum Conundrum | The first room | 30 <sup>i</sup> | – | – | – |  |
 | Quarrel | A Quick Match, waiting for the player | 60 <sup>i</sup> | – | – | – |  |
+| Radiant Silvergun | Pause menu over Arcade stage 3A | 60 <sup>i</sup> | – | – | – | Play runs at about 30 fps at the start |
 | Rainbow Islands: Towering Adventure! | Stage 1, the opening dialog | 60 <sup>i</sup> | – | – | – |  |
+| Raskulls | Pause menu over the first Story level | 60 <sup>i</sup> | – | – | – |  |
+| Rayman 3 HD | The opening forest tunnel | 60 <sup>i</sup> | – | – | – |  |
 | RAYSTORM HD | Pause menu over stage 1 | 60 <sup>i</sup> | – | – | – |  |
 | R.B.I. Baseball 14 | Bottom of the 1st, waiting for the pitch | 60 <sup>i</sup> | – | – | – |  |
+| Realms of Ancient War | The Mausoleum Ruins, the first level | 30 <sup>i</sup> | – | – | – |  |
 | R.I.P.D. The Game | Pause menu over the first match | 58 <sup>i</sup> | – | – | – | Play runs at 40-46 fps |
 | RISK: Factions | The campaign board | 30 <sup>i</sup> | – | – | – |  |
 | R-Type Dimensions | R-Type stage 1, in 3D | 43 <sup>a</sup> | 60 <sup>b</sup> | 41 <sup>a</sup> | 60 <sup>a</sup> |  |
