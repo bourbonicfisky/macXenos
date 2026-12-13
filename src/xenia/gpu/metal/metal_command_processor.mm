@@ -2494,6 +2494,113 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
   return true;
 }
 
+void MetalCommandProcessor::OnGameConfigLoaded() {
+  UpdateLazyPublicationForTitle();
+  if (!graphics_system_ || !graphics_system_->provider()) {
+    return;
+  }
+  auto* provider =
+      static_cast<xe::ui::metal::MetalProvider*>(graphics_system_->provider());
+  id<MTLDevice> device = (__bridge id<MTLDevice>)provider->device();
+  if (!device) {
+    return;
+  }
+  const char* kill_value = std::getenv("XE_METAL_DRAW_RESOLUTION_SCALE");
+  const bool scaling_killed = kill_value && kill_value[0] == '0';
+  const bool canonical_raster =
+      MetalRenderTargetCache::CanonicalRasterConfigured();
+  const bool scaled_rendering_enabled = !scaling_killed && canonical_raster;
+  const metal::MetalDrawResolutionScale scale =
+      metal::ResolveMetalDrawResolutionScale(cvars::draw_resolution_scale_x,
+                                             cvars::draw_resolution_scale_y,
+                                             scaled_rendering_enabled);
+  if (scale.x == draw_resolution_scale_x_ &&
+      scale.y == draw_resolution_scale_y_) {
+    return;
+  }
+  XELOGI(
+      "MetalCommandProcessor: applying per-title draw resolution scale {}x{} "
+      "(was {}x{})",
+      scale.x, scale.y, draw_resolution_scale_x_, draw_resolution_scale_y_);
+  draw_resolution_scale_x_ = scale.x;
+  draw_resolution_scale_y_ = scale.y;
+  zpd_draw_resolution_scale_x_ = scale.x;
+  zpd_draw_resolution_scale_y_ = scale.y;
+
+  void* device_ptr = (__bridge void*)device;
+  // Shared texture cache borrows texture_cache_; tear down before recreating
+  // caches that bake draw_resolution_scale_x/y into their constructors.
+  shared_texture_cache_.reset();
+  render_target_cache_.reset();
+  pipeline_cache_.reset();
+
+  pipeline_cache_ = std::make_unique<MetalPipelineCache>(
+      device_ptr, draw_resolution_scale_x_, draw_resolution_scale_y_);
+  if (!pipeline_cache_->Initialize()) {
+    XELOGE("MetalCommandProcessor: per-title pipeline cache reinit failed");
+    pipeline_cache_.reset();
+    return;
+  }
+  render_target_cache_ = std::make_unique<MetalRenderTargetCache>(
+      *register_file_, *memory_, &trace_writer_, *this, device_ptr,
+      draw_resolution_scale_x_, draw_resolution_scale_y_);
+  if (!render_target_cache_->Initialize()) {
+    XELOGE("MetalCommandProcessor: per-title render target cache reinit failed");
+    render_target_cache_.reset();
+    return;
+  }
+  if (texture_cache_) {
+    render_target_cache_->SetDeferredReleaseGuard([this](void* texture) {
+      return texture_cache_ &&
+             texture_cache_->RetireResolvedTargetsNaming(texture);
+    });
+    render_target_cache_->SetSnapshotRetireCallback([this](void* texture) {
+      if (!deferred_writebacks_.empty()) {
+        MaterializeDeferredWritebacksForSnapshot(texture);
+      }
+    });
+    if (texture_cache_->texture_heaps_enabled()) {
+      render_target_cache_->SetSnapshotTextureAllocator([this](void* desc) {
+        return texture_cache_ ? texture_cache_->NewHeapTexture(desc) : nullptr;
+      });
+    }
+    texture_cache_->SetDrawResolutionScale(draw_resolution_scale_x_,
+                                           draw_resolution_scale_y_);
+  }
+  if (shared_memory_ && texture_cache_) {
+    shared_texture_cache_ = std::make_unique<MetalSharedTextureCache>(
+        *register_file_, *shared_memory_, device_ptr, texture_cache_.get(),
+        draw_resolution_scale_x_, draw_resolution_scale_y_);
+    shared_texture_cache_->SetPrepareTransferCallback([this](bool side) {
+      if (side) {
+        void* cb = PrepareSideTransferCommandBuffer();
+        if (cb) {
+          return cb;
+        }
+      }
+      return PrepareTransferCommandBuffer(
+          uint32_t(metal::MetalTransferSite::kTextureUpload));
+    });
+    shared_texture_cache_->SetRenderPassOpenQuery([this]() {
+      return frame_open_ && frame_render_encoder_ != nullptr;
+    });
+    shared_texture_cache_->SetSubmissionProvider(
+        [this]() { return CurrentEncodingSubmission(); });
+    shared_texture_cache_->SetSubmissionFaultQuery(
+        [this](uint64_t submission) {
+          return faulted_submissions_.count(submission) != 0;
+        });
+    shared_texture_cache_->SetCompletedSubmissionProvider([this]() {
+      return completed_submission_.load(std::memory_order_acquire);
+    });
+    if (!shared_texture_cache_->Initialize()) {
+      XELOGE(
+          "MetalCommandProcessor: per-title shared texture cache reinit failed");
+      shared_texture_cache_.reset();
+    }
+  }
+}
+
 void MetalCommandProcessor::ShutdownDrawResources() {
   // The shared-route subclass retires slots/textures through texture_cache_;
   // destroy it first.

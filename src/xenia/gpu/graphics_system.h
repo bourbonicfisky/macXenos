@@ -73,6 +73,11 @@ class GraphicsSystem {
 
   virtual void ClearCaches();
 
+  // Synchronously notifies the command processor on its worker thread after
+  // config::LoadGameConfig(title_id) has applied per-title cvar overrides
+  // (before InitializeShaderStorage and before any guest draw executes).
+  void OnGameConfigLoaded();
+
   void InitializeShaderStorage(
       const std::filesystem::path& cache_root, uint32_t title_id, bool blocking,
       std::function<void()> completion_callback = nullptr);

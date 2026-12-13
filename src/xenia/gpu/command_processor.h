@@ -197,6 +197,11 @@ class CommandProcessor {
 
   virtual void ClearCaches();
 
+  // Called synchronously on the command-processor thread right after
+  // config::LoadGameConfig(title_id) applies per-title cvar overrides (before
+  // InitializeShaderStorage and before any guest draw executes).
+  virtual void OnGameConfigLoaded() {}
+
   // Number of cache-clear requests this command processor has actually
   // executed. The base returns 0, which is the honest answer for a backend
   // that discards the request (the base ClearCaches is an empty method).

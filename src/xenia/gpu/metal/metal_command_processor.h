@@ -306,6 +306,8 @@ class MetalCommandProcessor : public CommandProcessor {
   void InitializeTrace() override;
   std::string GetCaptureDeviceInfoJson() const override;
 
+  void OnGameConfigLoaded() override;
+
   // Opens the durable pipeline storage for the launched title (task group 3a).
   // The emulator already calls this on every launch; Metal simply never
   // overrode it before.

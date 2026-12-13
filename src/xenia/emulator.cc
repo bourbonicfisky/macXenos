@@ -2379,6 +2379,10 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
     }
     game_config_load_callback_loop_next_index_ = SIZE_MAX;
 
+    if (graphics_system_) {
+      graphics_system_->OnGameConfigLoaded();
+    }
+
     // enable_xmp from the title's config: the player's Setup at emulator
     // setup ran before this file was read (PGR3 and PGR4 play their race
     // music through the player).
