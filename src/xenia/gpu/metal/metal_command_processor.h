@@ -38,6 +38,7 @@
 #include "xenia/gpu/metal/metal_need_wait_classify.h"
 #include "xenia/gpu/metal/metal_resolve_shader_pipelines.h"
 #include "xenia/gpu/metal/metal_seam_timing.h"
+#include "xenia/gpu/metal/metal_upload_arena.h"
 #include "xenia/gpu/metal/metal_zero_copy_report.h"
 #include "xenia/gpu/metal/metal_zpd_query_admission.h"
 #include "xenia/gpu/metal/metal_zpd_visibility_pool.h"
@@ -697,8 +698,20 @@ class MetalCommandProcessor : public CommandProcessor {
   // The pixel-shader variant certification reads these in O(bindings) bit
   // tests instead of decoding every bound fetch constant per draw.
   uint32_t fetch_plain_mask_ = 0;
+  uint32_t fetch_static_unsigned_mask_ = 0;
   Shader::FetchStaticInfo fetch_static_info_[32] = {};
   uint32_t fetch_plain_known_mask_ = 0;
+  uint64_t fetch_static_generation_ = 1;
+  // 1-entry memo for pixel shader FindOrAddFetchPatternActive: consecutive
+  // draws with the same shader, fetch_mask, and unchanged fetch_static_info_
+  // skip hashing/scanning the pattern table completely.
+  const Shader* last_ps_fetch_pattern_shader_ = nullptr;
+  uint32_t last_ps_fetch_pattern_mask_ = 0;
+  uint64_t last_ps_fetch_pattern_gen_ = 0;
+  uint32_t last_ps_fetch_pattern_result_ = 0;
+  // Reusable per-draw memexport range scratch (avoids std::vector alloc/free
+  // inside DrawContext on every draw).
+  std::vector<draw_util::MemExportRange> draw_memexport_ranges_;
   // Per (fetch_constant, is_signed) routing & service classification cache
   // (XE_METAL_TEX_ROUTE_CACHE=0 rolls back). Invalidated per-slot in
   // WriteRegister / OnRegistersRestoredRaw and bulk-invalidated whenever
@@ -724,6 +737,36 @@ class MetalCommandProcessor : public CommandProcessor {
   void WriteRegister(uint32_t index, uint32_t value) override;
   void OnRegistersRestoredRaw(uint32_t first_register,
                               uint32_t register_count) override;
+  void OnPlainConstantsWritten(uint32_t first_register,
+                               uint32_t register_count) override;
+  void MarkShaderConstantRangeDirty(uint32_t first_register,
+                                    uint32_t register_count);
+  void ResetConstantAllocCache();
+  // Command-buffer-scoped constant upload reuse (XE_METAL_CONST_ALLOC_CACHE=0
+  // rolls back): avoids re-allocating and copying unchanged b0/b1/b2/b3/AB
+  // slices into the write-combined upload arena on every draw.
+  uint64_t vs_float_dirty_bitmap_[4] = {~uint64_t(0), ~uint64_t(0),
+                                        ~uint64_t(0), ~uint64_t(0)};
+  uint64_t ps_float_dirty_bitmap_[4] = {~uint64_t(0), ~uint64_t(0),
+                                        ~uint64_t(0), ~uint64_t(0)};
+  bool bool_loop_constants_dirty_ = true;
+  bool fetch_constants_dirty_ = true;
+  bool last_system_alloc_valid_ = false;
+  bool last_vs_float_alloc_valid_ = false;
+  bool last_ps_float_alloc_valid_ = false;
+  bool last_bool_loop_alloc_valid_ = false;
+  bool last_fetch_alloc_valid_ = false;
+  bool last_ab_alloc_valid_ = false;
+  alignas(16) uint8_t last_system_constants_bytes_[768] = {};
+  uint64_t last_vs_float_bitmap_[4] = {};
+  uint64_t last_ps_float_bitmap_[4] = {};
+  uint64_t last_ab_slots_[32] = {};
+  MetalUploadAllocation last_system_alloc_{};
+  MetalUploadAllocation last_vs_float_alloc_{};
+  MetalUploadAllocation last_ps_float_alloc_{};
+  MetalUploadAllocation last_bool_loop_alloc_{};
+  MetalUploadAllocation last_fetch_alloc_{};
+  MetalUploadAllocation last_ab_alloc_{};
   void CommitSideCommandBuffer(uint64_t submission, uint64_t submit_epoch);
 
   // The attachment set (from MetalRenderTargetCache::current_attachment_key)

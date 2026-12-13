@@ -1345,6 +1345,7 @@ void* MetalCommandProcessor::PrepareTransferCommandBuffer(uint32_t site) {
     }
     if (S7ArenaResetOff() && upload_arena_) {
       upload_arena_->Reset();
+      ResetConstantAllocCache();
     }
     id<MTLCommandQueue> queue =
         (__bridge id<MTLCommandQueue>)provider->command_queue();
@@ -1354,26 +1355,107 @@ void* MetalCommandProcessor::PrepareTransferCommandBuffer(uint32_t site) {
   return frame_command_buffer_;
 }
 
+void MetalCommandProcessor::ResetConstantAllocCache() {
+  last_system_alloc_valid_ = false;
+  last_vs_float_alloc_valid_ = false;
+  last_ps_float_alloc_valid_ = false;
+  last_bool_loop_alloc_valid_ = false;
+  last_fetch_alloc_valid_ = false;
+  last_ab_alloc_valid_ = false;
+  for (uint32_t i = 0; i < 4; ++i) {
+    vs_float_dirty_bitmap_[i] = ~uint64_t(0);
+    ps_float_dirty_bitmap_[i] = ~uint64_t(0);
+  }
+  bool_loop_constants_dirty_ = true;
+  fetch_constants_dirty_ = true;
+}
+
+void MetalCommandProcessor::MarkShaderConstantRangeDirty(
+    uint32_t first_register, uint32_t register_count) {
+  if (!register_count) {
+    return;
+  }
+  const uint32_t end = first_register + register_count;
+  auto set_float_bits = [](uint64_t bitmap[4], uint32_t c0, uint32_t c1) {
+    const uint32_t w0 = c0 >> 6;
+    const uint32_t w1 = c1 >> 6;
+    const uint64_t lo_mask = ~uint64_t(0) << (c0 & 63u);
+    const uint64_t hi_mask = ~uint64_t(0) >> (63u - (c1 & 63u));
+    if (w0 == w1) {
+      bitmap[w0] |= lo_mask & hi_mask;
+    } else {
+      bitmap[w0] |= lo_mask;
+      for (uint32_t w = w0 + 1u; w < w1; ++w) {
+        bitmap[w] = ~uint64_t(0);
+      }
+      bitmap[w1] |= hi_mask;
+    }
+  };
+  constexpr uint32_t kVsFloatBase = XE_GPU_REG_SHADER_CONSTANT_000_X;
+  constexpr uint32_t kVsFloatEnd = XE_GPU_REG_SHADER_CONSTANT_255_W + 1u;
+  constexpr uint32_t kPsFloatBase = XE_GPU_REG_SHADER_CONSTANT_256_X;
+  constexpr uint32_t kPsFloatEnd = XE_GPU_REG_SHADER_CONSTANT_511_W + 1u;
+  constexpr uint32_t kBoolLoopBase = XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031;
+  constexpr uint32_t kBoolLoopEnd = XE_GPU_REG_SHADER_CONSTANT_LOOP_31 + 1u;
+  if (first_register < kVsFloatEnd && end > kVsFloatBase) {
+    const uint32_t f0 = std::max(first_register, kVsFloatBase);
+    const uint32_t f1 = std::min(end, kVsFloatEnd);
+    set_float_bits(vs_float_dirty_bitmap_, (f0 - kVsFloatBase) >> 2,
+                   (f1 - 1u - kVsFloatBase) >> 2);
+  }
+  if (first_register < kPsFloatEnd && end > kPsFloatBase) {
+    const uint32_t f0 = std::max(first_register, kPsFloatBase);
+    const uint32_t f1 = std::min(end, kPsFloatEnd);
+    set_float_bits(ps_float_dirty_bitmap_, (f0 - kPsFloatBase) >> 2,
+                   (f1 - 1u - kPsFloatBase) >> 2);
+  }
+  if (first_register < kBoolLoopEnd && end > kBoolLoopBase) {
+    bool_loop_constants_dirty_ = true;
+  }
+}
+
+void MetalCommandProcessor::OnPlainConstantsWritten(uint32_t first_register,
+                                                    uint32_t register_count) {
+  MarkShaderConstantRangeDirty(first_register, register_count);
+}
+
 void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
-  // Texture fetch constants: 32 of 6 dwords from 0x4800
-  // (XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0). Mark the slot for the draw prep.
-  constexpr uint32_t kFetchBase = 0x4800u;
-  constexpr uint32_t kFetchEnd = kFetchBase + 32u * 6u;
-  if (index >= kFetchBase && index < kFetchEnd &&
+  // Shader constants & texture fetch constants: track dirty slices so
+  // IssueDrawMarshalConstants can reuse unchanged arena allocations.
+  if (index < RegisterFile::kRegisterCount &&
       register_file_->values[index] != value) {
-    // Titles re-upload the whole fetch block before most draws; only a
-    // changed dword makes the binding worth re-parsing.
-    const uint32_t slot = (index - kFetchBase) / 6u;
-    fetch_constant_dirty_mask_ |= 1u << slot;
-    fetch_plain_known_mask_ &= ~(1u << slot);
-    fetch_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
-    bind_memo_fetch_written_ |= 1u << slot;
+    constexpr uint32_t kVsFloatBase = XE_GPU_REG_SHADER_CONSTANT_000_X;
+    constexpr uint32_t kPsFloatBase = XE_GPU_REG_SHADER_CONSTANT_256_X;
+    constexpr uint32_t kFetchBase = XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0;
+    constexpr uint32_t kFetchEnd = kFetchBase + 32u * 6u;
+    constexpr uint32_t kBoolLoopBase = XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031;
+    constexpr uint32_t kBoolLoopEnd = XE_GPU_REG_SHADER_CONSTANT_LOOP_31 + 1u;
+    if (index >= kFetchBase && index < kFetchEnd) {
+      // Titles re-upload the whole fetch block before most draws; only a
+      // changed dword makes the binding worth re-parsing.
+      const uint32_t slot = (index - kFetchBase) / 6u;
+      fetch_constant_dirty_mask_ |= 1u << slot;
+      fetch_plain_known_mask_ &= ~(1u << slot);
+      ++fetch_static_generation_;
+      fetch_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
+      bind_memo_fetch_written_ |= 1u << slot;
+      fetch_constants_dirty_ = true;
+    } else if (index >= kVsFloatBase && index < kPsFloatBase) {
+      const uint32_t c = (index - kVsFloatBase) >> 2;
+      vs_float_dirty_bitmap_[c >> 6] |= uint64_t(1) << (c & 63u);
+    } else if (index >= kPsFloatBase && index < kFetchBase) {
+      const uint32_t c = (index - kPsFloatBase) >> 2;
+      ps_float_dirty_bitmap_[c >> 6] |= uint64_t(1) << (c & 63u);
+    } else if (index >= kBoolLoopBase && index < kBoolLoopEnd) {
+      bool_loop_constants_dirty_ = true;
+    }
   }
   CommandProcessor::WriteRegister(index, value);
 }
 
 void MetalCommandProcessor::OnRegistersRestoredRaw(uint32_t first_register,
                                                    uint32_t register_count) {
+  MarkShaderConstantRangeDirty(first_register, register_count);
   // Trace playback restores register snapshots without WriteRegister: every
   // fetch constant in the range is dirty and its cached sign/plain state stale.
   constexpr uint32_t kFetchBase = 0x4800u;
@@ -1390,6 +1472,8 @@ void MetalCommandProcessor::OnRegistersRestoredRaw(uint32_t first_register,
     fetch_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
     bind_memo_fetch_written_ |= 1u << slot;
   }
+  fetch_constants_dirty_ = true;
+  ++fetch_static_generation_;
 }
 
 void* MetalCommandProcessor::PrepareSideTransferCommandBuffer() {
@@ -2947,6 +3031,7 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   if (new_frame) {
     if (S7ArenaResetOff() && upload_arena_) {
       upload_arena_->Reset();
+      ResetConstantAllocCache();
     }
     id<MTLCommandQueue> queue =
         (__bridge id<MTLCommandQueue>)provider->command_queue();
@@ -5533,6 +5618,7 @@ bool MetalCommandProcessor::ReleaseCachesForClear() {
   //    not whether a cache clear releases the pool.
   if (upload_arena_) {
     upload_arena_->Reset();
+    ResetConstantAllocCache();
   }
   for (auto& pair : dummy_depth_textures_) {
     if (pair.second) {
@@ -5741,6 +5827,7 @@ void MetalCommandProcessor::ResetDerivedReplayState() {
   }
   if (upload_arena_) {
     upload_arena_->Reset();
+    ResetConstantAllocCache();
   }
   for (auto& pair : dummy_depth_textures_) {
     if (pair.second) {
@@ -6250,6 +6337,7 @@ void MetalCommandProcessor::EndFrameEncoder(metal::SeamBoundaryReason reason) {
   reservation.counter = nullptr;
   // Stamp the upload ring: everything allocated since the previous mark is
   // owned by this submission until it completes.
+  ResetConstantAllocCache();
   if (upload_arena_) {
     upload_arena_->MarkSubmission(submission);
   }

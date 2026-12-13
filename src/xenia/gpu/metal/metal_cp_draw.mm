@@ -1074,6 +1074,8 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
 }
 
 struct MetalCommandProcessor::DrawContext {
+  explicit DrawContext(std::vector<draw_util::MemExportRange>& mr)
+      : memexport_ranges(mr) {}
   // Draw inputs.
   xenos::PrimitiveType prim_type = xenos::PrimitiveType::kNone;
   uint32_t index_count = 0;
@@ -1107,7 +1109,7 @@ struct MetalCommandProcessor::DrawContext {
   float msaa_fold_pin_ndc_z = 0.0f;
   bool color_bound = false;
   bool memexport_draw = false;
-  std::vector<draw_util::MemExportRange> memexport_ranges;
+  std::vector<draw_util::MemExportRange>& memexport_ranges;
   bool pixel_export_only = false;
   bool memexport_raster_routed = false;
   bool zpd_count_only_draw = false;
@@ -1166,10 +1168,11 @@ struct MetalCommandProcessor::DrawContext {
   bool draw_full_width = true;
   __unsafe_unretained id<MTLRenderCommandEncoder> encoder = nil;
 
-  // Phase 7: constant marshalling.
+  // Phase 7: constant marshalling (IssueDrawMarshalConstants memsets
+  // system_constants before writing, so skip zeroing ~512 B here).
   bool is_color_depth_restore = false;
   MetalUploadAllocation system_alloc{};
-  DxbcShaderTranslator::SystemConstants system_constants{};
+  DxbcShaderTranslator::SystemConstants system_constants;
   MetalUploadAllocation float_vertex_alloc{};
   MetalUploadAllocation float_pixel_alloc{};
   MetalUploadAllocation bool_loop_alloc{};
@@ -3765,30 +3768,30 @@ bool MetalCommandProcessor::IssueDrawPrepareRenderTargetsAndPipeline(
         }
         fetch_plain_mask_ = plain ? (fetch_plain_mask_ | (1u << slot))
                                   : (fetch_plain_mask_ & ~(1u << slot));
+        const bool static_unsigned =
+            info.swizzled_signs == 0 && info.exp_adjust == 0 &&
+            (info.integer_scale_bits & ((1u << 26) - 1)) == 0;
+        fetch_static_unsigned_mask_ =
+            static_unsigned ? (fetch_static_unsigned_mask_ | (1u << slot))
+                            : (fetch_static_unsigned_mask_ & ~(1u << slot));
         fetch_plain_known_mask_ |= 1u << slot;
       }
       const uint32_t plain_mask = fetch_mask & fetch_plain_mask_;
+      const uint32_t static_mask = fetch_mask & fetch_static_unsigned_mask_;
       uint32_t pattern = 0;
       if (fetch_mask) {
-        MetalShader::FetchPattern fp = {};
-        fp.fetch_mask = fetch_mask;
-        uint32_t bits = fetch_mask;
-        while (xe::bit_scan_forward(bits, &slot)) {
-          bits = xe::clear_lowest_bit(bits);
-          fp.info[slot] = fetch_static_info_[slot];
-        }
-        pattern = static_cast<MetalShader*>(pixel_shader)->FindOrAddFetchPattern(fp);
-      }
-      uint32_t static_mask = 0;
-      {
-        uint32_t bits = fetch_mask;
-        while (xe::bit_scan_forward(bits, &slot)) {
-          bits = xe::clear_lowest_bit(bits);
-          const Shader::FetchStaticInfo& info = fetch_static_info_[slot];
-          if (info.swizzled_signs == 0 && info.exp_adjust == 0 &&
-              (info.integer_scale_bits & ((1u << 26) - 1)) == 0) {
-            static_mask |= 1u << slot;
-          }
+        if (last_ps_fetch_pattern_shader_ == pixel_shader &&
+            last_ps_fetch_pattern_mask_ == fetch_mask &&
+            last_ps_fetch_pattern_gen_ == fetch_static_generation_) {
+          pattern = last_ps_fetch_pattern_result_;
+        } else {
+          pattern = static_cast<MetalShader*>(pixel_shader)
+                        ->FindOrAddFetchPatternActive(fetch_mask,
+                                                      fetch_static_info_);
+          last_ps_fetch_pattern_shader_ = pixel_shader;
+          last_ps_fetch_pattern_mask_ = fetch_mask;
+          last_ps_fetch_pattern_gen_ = fetch_static_generation_;
+          last_ps_fetch_pattern_result_ = pattern;
         }
       }
       ps_mod_decoded.pixel.fetch_plain_pattern = pattern;
@@ -4181,30 +4184,25 @@ bool MetalCommandProcessor::IssueDrawPrepareRenderTargetsAndPipeline(
         s_defer && !stand_in_allowed &&
         encode_stream_->mode() == MetalEncodeStream::Mode::kThreaded;
     MetalShader::MetalTranslation* ps_used = nullptr;
-    const auto async_start = std::chrono::steady_clock::now();
+    double waited_ms = 0.0;
     const MetalPipelineCache::AsyncPipelineStatus status =
         pipeline_cache_->GetRenderPipelineStateAsync(
             vs_translation, ps_translation, color_pixel_formats,
             pipeline_depth_format, pipeline_raster_state.pipeline_key(),
             blend_controls, normalized_color_mask, stand_in_allowed, may_defer,
-            &pipeline, &ps_used, &deferred_pipeline);
+            &pipeline, &ps_used, &deferred_pipeline,
+            stand_in_allowed ? nullptr : &waited_ms);
     if (status == MetalPipelineCache::AsyncPipelineStatus::kDeferred) {
       pipeline = deferred_pipeline.get();
     }
-    if (!stand_in_allowed) {
+    if (!stand_in_allowed && waited_ms > 1.0) {
       // Why draws waited (attribution, logged every 900 swaps): only waits
       // over 1 ms count, which is a build or a queued build finishing.
-      const double waited_ms =
-          std::chrono::duration<double, std::milli>(
-              std::chrono::steady_clock::now() - async_start)
-              .count();
-      if (waited_ms > 1.0) {
-        const int why = !memexport_ranges.empty() ? 2
-                        : target_small            ? 1
-                                                  : 0;
-        ++async_wait_counts_[why];
-        async_wait_ms_[why] += waited_ms;
-      }
+      const int why = !memexport_ranges.empty() ? 2
+                      : target_small            ? 1
+                                                : 0;
+      ++async_wait_counts_[why];
+      async_wait_ms_[why] += waited_ms;
     }
     if (swap_count_ != async_wait_logged_swap_ && swap_count_ % 900 == 0 &&
         (async_wait_counts_[0] | async_wait_counts_[1] |
@@ -6277,24 +6275,26 @@ bool MetalCommandProcessor::IssueDrawMarshalConstants(DrawContext& d) {
     }
   DrawTraceMilestone("before-rt-probe");
     // Diagnostic (scene depth stuck at clear): log each unique depth
-    // configuration of depth-bound draws once — z range, func, write, target.
+    // configuration of depth-bound draws once (capped at 24) — z range, func,
+    // write, target.
     if (depth_bound) {
-      uint64_t zcfg = (uint64_t(norm_depth.value) << 32) ^
-                      uint64_t(viewport_info.z_min * 1000) ^
-                      (uint64_t(viewport_info.z_max * 1000) << 10) ^
-                      (render_target_cache_->current_attachment_key() << 20);
       static std::unordered_set<uint64_t> s_seen_zcfg;
       static uint64_t s_last_zcfg = ~uint64_t(0);
-      if (zcfg != s_last_zcfg &&
-          (s_last_zcfg = zcfg, s_seen_zcfg.insert(zcfg).second) &&
-          s_seen_zcfg.size() <= 24) {
-        XELOGI(
-            "MetalZCfg: z=({},{}) zfunc={} zwrite={} ext=({},{}) color={} "
-            "clear={:08X}",
-            viewport_info.z_min, viewport_info.z_max,
-            uint32_t(norm_depth.zfunc), uint32_t(norm_depth.z_write_enable),
-            viewport_info.xy_extent[0], viewport_info.xy_extent[1], have_color,
-            regs[XE_GPU_REG_RB_DEPTH_CLEAR]);
+      if (s_seen_zcfg.size() < 24) {
+        uint64_t zcfg = (uint64_t(norm_depth.value) << 32) ^
+                        uint64_t(viewport_info.z_min * 1000) ^
+                        (uint64_t(viewport_info.z_max * 1000) << 10) ^
+                        (render_target_cache_->current_attachment_key() << 20);
+        if (zcfg != s_last_zcfg &&
+            (s_last_zcfg = zcfg, s_seen_zcfg.insert(zcfg).second)) {
+          XELOGI(
+              "MetalZCfg: z=({},{}) zfunc={} zwrite={} ext=({},{}) color={} "
+              "clear={:08X}",
+              viewport_info.z_min, viewport_info.z_max,
+              uint32_t(norm_depth.zfunc), uint32_t(norm_depth.z_write_enable),
+              viewport_info.xy_extent[0], viewport_info.xy_extent[1],
+              have_color, regs[XE_GPU_REG_RB_DEPTH_CLEAR]);
+        }
       }
     }
     // Bring-up diagnostic: log the transform of the first few draws of the
@@ -6315,23 +6315,76 @@ bool MetalCommandProcessor::IssueDrawMarshalConstants(DrawContext& d) {
           system_constants.flags, ps_translation != nullptr, depth_bound);
     }
   }
-  if (!ArenaAllocate(sizeof(system_constants), 256, &system_alloc)) {
-    RecordDrawSkip(MetalDrawSkipReason::kResourceFailure, "sysconst-alloc");
-    return false;
+  static const bool s_const_alloc_cache = [] {
+    const char* v = std::getenv("XE_METAL_CONST_ALLOC_CACHE");
+    if (v && v[0] == '0' && !v[1]) {
+      return false;
+    }
+    if (std::getenv("XE_GPU_FORCE_REG") || std::getenv("XE_GPU_FORCE_FLOAT")) {
+      return false;
+    }
+    return true;
+  }();
+  static_assert(sizeof(system_constants) <= sizeof(last_system_constants_bytes_),
+                "last_system_constants_bytes_ too small for SystemConstants");
+  if (s_const_alloc_cache && last_system_alloc_valid_ &&
+      std::memcmp(last_system_constants_bytes_, &system_constants,
+                  sizeof(system_constants)) == 0) {
+    system_alloc = last_system_alloc_;
+  } else {
+    if (!ArenaAllocate(sizeof(system_constants), 256, &system_alloc)) {
+      RecordDrawSkip(MetalDrawSkipReason::kResourceFailure, "sysconst-alloc");
+      return false;
+    }
+    std::memcpy(system_alloc.cpu_ptr, &system_constants,
+                sizeof(system_constants));
+    if (s_const_alloc_cache) {
+      std::memcpy(last_system_constants_bytes_, &system_constants,
+                  sizeof(system_constants));
+      last_system_alloc_ = system_alloc;
+      last_system_alloc_valid_ = true;
+    }
   }
-  std::memcpy(system_alloc.cpu_ptr, &system_constants, sizeof(system_constants));
 
   // Float constants, packed per the shader's float_bitmap (b1). Vertex + pixel.
-  auto marshal_floats = [&](const Shader::ConstantRegisterMap& map, uint32_t reg_base,
+  auto marshal_floats = [&](const Shader::ConstantRegisterMap& map,
+                            uint32_t reg_base, uint64_t dirty_bitmap[4],
+                            uint64_t last_bitmap[4],
+                            MetalUploadAllocation& last_alloc, bool& last_valid,
                             MetalUploadAllocation* out) -> bool {
+    if (s_const_alloc_cache && last_valid &&
+        last_bitmap[0] == map.float_bitmap[0] &&
+        last_bitmap[1] == map.float_bitmap[1] &&
+        last_bitmap[2] == map.float_bitmap[2] &&
+        last_bitmap[3] == map.float_bitmap[3] &&
+        ((dirty_bitmap[0] & map.float_bitmap[0]) |
+         (dirty_bitmap[1] & map.float_bitmap[1]) |
+         (dirty_bitmap[2] & map.float_bitmap[2]) |
+         (dirty_bitmap[3] & map.float_bitmap[3])) == 0) {
+      *out = last_alloc;
+      return true;
+    }
     uint32_t count = GetMetalPackedFloatConstantCount(map);
     uint32_t bytes = sizeof(float) * 4 * std::max(count, 1u);
     if (!ArenaAllocate(bytes, 256, out)) {
       return false;
     }
-    return PackMetalFloatConstants(regs, map, reg_base, out->cpu_ptr, bytes);
+    if (!PackMetalFloatConstants(regs, map, reg_base, out->cpu_ptr, bytes)) {
+      return false;
+    }
+    if (s_const_alloc_cache) {
+      for (uint32_t i = 0; i < 4; ++i) {
+        last_bitmap[i] = map.float_bitmap[i];
+        dirty_bitmap[i] = 0;
+      }
+      last_alloc = *out;
+      last_valid = true;
+    }
+    return true;
   };
   if (!marshal_floats(vs_map, XE_GPU_REG_SHADER_CONSTANT_000_X,
+                      vs_float_dirty_bitmap_, last_vs_float_bitmap_,
+                      last_vs_float_alloc_, last_vs_float_alloc_valid_,
                       &float_vertex_alloc)) {
     RecordDrawSkip(MetalDrawSkipReason::kResourceFailure,
                    "float-consts-vs-alloc");
@@ -6339,7 +6392,10 @@ bool MetalCommandProcessor::IssueDrawMarshalConstants(DrawContext& d) {
   }
   if (pixel_shader) {
     if (!marshal_floats(pixel_shader->constant_register_map(),
-                        XE_GPU_REG_SHADER_CONSTANT_256_X, &float_pixel_alloc)) {
+                        XE_GPU_REG_SHADER_CONSTANT_256_X,
+                        ps_float_dirty_bitmap_, last_ps_float_bitmap_,
+                        last_ps_float_alloc_, last_ps_float_alloc_valid_,
+                        &float_pixel_alloc)) {
       RecordDrawSkip(MetalDrawSkipReason::kResourceFailure,
                      "float-consts-ps-alloc");
       return false;
@@ -6391,19 +6447,42 @@ bool MetalCommandProcessor::IssueDrawMarshalConstants(DrawContext& d) {
   }
 
   // Bool/loop (b2), fetch (b3) — verbatim register blocks.
-  auto marshal_block = [&](uint32_t reg_base, uint32_t bytes,
-                           MetalUploadAllocation* out) -> bool {
-    if (!ArenaAllocate(bytes, 256, out)) return false;
-    std::memcpy(out->cpu_ptr, &regs[reg_base], bytes);
-    return true;
-  };
-  if (!marshal_block(XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031, kMetalBoolLoopConstantsSize,
-                     &bool_loop_alloc) ||
-      !marshal_block(XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0, kMetalFetchConstantsSize,
-                     &fetch_alloc)) {
-    RecordDrawSkip(MetalDrawSkipReason::kResourceFailure,
-                   "boolloop-fetch-alloc");
-    return false;
+  if (s_const_alloc_cache && last_bool_loop_alloc_valid_ &&
+      !bool_loop_constants_dirty_) {
+    bool_loop_alloc = last_bool_loop_alloc_;
+  } else {
+    if (!ArenaAllocate(kMetalBoolLoopConstantsSize, 256, &bool_loop_alloc)) {
+      RecordDrawSkip(MetalDrawSkipReason::kResourceFailure,
+                     "boolloop-fetch-alloc");
+      return false;
+    }
+    std::memcpy(bool_loop_alloc.cpu_ptr,
+                &regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031],
+                kMetalBoolLoopConstantsSize);
+    if (s_const_alloc_cache) {
+      last_bool_loop_alloc_ = bool_loop_alloc;
+      last_bool_loop_alloc_valid_ = true;
+      bool_loop_constants_dirty_ = false;
+    }
+  }
+  const bool have_vfetch_renames = !draw_vfetch_renames_.empty();
+  if (s_const_alloc_cache && last_fetch_alloc_valid_ &&
+      !fetch_constants_dirty_ && !have_vfetch_renames) {
+    fetch_alloc = last_fetch_alloc_;
+  } else {
+    if (!ArenaAllocate(kMetalFetchConstantsSize, 256, &fetch_alloc)) {
+      RecordDrawSkip(MetalDrawSkipReason::kResourceFailure,
+                     "boolloop-fetch-alloc");
+      return false;
+    }
+    std::memcpy(fetch_alloc.cpu_ptr,
+                &regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0],
+                kMetalFetchConstantsSize);
+    if (s_const_alloc_cache && !have_vfetch_renames) {
+      last_fetch_alloc_ = fetch_alloc;
+      last_fetch_alloc_valid_ = true;
+      fetch_constants_dirty_ = false;
+    }
   }
   DrawTraceMilestone("after-marshal");
   // Vertex-fetch renames: point this draw's renamed fetch constants at the
@@ -7001,12 +7080,6 @@ bool MetalCommandProcessor::IssueDrawBindDescriptorsAndTessellate(
   uint64_t system_view_gpu = fixed_gpu_addresses_[2];
   uint64_t null_gpu = fixed_gpu_addresses_[3];
 
-  MetalUploadAllocation ab_alloc{};
-  if (!ArenaAllocate(kMetalBindingSlotCount * sizeof(uint64_t), 256, &ab_alloc)) {
-    RecordDrawSkip(MetalDrawSkipReason::kResourceFailure, "argbuffer-alloc");
-    return false;
-  }
-
   // --- Host tessellation route: expand the patch stream (task 3.4). ---
   // Stages the guest control-point index / factor stream into host order with
   // the SAME staging primitive and stale-stream backstop as the mesh route,
@@ -7341,7 +7414,32 @@ bool MetalCommandProcessor::IssueDrawBindDescriptorsAndTessellate(
   std::array<uint64_t, kMetalBindingSlotCount> argument_buffer =
       BuildMetalTopLevelArgumentBuffer(binding_addresses, pixel_shader != nullptr,
                                        memexport_uav_bound);
-  std::memcpy(ab_alloc.cpu_ptr, argument_buffer.data(), sizeof(argument_buffer));
+  static const bool s_ab_alloc_cache = [] {
+    const char* v = std::getenv("XE_METAL_CONST_ALLOC_CACHE");
+    return !(v && v[0] == '0' && !v[1]);
+  }();
+  static_assert(kMetalBindingSlotCount <= 32,
+                "last_ab_slots_ too small for kMetalBindingSlotCount");
+  MetalUploadAllocation ab_alloc{};
+  if (s_ab_alloc_cache && last_ab_alloc_valid_ &&
+      std::memcmp(last_ab_slots_, argument_buffer.data(),
+                  sizeof(argument_buffer)) == 0) {
+    ab_alloc = last_ab_alloc_;
+  } else {
+    if (!ArenaAllocate(kMetalBindingSlotCount * sizeof(uint64_t), 256,
+                       &ab_alloc)) {
+      RecordDrawSkip(MetalDrawSkipReason::kResourceFailure, "argbuffer-alloc");
+      return false;
+    }
+    std::memcpy(ab_alloc.cpu_ptr, argument_buffer.data(),
+                sizeof(argument_buffer));
+    if (s_ab_alloc_cache) {
+      std::memcpy(last_ab_slots_, argument_buffer.data(),
+                  sizeof(argument_buffer));
+      last_ab_alloc_ = ab_alloc;
+      last_ab_alloc_valid_ = true;
+    }
+  }
 
   d.view_heap = view_heap;
   d.sampler_heap = sampler_heap;
@@ -8535,7 +8633,8 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     return true;
   }
 
-  DrawContext d;
+  draw_memexport_ranges_.clear();
+  DrawContext d{draw_memexport_ranges_};
   d.prim_type = prim_type;
   d.index_count = index_count;
   d.index_buffer_info = index_buffer_info;

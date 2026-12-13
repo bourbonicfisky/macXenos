@@ -339,6 +339,10 @@ class CommandProcessor {
   // backend can drop state it derives from register writes.
   virtual void OnRegistersRestoredRaw(uint32_t first_register,
                                       uint32_t register_count) {}
+  // Called once per bulk plain-constant write (float/bool/loop ranges that
+  // bypass per-register WriteRegister).
+  virtual void OnPlainConstantsWritten(uint32_t first_register,
+                                       uint32_t register_count) {}
   void RestoreGammaRamp(
       const reg::DC_LUT_30_COLOR* new_gamma_ramp_256_entry_table,
       const reg::DC_LUT_PWL_DATA* new_gamma_ramp_pwl_rgb,
