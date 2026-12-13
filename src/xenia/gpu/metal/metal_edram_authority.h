@@ -100,6 +100,12 @@ inline uint32_t ComputeMsaaCompanionAllocationHeight(
 //
 // Only one clean attachment cache is remembered per tile. Forgetting an older
 // clean cache may cause an extra materialize, but can never return stale data.
+//
+// EDRAM addressing is circular (see xenos.h): a render target may extend past
+// the last tile and continue at tile 0, as 4D5307F1's 2x MSAA depth buffer
+// does. The ranges taken here are therefore of the render target's own tiles,
+// up to one EDRAM long, with the part past the last tile wrapping to tile 0;
+// the returned operations are always within [0, kEdramTileCount).
 class MetalEdramAuthorityTracker {
  public:
   using AttachmentId = uint64_t;
@@ -174,20 +180,22 @@ class MetalEdramAuthorityTracker {
 
   void MarkCanonical(uint32_t start_tiles, uint32_t end_tiles,
                      uint64_t submission_order) {
-    ClampRange(start_tiles, end_tiles);
     bool changed = false;
-    for (uint32_t tile = start_tiles; tile < end_tiles; ++tile) {
-      TileState& state = tiles_[tile];
-      if (submission_order < state.submission_order) {
-        continue;
+    auto mark = [&](uint32_t start, uint32_t end) {
+      for (uint32_t tile = start; tile < end; ++tile) {
+        TileState& state = tiles_[tile];
+        if (submission_order < state.submission_order) {
+          continue;
+        }
+        state.location = Location::kCanonical;
+        state.authority_attachment = 0;
+        // A canonical write invalidates every previously materialized view.
+        state.clean_attachment = 0;
+        state.submission_order = submission_order;
+        changed = true;
       }
-      state.location = Location::kCanonical;
-      state.authority_attachment = 0;
-      // A canonical write invalidates every previously materialized view.
-      state.clean_attachment = 0;
-      state.submission_order = submission_order;
-      changed = true;
-    }
+    };
+    ForEachPhysicalRange(start_tiles, end_tiles, mark);
     if (changed) {
       ++version_;
     }
@@ -198,23 +206,25 @@ class MetalEdramAuthorityTracker {
     if (!attachment) {
       return;
     }
-    ClampRange(start_tiles, end_tiles);
     bool changed = false;
-    for (uint32_t tile = start_tiles; tile < end_tiles; ++tile) {
-      TileState& state = tiles_[tile];
-      if (submission_order < state.submission_order) {
-        continue;
+    auto mark = [&](uint32_t start, uint32_t end) {
+      for (uint32_t tile = start; tile < end; ++tile) {
+        TileState& state = tiles_[tile];
+        if (submission_order < state.submission_order) {
+          continue;
+        }
+        if (state.location != Location::kAttachment ||
+            state.authority_attachment != attachment ||
+            state.clean_attachment != attachment) {
+          changed = true;
+        }
+        state.location = Location::kAttachment;
+        state.authority_attachment = attachment;
+        state.clean_attachment = attachment;
+        state.submission_order = submission_order;
       }
-      if (state.location != Location::kAttachment ||
-          state.authority_attachment != attachment ||
-          state.clean_attachment != attachment) {
-        changed = true;
-      }
-      state.location = Location::kAttachment;
-      state.authority_attachment = attachment;
-      state.clean_attachment = attachment;
-      state.submission_order = submission_order;
-    }
+    };
+    ForEachPhysicalRange(start_tiles, end_tiles, mark);
     if (changed) {
       ++version_;
     }
@@ -225,8 +235,13 @@ class MetalEdramAuthorityTracker {
   // and already-canonical tiles are untouched.
   std::vector<SyncOperation> SynchronizeCanonical(
       uint32_t start_tiles, uint32_t end_tiles, uint64_t consumer_order) {
-    return SynchronizeCanonicalImpl(start_tiles, end_tiles, consumer_order,
-                                    /*compatible_attachment=*/0);
+    std::vector<SyncOperation> operations;
+    auto pack = [&](uint32_t start, uint32_t end) {
+      SynchronizeCanonicalImpl(start, end, consumer_order,
+                               /*compatible_attachment=*/0, operations);
+    };
+    ForEachPhysicalRange(start_tiles, end_tiles, pack);
+    return operations;
   }
 
   // Makes `attachment` a clean working view for the requested interval. Dirty
@@ -239,43 +254,52 @@ class MetalEdramAuthorityTracker {
     if (!attachment) {
       return {};
     }
-    ClampRange(start_tiles, end_tiles);
-    std::vector<SyncOperation> operations = SynchronizeCanonicalImpl(
-        start_tiles, end_tiles, consumer_order, attachment);
-    for (uint32_t tile = start_tiles; tile < end_tiles;) {
-      TileState& state = tiles_[tile];
-      if (state.location != Location::kCanonical ||
-          state.clean_attachment == attachment ||
-          state.submission_order > consumer_order) {
-        ++tile;
-        continue;
-      }
-      uint64_t producer_order = state.submission_order;
-      uint32_t operation_end = tile + 1;
-      while (operation_end < end_tiles) {
-        const TileState& next = tiles_[operation_end];
-        if (next.location != Location::kCanonical ||
-            next.clean_attachment == attachment ||
-            next.submission_order > consumer_order) {
-          break;
+    // Every pack first, then every materialize, also across the wrap.
+    std::vector<SyncOperation> operations;
+    auto pack = [&](uint32_t start, uint32_t end) {
+      SynchronizeCanonicalImpl(start, end, consumer_order, attachment,
+                               operations);
+    };
+    ForEachPhysicalRange(start_tiles, end_tiles, pack);
+    bool materialized_any = false;
+    auto materialize = [&](uint32_t start, uint32_t end) {
+      for (uint32_t tile = start; tile < end;) {
+        TileState& state = tiles_[tile];
+        if (state.location != Location::kCanonical ||
+            state.clean_attachment == attachment ||
+            state.submission_order > consumer_order) {
+          ++tile;
+          continue;
         }
-        producer_order =
-            producer_order > next.submission_order ? producer_order
-                                                   : next.submission_order;
-        ++operation_end;
+        uint64_t producer_order = state.submission_order;
+        uint32_t operation_end = tile + 1;
+        while (operation_end < end) {
+          const TileState& next = tiles_[operation_end];
+          if (next.location != Location::kCanonical ||
+              next.clean_attachment == attachment ||
+              next.submission_order > consumer_order) {
+            break;
+          }
+          producer_order = producer_order > next.submission_order
+                               ? producer_order
+                               : next.submission_order;
+          ++operation_end;
+        }
+        operations.push_back({SyncKind::kMaterializeFromCanonical, attachment,
+                              tile, operation_end, producer_order,
+                              consumer_order});
+        for (uint32_t materialized = tile; materialized < operation_end;
+             ++materialized) {
+          TileState& materialized_state = tiles_[materialized];
+          materialized_state.clean_attachment = attachment;
+          materialized_state.submission_order = consumer_order;
+        }
+        materialized_any = true;
+        tile = operation_end;
       }
-      operations.push_back({SyncKind::kMaterializeFromCanonical, attachment,
-                            tile, operation_end, producer_order,
-                            consumer_order});
-      for (uint32_t materialized = tile; materialized < operation_end;
-           ++materialized) {
-        TileState& materialized_state = tiles_[materialized];
-        materialized_state.clean_attachment = attachment;
-        materialized_state.submission_order = consumer_order;
-      }
-      tile = operation_end;
-    }
-    if (!operations.empty()) {
+    };
+    ForEachPhysicalRange(start_tiles, end_tiles, materialize);
+    if (materialized_any) {
       ++version_;
     }
     return operations;
@@ -284,11 +308,13 @@ class MetalEdramAuthorityTracker {
   const TileState& tile(uint32_t index) const { return tiles_[index]; }
 
  private:
-  std::vector<SyncOperation> SynchronizeCanonicalImpl(
-      uint32_t start_tiles, uint32_t end_tiles, uint64_t consumer_order,
-      AttachmentId compatible_attachment) {
-    ClampRange(start_tiles, end_tiles);
-    std::vector<SyncOperation> operations;
+  // Appends the packs for [start_tiles, end_tiles), within one EDRAM, to
+  // `operations`.
+  void SynchronizeCanonicalImpl(uint32_t start_tiles, uint32_t end_tiles,
+                                uint64_t consumer_order,
+                                AttachmentId compatible_attachment,
+                                std::vector<SyncOperation>& operations) {
+    bool packed_any = false;
     for (uint32_t tile = start_tiles; tile < end_tiles;) {
       TileState& state = tiles_[tile];
       if (state.location != Location::kAttachment ||
@@ -321,22 +347,30 @@ class MetalEdramAuthorityTracker {
         packed_state.clean_attachment = source;
         packed_state.submission_order = consumer_order;
       }
+      packed_any = true;
       tile = operation_end;
     }
-    if (!operations.empty()) {
+    if (packed_any) {
       ++version_;
     }
-    return operations;
   }
-  static void ClampRange(uint32_t& start_tiles, uint32_t& end_tiles) {
-    if (start_tiles > xenos::kEdramTileCount) {
-      start_tiles = xenos::kEdramTileCount;
+  // Calls `function(start, end)` for the parts of [start_tiles, end_tiles) in
+  // [0, kEdramTileCount): the range, at most one EDRAM long, from its start
+  // wrapped into the EDRAM, continuing at tile 0 past the last tile.
+  template <typename Function>
+  static void ForEachPhysicalRange(uint32_t start_tiles, uint32_t end_tiles,
+                                   Function&& function) {
+    if (end_tiles <= start_tiles) {
+      return;
     }
-    if (end_tiles > xenos::kEdramTileCount) {
-      end_tiles = xenos::kEdramTileCount;
-    }
-    if (end_tiles < start_tiles) {
-      end_tiles = start_tiles;
+    const uint32_t length =
+        std::min(end_tiles - start_tiles, xenos::kEdramTileCount);
+    const uint32_t start = start_tiles & (xenos::kEdramTileCount - 1);
+    const uint32_t first_length =
+        std::min(length, xenos::kEdramTileCount - start);
+    function(start, start + first_length);
+    if (first_length < length) {
+      function(uint32_t(0), length - first_length);
     }
   }
 

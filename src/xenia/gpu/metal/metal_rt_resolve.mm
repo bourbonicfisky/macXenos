@@ -1814,9 +1814,13 @@ void MetalRenderTargetCache::SetTileClear(uint32_t start_tiles,
                                           uint32_t end_tiles, bool uniform,
                                           uint32_t lo, uint32_t hi,
                                           bool canonical_dirty) {
-  end_tiles = std::min(end_tiles, uint32_t(xenos::kEdramTileCount));
-  for (uint32_t t = start_tiles; t < end_tiles; ++t) {
-    tile_clear_[t] =
+  if (end_tiles <= start_tiles) {
+    return;
+  }
+  const uint32_t length =
+      std::min(end_tiles - start_tiles, uint32_t(xenos::kEdramTileCount));
+  for (uint32_t i = 0; i < length; ++i) {
+    tile_clear_[(start_tiles + i) & (xenos::kEdramTileCount - 1u)] =
         TileClear{lo, hi, uint8_t(uniform ? 1u : 0u),
                   uint8_t(canonical_dirty ? 1u : 0u)};
   }
@@ -1824,9 +1828,14 @@ void MetalRenderTargetCache::SetTileClear(uint32_t start_tiles,
 
 bool MetalRenderTargetCache::HasLazyCanonicalClears(uint32_t start_tiles,
                                                     uint32_t end_tiles) const {
-  end_tiles = std::min(end_tiles, uint32_t(xenos::kEdramTileCount));
-  for (uint32_t t = start_tiles; t < end_tiles; ++t) {
-    if (tile_clear_[t].canonical_dirty) {
+  if (end_tiles <= start_tiles) {
+    return false;
+  }
+  const uint32_t length =
+      std::min(end_tiles - start_tiles, uint32_t(xenos::kEdramTileCount));
+  for (uint32_t i = 0; i < length; ++i) {
+    if (tile_clear_[(start_tiles + i) & (xenos::kEdramTileCount - 1u)]
+            .canonical_dirty) {
       return true;
     }
   }
@@ -1835,7 +1844,21 @@ bool MetalRenderTargetCache::HasLazyCanonicalClears(uint32_t start_tiles,
 
 bool MetalRenderTargetCache::FlushLazyCanonicalClears(
     const void* command_buffer, uint32_t start_tiles, uint32_t end_tiles) {
-  end_tiles = std::min(end_tiles, uint32_t(xenos::kEdramTileCount));
+  if (end_tiles <= start_tiles) {
+    return true;
+  }
+  const uint32_t total_len =
+      std::min(end_tiles - start_tiles, uint32_t(xenos::kEdramTileCount));
+  const uint32_t wrapped_start = start_tiles & (xenos::kEdramTileCount - 1u);
+  const uint32_t first_len =
+      std::min(total_len, uint32_t(xenos::kEdramTileCount) - wrapped_start);
+  if (first_len < total_len) {
+    return FlushLazyCanonicalClears(command_buffer, wrapped_start,
+                                    wrapped_start + first_len) &&
+           FlushLazyCanonicalClears(command_buffer, 0u, total_len - first_len);
+  }
+  start_tiles = wrapped_start;
+  end_tiles = wrapped_start + first_len;
   if (!HasLazyCanonicalClears(start_tiles, end_tiles)) {
     return true;
   }

@@ -12,9 +12,10 @@
 //
 // The guest contract is "z pass done": a report counts samples that survive the
 // depth test, not samples the rasterizer merely covered. These cases pin that
-// meaning on the device, plus the two Metal rules the backend design depends
-// on -- the visibility buffer must be attached before the encoder exists, and
-// each segment must own a distinct buffer offset within a pass.
+// meaning on the device, plus the Metal rules the backend design depends on --
+// the visibility buffer must be attached before the encoder exists, each
+// segment must own a distinct buffer offset within a pass, and a segment is
+// disabled at its own offset, because a pass resets every offset it uses.
 //
 // Geometry is chosen so the expected counts are EXACT, not approximate: the
 // render target is 64x64 with 1x sampling and quads land on pixel boundaries,
@@ -243,7 +244,8 @@ TEST_CASE("Metal ZPD counting reports exact covered sample counts",
     [encoder setVisibilityResultMode:MTLVisibilityResultModeCounting
                               offset:offset];
     DrawQuad(encoder, full);
-    [encoder setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+    [encoder setVisibilityResultMode:MTLVisibilityResultModeDisabled
+                              offset:offset];
     [encoder endEncoding];
     CommitAndWait(command_buffer);
 
@@ -282,7 +284,8 @@ TEST_CASE("Metal ZPD counting excludes depth-failing samples",
     [encoder setVisibilityResultMode:MTLVisibilityResultModeCounting
                               offset:offset];
     DrawQuad(encoder, tested);
-    [encoder setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+    [encoder setVisibilityResultMode:MTLVisibilityResultModeDisabled
+                              offset:offset];
     [encoder endEncoding];
     CommitAndWait(command_buffer);
 
@@ -320,7 +323,8 @@ TEST_CASE("Metal ZPD segments at distinct offsets do not cross-contaminate",
     [encoder setVisibilityResultMode:MTLVisibilityResultModeCounting
                               offset:first_offset];
     DrawQuad(encoder, full);
-    [encoder setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+    [encoder setVisibilityResultMode:MTLVisibilityResultModeDisabled
+                              offset:first_offset];
 
     // A draw between the segments must land in neither.
     DrawQuad(encoder, full);
@@ -328,7 +332,59 @@ TEST_CASE("Metal ZPD segments at distinct offsets do not cross-contaminate",
     [encoder setVisibilityResultMode:MTLVisibilityResultModeCounting
                               offset:second_offset];
     DrawQuad(encoder, half);
-    [encoder setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+    [encoder setVisibilityResultMode:MTLVisibilityResultModeDisabled
+                              offset:second_offset];
+    [encoder endEncoding];
+    CommitAndWait(command_buffer);
+
+    CHECK(pool.Read(first_index) == kFullCoverage);
+    CHECK(pool.Read(second_index) == kHalfCoverage);
+  }
+}
+
+TEST_CASE("Metal ZPD count survives a later pass closing another segment",
+          "[l1][metal][zpd]") {
+  @autoreleasepool {
+    Harness h = MakeHarness();
+    MetalZPDVisibilityPool pool;
+    REQUIRE(pool.EnsureInitialized((__bridge void*)h.device, kTestCapacity));
+    id<MTLBuffer> visibility = (__bridge id<MTLBuffer>)pool.visibility_buffer();
+
+    uint32_t first_index = 0, first_generation = 0;
+    uint32_t second_index = 0, second_generation = 0;
+    size_t first_offset = 0, second_offset = 0;
+    REQUIRE(pool.Acquire(first_index, first_generation, first_offset));
+    REQUIRE(pool.Acquire(second_index, second_generation, second_offset));
+    // The first slot is the one at offset 0, which a later pass disabling at a
+    // hardcoded offset 0 would reset.
+    REQUIRE(first_offset == 0);
+
+    id<MTLBuffer> full = MakeVertexBuffer(h.device, Quad(-1.0f, 1.0f, 0.5f));
+    id<MTLBuffer> half = MakeVertexBuffer(h.device, Quad(-1.0f, 0.0f, 0.5f));
+
+    // Both passes in one command buffer, as the backend records them: the
+    // first segment is only read after the second pass has also run.
+    id<MTLCommandBuffer> command_buffer = [h.queue commandBuffer];
+    id<MTLRenderCommandEncoder> encoder = [command_buffer
+        renderCommandEncoderWithDescriptor:MakePass(h, visibility)];
+    [encoder setRenderPipelineState:h.pipeline];
+    [encoder setDepthStencilState:h.depth_test_less];
+    [encoder setVisibilityResultMode:MTLVisibilityResultModeCounting
+                              offset:first_offset];
+    DrawQuad(encoder, full);
+    [encoder setVisibilityResultMode:MTLVisibilityResultModeDisabled
+                              offset:first_offset];
+    [encoder endEncoding];
+
+    encoder = [command_buffer
+        renderCommandEncoderWithDescriptor:MakePass(h, visibility)];
+    [encoder setRenderPipelineState:h.pipeline];
+    [encoder setDepthStencilState:h.depth_test_less];
+    [encoder setVisibilityResultMode:MTLVisibilityResultModeCounting
+                              offset:second_offset];
+    DrawQuad(encoder, half);
+    [encoder setVisibilityResultMode:MTLVisibilityResultModeDisabled
+                              offset:second_offset];
     [encoder endEncoding];
     CommitAndWait(command_buffer);
 
@@ -389,7 +445,8 @@ TEST_CASE("Metal ZPD recycled slot is zeroed before reuse", "[l1][metal][zpd]") 
     [encoder setVisibilityResultMode:MTLVisibilityResultModeCounting
                               offset:offset];
     DrawQuad(encoder, full);
-    [encoder setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+    [encoder setVisibilityResultMode:MTLVisibilityResultModeDisabled
+                              offset:offset];
     [encoder endEncoding];
     CommitAndWait(command_buffer);
     REQUIRE(pool.Read(index) == kFullCoverage);
