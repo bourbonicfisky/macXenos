@@ -147,17 +147,10 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       draw_overwrite_rect_[i] = rect[i];
     }
   }
-  // Clear load action (XE_METAL_CLEAR_LOAD, default on; =0 rolls back): a
-  // colour attachment whose whole tile range would be materialized from a
-  // canonical EDRAM region that still holds an untouched, whole-tile resolve
-  // clear opens its next render pass with MTLLoadActionClear of that value
-  // instead of a materialize copy (JC2 / GTA IV / Banjo / Burnout: 1,440
-  // tiles a frame, FEAR 1,800; the EDRAM machinery is 40-50% of GPU time).
-  // PrepareCurrentRasterViews defers the materialize operations and ends the
-  // open pass; the command processor takes the clear when it binds the
-  // attachment in the new pass, or flushes the deferred operations when it
-  // does not bind it.
-  static bool ClearLoadEnabled();
+  // Clear load action: a colour attachment whose whole tile range would be
+  // materialized from a canonical EDRAM region that still holds an untouched,
+  // whole-tile resolve clear opens its next render pass with MTLLoadActionClear
+  // of that value instead of a materialize copy.
   bool HasPendingClearLoad(uint32_t color_index) const;
   bool HasPendingDepthClearLoad() const;
   // True when any slot has a pending clear load OR in-pass materialize that
@@ -1097,26 +1090,12 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // canonical buffer via the SHARED substrate (metal_edram_msl.h),
   // materialize a scratch depth attachment from it, pack that back, and compare
   // the two canonicals. A match proves the shared pack/materialize round-trips
-  // real JC2 depth data on-device -- the on-M4 proof before Stage 3 activates
-  // the canonical path. Gated behind XE_METAL_CROSSMSAA_SHADOW; touches NO real
-  // render target, so rendering is byte-identical.
-  // The shadow work is encoded on the FRAME command buffer (correct ordering
-  // after the source's draws; hazard-tracked) and read back in a completion
-  // handler with fresh per-transition buffers -- so NO commit/wait and NO race
-  // with the frame queue writing the source. `command_buffer` is the frame cb.
-  void ShadowCrossMsaaDepth(const void* command_buffer, RenderTarget* source,
-                            const Transfer& transfer);
-  // Per-sample-count shadow pipelines, built lazily from kEdramMsl.
+  // Per-sample-count canonical depth pipelines, built lazily from kEdramMsl.
   struct ShadowDepthPipelines {
-    void* materialize_depth = nullptr;  // id<MTLRenderPipelineState>
-    void* materialize_sten = nullptr;
-    void* pack = nullptr;  // id<MTLComputePipelineState>
-    void* pack_cov = nullptr;  // diagnostic legacy adapter: pack + coverage mark
     void* pack_range = nullptr;      // canonical authority: pack, tile-range guard
     void* mat_depth_range = nullptr; // canonical authority: materialize depth, ranged
     void* mat_sten_range = nullptr;  // canonical authority: materialize stencil, ranged
-    void* pack_ms_range = nullptr;   // real-MSAA canonical authority, ranged
-    void* pack_ms_range_px = nullptr;  // the same, one thread per pixel
+    void* pack_ms_range_px = nullptr;  // real-MSAA canonical authority, per-pixel
     void* mat_depth_ms_range = nullptr;
     // Stage B: host-lane provenance refresh from a SELECTED source
     // (lane_store_range for 1x sources, lane_store_ms_range for 2x/4x).
@@ -1130,10 +1109,9 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     // 2x/4x depth pack without the X32_Stencil8 view (MsaaStencilExtract):
     // one extract_sten draw per stencil bit (extract_states[b]: EQUAL on
     // that bit, no writes) rebuilds a target's per-pixel stencil cache, and
-    // the _cached packs read stencil from it.
+    // the _cached pack reads stencil from it.
     void* extract_sten = nullptr;  // id<MTLRenderPipelineState>
     void* extract_states[8] = {};
-    void* pack_ms_range_cached = nullptr;
     void* pack_ms_range_px_cached = nullptr;
     uint32_t sample_count = 0;
   };
@@ -1158,9 +1136,6 @@ class MetalRenderTargetCache final : public RenderTargetCache {
                                 uint32_t start_tiles, uint32_t end_tiles);
   void* shadow_depth_library_ = nullptr;  // id<MTLLibrary> from kEdramMsl.
   std::unordered_map<uint32_t, ShadowDepthPipelines> shadow_pipelines_;
-  // XE_METAL_MSAA_STENCIL_EXTRACT_VERIFY: id<MTLBuffer> of two counters.
-  void* msaa_stencil_verify_buffer_ = nullptr;
-  uint64_t msaa_stencil_verify_packs_ = 0;
   // Per 2x/4x depth texture (id<MTLTexture>, unretained key): its stencil, a
   // uint32 per pixel with byte n = sample n (buffer, retained), valid until
   // the target is drawn to or materialized; fence = updated by the packs
@@ -1201,25 +1176,6 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   uint64_t msaa_stencil_cache_packs_ = 0;
   uint64_t msaa_stencil_cache_rebuilds_ = 0;
   uint64_t msaa_stencil_cache_hits_ = 0;
-  uint64_t msaa_stencil_census_[7] = {};
-  struct MsaaCensusPack {
-    uint64_t serial = 0;
-    uint32_t start = 0, end = 0;
-  };
-  std::unordered_map<uint32_t, uint64_t> msaa_census_last_draw_;
-  std::unordered_map<uint32_t, MsaaCensusPack> msaa_census_last_pack_;
-  uint32_t shadow_count_ = 0;  // Cap the sampled transitions per run.
-  // XE_METAL_RT_CENSUS=1: every ten seconds, the memory each host render
-  // target holds, whether it still owns EDRAM, how long since a draw used it
-  // and how many of its rows draws have ever reached.
-  struct RenderTargetCensusEntry {
-    uint64_t last_used_ms = 0;
-    uint32_t max_end_tiles = 0;
-  };
-  std::unordered_map<uint32_t, RenderTargetCensusEntry> rt_census_;
-  uint64_t rt_census_last_report_ms_ = 0;
-  void NoteRenderTargetCensus();
-  void ReportRenderTargetCensus(uint64_t now_ms);
 
   MetalCommandProcessor& command_processor_;
   void* device_;  // id<MTLDevice>, not owned.
@@ -1247,16 +1203,6 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   }
   bool sample_edram_enabled_ = false;
   bool sample_edram_raster_enabled_ = false;
-  // Snapshot restore validation is deliberately separate from canonical
-  // authority. It performs a full 10 MiB dump plus scratch materialize/pack
-  // comparison and is therefore opt-in for diagnostics, not normal replay.
-  bool canonical_restore_self_check_enabled_ = false;
-  // Diagnostic ordering oracle: when explicitly enabled with the canonical
-  // gate, commit and wait after every ownership-transfer batch. This is an
-  // intentionally expensive upper bound for finding missing producer/consumer
-  // synchronization as attachment pack/materialize operations are migrated.
-  bool canonical_full_sync_enabled_ = false;
-  uint32_t canonical_full_sync_count_ = 0;
   void* canonical_edram_ = nullptr;  // id<MTLBuffer>, private, retained.
   // Tile-granular submission-order scheduler. Task 3.5 establishes the state
   // machine; tasks 4.1+ consume its operations while migrating ownership,
@@ -1493,20 +1439,6 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   std::string FormatRasterPairCensus(bool reset);
  private:
 
-  // --- Canonical DEPTH authority (Option 1: durable per-sample EDRAM as the
-  // authority for depth ownership flips, single-sample rendering). Gated behind
-  // XE_METAL_CANONICAL_DEPTH. For a depth cross-MSAA transition it REPLACES the
-  // lossy legacy spatial resample with: pack(source depth+stencil) -> canonical
-  // EDRAM, then materialize(dest) <- canonical EDRAM, both range-guarded to the
-  // transfer's tiles, using the conformance-proven kEdramMsl helpers. The
-  // canonical buffer persists across frames/RT instances, so content survives the
-  // ownership churn that the transient-RT companion-resolve persistence loses --
-  // that old persistence model is NOT reused here. Changes visible output (the
-  // dest depth), so it is off by default and validated with --edram_determinism
-  // --replay_loops=3 before trusting.
-  bool canonical_depth_enabled_ = false;
-  void CanonicalDepthTransfer(const void* command_buffer, RenderTarget* source,
-                              RenderTarget* dest, const Transfer& transfer);
   // Materialize pipeline (canonical words -> host RGBA8Unorm attachment). Built
   // lazily; retained. See metal_kernel_conformance_test.mm for the proven kernel.
   void* canonical_materialize_library_ = nullptr;   // id<MTLLibrary>.
@@ -1628,17 +1560,8 @@ class MetalRenderTargetCache final : public RenderTargetCache {
                                     RenderTarget* render_target,
                                     uint32_t start_tiles,
                                     uint32_t end_tiles);
-  // Gated snapshot operations. RestoreCanonicalEdram always copies the
-  // already-physical-order snapshot to the private buffer when canonical EDRAM
-  // is active. The separately gated diagnostic self-check then reads it back
-  // through DumpCanonicalEdram, materializes it into a scratch texture, and
-  // verifies byte-for-byte against the raw snapshot and legacy CPU reorder. It
-  // has no effect on the restored render target.
+  // Copies the already-physical-order snapshot to the private canonical buffer.
   bool RestoreCanonicalEdram(const void* snapshot);
-  void RunCanonicalRestoreSelfCheck(const void* snapshot,
-                                    const void* reordered_reference,
-                                    uint32_t width, uint32_t height,
-                                    uint32_t row_bytes);
 
   void* presentable_color_target_ = nullptr;  // borrowed from a render target.
   // The render target presentable_color_target_ belongs to.
@@ -1733,7 +1656,6 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   static constexpr uint64_t kRawDepthSnapshotKeyFlag = uint64_t(1) << 41;
   // The snapshot texture at `snap_key`, created or replaced (exact-size reuse,
   // in-flight-safe retirement) at the draw resolution scale.
-  static bool SnapshotComputeEnabled();
   bool CompressSnapshotsEnabled() const;
   void* EnsureSnapshotTexture(uint64_t snap_key, uint32_t width,
                               uint32_t height, uint64_t pixel_format,

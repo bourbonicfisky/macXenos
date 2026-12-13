@@ -44,7 +44,6 @@ struct MetalEnvFlags {
   bool resolve_null_cb_legacy = false;
   bool mip_zero_guard_live = false;
   bool packed16_fallback = false;
-  bool d2c_real = false;
   bool sync_wait = false;
   bool tex_side_load = true;
   bool tex_side_load_force = false;
@@ -63,8 +62,6 @@ struct MetalEnvFlags {
   bool producer_index_verify = false;
   bool direct_color_verify = false;
   bool overwrite_log = false;
-  bool clear_load_log = false;
-  bool msaa_stencil_census = false;
   bool msaa_clear_fold_log = false;
   bool hostread_log = false;
   bool gamma_parity = false;
@@ -115,7 +112,6 @@ inline const MetalEnvFlags& GetMetalEnvFlags() {
     f.resolve_null_cb_legacy = is_set("XE_METAL_RESOLVE_NULL_CB_LEGACY");
     f.mip_zero_guard_live = is_set("XE_METAL_MIP_ZERO_GUARD_LIVE");
     f.packed16_fallback = is_set("XE_METAL_PACKED16_FALLBACK");
-    f.d2c_real = is_set("XE_METAL_D2C_REAL");
     f.sync_wait = is_set("XE_METAL_SYNC_WAIT");
     if (const char* v = std::getenv("XE_METAL_TEX_SIDE_LOAD")) {
       f.tex_side_load = !(v[0] == '0' && !v[1]);
@@ -141,8 +137,6 @@ inline const MetalEnvFlags& GetMetalEnvFlags() {
     f.producer_index_verify = is_set("XE_METAL_PRODUCER_INDEX_VERIFY");
     f.direct_color_verify = is_set("XE_METAL_DIRECT_COLOR_VERIFY");
     f.overwrite_log = is_set("XE_METAL_OVERWRITE_LOG");
-    f.clear_load_log = is_set("XE_METAL_CLEAR_LOAD_LOG");
-    f.msaa_stencil_census = is_set("XE_METAL_MSAA_STENCIL_CENSUS");
     f.msaa_clear_fold_log = is_set("XE_METAL_MSAA_CLEAR_FOLD_LOG");
     f.hostread_log = is_set("XE_METAL_HOSTREAD_LOG");
     f.gamma_parity = is_set("XE_METAL_GAMMA_PARITY");
