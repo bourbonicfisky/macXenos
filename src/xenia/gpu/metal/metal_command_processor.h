@@ -218,6 +218,16 @@ class MetalCommandProcessor : public CommandProcessor {
 
   void IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                  uint32_t frontbuffer_height) override;
+  struct SwapPresentSelection;
+  void RunSwapStaleScanAndGpuTrace();
+  void LogSwapTelemetryAndCensuses(uint32_t count);
+  void SelectSwapPresentSource(void* queue_ptr, uint32_t frontbuffer_ptr,
+                               uint32_t frontbuffer_width,
+                               uint32_t frontbuffer_height,
+                               SwapPresentSelection* out);
+  void RunSwapPresentRefresher(void* queue_ptr, uint32_t count,
+                               uint32_t frontbuffer_ptr,
+                               const SwapPresentSelection& sel);
 
   Shader* LoadShader(xenos::ShaderType shader_type, uint32_t guest_address,
                      const uint32_t* host_address,
@@ -321,6 +331,20 @@ class MetalCommandProcessor : public CommandProcessor {
       metal::MemexportBoundaryEvidence boundary_evidence,
       uint32_t filter_base = 0, uint32_t filter_size = 0xFFFFFFFFu,
       uint64_t filter_authority_sequence = 0);
+  void DrainPendingMemexports(
+      metal::MemexportBoundaryEvidence boundary_evidence, uint32_t filter_base,
+      uint32_t filter_size, uint64_t filter_authority_sequence,
+      uint64_t completed,
+      std::vector<std::pair<uint32_t, uint32_t>>& published_ranges,
+      metal::ProducerDrainOutcome& outcome);
+  void DrainPendingResolveWritebacks(
+      metal::MemexportBoundaryEvidence boundary_evidence, uint32_t filter_base,
+      uint32_t filter_size, uint64_t filter_authority_sequence,
+      uint64_t completed,
+      std::vector<std::pair<uint32_t, uint32_t>>& published_ranges,
+      metal::ProducerDrainOutcome& outcome);
+  void ReassertPendingGpuCurrentRanges(
+      const std::vector<std::pair<uint32_t, uint32_t>>& published_ranges);
   metal::ProducerDrainOutcome DrainSelectedPendingProducers(
       const metal::ConsumerDecision& decision,
       metal::MemexportBoundaryEvidence boundary_evidence);

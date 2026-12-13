@@ -1599,25 +1599,12 @@ MetalCommandProcessor::QueryPendingProducerDependencies(
   return DecideConsumerIndexed(consumer, request, completed);
 }
 
-metal::ProducerDrainOutcome MetalCommandProcessor::DrainPendingWritebacks(
+void MetalCommandProcessor::DrainPendingMemexports(
     metal::MemexportBoundaryEvidence boundary_evidence, uint32_t filter_base,
-    uint32_t filter_size, uint64_t filter_authority_sequence) {
-  metal::ProducerDrainOutcome outcome;
-  struct PublishTimingScope {
-    MetalCommandProcessor* self;
-    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-    ~PublishTimingScope() {
-      self->publish_ns_ += uint64_t(
-          std::chrono::duration_cast<std::chrono::nanoseconds>(
-              std::chrono::steady_clock::now() - t0)
-              .count());
-      self->publish_calls_ += 1;
-    }
-  } publish_timing_scope{this};
-  // Ranges whose publication this drain executed (and whose page-granular
-  // invalidation may have over-cleared a straddling neighbor). Used by the
-  // scoped re-assert at the end of the function.
-  std::vector<std::pair<uint32_t, uint32_t>> published_ranges;
+    uint32_t filter_size, uint64_t filter_authority_sequence,
+    uint64_t completed,
+    std::vector<std::pair<uint32_t, uint32_t>>& published_ranges,
+    metal::ProducerDrainOutcome& outcome) {
   auto filter_range =
       metal::GuestRange::FromBaseLength(filter_base, filter_size);
   auto in_filter = [&](uint32_t base, uint32_t size,
@@ -1630,22 +1617,6 @@ metal::ProducerDrainOutcome MetalCommandProcessor::DrainPendingWritebacks(
     return filter_range && producer_range &&
            filter_range->Overlaps(*producer_range);
   };
-  // Resolve guest-memory writebacks (the CPU-side exposure loop and any
-  // fence-after-copy data). S7: a staging buffer is final only once its
-  // submission completed — process those, keep the rest pending (with the
-  // synchronous EndFrameEncoder wait every entry is completed by the time
-  // any drain site runs, so this is behavior-neutral until S8).
-  uint64_t completed = completed_submission_.load(std::memory_order_acquire);
-  if (SkipConsumerWaitEnabled()) {
-    // CEILING PROBE (see ResolvePendingProducerDependencies): every tagged
-    // record is treated as complete so publication proceeds with whatever
-    // bytes the staging/shared buffers hold RIGHT NOW -- possibly mid-write.
-    // Memory-safe (shared-storage reads of live allocations) but data-stale by
-    // design. This lie is scoped to the publication gates in this function;
-    // completion actions, arena retirement, and PublishCompletedSubmission
-    // still run on real completion facts.
-    completed = UINT64_MAX;
-  }
   // Memexport drains first: exports are linear and already guest-endian in
   // the shared-memory buffer (MTLStorageModeShared), so RAM coherence is a
   // plain memcpy once the exporting submission has completed. Invalidate
@@ -1897,6 +1868,26 @@ metal::ProducerDrainOutcome MetalCommandProcessor::DrainPendingWritebacks(
       pending_memexports_ = std::move(still_pending_exports);
     }
   }
+}
+
+void MetalCommandProcessor::DrainPendingResolveWritebacks(
+    metal::MemexportBoundaryEvidence boundary_evidence, uint32_t filter_base,
+    uint32_t filter_size, uint64_t filter_authority_sequence,
+    uint64_t completed,
+    std::vector<std::pair<uint32_t, uint32_t>>& published_ranges,
+    metal::ProducerDrainOutcome& outcome) {
+  auto filter_range =
+      metal::GuestRange::FromBaseLength(filter_base, filter_size);
+  auto in_filter = [&](uint32_t base, uint32_t size,
+                       uint64_t authority_sequence) {
+    if (filter_authority_sequence &&
+        authority_sequence != filter_authority_sequence) {
+      return false;
+    }
+    auto producer_range = metal::GuestRange::FromBaseLength(base, size);
+    return filter_range && producer_range &&
+           filter_range->Overlaps(*producer_range);
+  };
   std::vector<PendingWriteback> still_pending;
   const bool exact_sequence = filter_authority_sequence != 0;
   auto writeback_begin = pending_writebacks_.begin();
@@ -2620,6 +2611,10 @@ metal::ProducerDrainOutcome MetalCommandProcessor::DrainPendingWritebacks(
   } else if (!exact_sequence) {
     pending_writebacks_ = std::move(still_pending);
   }
+}
+
+void MetalCommandProcessor::ReassertPendingGpuCurrentRanges(
+    const std::vector<std::pair<uint32_t, uint32_t>>& published_ranges) {
   // Reopen 3.1 FIX (the confirmed d730 clobber): a publication's
   // page-granular invalidation (16 KiB host pages) over-clears the page a
   // still-pending GPU-current record's base straddles — adjacent resolve
@@ -2783,6 +2778,50 @@ metal::ProducerDrainOutcome MetalCommandProcessor::DrainPendingWritebacks(
       }
     }
   }
+}
+
+metal::ProducerDrainOutcome MetalCommandProcessor::DrainPendingWritebacks(
+    metal::MemexportBoundaryEvidence boundary_evidence, uint32_t filter_base,
+    uint32_t filter_size, uint64_t filter_authority_sequence) {
+  metal::ProducerDrainOutcome outcome;
+  struct PublishTimingScope {
+    MetalCommandProcessor* self;
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    ~PublishTimingScope() {
+      self->publish_ns_ += uint64_t(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::steady_clock::now() - t0)
+              .count());
+      self->publish_calls_ += 1;
+    }
+  } publish_timing_scope{this};
+  // Ranges whose publication this drain executed (and whose page-granular
+  // invalidation may have over-cleared a straddling neighbor). Used by the
+  // scoped re-assert at the end of the function.
+  std::vector<std::pair<uint32_t, uint32_t>> published_ranges;
+  // Resolve guest-memory writebacks (the CPU-side exposure loop and any
+  // fence-after-copy data). S7: a staging buffer is final only once its
+  // submission completed — process those, keep the rest pending (with the
+  // synchronous EndFrameEncoder wait every entry is completed by the time
+  // any drain site runs, so this is behavior-neutral until S8).
+  uint64_t completed = completed_submission_.load(std::memory_order_acquire);
+  if (SkipConsumerWaitEnabled()) {
+    // CEILING PROBE (see ResolvePendingProducerDependencies): every tagged
+    // record is treated as complete so publication proceeds with whatever
+    // bytes the staging/shared buffers hold RIGHT NOW -- possibly mid-write.
+    // Memory-safe (shared-storage reads of live allocations) but data-stale by
+    // design. This lie is scoped to the publication gates in this function;
+    // completion actions, arena retirement, and PublishCompletedSubmission
+    // still run on real completion facts.
+    completed = UINT64_MAX;
+  }
+  DrainPendingMemexports(boundary_evidence, filter_base, filter_size,
+                         filter_authority_sequence, completed,
+                         published_ranges, outcome);
+  DrainPendingResolveWritebacks(boundary_evidence, filter_base, filter_size,
+                                filter_authority_sequence, completed,
+                                published_ranges, outcome);
+  ReassertPendingGpuCurrentRanges(published_ranges);
   return outcome;
 }
 
@@ -3844,10 +3883,15 @@ bool MetalCommandProcessor::FlushPendingWritebacksForWait(
                                         requested);
 }
 
-void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
-                                      uint32_t frontbuffer_width,
-                                      uint32_t frontbuffer_height) {
-  ServiceLazyCommitRequest();
+struct MetalCommandProcessor::SwapPresentSelection {
+  id<MTLTexture> source_rt = nil;
+  uint32_t present_width = 1280;
+  uint32_t present_height = 720;
+  const char* present_source_path = "test-pattern";
+  uint32_t present_guest_swizzle = 0x688u;  // X,Y,Z,W
+};
+
+void MetalCommandProcessor::RunSwapStaleScanAndGpuTrace() {
   // Diagnostic (XE_METAL_STALE_SCAN=<swaps>): every N swaps, with the GPU
   // idle, compare the shared buffer's uploaded pages against guest RAM and
   // log the ranges that differ (a guest write the invalidation missed).
@@ -4004,181 +4048,9 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
       }
     }
   }
-  // Frame boundary for the shared primitive processor's conversion cache and
-  // this backend's converted index pool: every routed draw of the frame has
-  // already copied its slice into the upload arena, so nothing references the
-  // pool past this point.
-  if (primitive_processor_) {
-    primitive_processor_->EndFrame();
-  }
-  last_frontbuffer_base_ = frontbuffer_ptr;
-  last_frontbuffer_bytes_ =
-      ((frontbuffer_width ? frontbuffer_width : 1280) + 31u & ~31u) *
-      (frontbuffer_height ? frontbuffer_height : 720) * 4u;
-  if (frontbuffer_ptr &&
-      std::none_of(recent_frontbuffers_.begin(), recent_frontbuffers_.end(),
-                   [&](const auto& fb) {
-                     return fb.first == frontbuffer_ptr &&
-                            fb.second == last_frontbuffer_bytes_;
-                   })) {
-    std::rotate(recent_frontbuffers_.rbegin(), recent_frontbuffers_.rbegin() + 1,
-                recent_frontbuffers_.rend());
-    recent_frontbuffers_[0] = {frontbuffer_ptr, last_frontbuffer_bytes_};
-  }
-  // Cycle the GPU-thread autorelease pool once per frame: drain everything
-  // autoreleased while encoding the frame just ended (command buffers,
-  // encoders, pass descriptors, label strings — the thread has no run-loop
-  // pool, so without this they accumulate for the whole session; a multi-hour
-  // session leaked to system-wide memory pressure). Pop-then-push so this
-  // swap's own allocations land in the fresh pool.
-  if (frame_autorelease_pool_) {
-    objc_autoreleasePoolPop(frame_autorelease_pool_);
-  }
-  frame_autorelease_pool_ = objc_autoreleasePoolPush();
-  ReconcileResidencySet();
-  {
-    static_assert(uint32_t(metal::MsaaClearFoldRefusal::kCount) <=
-                      sizeof(msaa_fold_census_) / sizeof(msaa_fold_census_[0]),
-                  "MSAA fold census too small");
-    if (metal::GetMetalEnvFlags().msaa_clear_fold_log && swap_count_ &&
-        (swap_count_ % 60) == 0) {
-      std::string line;
-      for (uint32_t i = 0; i < uint32_t(metal::MsaaClearFoldRefusal::kCount);
-           ++i) {
-        if (msaa_fold_census_[i]) {
-          line += fmt::format(
-              " {}={}",
-              metal::MsaaClearFoldRefusalName(metal::MsaaClearFoldRefusal(i)),
-              msaa_fold_census_[i]);
-        }
-      }
-      if (msaa_fold_colour_alias_census_) {
-        line += fmt::format(" (into-colour={})",
-                            msaa_fold_colour_alias_census_);
-      }
-      XELOGI("MetalMsaaClearFold swap#{} (60 swaps):{}", swap_count_,
-             line.empty() ? std::string(" none") : line);
-      std::memset(msaa_fold_census_, 0, sizeof(msaa_fold_census_));
-      msaa_fold_colour_alias_census_ = 0;
-    }
-  }
+}
 
-  // TEMPORARY census probe (task 1.5). At swap, because that is where a
-  // production decoder would read DC_LUTA_CONTROL under design D3.
-  CensusGammaState();
-  if (shared_texture_cache_) {
-    // Base-class per-frame reset so a failed creation is retried rather than
-    // sticking as a permanently invalid binding.
-    shared_texture_cache_->BeginFrame();
-  }
-  // Flush the frame's draws + resolve blits before presenting. Unconditional:
-  // when the frame's LAST GPU work is a resolve (or a skipped draw), the render
-  // encoder is already closed (frame_open_ false) but the frame command buffer
-  // still holds every draw and snapshot blit — gating the commit on frame_open_
-  // silently discarded the whole frame (uniform magenta present).
-  // The swap is the frame's ONE synchronous point (S8): the writeback drain
-  // below reads staging buffers, and the wait doubles as frame pacing.
-  if (SwapLifetimeEnabled() && !trace_writer_.is_open() &&
-      !trace_playback_context() && AsyncSubmissionEnabled()) {
-    // Stage 3: commit without waiting; bounded run-ahead of two frames.
-    EndFrameEncoder(metal::SeamBoundaryReason::kSwapPacing);
-    const uint32_t slot = swap_count_ % kFrameLifetimeRing;
-    frame_lifetime_submissions_[slot] = submission_counter_;
-    const uint64_t oldest =
-        frame_lifetime_submissions_[(swap_count_ + 1) % kFrameLifetimeRing];
-    ScopedPacingWaitSite pacing_site(kPacingSwapRing);
-    if (oldest && WaitForSubmission(oldest, 4000, nullptr)) {
-      PumpCompletedActions();
-    }
-  } else {
-    EndFrameEncoderAndWait(metal::SeamBoundaryReason::kSwapPacing);
-  }
-
-  // Black-flicker forensics: a swap with no draws since the previous one
-  // presents stale/black content — log which swaps do that (throttled).
-  if (!frame_has_render_) {
-    static uint32_t s_empty_swaps = 0;
-    ++s_empty_swaps;
-    if (s_empty_swaps <= 16 || (s_empty_swaps % 256) == 0) {
-      XELOGW("MetalCommandProcessor: swap #{} with NO rendered draws (#{})",
-             swap_count_, s_empty_swaps);
-    }
-  }
-
-  // Publish every deferred producer to guest RAM before present. Route the
-  // swap's full-domain publication through the same chronological authority
-  // decision/selected-record executor every other consumer uses, rather than
-  // the cross-kind grouped unfiltered DrainPendingWritebacks() (which converged
-  // ALL memexports before ALL resolves regardless of registration order). For
-  // overlapping records that inversion could publish a newer memexport and then
-  // let an older resolve overwrite it; the selective drain walks the records in
-  // authority-sequence order so the newest overlapping writer always lands
-  // last. Its stop-on-first-failed-retirement policy retains a failed record
-  // and the untouched later suffix instead of retiring a newer record over an
-  // older still-pending predecessor. The request spans the whole 512 MiB guest
-  // physical domain (buffer offset == guest physical address), so full
-  // publication intent is preserved: every pending record intersects and is
-  // selected. The frame's single synchronous EndFrameEncoderAndWait above
-  // already completed every submission, so this adds no wait for a disjoint or
-  // empty pending set. kHostCpuRead expresses a RAM-publication boundary, so it
-  // adds no shared-buffer revalidation and no second queue.
-  metal::GuestRangeSet swap_publication_domain;
-  swap_publication_domain.Add(metal::GuestRange::FromBaseLength(
-      0, static_cast<uint32_t>(metal::GuestRange::kGuestPhysicalSize)));
-  lazy_full_domain_request_ = true;
-  const bool swap_publication_ok = ResolveRamConsumerDependencies(
-      metal::ConsumerKind::kHostCpuRead, swap_publication_domain);
-  lazy_full_domain_request_ = false;
-  XE_UNLIKELY_IF(!swap_publication_ok) {
-    // Fail closed: full-domain publication did not converge every selected
-    // producer (the shared executor's stop-on-first-failed-retirement policy
-    // halted, or a wait failed). Presenting now would expose stale RAM for the
-    // failed record and its untouched suffix while both stay pending. Suppress
-    // this frame's present and leave the pending set intact so the next swap
-    // republishes the whole overlap together -- the same retry the shared
-    // fail-closed contract gives every other RAM consumer. Reset per-frame
-    // render state exactly like the no-presenter/no-queue early exits below so
-    // the empty-swap forensics and next frame stay consistent.
-    XELOGE(
-        "MetalCommandProcessor: swap #{} suppressed present -- full-domain RAM "
-        "publication did not fully converge; retrying next frame",
-        swap_count_);
-    frame_has_render_ = false;
-    // A latched cache clear must NOT run on a frame whose guest data failed to
-    // land: releasing now would discard the records the retry depends on. The
-    // request stays latched for the next swap.
-    ExecuteDeferredCacheClear(/*publication_failed=*/true);
-    // Failed publication also invalidates d2c lineage: lends recorded this
-    // frame may describe content that never landed.
-    if (render_target_cache_) {
-      render_target_cache_->InvalidateD2cLineage();
-    }
-    FinalizeSwapFrame();
-    return;
-  }
-  TrimLazyMemexportBacklog();
-
-  ui::Presenter* presenter = graphics_system_->presenter();
-  if (!presenter) {
-    frame_has_render_ = false;
-    // Publication converged and the device is quiesced, so a latched clear is
-    // eligible even though this frame never presents (headless boundaries).
-    ExecuteDeferredCacheClear(/*publication_failed=*/false);
-    FinalizeSwapFrame();
-    return;
-  }
-  auto* provider =
-      static_cast<xe::ui::metal::MetalProvider*>(graphics_system_->provider());
-  if (!provider || !provider->command_queue()) {
-    frame_has_render_ = false;
-    ExecuteDeferredCacheClear(/*publication_failed=*/false);
-    FinalizeSwapFrame();
-    return;
-  }
-  id<MTLCommandQueue> queue =
-      (__bridge id<MTLCommandQueue>)provider->command_queue();
-
-  uint32_t count = swap_count_++;
+void MetalCommandProcessor::LogSwapTelemetryAndCensuses(uint32_t count) {
   if (FramePacingCensusEnabled()) {
     // Vblanks between swaps (1, 2, 3, 4, 5+), command-processor active time
     // per frame (wall minus WAIT_REG_MEM sleep; 4 ms buckets, last >= 48 ms)
@@ -4663,6 +4535,12 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
       s_last_time = now;
     }
   }
+}
+
+void MetalCommandProcessor::SelectSwapPresentSource(
+    void* queue_ptr, uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
+    uint32_t frontbuffer_height, SwapPresentSelection* out) {
+  id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)queue_ptr;
   id<MTLTexture> source_rt = nil;
   uint32_t present_width = 1280;
   uint32_t present_height = 720;
@@ -4933,141 +4811,24 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
       present_guest_swizzle = uint32_t(fetch0.swizzle) & 0xFFFu;
     }
   }
-  if (count == 0 || (count % 60) == 0) {
-    XELOGI(
-        "MetalCommandProcessor: IssueSwap #{} (RT {}x{}, guest fb {}x{}, ptr "
-        "{:08X}, {}; draws {} skipped {}; geo-draws {} geo-pipeline-fails {})",
-        count, present_width, present_height, frontbuffer_width,
-        frontbuffer_height, frontbuffer_ptr,
-        source_rt ? present_source_path : "test-pattern", draw_count_,
-        draw_skip_count_, geo_draw_count_, geo_pipeline_fail_count_);
-    {
-      // "conv" counts routed draws that bound a host-converted index stream
-      // (DMA fans/loops/quads, custom/32-bit reset, 16-bit widening); it is
-      // an additional column, the draw is also counted in its path column.
-      static const char* const kPath[] = {"native", "quad", "dmaquad", "loop",
-                                          "geo",    "tess", "skip",    "conv"};
-      std::string prims;
-      for (uint32_t p = 0; p < 32; ++p) {
-        for (uint32_t k = 0; k < 8; ++k) {
-          if (prim_census_[p][k]) {
-            prims += fmt::format(" p{}:{}={}", p, kPath[k], prim_census_[p][k]);
-          }
-        }
-      }
-      XELOGI("MetalPrimCensus swap#{}:{}", count, prims);
-    }
-    // Session-scope reason breakdown, actionable sites only: harmless pruning
-    // (kInfo) never earns a periodic line — that separation is what lets a
-    // trace trigger arm on "actionable skips this frame" without firing on
-    // no-effect draws.
-    std::string skip_report =
-        draw_skip_accounting_.FormatReport(/*frame_scope=*/false,
-                                           /*actionable_only=*/true);
-    if (!skip_report.empty()) {
-      XELOGW("MetalDrawSkip session report: {}", skip_report);
-    }
-  }
-  static const bool s_skip_report_every_swap =
-      std::getenv("XE_METAL_SKIP_REPORT") != nullptr;
-  if (s_skip_report_every_swap && draw_skip_accounting_.frame_total_count()) {
-    XELOGI("MetalDrawSkip frame report ({} total, {} actionable): {}",
-           draw_skip_accounting_.frame_total_count(),
-           draw_skip_accounting_.frame_actionable_count(),
-           draw_skip_accounting_.FormatReport(/*frame_scope=*/true,
-                                              /*actionable_only=*/false));
-  }
-  FinalizeSwapFrame();
+  out->source_rt = source_rt;
+  out->present_width = present_width;
+  out->present_height = present_height;
+  out->present_source_path = present_source_path;
+  out->present_guest_swizzle = present_guest_swizzle;
+}
 
-  // MetalFlicker probe (testing framework): async center-strip readback of
-  // the presented texture; each swap reads the PREVIOUS swap's strip (a full
-  // frame of latency guarantees completion without a wait) and logs sudden
-  // luminance collapses/recoveries — timestamps the black frames so they can
-  // be correlated with hazard flushes / resolves / writebacks in the log.
-  if (source_rt && source_rt.pixelFormat == MTLPixelFormatRGBA8Unorm) {
-    static id<MTLBuffer> s_luma_rb = nil;
-    static uint32_t s_luma_w = 0;
-    static bool s_luma_pending = false;
-    static float s_last_luma = -1.0f;
-    static uint32_t s_flicker_logs = 0;
-    // Identity of the frame whose strip is currently pending readback (set when
-    // its strip was blitted a swap ago) — so a collapse names the BLIP's source.
-    static const void* s_measured_src = nullptr;
-    static const char* s_measured_path = "none";
-    static uint32_t s_measured_fb = 0;
-    static uint32_t s_measured_swap = 0;
-    if (s_luma_pending && s_luma_rb) {
-      const uint8_t* px = static_cast<const uint8_t*>(s_luma_rb.contents);
-      uint64_t sum = 0;
-      uint32_t n = s_luma_w * 4;
-      for (uint32_t i = 0; i < n; ++i) {
-        sum += px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2];
-      }
-      float luma = float(sum) / (3.0f * n);
-      // Exposure-loop telemetry: one line per swap with all three loop stages
-      // — luminance we wrote back, exposure constant the game fed back into
-      // the tonemap, luma that came out. NOTE: luma lags one swap (async strip
-      // readback); align by shifting the luma column when analyzing.
-      if (metal::GetMetalEnvFlags().expo_trace) {
-        XELOGI(
-            "MetalExpo swap#{}: wb={:.6f} ({}w) expc=({:.5f},{:.5f},{:.5f},"
-            "{:.5f}){} luma={:.1f}",
-            count, expo_last_wb_value_, expo_last_wb_words_,
-            expo_tonemap_c0_[0], expo_tonemap_c0_[1], expo_tonemap_c0_[2],
-            expo_tonemap_c0_[3], expo_tonemap_seen_ ? "" : "[stale]", luma);
-        expo_last_wb_words_ = 0;
-        expo_tonemap_seen_ = false;
-      }
-      if (s_last_luma >= 0.0f && s_flicker_logs < 64 &&
-          ((s_last_luma > 8.0f && luma < 0.35f * s_last_luma) ||
-           (luma > 8.0f && s_last_luma < 0.35f * luma))) {
-        ++s_flicker_logs;
-        // Report the present source of the collapsed frame: a transient blip
-        // shows up as a source pointer/path that differs from the good frames
-        // (missing fb snapshot -> fallback, or a freshly-cleared snapshot).
-        XELOGW(
-            "MetalFlicker swap#{}: luma {:.1f} -> {:.1f} | blip source "
-            "path={} tex={} fb={:08X} (measured swap#{})",
-            count, s_last_luma, luma, s_measured_path, s_measured_src,
-            s_measured_fb, s_measured_swap);
-      }
-      s_last_luma = luma;
-    }
-    uint32_t w = uint32_t(source_rt.width);
-    uint32_t h = uint32_t(source_rt.height);
-    if (w >= 64 && h >= 8) {
-      if (!s_luma_rb || s_luma_w != w) {
-        s_luma_rb = [source_rt.device
-            newBufferWithLength:size_t(w) * 4 * 4
-                        options:MTLResourceStorageModeShared];
-        s_luma_w = w;
-      }
-      if (s_luma_rb) {
-        // This swap's source becomes the identity measured next iteration.
-        s_measured_src = (__bridge const void*)source_rt;
-        s_measured_path = present_source_path;
-        s_measured_fb = frontbuffer_ptr;
-        s_measured_swap = count;
-        id<MTLCommandBuffer> lcb = [queue commandBuffer];
-        id<MTLBlitCommandEncoder> lbl = [lcb blitCommandEncoder];
-        [lbl copyFromTexture:source_rt
-                  sourceSlice:0
-                  sourceLevel:0
-                 sourceOrigin:MTLOriginMake(0, h / 2 - 2, 0)
-                   sourceSize:MTLSizeMake(w, 4, 1)
-                     toBuffer:s_luma_rb
-            destinationOffset:0
-       destinationBytesPerRow:w * 4
-     destinationBytesPerImage:size_t(w) * 4 * 4];
-        [lbl endEncoding];
-        [lcb commit];
-        s_luma_pending = true;
-      }
-    }
-  }
-
-  // Chain-trace probe (XE_METAL_CHAIN_TRACE=hex,hex,...): per-swap content
-  // fingerprint of the listed guest-base snapshots — a center 4-pixel strip
+void MetalCommandProcessor::RunSwapPresentRefresher(
+    void* queue_ptr, uint32_t count, uint32_t frontbuffer_ptr,
+    const SwapPresentSelection& sel) {
+  ui::Presenter* presenter = graphics_system_->presenter();
+  id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)queue_ptr;
+  id<MTLTexture> source_rt = sel.source_rt;
+  const uint32_t present_width = sel.present_width;
+  const uint32_t present_height = sel.present_height;
+  const char* const present_source_path = sel.present_source_path;
+  const uint32_t present_guest_swizzle = sel.present_guest_swizzle;
+  constexpr uint32_t kIdentityGuestSwizzle = 0x688u;  // X,Y,Z,W
   double t = double(count % 120) / 120.0;
   double pattern_r = t, pattern_g = 1.0 - t, pattern_b = 0.5;
 
@@ -5474,6 +5235,330 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   };
   presenter->RefreshGuestOutput(present_width, present_height, /*aspect_x=*/16,
                                 /*aspect_y=*/9, refresher);
+}
+
+void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
+                                      uint32_t frontbuffer_width,
+                                      uint32_t frontbuffer_height) {
+  ServiceLazyCommitRequest();
+  RunSwapStaleScanAndGpuTrace();
+  // Frame boundary for the shared primitive processor's conversion cache and
+  // this backend's converted index pool: every routed draw of the frame has
+  // already copied its slice into the upload arena, so nothing references the
+  // pool past this point.
+  if (primitive_processor_) {
+    primitive_processor_->EndFrame();
+  }
+  last_frontbuffer_base_ = frontbuffer_ptr;
+  last_frontbuffer_bytes_ =
+      ((frontbuffer_width ? frontbuffer_width : 1280) + 31u & ~31u) *
+      (frontbuffer_height ? frontbuffer_height : 720) * 4u;
+  if (frontbuffer_ptr &&
+      std::none_of(recent_frontbuffers_.begin(), recent_frontbuffers_.end(),
+                   [&](const auto& fb) {
+                     return fb.first == frontbuffer_ptr &&
+                            fb.second == last_frontbuffer_bytes_;
+                   })) {
+    std::rotate(recent_frontbuffers_.rbegin(), recent_frontbuffers_.rbegin() + 1,
+                recent_frontbuffers_.rend());
+    recent_frontbuffers_[0] = {frontbuffer_ptr, last_frontbuffer_bytes_};
+  }
+  // Cycle the GPU-thread autorelease pool once per frame: drain everything
+  // autoreleased while encoding the frame just ended (command buffers,
+  // encoders, pass descriptors, label strings — the thread has no run-loop
+  // pool, so without this they accumulate for the whole session; a multi-hour
+  // session leaked to system-wide memory pressure). Pop-then-push so this
+  // swap's own allocations land in the fresh pool.
+  if (frame_autorelease_pool_) {
+    objc_autoreleasePoolPop(frame_autorelease_pool_);
+  }
+  frame_autorelease_pool_ = objc_autoreleasePoolPush();
+  ReconcileResidencySet();
+  {
+    static_assert(uint32_t(metal::MsaaClearFoldRefusal::kCount) <=
+                      sizeof(msaa_fold_census_) / sizeof(msaa_fold_census_[0]),
+                  "MSAA fold census too small");
+    if (metal::GetMetalEnvFlags().msaa_clear_fold_log && swap_count_ &&
+        (swap_count_ % 60) == 0) {
+      std::string line;
+      for (uint32_t i = 0; i < uint32_t(metal::MsaaClearFoldRefusal::kCount);
+           ++i) {
+        if (msaa_fold_census_[i]) {
+          line += fmt::format(
+              " {}={}",
+              metal::MsaaClearFoldRefusalName(metal::MsaaClearFoldRefusal(i)),
+              msaa_fold_census_[i]);
+        }
+      }
+      if (msaa_fold_colour_alias_census_) {
+        line += fmt::format(" (into-colour={})",
+                            msaa_fold_colour_alias_census_);
+      }
+      XELOGI("MetalMsaaClearFold swap#{} (60 swaps):{}", swap_count_,
+             line.empty() ? std::string(" none") : line);
+      std::memset(msaa_fold_census_, 0, sizeof(msaa_fold_census_));
+      msaa_fold_colour_alias_census_ = 0;
+    }
+  }
+
+  // TEMPORARY census probe (task 1.5). At swap, because that is where a
+  // production decoder would read DC_LUTA_CONTROL under design D3.
+  CensusGammaState();
+  if (shared_texture_cache_) {
+    // Base-class per-frame reset so a failed creation is retried rather than
+    // sticking as a permanently invalid binding.
+    shared_texture_cache_->BeginFrame();
+  }
+  // Flush the frame's draws + resolve blits before presenting. Unconditional:
+  // when the frame's LAST GPU work is a resolve (or a skipped draw), the render
+  // encoder is already closed (frame_open_ false) but the frame command buffer
+  // still holds every draw and snapshot blit — gating the commit on frame_open_
+  // silently discarded the whole frame (uniform magenta present).
+  // The swap is the frame's ONE synchronous point (S8): the writeback drain
+  // below reads staging buffers, and the wait doubles as frame pacing.
+  if (SwapLifetimeEnabled() && !trace_writer_.is_open() &&
+      !trace_playback_context() && AsyncSubmissionEnabled()) {
+    // Stage 3: commit without waiting; bounded run-ahead of two frames.
+    EndFrameEncoder(metal::SeamBoundaryReason::kSwapPacing);
+    const uint32_t slot = swap_count_ % kFrameLifetimeRing;
+    frame_lifetime_submissions_[slot] = submission_counter_;
+    const uint64_t oldest =
+        frame_lifetime_submissions_[(swap_count_ + 1) % kFrameLifetimeRing];
+    ScopedPacingWaitSite pacing_site(kPacingSwapRing);
+    if (oldest && WaitForSubmission(oldest, 4000, nullptr)) {
+      PumpCompletedActions();
+    }
+  } else {
+    EndFrameEncoderAndWait(metal::SeamBoundaryReason::kSwapPacing);
+  }
+
+  // Black-flicker forensics: a swap with no draws since the previous one
+  // presents stale/black content — log which swaps do that (throttled).
+  if (!frame_has_render_) {
+    static uint32_t s_empty_swaps = 0;
+    ++s_empty_swaps;
+    if (s_empty_swaps <= 16 || (s_empty_swaps % 256) == 0) {
+      XELOGW("MetalCommandProcessor: swap #{} with NO rendered draws (#{})",
+             swap_count_, s_empty_swaps);
+    }
+  }
+
+  // Publish every deferred producer to guest RAM before present. Route the
+  // swap's full-domain publication through the same chronological authority
+  // decision/selected-record executor every other consumer uses, rather than
+  // the cross-kind grouped unfiltered DrainPendingWritebacks() (which converged
+  // ALL memexports before ALL resolves regardless of registration order). For
+  // overlapping records that inversion could publish a newer memexport and then
+  // let an older resolve overwrite it; the selective drain walks the records in
+  // authority-sequence order so the newest overlapping writer always lands
+  // last. Its stop-on-first-failed-retirement policy retains a failed record
+  // and the untouched later suffix instead of retiring a newer record over an
+  // older still-pending predecessor. The request spans the whole 512 MiB guest
+  // physical domain (buffer offset == guest physical address), so full
+  // publication intent is preserved: every pending record intersects and is
+  // selected. The frame's single synchronous EndFrameEncoderAndWait above
+  // already completed every submission, so this adds no wait for a disjoint or
+  // empty pending set. kHostCpuRead expresses a RAM-publication boundary, so it
+  // adds no shared-buffer revalidation and no second queue.
+  metal::GuestRangeSet swap_publication_domain;
+  swap_publication_domain.Add(metal::GuestRange::FromBaseLength(
+      0, static_cast<uint32_t>(metal::GuestRange::kGuestPhysicalSize)));
+  lazy_full_domain_request_ = true;
+  const bool swap_publication_ok = ResolveRamConsumerDependencies(
+      metal::ConsumerKind::kHostCpuRead, swap_publication_domain);
+  lazy_full_domain_request_ = false;
+  XE_UNLIKELY_IF(!swap_publication_ok) {
+    // Fail closed: full-domain publication did not converge every selected
+    // producer (the shared executor's stop-on-first-failed-retirement policy
+    // halted, or a wait failed). Presenting now would expose stale RAM for the
+    // failed record and its untouched suffix while both stay pending. Suppress
+    // this frame's present and leave the pending set intact so the next swap
+    // republishes the whole overlap together -- the same retry the shared
+    // fail-closed contract gives every other RAM consumer. Reset per-frame
+    // render state exactly like the no-presenter/no-queue early exits below so
+    // the empty-swap forensics and next frame stay consistent.
+    XELOGE(
+        "MetalCommandProcessor: swap #{} suppressed present -- full-domain RAM "
+        "publication did not fully converge; retrying next frame",
+        swap_count_);
+    frame_has_render_ = false;
+    // A latched cache clear must NOT run on a frame whose guest data failed to
+    // land: releasing now would discard the records the retry depends on. The
+    // request stays latched for the next swap.
+    ExecuteDeferredCacheClear(/*publication_failed=*/true);
+    // Failed publication also invalidates d2c lineage: lends recorded this
+    // frame may describe content that never landed.
+    if (render_target_cache_) {
+      render_target_cache_->InvalidateD2cLineage();
+    }
+    FinalizeSwapFrame();
+    return;
+  }
+  TrimLazyMemexportBacklog();
+
+  ui::Presenter* presenter = graphics_system_->presenter();
+  if (!presenter) {
+    frame_has_render_ = false;
+    // Publication converged and the device is quiesced, so a latched clear is
+    // eligible even though this frame never presents (headless boundaries).
+    ExecuteDeferredCacheClear(/*publication_failed=*/false);
+    FinalizeSwapFrame();
+    return;
+  }
+  auto* provider =
+      static_cast<xe::ui::metal::MetalProvider*>(graphics_system_->provider());
+  if (!provider || !provider->command_queue()) {
+    frame_has_render_ = false;
+    ExecuteDeferredCacheClear(/*publication_failed=*/false);
+    FinalizeSwapFrame();
+    return;
+  }
+  id<MTLCommandQueue> queue =
+      (__bridge id<MTLCommandQueue>)provider->command_queue();
+
+  uint32_t count = swap_count_++;
+  LogSwapTelemetryAndCensuses(count);
+  SwapPresentSelection sel;
+  SelectSwapPresentSource((__bridge void*)queue, frontbuffer_ptr,
+                          frontbuffer_width, frontbuffer_height, &sel);
+  id<MTLTexture> source_rt = sel.source_rt;
+  const uint32_t present_width = sel.present_width;
+  const uint32_t present_height = sel.present_height;
+  const char* const present_source_path = sel.present_source_path;
+  if (count == 0 || (count % 60) == 0) {
+    XELOGI(
+        "MetalCommandProcessor: IssueSwap #{} (RT {}x{}, guest fb {}x{}, ptr "
+        "{:08X}, {}; draws {} skipped {}; geo-draws {} geo-pipeline-fails {})",
+        count, present_width, present_height, frontbuffer_width,
+        frontbuffer_height, frontbuffer_ptr,
+        source_rt ? present_source_path : "test-pattern", draw_count_,
+        draw_skip_count_, geo_draw_count_, geo_pipeline_fail_count_);
+    {
+      // "conv" counts routed draws that bound a host-converted index stream
+      // (DMA fans/loops/quads, custom/32-bit reset, 16-bit widening); it is
+      // an additional column, the draw is also counted in its path column.
+      static const char* const kPath[] = {"native", "quad", "dmaquad", "loop",
+                                          "geo",    "tess", "skip",    "conv"};
+      std::string prims;
+      for (uint32_t p = 0; p < 32; ++p) {
+        for (uint32_t k = 0; k < 8; ++k) {
+          if (prim_census_[p][k]) {
+            prims += fmt::format(" p{}:{}={}", p, kPath[k], prim_census_[p][k]);
+          }
+        }
+      }
+      XELOGI("MetalPrimCensus swap#{}:{}", count, prims);
+    }
+    // Session-scope reason breakdown, actionable sites only: harmless pruning
+    // (kInfo) never earns a periodic line — that separation is what lets a
+    // trace trigger arm on "actionable skips this frame" without firing on
+    // no-effect draws.
+    std::string skip_report =
+        draw_skip_accounting_.FormatReport(/*frame_scope=*/false,
+                                           /*actionable_only=*/true);
+    if (!skip_report.empty()) {
+      XELOGW("MetalDrawSkip session report: {}", skip_report);
+    }
+  }
+  static const bool s_skip_report_every_swap =
+      std::getenv("XE_METAL_SKIP_REPORT") != nullptr;
+  if (s_skip_report_every_swap && draw_skip_accounting_.frame_total_count()) {
+    XELOGI("MetalDrawSkip frame report ({} total, {} actionable): {}",
+           draw_skip_accounting_.frame_total_count(),
+           draw_skip_accounting_.frame_actionable_count(),
+           draw_skip_accounting_.FormatReport(/*frame_scope=*/true,
+                                              /*actionable_only=*/false));
+  }
+  FinalizeSwapFrame();
+
+  // MetalFlicker probe (testing framework): async center-strip readback of
+  // the presented texture; each swap reads the PREVIOUS swap's strip (a full
+  // frame of latency guarantees completion without a wait) and logs sudden
+  // luminance collapses/recoveries — timestamps the black frames so they can
+  // be correlated with hazard flushes / resolves / writebacks in the log.
+  if (source_rt && source_rt.pixelFormat == MTLPixelFormatRGBA8Unorm) {
+    static id<MTLBuffer> s_luma_rb = nil;
+    static uint32_t s_luma_w = 0;
+    static bool s_luma_pending = false;
+    static float s_last_luma = -1.0f;
+    static uint32_t s_flicker_logs = 0;
+    // Identity of the frame whose strip is currently pending readback (set when
+    // its strip was blitted a swap ago) — so a collapse names the BLIP's source.
+    static const void* s_measured_src = nullptr;
+    static const char* s_measured_path = "none";
+    static uint32_t s_measured_fb = 0;
+    static uint32_t s_measured_swap = 0;
+    if (s_luma_pending && s_luma_rb) {
+      const uint8_t* px = static_cast<const uint8_t*>(s_luma_rb.contents);
+      uint64_t sum = 0;
+      uint32_t n = s_luma_w * 4;
+      for (uint32_t i = 0; i < n; ++i) {
+        sum += px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2];
+      }
+      float luma = float(sum) / (3.0f * n);
+      // Exposure-loop telemetry: one line per swap with all three loop stages
+      // — luminance we wrote back, exposure constant the game fed back into
+      // the tonemap, luma that came out. NOTE: luma lags one swap (async strip
+      // readback); align by shifting the luma column when analyzing.
+      if (metal::GetMetalEnvFlags().expo_trace) {
+        XELOGI(
+            "MetalExpo swap#{}: wb={:.6f} ({}w) expc=({:.5f},{:.5f},{:.5f},"
+            "{:.5f}){} luma={:.1f}",
+            count, expo_last_wb_value_, expo_last_wb_words_,
+            expo_tonemap_c0_[0], expo_tonemap_c0_[1], expo_tonemap_c0_[2],
+            expo_tonemap_c0_[3], expo_tonemap_seen_ ? "" : "[stale]", luma);
+        expo_last_wb_words_ = 0;
+        expo_tonemap_seen_ = false;
+      }
+      if (s_last_luma >= 0.0f && s_flicker_logs < 64 &&
+          ((s_last_luma > 8.0f && luma < 0.35f * s_last_luma) ||
+           (luma > 8.0f && s_last_luma < 0.35f * luma))) {
+        ++s_flicker_logs;
+        // Report the present source of the collapsed frame: a transient blip
+        // shows up as a source pointer/path that differs from the good frames
+        // (missing fb snapshot -> fallback, or a freshly-cleared snapshot).
+        XELOGW(
+            "MetalFlicker swap#{}: luma {:.1f} -> {:.1f} | blip source "
+            "path={} tex={} fb={:08X} (measured swap#{})",
+            count, s_last_luma, luma, s_measured_path, s_measured_src,
+            s_measured_fb, s_measured_swap);
+      }
+      s_last_luma = luma;
+    }
+    uint32_t w = uint32_t(source_rt.width);
+    uint32_t h = uint32_t(source_rt.height);
+    if (w >= 64 && h >= 8) {
+      if (!s_luma_rb || s_luma_w != w) {
+        s_luma_rb = [source_rt.device
+            newBufferWithLength:size_t(w) * 4 * 4
+                        options:MTLResourceStorageModeShared];
+        s_luma_w = w;
+      }
+      if (s_luma_rb) {
+        // This swap's source becomes the identity measured next iteration.
+        s_measured_src = (__bridge const void*)source_rt;
+        s_measured_path = present_source_path;
+        s_measured_fb = frontbuffer_ptr;
+        s_measured_swap = count;
+        id<MTLCommandBuffer> lcb = [queue commandBuffer];
+        id<MTLBlitCommandEncoder> lbl = [lcb blitCommandEncoder];
+        [lbl copyFromTexture:source_rt
+                  sourceSlice:0
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(0, h / 2 - 2, 0)
+                   sourceSize:MTLSizeMake(w, 4, 1)
+                     toBuffer:s_luma_rb
+            destinationOffset:0
+       destinationBytesPerRow:w * 4
+     destinationBytesPerImage:size_t(w) * 4 * 4];
+        [lbl endEncoding];
+        [lcb commit];
+        s_luma_pending = true;
+      }
+    }
+  }
+
+  RunSwapPresentRefresher((__bridge void*)queue, count, frontbuffer_ptr, sel);
   frame_has_render_ = false;
 
   // Replay-determinism oracle (fix-metal-trace-replay-state-reset task 1.2):
