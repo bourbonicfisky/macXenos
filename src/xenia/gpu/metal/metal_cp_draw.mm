@@ -1113,6 +1113,27 @@ struct MetalCommandProcessor::DrawContext {
   bool zpd_count_only_draw = false;
   std::array<reg::RB_COLOR_INFO, xenos::kMaxColorRenderTargets> color_infos{};
 
+  struct MsaaFoldSurfaceRestore {
+    RegisterFile* regs = nullptr;
+    RenderTargetCache* render_target_cache = nullptr;
+    uint32_t saved = 0;
+    // A depth clear drawn into the colour view also rewrites these.
+    uint32_t colour_alias_count = 0;
+    std::array<std::pair<uint32_t, uint32_t>, 4> colour_alias_saved{};
+    ~MsaaFoldSurfaceRestore() {
+      if (regs) {
+        regs->values[XE_GPU_REG_RB_SURFACE_INFO] = saved;
+        for (uint32_t i = 0; i < colour_alias_count; ++i) {
+          regs->values[colour_alias_saved[i].first] =
+              colour_alias_saved[i].second;
+        }
+      }
+      if (render_target_cache) {
+        render_target_cache->SetDrawExtentYScale(1);
+      }
+    }
+  } msaa_fold_restore;
+
   // Phase 3: vertex & index memory dependencies.
   bool ordered_against_memexport = false;
 
@@ -1828,26 +1849,7 @@ bool MetalCommandProcessor::IssueDrawPrepareTargetsAndMemexport(
   // the replaced canonical transfer would leave in the 1x view.
   bool msaa_fold_pin_depth = false;
   float msaa_fold_pin_ndc_z = 0.0f;
-  struct MsaaFoldSurfaceRestore {
-    RegisterFile* regs = nullptr;
-    RenderTargetCache* render_target_cache = nullptr;
-    uint32_t saved = 0;
-    // A depth clear drawn into the colour view also rewrites these.
-    uint32_t colour_alias_count = 0;
-    std::array<std::pair<uint32_t, uint32_t>, 4> colour_alias_saved{};
-    ~MsaaFoldSurfaceRestore() {
-      if (regs) {
-        regs->values[XE_GPU_REG_RB_SURFACE_INFO] = saved;
-        for (uint32_t i = 0; i < colour_alias_count; ++i) {
-          regs->values[colour_alias_saved[i].first] =
-              colour_alias_saved[i].second;
-        }
-      }
-      if (render_target_cache) {
-        render_target_cache->SetDrawExtentYScale(1);
-      }
-    }
-  } msaa_fold_restore;
+  auto& msaa_fold_restore = d.msaa_fold_restore;
   {
     static const bool s_fold_enabled = metal::MetalSwitchEnabled(
         cvars::metal_msaa_clear_fold, std::getenv("XE_METAL_MSAA_CLEAR_FOLD"));
