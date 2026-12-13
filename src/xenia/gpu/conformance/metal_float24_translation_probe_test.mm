@@ -129,6 +129,16 @@ TEST_CASE("float24 modes emit the contracted depth output semantic",
       TranslateWithDepthMode(DepthStencilMode::kFloat24Rounding);
   CHECK(BytesContain(rounding, "SV_Depth"));
   CHECK_FALSE(BytesContain(rounding, "SV_DepthLessEqual"));
+
+  for (DepthStencilMode mode :
+       {DepthStencilMode::kPolygonOffset,
+        DepthStencilMode::kFloat24TruncatingPolygonOffset,
+        DepthStencilMode::kFloat24RoundingPolygonOffset}) {
+    std::vector<uint8_t> poly = TranslateWithDepthMode(mode);
+    CHECK(BytesContain(poly, "SV_Depth"));
+    CHECK_FALSE(BytesContain(poly, "SV_DepthLessEqual"));
+    CHECK(BytesContain(poly, "SV_IsFrontFace"));
+  }
 }
 
 TEST_CASE("float24 modes survive dxilconv and Metal Shader Converter",
@@ -136,10 +146,14 @@ TEST_CASE("float24 modes survive dxilconv and Metal Shader Converter",
   id<MTLDevice> device = MTLCreateSystemDefaultDevice();
   REQUIRE(device != nil);
 
-  for (DepthStencilMode mode : {DepthStencilMode::kFloat24Truncating,
-                                DepthStencilMode::kFloat24Rounding}) {
+  for (DepthStencilMode mode :
+       {DepthStencilMode::kFloat24Truncating,
+        DepthStencilMode::kFloat24Rounding,
+        DepthStencilMode::kPolygonOffset,
+        DepthStencilMode::kFloat24TruncatingPolygonOffset,
+        DepthStencilMode::kFloat24RoundingPolygonOffset}) {
     const bool is_truncating = mode == DepthStencilMode::kFloat24Truncating;
-    INFO((is_truncating ? "kFloat24Truncating" : "kFloat24Rounding"));
+    INFO("DepthStencilMode=" << uint32_t(mode));
 
     std::vector<uint8_t> dxbc = TranslateWithDepthMode(mode);
 

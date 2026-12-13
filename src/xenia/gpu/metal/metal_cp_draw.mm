@@ -1113,6 +1113,8 @@ struct MetalCommandProcessor::DrawContext {
   bool pixel_export_only = false;
   bool memexport_raster_routed = false;
   bool zpd_count_only_draw = false;
+  bool apply_host_depth_polygon_offset = false;
+  draw_util::HostDepthPolygonOffset host_depth_polygon_offset{};
   std::array<reg::RB_COLOR_INFO, xenos::kMaxColorRenderTargets> color_infos{};
 
   struct MsaaFoldSurfaceRestore {
@@ -3944,18 +3946,42 @@ bool MetalCommandProcessor::IssueDrawPrepareRenderTargetsAndPipeline(
       }
       return mode;
     }();
+    const bool primitive_polygonal_ps = draw_util::IsPrimitivePolygonal(regs);
+    const auto depth_fmt_ps = regs.Get<reg::RB_DEPTH_INFO>().depth_format;
+    draw_util::HostDepthPolygonOffset host_depth_polygon_offset{};
+    // Metal always uses Depth32Float_Stencil8 (no native D24Unorm or
+    // VK_EXT_depth_bias_control), so kD24S8 constant depth bias shrinks with
+    // depth exponent in fixed-function setDepthBias (Canary 7247cf881), and
+    // coplanar kD24FS8 decals (UE3 / Gears of War, #48) shrink 32x-512x at
+    // reversed-Z depths (Canary cde5d85ec). Route those draws to shader depth.
+    const bool apply_host_depth_polygon_offset =
+        depth_bound && !pixel_shader->writes_depth() &&
+        draw_util::GetHostDepthPolygonOffsetIfNeeded(
+            regs, primitive_polygonal_ps, norm_depth, normalized_color_mask,
+            depth_fmt_ps == xenos::DepthRenderTargetFormat::kD24S8,
+            host_depth_polygon_offset);
+    d.apply_host_depth_polygon_offset = apply_host_depth_polygon_offset;
+    d.host_depth_polygon_offset = host_depth_polygon_offset;
+
     if (MetalF24PsEngaged(s_f24_mode) && depth_bound &&
-        regs.Get<reg::RB_DEPTH_INFO>().depth_format ==
-            xenos::DepthRenderTargetFormat::kD24FS8) {
+        depth_fmt_ps == xenos::DepthRenderTargetFormat::kD24FS8) {
       bool round_mode =
           s_f24_mode == MetalF24PsMode::kRounding ||
           (s_f24_mode == MetalF24PsMode::kCvarDriven &&
            cvars::depth_float24_round);
-      ps_mod_decoded.pixel.depth_stencil_mode =
-          round_mode ? DxbcShaderTranslator::Modification::DepthStencilMode::
-                           kFloat24Rounding
-                     : DxbcShaderTranslator::Modification::DepthStencilMode::
-                           kFloat24Truncating;
+      if (apply_host_depth_polygon_offset) {
+        ps_mod_decoded.pixel.depth_stencil_mode =
+            round_mode ? DxbcShaderTranslator::Modification::DepthStencilMode::
+                             kFloat24RoundingPolygonOffset
+                       : DxbcShaderTranslator::Modification::DepthStencilMode::
+                             kFloat24TruncatingPolygonOffset;
+      } else {
+        ps_mod_decoded.pixel.depth_stencil_mode =
+            round_mode ? DxbcShaderTranslator::Modification::DepthStencilMode::
+                             kFloat24Rounding
+                       : DxbcShaderTranslator::Modification::DepthStencilMode::
+                             kFloat24Truncating;
+      }
       // One-shot engagement evidence for headless/live A/B: without this, a
       // pixel-identical run cannot distinguish "engaged and invariant" from
       // "gate never fired".
@@ -3965,6 +3991,9 @@ bool MetalCommandProcessor::IssueDrawPrepareRenderTargetsAndPipeline(
         XELOGI("MetalF24: engaged mode={} at draw {}",
                round_mode ? "round" : "trunc", trace_draw_index_);
       }
+    } else if (apply_host_depth_polygon_offset) {
+      ps_mod_decoded.pixel.depth_stencil_mode =
+          DxbcShaderTranslator::Modification::DepthStencilMode::kPolygonOffset;
     } else if (s_early_hint && early_hint_in_range &&
                !(early_hint_blended && s_early_hint_per_primitive ==
                                            EarlyHintPerPrimitive::kNoHint) &&
@@ -5982,6 +6011,18 @@ bool MetalCommandProcessor::IssueDrawMarshalConstants(DrawContext& d) {
     // tessellation pipelines read the field, and the constants block is
     // rebuilt per draw, so the assignment is gated to keep the OFF arm's
     // upload bytes bit-identical to HEAD.
+    if (d.apply_host_depth_polygon_offset) {
+      const float scale_factor =
+          float(std::max(draw_resolution_scale_x_, draw_resolution_scale_y_));
+      system_constants.edram_poly_offset_front_scale =
+          d.host_depth_polygon_offset.front_scale * scale_factor;
+      system_constants.edram_poly_offset_front_offset =
+          d.host_depth_polygon_offset.front_offset;
+      system_constants.edram_poly_offset_back_scale =
+          d.host_depth_polygon_offset.back_scale * scale_factor;
+      system_constants.edram_poly_offset_back_offset =
+          d.host_depth_polygon_offset.back_offset;
+    }
     if (use_tessellation_emulation) {
       system_constants.tessellation_factor_range_min =
           regs.Get<float>(XE_GPU_REG_VGT_HOS_MIN_TESS_LEVEL) + 1.0f;
@@ -6182,6 +6223,10 @@ bool MetalCommandProcessor::IssueDrawMarshalConstants(DrawContext& d) {
           regs.Get<reg::RB_DEPTH_INFO>().depth_format, polygon_offset_scale,
           polygon_offset,
           std::max(draw_resolution_scale_x_, draw_resolution_scale_y_));
+      if (d.apply_host_depth_polygon_offset) {
+        fill_bias.depth_bias_constant = 0.0f;
+        fill_bias.depth_bias_slope = 0.0f;
+      }
       const MTLTriangleFillMode fill_mode =
           fill_bias.triangle_fill_mode == MetalTriangleFillMode::kLines
               ? MTLTriangleFillModeLines

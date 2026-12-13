@@ -261,6 +261,24 @@ inline int32_t GetD3D10IntegerPolygonOffset(
   return polygon_offset < 0 ? -polygon_offset_int : polygon_offset_int;
 }
 
+struct HostDepthPolygonOffset {
+  float front_scale = 0.0f;
+  float front_offset = 0.0f;
+  float back_scale = 0.0f;
+  float back_offset = 0.0f;
+};
+
+// Detects coplanar redraws (such as UE3 / Halo decals) that tend to Z-fight
+// when depth bias is applied via host fixed-function polygon offset on float32
+// depth attachments, or unorm24 draws whose constant offset unit differs from
+// float32 host depth. Computes host-space offsets so the pixel shader writes
+// the biased depth directly.
+bool GetHostDepthPolygonOffsetIfNeeded(
+    const RegisterFile& regs, bool primitive_polygonal,
+    reg::RB_DEPTHCONTROL normalized_depth_control,
+    uint32_t normalized_color_mask, bool host_constant_offset_inexact,
+    HostDepthPolygonOffset& polygon_offset_out);
+
 // For hosts not supporting separate front and back polygon offsets, returns the
 // polygon offset for the face which likely needs the offset the most (and that
 // will not be culled). The values returned will have the units of the original
