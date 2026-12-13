@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-345 Xbox Live Arcade games further down. Each one is started automatically,
+349 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-345 Xbox Live Arcade games are tested too, in the same way, with the same
+349 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -593,7 +593,11 @@ columns and the same build letters.
 | Dig Dug | Pause menu over round 1 | – | – | 60 <sup>i</sup> | – |  |
 | Discs of Tron | Pause menu over the first round | – | – | 60 <sup>i</sup> | – |  |
 | Dogfight 1942 | The Midway runway tutorial | – | – | 200 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| Dollar Dash | The Boot Camp tutorial | – | – | 30 <sup>i</sup> | – |  |
+| Domino Master | A Straight game, the player's turn | – | – | 60 <sup>i</sup> | – |  |
+| Doom | E1M1, the start | – | – | 60 <sup>i</sup> | – |  |
 | Doom II | MAP01, Entryway | – | – | 60 <sup>i</sup> | – |  |
+| Doritos Crash Course | USA 1, Safety First | – | – | 60 <sup>i</sup> | – | The player's avatar is never drawn in a level |
 | Dragon's Lair | Pause menu over the game | – | – | – | 60 <sup>i</sup> |  |
 | Dream Chronicles | The first dream room, under the tutorial dialog | – | – | – | 30 <sup>i</sup> |  |
 | Droplitz | Pause menu over the board | – | – | – | 60 <sup>i</sup> |  |
