@@ -227,6 +227,15 @@ class MetalCommandProcessor : public CommandProcessor {
                  IndexBufferInfo* index_buffer_info,
                  bool major_mode_explicit) override;
   bool IssueCopy() override;
+  struct ColorResolveWritebackContext;
+  struct DepthResolveWritebackContext;
+  void IssueCopyColor(const draw_util::ResolveInfo& resolve_info);
+  void IssueCopyColorWriteback(const draw_util::ResolveInfo& resolve_info,
+                               const ColorResolveWritebackContext& ctx);
+  void IssueCopyDepth(const draw_util::ResolveInfo& resolve_info);
+  void IssueCopyDepthWriteback(const draw_util::ResolveInfo& resolve_info,
+                               const DepthResolveWritebackContext& ctx);
+  void IssueCopyClears(const draw_util::ResolveInfo& resolve_info);
 
   // Contract 1 gamma-ramp engagement census (temporary, default-off).
   // These overrides ONLY count raw writes; they deliberately do not classify,
