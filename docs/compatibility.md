@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-222 Xbox Live Arcade games further down. Each one is started automatically,
+233 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-222 Xbox Live Arcade games are tested too, in the same way, with the same
+233 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -682,8 +682,19 @@ columns and the same build letters.
 | Snoopy Flying Ace | Mission 1, the Frozen Fjord ring race | 31 <sup>a</sup> | 31 <sup>a</sup> | 31 <sup>b</sup> | 31 <sup>a</sup> | Tested as the trial |
 | Sonic & Knuckles | Mushroom Hill Zone, act 1 | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | SoulCalibur II HD Online | Arcade fight, Mitsurugi vs Cassandra | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
+| Star Raiders | Mission 1, the turret cockpit | – | 30 <sup>i</sup> | – | – |  |
+| State of Decay | Pause menu over the opening campsite fight | – | 31 <sup>i</sup> | – | – | Much of the 3D scene is a flat lavender-blue; runs at about 31 fps rather than 30 |
+| Storm | Spring Day 01, under the welcome sign | – | 60 <sup>i</sup> | – | – |  |
+| Street Fighter II' Hyper Fighting | Training, Ryu against Ryu, idle | – | 60 <sup>i</sup> | – | – |  |
+| Street Trace: NYC | Pause menu over a Takedown match | – | 245 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
+| Streets of Rage 2 | Pause menu over stage 1 | – | 60 <sup>i</sup> | – | – |  |
+| Super Contra | Pause menu over stage 1 | – | 60 <sup>i</sup> | – | – |  |
+| Super Meat Boy | Level 1-1, idle | – | 60 <sup>i</sup> | – | – |  |
 | Super Puzzle Fighter II Turbo HD Remix | Pause menu over Arcade mode | 60 <sup>i</sup> | – | – | – |  |
 | Super Street Fighter II Turbo HD Remix | Training mode, Ryu vs Ken | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
+| Super Time Force | The HQ dialog after the intro | – | 60 <sup>i</sup> | – | – |  |
+| Swarm | Level 1, the swarm idle at the start | – | 60 <sup>i</sup> | – | – |  |
+| Switchball | Sky World level 1, the ball at rest | – | 27 <sup>i</sup> | – | – | Runs at about 27 fps on every screen |
 | Teenage Mutant Ninja Turtles 1989 Arcade | Pause menu over Scene 1 | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Trials Evolution | First career event, on the start ramp | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Trials Fusion | Training Program 1, at the start line | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | A flat brown patch covers part of the track, and white specks show along some edges |
