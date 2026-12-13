@@ -5202,25 +5202,21 @@ void MetalCommandProcessor::OnLazyRead(uint32_t physical_address_start,
           EndFrameEncoder(metal::SeamBoundaryReason::kHazardFlush);
         }
       } else if (may_wait) {
+        uint64_t req_seq = 0;
         {
           std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
           lazy_materialize_requests_.emplace_back(physical_address_start,
                                                   length);
+          req_seq = ++lazy_materialize_next_seq_;
           lazy_materialize_pending_.store(true, std::memory_order_release);
         }
+        // Wait until ServiceLazyCommitRequest() has BOTH materialized our
+        // range AND committed the command buffer (EndFrameEncoder), so
+        // submission_counter_ below already covers the newly armed owner and
+        // OnAccess never observes a premature uncommitted/stale submission.
         for (uint32_t spin = 0; spin < 500; ++spin) {
-          bool still_present = false;
-          {
-            std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
-            for (const auto& e : deferred_watch_ranges_) {
-              if (!e.discarded && uint64_t(e.guest_addr) < r1 &&
-                  uint64_t(e.guest_addr) + e.extent_bytes > r0) {
-                still_present = true;
-                break;
-              }
-            }
-          }
-          if (!still_present) {
+          if (lazy_materialize_completed_seq_.load(std::memory_order_acquire) >=
+              req_seq) {
             break;
           }
           xe::threading::Sleep(std::chrono::microseconds(100));
@@ -5865,6 +5861,21 @@ bool MetalCommandProcessor::MaterializeDeferredWritebacksForRange(
   if (to_mat.empty()) {
     return false;
   }
+  bool any = false;
+  for (DeferredSnapshotWriteback& rec : to_mat) {
+    if (from_cpu) {
+      ++deferred_wb_materialized_cpu_;
+      // Remember bases that the guest CPU actively reads (e.g. Kinect NUI
+      // centroid/mask buffers) so subsequent frames write them back inline in
+      // IssueCopy instead of paying a per-buffer CPU fault + hazard flush.
+      lazy_wb_cpu_read_bases_.insert(rec.guest_addr);
+    } else {
+      ++deferred_wb_materialized_gpu_;
+    }
+    if (MaterializeSingleDeferredWriteback(rec)) {
+      any = true;
+    }
+  }
   {
     std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
     deferred_watch_ranges_.erase(
@@ -5879,17 +5890,6 @@ bool MetalCommandProcessor::MaterializeDeferredWritebacksForRange(
         deferred_watch_ranges_.end());
     deferred_watch_count_.store(uint32_t(deferred_watch_ranges_.size()),
                                 std::memory_order_release);
-  }
-  bool any = false;
-  for (DeferredSnapshotWriteback& rec : to_mat) {
-    if (from_cpu) {
-      ++deferred_wb_materialized_cpu_;
-    } else {
-      ++deferred_wb_materialized_gpu_;
-    }
-    if (MaterializeSingleDeferredWriteback(rec)) {
-      any = true;
-    }
   }
   return any;
 }
@@ -5961,12 +5961,15 @@ void MetalCommandProcessor::ClearDeferredWritebacks() {
     }
   }
   deferred_writebacks_.clear();
+  lazy_wb_cpu_read_bases_.clear();
   {
     std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
     deferred_watch_ranges_.clear();
     lazy_materialize_requests_.clear();
     deferred_watch_count_.store(0u, std::memory_order_release);
     lazy_materialize_pending_.store(false, std::memory_order_release);
+    lazy_materialize_completed_seq_.store(lazy_materialize_next_seq_,
+                                          std::memory_order_release);
   }
 }
 
@@ -8405,9 +8408,11 @@ void MetalCommandProcessor::RecordDrawSkip(MetalDrawSkipReason reason,
 void MetalCommandProcessor::ServiceLazyCommitRequest() {
   if (lazy_materialize_pending_.load(std::memory_order_acquire)) {
     std::vector<std::pair<uint32_t, uint32_t>> reqs;
+    uint64_t batch_seq = 0;
     {
       std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
       reqs.swap(lazy_materialize_requests_);
+      batch_seq = lazy_materialize_next_seq_;
       lazy_materialize_pending_.store(false, std::memory_order_release);
     }
     bool any_mat = false;
@@ -8420,6 +8425,7 @@ void MetalCommandProcessor::ServiceLazyCommitRequest() {
     if (any_mat) {
       EndFrameEncoder(metal::SeamBoundaryReason::kHazardFlush);
     }
+    lazy_materialize_completed_seq_.store(batch_seq, std::memory_order_release);
   }
   const uint64_t requested =
       lazy_commit_request_.load(std::memory_order_acquire);
@@ -18411,7 +18417,9 @@ bool MetalCommandProcessor::IssueCopy() {
               !s_direct_verify_pre && shared_memory_ &&
               !trace_writer_.is_open() && !trace_playback_context() &&
               lazy_read_callback_handle_ != nullptr && !array_dest &&
-              lazy_extent_bytes > 0) {
+              lazy_extent_bytes > 0 &&
+              lazy_wb_cpu_read_bases_.find(resolve_info.copy_dest_base) ==
+                  lazy_wb_cpu_read_bases_.end()) {
             const uint32_t pre_dest_fmt =
                 uint32_t(resolve_info.copy_dest_info.copy_dest_format);
             const FormatInfo* pre_fi =
@@ -19784,7 +19792,9 @@ bool MetalCommandProcessor::IssueCopy() {
             lazy_read_callback_handle_ != nullptr &&
             !resolve_info.copy_dest_info.copy_dest_array &&
             !resolve_info.copy_dest_info.copy_dest_slice &&
-            lazy_d_extent_bytes > 0) {
+            lazy_d_extent_bytes > 0 &&
+            lazy_wb_cpu_read_bases_.find(resolve_info.copy_dest_base) ==
+                lazy_wb_cpu_read_bases_.end()) {
           id<MTLBuffer> sh_buf =
               (__bridge id<MTLBuffer>)shared_memory_->GetBuffer();
           auto dest_range = metal::GuestRange::FromBaseLength(

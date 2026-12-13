@@ -1448,6 +1448,9 @@ class MetalCommandProcessor : public CommandProcessor {
   std::atomic<uint32_t> deferred_watch_count_{0};
   std::vector<std::pair<uint32_t, uint32_t>> lazy_materialize_requests_;
   std::atomic<bool> lazy_materialize_pending_{false};
+  uint64_t lazy_materialize_next_seq_ = 0;
+  std::atomic<uint64_t> lazy_materialize_completed_seq_{0};
+  std::unordered_set<uint32_t> lazy_wb_cpu_read_bases_;
   uint64_t deferred_wb_enqueued_ = 0;
   uint64_t deferred_wb_retired_free_ = 0;
   uint64_t deferred_wb_materialized_gpu_ = 0;
