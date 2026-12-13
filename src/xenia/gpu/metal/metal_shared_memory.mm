@@ -274,6 +274,8 @@ void MetalSharedMemory::Shutdown() {
   zero_copy_overlap_.Shutdown();
   consumed_ranges_.clear();
   consumed_index_.Clear();
+  consumed_mru_[0] = {0, 0, 0};
+  consumed_mru_[1] = {0, 0, 0};
   ClearConsumedPages();
   if (fetch_queue_) {
     id<MTLCommandQueue> released_queue =
@@ -687,8 +689,24 @@ MetalSharedMemory::VramFetchStats MetalSharedMemory::ConsumeVramFetchStats() {
 
 bool MetalSharedMemory::NoteConsumed(uint32_t start, uint32_t length,
                                      bool result) {
-  uint32_t end = start + length;
-  uint64_t submission = submission_provider_ ? submission_provider_() : 0;
+  const uint32_t end = start + length;
+  const uint64_t submission = submission_provider_ ? submission_provider_() : 0;
+  for (uint32_t m = 0; m < 2; ++m) {
+    const ConsumedRange& mru = consumed_mru_[m];
+    if (mru.second && start >= mru.first && end <= mru.second &&
+        mru.submission >= submission) {
+      return result;
+    }
+  }
+  auto remember_mru = [&](uint32_t first, uint32_t second, uint64_t sub) {
+    for (uint32_t m = 0; m < 2; ++m) {
+      if (consumed_mru_[m].first == first && consumed_mru_[m].second == second) {
+        consumed_mru_[m].submission = std::max(consumed_mru_[m].submission, sub);
+        return;
+      }
+    }
+    consumed_mru_[consumed_mru_next_++ & 1u] = {first, second, sub};
+  };
   {
     const uint32_t* hit =
         consumed_index_.Find((uint64_t(start) << 32) | end);
@@ -696,6 +714,7 @@ bool MetalSharedMemory::NoteConsumed(uint32_t start, uint32_t length,
       ConsumedRange& range = consumed_ranges_[*hit];
       if (range.first == start && range.second == end) {
         range.submission = std::max(range.submission, submission);
+        remember_mru(range.first, range.second, range.submission);
         return result;
       }
     }
@@ -708,11 +727,13 @@ bool MetalSharedMemory::NoteConsumed(uint32_t start, uint32_t length,
       ConsumedRange& range = consumed_ranges_[i];
       if (start >= range.first && end <= range.second) {
         range.submission = std::max(range.submission, submission);
+        remember_mru(range.first, range.second, range.submission);
         return result;
       }
     }
   }
   AppendConsumedRange(start, end, submission);
+  remember_mru(start, end, submission);
   return result;
 }
 
@@ -838,6 +859,8 @@ void MetalSharedMemory::ReleaseConsumedRanges(uint64_t completed_submission) {
     consumed_remap_[i] = kept++;
   }
   consumed_ranges_.resize(kept);
+  consumed_mru_[0] = {0, 0, 0};
+  consumed_mru_[1] = {0, 0, 0};
   // The flat map has no erase; refilling it keeps its storage (no allocation)
   // and, like AppendConsumedRange, lets the newest range own a duplicate key.
   consumed_index_.Clear();

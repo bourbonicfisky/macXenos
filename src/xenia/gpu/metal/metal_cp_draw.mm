@@ -1156,6 +1156,10 @@ struct MetalCommandProcessor::DrawContext {
   uint32_t gs_max_input_primitives = 0;
   MetalPipelineRasterState pipeline_raster_state{};
 
+  // Phase 5: texture routing.
+  bool draw_snapshot_fit_checked = false;
+  bool draw_any_needs_snapshot_fit = false;
+
   // Phase 6: primitive processor & render encoder.
   bool pp_routed = false;
   PrimitiveProcessor::ProcessingResult pp_result{};
@@ -1203,8 +1207,31 @@ void MetalCommandProcessor::DrawTraceMilestone(const char* where) const {
   }
 }
 
-const MetalCommandProcessor::FetchRouteCacheEntry&
+inline void MetalCommandProcessor::SyncDrawFetchRouteEpoch() {
+  static const bool s_tex_route_cache = metal::ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_TEX_ROUTE_CACHE"), true);
+  if (texture_cache_) {
+    const uint64_t reg_epoch = texture_cache_->registry_epoch();
+    if (!s_tex_route_cache || fetch_route_epoch_ != reg_epoch) {
+      fetch_route_valid_mask_ = 0;
+      fetch_route_epoch_ = reg_epoch;
+    }
+  } else if (!s_tex_route_cache) {
+    fetch_route_valid_mask_ = 0;
+  }
+}
+
+inline const MetalCommandProcessor::FetchRouteCacheEntry&
 MetalCommandProcessor::GetDrawFetchRoute(uint32_t fc, bool is_signed) {
+  const uint32_t cache_idx = (fc << 1u) | uint32_t(is_signed);
+  if (XE_LIKELY(fetch_route_valid_mask_ & (uint64_t(1u) << cache_idx))) {
+    return fetch_route_cache_[cache_idx];
+  }
+  return ComputeDrawFetchRouteSlow(fc, is_signed);
+}
+
+const MetalCommandProcessor::FetchRouteCacheEntry&
+MetalCommandProcessor::ComputeDrawFetchRouteSlow(uint32_t fc, bool is_signed) {
   const auto& regs = *register_file_;
   static const bool s_tex_route_cache = metal::ParseMetalEnvironmentFlag(
       std::getenv("XE_METAL_TEX_ROUTE_CACHE"), true);
@@ -1221,21 +1248,9 @@ MetalCommandProcessor::GetDrawFetchRoute(uint32_t fc, bool is_signed) {
     }
     return v;
   }();
-    const uint32_t cache_idx = (fc << 1u) | uint32_t(is_signed);
-    const uint64_t cache_bit = uint64_t(1u) << cache_idx;
-    if (texture_cache_) {
-      const uint64_t reg_epoch = texture_cache_->registry_epoch();
-      if (!s_tex_route_cache || fetch_route_epoch_ != reg_epoch) {
-        fetch_route_valid_mask_ = 0;
-        fetch_route_epoch_ = reg_epoch;
-      }
-    } else if (!s_tex_route_cache) {
-      fetch_route_valid_mask_ = 0;
-    }
-    if (s_tex_route_cache && (fetch_route_valid_mask_ & cache_bit)) {
-      return fetch_route_cache_[cache_idx];
-    }
-    FetchRouteCacheEntry& entry = fetch_route_cache_[cache_idx];
+  const uint32_t cache_idx = (fc << 1u) | uint32_t(is_signed);
+  const uint64_t cache_bit = uint64_t(1u) << cache_idx;
+  FetchRouteCacheEntry& entry = fetch_route_cache_[cache_idx];
     entry = FetchRouteCacheEntry{};
     auto fetch = regs.GetTextureFetch(fc);
     const bool servable = IsTextureFetchConstantServable(
@@ -4973,13 +4988,19 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
       static const bool s_route_log =
           std::getenv("XE_METAL_TEX_ROUTE_LOG") != nullptr;
       const bool s_skip_dead_sign_serve = env_route.dead_sign_serve;
+      SyncDrawFetchRouteEpoch();
       for (const auto& binding : shader->GetTextureBindingsAfterTranslation()) {
-        if (binding.fetch_constant >= xenos::kTextureFetchConstantCount ||
-            (draw_shared_route_mask_ & (1u << binding.fetch_constant))) {
+        if (binding.fetch_constant >= xenos::kTextureFetchConstantCount) {
           continue;
         }
         const FetchRouteCacheEntry& route =
             GetDrawFetchRoute(binding.fetch_constant, binding.is_signed);
+        if (route.needs_snapshot_fit && !route.dead_sign) {
+          d.draw_any_needs_snapshot_fit = true;
+        }
+        if (draw_shared_route_mask_ & (1u << binding.fetch_constant)) {
+          continue;
+        }
         if ((s_skip_dead_sign_serve && route.dead_sign) || !route.servable ||
             !route.shared_eligible || route.skip_any ||
             !route.route_service_ok) {
@@ -5053,6 +5074,7 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
   DrawTraceMilestone("after-tex-census");
     accumulate_eligible(vertex_shader);
     accumulate_eligible(pixel_shader);
+    d.draw_snapshot_fit_checked = true;
     if (draw_shared_route_mask_) {
   DrawTraceMilestone("after-eligible");
       static const bool s_fetch_dirty = [] {
@@ -5463,26 +5485,35 @@ bool MetalCommandProcessor::IssueDrawPreparePrimitivesAndEncoder(
   // snapshots BEFORE this draw's encoder opens — the blit is a transfer
   // (pass boundary) and cannot be encoded once the render encoder exists.
   if (texture_cache_) {
-    auto prepare_fits = [&](MetalShader* shader) {
-      if (!shader) return;
-      for (const auto& binding : shader->GetTextureBindingsAfterTranslation()) {
-        if (binding.fetch_constant >= xenos::kTextureFetchConstantCount) {
-          continue;
-        }
-        if (s_tex_route_cache) {
-          const FetchRouteCacheEntry& route =
-              GetDrawFetchRoute(binding.fetch_constant, binding.is_signed);
-          if (!route.needs_snapshot_fit || route.dead_sign) {
+    const uint64_t pre_epoch = fetch_route_epoch_;
+    SyncDrawFetchRouteEpoch();
+    const bool skip_prepare_fits =
+        s_tex_route_cache && d.draw_snapshot_fit_checked &&
+        !d.draw_any_needs_snapshot_fit &&
+        fetch_route_epoch_ == pre_epoch;
+    if (!skip_prepare_fits) {
+      auto prepare_fits = [&](MetalShader* shader) {
+        if (!shader) return;
+        for (const auto& binding :
+             shader->GetTextureBindingsAfterTranslation()) {
+          if (binding.fetch_constant >= xenos::kTextureFetchConstantCount) {
             continue;
           }
+          if (s_tex_route_cache) {
+            const FetchRouteCacheEntry& route =
+                GetDrawFetchRoute(binding.fetch_constant, binding.is_signed);
+            if (!route.needs_snapshot_fit || route.dead_sign) {
+              continue;
+            }
+          }
+          auto f = regs.GetTextureFetch(binding.fetch_constant);
+          if (!(f.base_address << 12)) continue;
+          texture_cache_->PrepareSnapshotFit(f, binding.is_signed);
         }
-        auto f = regs.GetTextureFetch(binding.fetch_constant);
-        if (!(f.base_address << 12)) continue;
-        texture_cache_->PrepareSnapshotFit(f, binding.is_signed);
-      }
-    };
-    prepare_fits(pixel_shader);
-    prepare_fits(vertex_shader);
+      };
+      prepare_fits(pixel_shader);
+      prepare_fits(vertex_shader);
+    }
   }
   DrawTraceMilestone("after-snapshot-fit");
   {
@@ -6519,6 +6550,7 @@ bool MetalCommandProcessor::IssueDrawBindDescriptorsAndTessellate(
   // built from the binding's filters (fetch-constant filters where the shader
   // says kUseFetchConst) + the fetch constant's clamp modes. Texture and
   // sampler bindings share one bindless index space (disjoint indices).
+  SyncDrawFetchRouteEpoch();
   texture_cache_->ResetActive();
   texture_cache_->lineage_draw_ = trace_draw_index_;  // lineage-probe clock
   uint32_t marshal_bytes = 0;

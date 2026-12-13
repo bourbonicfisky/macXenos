@@ -1255,6 +1255,64 @@ bool MetalRenderTargetCache::Update(bool is_rasterization_done,
                                     uint32_t normalized_color_mask,
                                     const Shader& vertex_shader,
                                     int32_t window_offset_tiles) {
+  static const bool s_rt_update_memo = [] {
+    const char* v = std::getenv("XE_METAL_RT_UPDATE_MEMO");
+    return !(v && v[0] == '0' && !v[1]);
+  }();
+  const RegisterFile& regs = register_file();
+  const uint32_t pa_cl_clip_cntl = regs[XE_GPU_REG_PA_CL_CLIP_CNTL];
+  const bool clip_disabled =
+      regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable != 0;
+  const uint32_t rb_surface_info = regs[XE_GPU_REG_RB_SURFACE_INFO];
+  const uint32_t rb_depth_info = regs[XE_GPU_REG_RB_DEPTH_INFO];
+  const uint32_t rb_color_0 = regs[reg::RB_COLOR_INFO::rt_register_indices[0]];
+  const uint32_t rb_color_1 = regs[reg::RB_COLOR_INFO::rt_register_indices[1]];
+  const uint32_t rb_color_2 = regs[reg::RB_COLOR_INFO::rt_register_indices[2]];
+  const uint32_t rb_color_3 = regs[reg::RB_COLOR_INFO::rt_register_indices[3]];
+  const uint32_t pa_sc_window_offset = regs[XE_GPU_REG_PA_SC_WINDOW_OFFSET];
+  const uint32_t pa_sc_win_tl = regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL];
+  const uint32_t pa_sc_win_br = regs[XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR];
+  const uint32_t pa_sc_scr_tl = regs[XE_GPU_REG_PA_SC_SCREEN_SCISSOR_TL];
+  const uint32_t pa_sc_scr_br = regs[XE_GPU_REG_PA_SC_SCREEN_SCISSOR_BR];
+  const uint32_t pa_cl_vte_cntl = regs[XE_GPU_REG_PA_CL_VTE_CNTL];
+  const uint32_t pa_su_sc_mode_cntl = regs[XE_GPU_REG_PA_SU_SC_MODE_CNTL];
+  const uint32_t pa_su_vtx_cntl = regs[XE_GPU_REG_PA_SU_VTX_CNTL];
+  const uint32_t pa_cl_vport_yoffset = regs[XE_GPU_REG_PA_CL_VPORT_YOFFSET];
+  const uint32_t pa_cl_vport_yscale = regs[XE_GPU_REG_PA_CL_VPORT_YSCALE];
+  if (s_rt_update_memo && update_memo_.valid && !clip_disabled &&
+      !aliased_depth_merge_.pending &&
+      update_memo_.state_generation == state_generation() &&
+      update_memo_.is_rasterization_done == is_rasterization_done &&
+      update_memo_.normalized_depth_control == normalized_depth_control.value &&
+      update_memo_.normalized_color_mask == normalized_color_mask &&
+      update_memo_.window_offset_tiles == window_offset_tiles &&
+      update_memo_.draw_extent_y_scale == draw_extent_y_scale() &&
+      update_memo_.rb_surface_info == rb_surface_info &&
+      update_memo_.rb_depth_info == rb_depth_info &&
+      update_memo_.rb_color_info[0] == rb_color_0 &&
+      update_memo_.rb_color_info[1] == rb_color_1 &&
+      update_memo_.rb_color_info[2] == rb_color_2 &&
+      update_memo_.rb_color_info[3] == rb_color_3 &&
+      update_memo_.pa_sc_window_offset == pa_sc_window_offset &&
+      update_memo_.pa_sc_window_scissor_tl == pa_sc_win_tl &&
+      update_memo_.pa_sc_window_scissor_br == pa_sc_win_br &&
+      update_memo_.pa_sc_screen_scissor_tl == pa_sc_scr_tl &&
+      update_memo_.pa_sc_screen_scissor_br == pa_sc_scr_br &&
+      update_memo_.pa_cl_clip_cntl == pa_cl_clip_cntl &&
+      update_memo_.pa_cl_vte_cntl == pa_cl_vte_cntl &&
+      update_memo_.pa_su_sc_mode_cntl == pa_su_sc_mode_cntl &&
+      update_memo_.pa_su_vtx_cntl == pa_su_vtx_cntl &&
+      update_memo_.pa_cl_vport_yoffset == pa_cl_vport_yoffset &&
+      update_memo_.pa_cl_vport_yscale == pa_cl_vport_yscale) {
+    RenderTarget* const* accumulated = last_update_accumulated_render_targets();
+    if (!msaa_stencil_caches_.empty() && accumulated[0]) {
+      auto* depth = static_cast<MetalRenderTarget*>(accumulated[0]);
+      InvalidateMsaaStencilCache(depth->msaa_texture(), kMsaaStencilDraw);
+    }
+    return true;
+  }
+  update_memo_.valid = false;
+  ++rt_update_generation_;
   if (!RenderTargetCache::Update(is_rasterization_done,
                                  normalized_depth_control,
                                  normalized_color_mask, vertex_shader,
@@ -1327,6 +1385,42 @@ bool MetalRenderTargetCache::Update(bool is_rasterization_done,
       presentable_color_target_ = rt->texture();
       presentable_color_rt_ = rt;
       break;
+    }
+  }
+  if (s_rt_update_memo && !clip_disabled && !aliased_depth_merge_.pending) {
+    bool any_transfer = false;
+    const auto* transfers = last_update_transfers();
+    for (uint32_t i = 0; i <= xenos::kMaxColorRenderTargets; ++i) {
+      if (!transfers[i].empty()) {
+        any_transfer = true;
+        break;
+      }
+    }
+    if (!any_transfer) {
+      update_memo_.valid = true;
+      update_memo_.state_generation = state_generation();
+      update_memo_.is_rasterization_done = is_rasterization_done;
+      update_memo_.normalized_depth_control = normalized_depth_control.value;
+      update_memo_.normalized_color_mask = normalized_color_mask;
+      update_memo_.window_offset_tiles = window_offset_tiles;
+      update_memo_.draw_extent_y_scale = draw_extent_y_scale();
+      update_memo_.rb_surface_info = rb_surface_info;
+      update_memo_.rb_depth_info = rb_depth_info;
+      update_memo_.rb_color_info[0] = rb_color_0;
+      update_memo_.rb_color_info[1] = rb_color_1;
+      update_memo_.rb_color_info[2] = rb_color_2;
+      update_memo_.rb_color_info[3] = rb_color_3;
+      update_memo_.pa_sc_window_offset = pa_sc_window_offset;
+      update_memo_.pa_sc_window_scissor_tl = pa_sc_win_tl;
+      update_memo_.pa_sc_window_scissor_br = pa_sc_win_br;
+      update_memo_.pa_sc_screen_scissor_tl = pa_sc_scr_tl;
+      update_memo_.pa_sc_screen_scissor_br = pa_sc_scr_br;
+      update_memo_.pa_cl_clip_cntl = pa_cl_clip_cntl;
+      update_memo_.pa_cl_vte_cntl = pa_cl_vte_cntl;
+      update_memo_.pa_su_sc_mode_cntl = pa_su_sc_mode_cntl;
+      update_memo_.pa_su_vtx_cntl = pa_su_vtx_cntl;
+      update_memo_.pa_cl_vport_yoffset = pa_cl_vport_yoffset;
+      update_memo_.pa_cl_vport_yscale = pa_cl_vport_yscale;
     }
   }
   return true;
@@ -2494,12 +2588,34 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
   if (!sample_edram_raster_enabled_) {
     return;
   }
+  const bool census = MetalCommandProcessor::PassCensusEnabled();
+  static const bool s_mark_skip =
+      MetalSwitchEnabled(cvars::metal_raster_mark_skip,
+                         std::getenv("XE_METAL_RASTER_MARK_SKIP"));
+  const bool scaled =
+      draw_resolution_scale_x() > 1 || draw_resolution_scale_y() > 1;
+  const uint8_t hpo_flags =
+      scaled ? uint8_t((half_pixel_offset_fill_draw ? 1u : 0u) |
+                       (half_pixel_offset_clears_origin ? 2u : 0u) |
+                       (half_tile_x_hpo_fill ? 4u : 0u))
+             : 0u;
+  const uint64_t pre_mark_version = canonical_authority_.version();
+  if (!census && s_mark_skip && mark_fast_memo_.valid &&
+      mark_fast_memo_.authority_version == pre_mark_version &&
+      mark_fast_memo_.rt_update_generation == rt_update_generation_ &&
+      mark_fast_memo_.color_write_mask == color_write_mask &&
+      mark_fast_memo_.depth_or_stencil_written == depth_or_stencil_written &&
+      mark_fast_memo_.host_y0 == host_y0 &&
+      mark_fast_memo_.host_y1 == host_y1 &&
+      (!scaled || (mark_fast_memo_.host_x0 == host_x0 &&
+                   mark_fast_memo_.hpo_flags == hpo_flags))) {
+    ++pack_census_.mark_calls;
+    return;
+  }
   RenderTarget* const* used = last_update_used_render_targets();
   const uint32_t* lengths = last_update_used_render_target_lengths_tiles();
   const uint32_t* starts = last_update_used_render_target_starts_tiles();
-  const bool census = MetalCommandProcessor::PassCensusEnabled();
   const bool s_memo_expand = GetMetalEnvFlags().raster_sync_memo_expand;
-  const uint64_t pre_mark_version = canonical_authority_.version();
   struct WrittenSlotSpan {
     uint32_t slot;
     uint64_t attachment;
@@ -2557,16 +2673,13 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
     if (mark_end <= mark_start) {
       continue;
     }
-    if (draw_resolution_scale_x() > 1 || draw_resolution_scale_y() > 1) {
+    if (scaled) {
       static_cast<MetalRenderTarget*>(render_target)
           ->UpdateHalfPixelOffsetFillAxes(
               host_x0 == 0, host_y0 == 0, half_pixel_offset_fill_draw,
               half_pixel_offset_clears_origin,
               slot > 0 && half_tile_x_hpo_fill);
     }
-    static const bool s_mark_skip =
-        MetalSwitchEnabled(cvars::metal_raster_mark_skip,
-                           std::getenv("XE_METAL_RASTER_MARK_SKIP"));
     RasterSyncMemo& memo = raster_mark_memo_[slot];
     ++pack_census_.mark_slots;
     if (s_mark_skip && memo.valid && memo.attachment == attachment &&
@@ -2645,6 +2758,17 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
         }
       }
     }
+  }
+  if (!census && s_mark_skip) {
+    mark_fast_memo_.valid = true;
+    mark_fast_memo_.authority_version = canonical_authority_.version();
+    mark_fast_memo_.rt_update_generation = rt_update_generation_;
+    mark_fast_memo_.color_write_mask = color_write_mask;
+    mark_fast_memo_.depth_or_stencil_written = depth_or_stencil_written;
+    mark_fast_memo_.host_y0 = host_y0;
+    mark_fast_memo_.host_y1 = host_y1;
+    mark_fast_memo_.host_x0 = host_x0;
+    mark_fast_memo_.hpo_flags = hpo_flags;
   }
 }
 
@@ -6221,6 +6345,9 @@ int32_t MetalRenderTargetCache::GetEdramTileMsaaOwner(
 }
 
 void MetalRenderTargetCache::ClearCache() {
+  update_memo_.valid = false;
+  mark_fast_memo_.valid = false;
+  ++rt_update_generation_;
   // Derived state keyed by render-target identity, dropped BEFORE the shared
   // clear can destroy the targets it names. Both are same-frame/per-present
   // records, so dropping them costs nothing but a recomputation.

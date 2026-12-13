@@ -1218,6 +1218,48 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // one strictly increasing counter). XE_METAL_RASTER_MARK_SKIP=0 off.
   std::array<RasterSyncMemo, xenos::kMaxColorRenderTargets + 1>
       raster_mark_memo_{};
+  // Draw-level fast-path memo for MetalRenderTargetCache::Update
+  // (XE_METAL_RT_UPDATE_MEMO=0 rolls back): consecutive draws inside a render
+  // pass keep the same clipped viewport/scissor/RT registers and produce zero
+  // ownership transfers, skipping RenderTargetCache::Update completely.
+  struct UpdateMemo {
+    bool valid = false;
+    uint64_t state_generation = 0;
+    bool is_rasterization_done = false;
+    uint32_t normalized_depth_control = 0;
+    uint32_t normalized_color_mask = 0;
+    int32_t window_offset_tiles = 0;
+    uint32_t draw_extent_y_scale = 1;
+    uint32_t rb_surface_info = 0;
+    uint32_t rb_depth_info = 0;
+    uint32_t rb_color_info[xenos::kMaxColorRenderTargets] = {};
+    uint32_t pa_sc_window_offset = 0;
+    uint32_t pa_sc_window_scissor_tl = 0;
+    uint32_t pa_sc_window_scissor_br = 0;
+    uint32_t pa_sc_screen_scissor_tl = 0;
+    uint32_t pa_sc_screen_scissor_br = 0;
+    uint32_t pa_cl_clip_cntl = 0;
+    uint32_t pa_cl_vte_cntl = 0;
+    uint32_t pa_su_sc_mode_cntl = 0;
+    uint32_t pa_su_vtx_cntl = 0;
+    uint32_t pa_cl_vport_yoffset = 0;
+    uint32_t pa_cl_vport_yscale = 0;
+  } update_memo_;
+  uint64_t rt_update_generation_ = 1;
+  // Draw-level fast-path memo for MarkCurrentRasterTargetsWritten: avoids
+  // per-slot division & GetCanonicalAttachmentId when consecutive draws write
+  // the same targets/scissor with unchanged canonical_authority_.version().
+  struct MarkFastMemo {
+    bool valid = false;
+    uint64_t authority_version = 0;
+    uint64_t rt_update_generation = 0;
+    uint32_t color_write_mask = 0;
+    bool depth_or_stencil_written = false;
+    uint32_t host_y0 = 0;
+    uint32_t host_y1 = 0;
+    uint32_t host_x0 = 0;
+    uint8_t hpo_flags = 0;
+  } mark_fast_memo_;
   static MetalEdramAuthorityTracker::AttachmentId GetCanonicalAttachmentId(
       const RenderTarget* render_target);
   RenderTarget* FindCanonicalAttachment(

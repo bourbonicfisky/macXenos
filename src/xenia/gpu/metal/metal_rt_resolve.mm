@@ -4412,6 +4412,9 @@ uint32_t MetalRenderTargetCache::ReleaseAllResolveSnapshots() {
 }
 
 void MetalRenderTargetCache::ResetForReplayRestore() {
+  update_memo_.valid = false;
+  mark_fast_memo_.valid = false;
+  ++rt_update_generation_;
   // See the header. Order: destroy first (retirements land in the deferred
   // list), drain last -- the same shape Shutdown uses.
   d2c_lineage_.InvalidateAll();

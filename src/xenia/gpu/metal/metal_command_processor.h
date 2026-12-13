@@ -239,6 +239,9 @@ class MetalCommandProcessor : public CommandProcessor {
                  bool major_mode_explicit) override;
   struct DrawContext;
   struct FetchRouteCacheEntry;
+  void SyncDrawFetchRouteEpoch();
+  const FetchRouteCacheEntry& ComputeDrawFetchRouteSlow(uint32_t fc,
+                                                        bool is_signed);
   const FetchRouteCacheEntry& GetDrawFetchRoute(uint32_t fc, bool is_signed);
   void DrawTraceMilestone(const char* where) const;
   bool IssueDrawPrepareShadersAndPrimitive(DrawContext& d);
