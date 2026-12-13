@@ -4834,8 +4834,14 @@ void MetalCommandProcessor::SelectSwapPresentSource(
   // Diagnostic: XE_METAL_PRESENT_BASE=<hex guest base> presents that resolved
   // snapshot instead of the frontbuffer, to inspect an intermediate scene RT
   // (G-buffer / pre-tonemap / bloom) via the dumped image.
-  if (const char* dbg_base = std::getenv("XE_METAL_PRESENT_BASE")) {
-    uint32_t base = uint32_t(std::strtoul(dbg_base, nullptr, 16));
+  static const uint32_t s_present_base = [] {
+    const char* dbg_base = std::getenv("XE_METAL_PRESENT_BASE");
+    return dbg_base && dbg_base[0]
+               ? uint32_t(std::strtoul(dbg_base, nullptr, 16))
+               : 0u;
+  }();
+  if (s_present_base) {
+    const uint32_t base = s_present_base;
     void* snap = render_target_cache_
                      ? render_target_cache_->GetResolveSnapshot(base)
                      : nullptr;

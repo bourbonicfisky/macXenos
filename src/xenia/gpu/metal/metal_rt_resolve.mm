@@ -39,11 +39,11 @@ namespace metal {
 bool MetalRenderTargetCache::ResolveSpanTouchesCurrentAttachments(
     uint32_t edram_base, uint32_t row_length_used, uint32_t rows,
     uint32_t pitch_tiles) const {
-  std::vector<ResolveCopyDumpRectangle> rectangles;
+  resolve_touch_rectangles_scratch_.clear();
   GetResolveCopyRectanglesToDump(edram_base, row_length_used, rows, pitch_tiles,
-                                 rectangles);
+                                 resolve_touch_rectangles_scratch_);
   RenderTarget* const* accumulated = last_update_accumulated_render_targets();
-  for (const ResolveCopyDumpRectangle& rect : rectangles) {
+  for (const ResolveCopyDumpRectangle& rect : resolve_touch_rectangles_scratch_) {
     if (!rect.render_target) {
       continue;
     }

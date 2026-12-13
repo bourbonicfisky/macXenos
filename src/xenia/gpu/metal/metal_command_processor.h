@@ -655,11 +655,15 @@ class MetalCommandProcessor : public CommandProcessor {
     uint32_t fetch_mask = 0;
     std::vector<uint32_t> indices[2];  // vertex, pixel descriptor indices
     std::vector<void*> active;         // the residency list they declared
+    MetalUploadAllocation alloc[2]{};  // command-buffer-scoped b4 arena slices
+    bool alloc_valid = false;
     uint64_t hits = 0, misses = 0, verified = 0, mismatches = 0;
   } bind_memo_;
   uint32_t bind_memo_fetch_written_ = 0;
   // marshal_desc_indices builds each stage's indices here (vertex, pixel).
   std::vector<uint32_t> bind_index_scratch_[2];
+  // Reusable scratch buffer for triangle-fan index expansion.
+  std::vector<uint32_t> fan_index_scratch_;
   // Hot-path render-encoder calls (direct, or recorded and replayed on the
   // encoder thread; XE_METAL_ENCODE_THREAD). Drained before the command
   // processor ends or otherwise touches frame_render_encoder_ directly.

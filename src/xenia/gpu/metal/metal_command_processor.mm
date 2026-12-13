@@ -1362,6 +1362,7 @@ void MetalCommandProcessor::ResetConstantAllocCache() {
   last_bool_loop_alloc_valid_ = false;
   last_fetch_alloc_valid_ = false;
   last_ab_alloc_valid_ = false;
+  bind_memo_.alloc_valid = false;
   for (uint32_t i = 0; i < 4; ++i) {
     vs_float_dirty_bitmap_[i] = ~uint64_t(0);
     ps_float_dirty_bitmap_[i] = ~uint64_t(0);

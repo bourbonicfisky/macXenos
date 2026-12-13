@@ -6988,15 +6988,17 @@ bool MetalCommandProcessor::IssueDrawBindDescriptorsAndTessellate(
       if (!shader) {
         continue;
       }
-      for (const auto& b : shader->GetTextureBindingsAfterTranslation()) {
-        mask |= 1u << (b.fetch_constant & 31);
-      }
+      mask |= shader->GetPostTranslationTextureFetchMask();
       for (const auto& b : shader->GetSamplerBindingsAfterTranslation()) {
         mask |= 1u << (b.fetch_constant & 31);
       }
     }
     return mask;
   };
+  static const bool s_bind_alloc_cache = [] {
+    const char* v = std::getenv("XE_METAL_CONST_ALLOC_CACHE");
+    return !(v && v[0] == '0' && !v[1]);
+  }();
   BindMemo& memo = bind_memo_;
   bool memo_hit = false;
   if (bind_memo_on && memo.valid &&
@@ -7008,14 +7010,28 @@ bool MetalCommandProcessor::IssueDrawBindDescriptorsAndTessellate(
   }
   if (memo_hit && s_bind_memo == 1) {
     ++memo.hits;
-    for (uint32_t i = 0; i < 2; ++i) {
-      MetalUploadAllocation* out = i ? &desc_idx_pixel_alloc : &desc_idx_vertex_alloc;
-      const std::vector<uint32_t>& indices = memo.indices[i];
-      if (!ArenaAllocate(uint32_t(indices.size() * sizeof(uint32_t)), 256, out)) {
-        RecordDrawSkip(MetalDrawSkipReason::kResourceFailure, "desc-index-alloc");
-        return false;
+    if (s_bind_alloc_cache && memo.alloc_valid) {
+      desc_idx_vertex_alloc = memo.alloc[0];
+      desc_idx_pixel_alloc = memo.alloc[1];
+    } else {
+      for (uint32_t i = 0; i < 2; ++i) {
+        MetalUploadAllocation* out =
+            i ? &desc_idx_pixel_alloc : &desc_idx_vertex_alloc;
+        const std::vector<uint32_t>& indices = memo.indices[i];
+        if (!ArenaAllocate(uint32_t(indices.size() * sizeof(uint32_t)), 256,
+                           out)) {
+          RecordDrawSkip(MetalDrawSkipReason::kResourceFailure,
+                         "desc-index-alloc");
+          return false;
+        }
+        std::memcpy(out->cpu_ptr, indices.data(),
+                    indices.size() * sizeof(uint32_t));
       }
-      std::memcpy(out->cpu_ptr, indices.data(), indices.size() * sizeof(uint32_t));
+      if (s_bind_alloc_cache) {
+        memo.alloc[0] = desc_idx_vertex_alloc;
+        memo.alloc[1] = desc_idx_pixel_alloc;
+        memo.alloc_valid = true;
+      }
     }
     for (void* texture : memo.active) {
       texture_cache_->AddActiveTexture(texture);
@@ -7068,6 +7084,9 @@ bool MetalCommandProcessor::IssueDrawBindDescriptorsAndTessellate(
         memo.mask_pixel_shader = pixel_shader;
         memo.fetch_mask = bind_memo_fetch_mask();
       }
+      memo.alloc[0] = desc_idx_vertex_alloc;
+      memo.alloc[1] = desc_idx_pixel_alloc;
+      memo.alloc_valid = s_bind_alloc_cache;
       bind_memo_fetch_written_ = 0;
       memo.valid = true;
     }
@@ -8157,7 +8176,8 @@ bool MetalCommandProcessor::IssueDrawBindResourcesAndEmit(DrawContext& d) {
     }
     // Source vertex indices: the (endian-swapped) guest index buffer, or the
     // sequential 0..N-1 for an auto draw.
-    std::vector<uint32_t> src(index_count);
+    fan_index_scratch_.resize(index_count);
+    std::vector<uint32_t>& src = fan_index_scratch_;
     if (index_buffer_info && index_buffer_info->guest_base) {
       const void* gi = memory_->TranslatePhysical(index_buffer_info->guest_base);
       if (!gi) {

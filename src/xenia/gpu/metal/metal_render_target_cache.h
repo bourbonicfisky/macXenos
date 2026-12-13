@@ -1260,6 +1260,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint32_t host_x0 = 0;
     uint8_t hpo_flags = 0;
   } mark_fast_memo_;
+  mutable std::vector<ResolveCopyDumpRectangle> resolve_touch_rectangles_scratch_;
   static MetalEdramAuthorityTracker::AttachmentId GetCanonicalAttachmentId(
       const RenderTarget* render_target);
   RenderTarget* FindCanonicalAttachment(
