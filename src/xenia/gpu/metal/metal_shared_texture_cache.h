@@ -253,19 +253,14 @@ class MetalSharedTextureCache : public TextureCache {
   }
   uint32_t GetMaxHostTextureDepthOrArraySize(
       xenos::DataDimension dimension) const override {
-    // Plain and stacked 2D (Metal's 2D array limit); cube maps six faces
-    // (XE_METAL_TEX_ROUTE_CUBE); everything else, and stacked textures under
-    // XE_METAL_TEX_ROUTE_STACKED=0, single-slice.
     if (dimension == xenos::DataDimension::kCube) {
-      return SharedRouteCubeEnabled() ? 6u : 1u;
+      return 6u;
     }
-    if (dimension == xenos::DataDimension::k3D) {
-      return SharedRouteVolumeEnabled() ? 2048u : 1u;
+    if (dimension == xenos::DataDimension::k3D ||
+        dimension == xenos::DataDimension::k2DOrStacked) {
+      return 2048u;
     }
-    return dimension == xenos::DataDimension::k2DOrStacked &&
-                   SharedRouteStackedEnabled()
-               ? 2048u
-               : 1u;
+    return 1u;
   }
   std::unique_ptr<Texture> CreateTexture(TextureKey key) override;
   bool LoadTextureDataFromResidentMemoryImpl(Texture& texture, bool load_base,

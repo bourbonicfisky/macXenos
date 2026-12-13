@@ -38,7 +38,6 @@ struct MetalEnvFlags {
   bool producer_index = true;
   bool residency_heap_coalesce = true;
   bool tex_route_signed = true;
-  bool tex_1555 = true;
   bool dead_sign_serve = true;
   bool gpu_resolve_3d = true;
   bool raster_sync_memo_expand = true;
@@ -110,7 +109,6 @@ inline const MetalEnvFlags& GetMetalEnvFlags() {
     f.producer_index = not_exact_zero("XE_METAL_PRODUCER_INDEX");
     f.residency_heap_coalesce = flag_on("XE_METAL_RESIDENCY_HEAP_COALESCE");
     f.tex_route_signed = not_exact_zero("XE_METAL_TEX_ROUTE_SIGNED");
-    f.tex_1555 = not_exact_zero("XE_METAL_TEX_1555");
     f.dead_sign_serve = flag_on("XE_METAL_DEAD_SIGN_SERVE");
     f.gpu_resolve_3d = flag_on("XE_METAL_GPU_RESOLVE_3D");
     f.raster_sync_memo_expand = flag_on("XE_METAL_RASTER_SYNC_MEMO_EXPAND");

@@ -94,31 +94,6 @@ inline uint64_t CopyChangedWords(uint8_t* dst, const uint8_t* src,
 // which the watch does not protect.
 class MetalLazyPublication {
  public:
-  static bool PartialPublishEnabled() {
-    static const bool s_enabled = [] {
-      const char* v = std::getenv("XE_METAL_LAZY_PARTIAL");
-      return !(v && v[0] == '0' && !v[1]);
-    }();
-    return s_enabled;
-  }
-  // XE_METAL_LAZY_BULK=0: an access over many pages copies them one by one
-  // (the previous behavior).
-  static bool BulkPublishEnabled() {
-    static const bool s_enabled = [] {
-      const char* v = std::getenv("XE_METAL_LAZY_BULK");
-      return !(v && v[0] == '0' && !v[1]);
-    }();
-    return s_enabled;
-  }
-  // XE_METAL_LAZY_CLAIM=0: an access copies what it found before it waited,
-  // whoever published the page meanwhile (the previous behavior).
-  static bool ClaimEnabled() {
-    static const bool s_enabled = [] {
-      const char* v = std::getenv("XE_METAL_LAZY_CLAIM");
-      return !(v && v[0] == '0' && !v[1]);
-    }();
-    return s_enabled;
-  }
   // A fault touches one host page (four of these on a 16 KB host).
   static constexpr size_t kBulkPages = 16;
   static constexpr uint32_t kPageShift = 12;
@@ -407,18 +382,15 @@ class MetalLazyPublication {
     }
     uint32_t first = phys_start >> kPageShift;
     uint32_t last = (phys_start + length - 1) >> kPageShift;
-    const bool claim = ClaimEnabled();
     // Snapshot the owners under the lock; copy without it.
     std::vector<std::pair<uint32_t, std::vector<Owner>>> touched;
     {
       std::unique_lock<std::mutex> lock(mutex_);
       ++stats_.faults;
-      if (claim) {
-        // Pages another access is copying still have their owners, and RAM
-        // does not have all their bytes yet. Let it finish: this access then
-        // finds them published.
-        WaitForInFlight(lock, first, last);
-      }
+      // Pages another access is copying still have their owners, and RAM
+      // does not have all their bytes yet. Let it finish: this access then
+      // finds them published.
+      WaitForInFlight(lock, first, last);
       for (uint32_t page = first; page <= last; ++page) {
         const std::vector<Owner>* owners = FindPageOwners(page);
         if (owners && !owners->empty()) {
@@ -459,28 +431,20 @@ class MetalLazyPublication {
         }
         ++done;
       }
-      // XE_METAL_LAZY_PARTIAL=0: all-or-nothing (the previous behavior).
-      if (done != owners.size() && !PartialPublishEnabled()) {
-        done = 0;
-      }
       done_counts[t] = done;
       max_done = std::max(max_done, done);
     }
     // The waits take up to milliseconds. A drain or another access may have
-    // published a page meanwhile and let the guest write to it: copying the
-    // page again would put the GPU's bytes back over that write (Rise of the
-    // Tomb Raider: 10,000 pages in a three-minute route came back from the
-    // wait already published; Crysis 3: two threads on one page every few
-    // frames). Look at the table again, drop what is published, and hold the
-    // pages that are left until their bytes are in RAM, so that a second
-    // access to one of them waits instead of copying it too.
+    // published a page meanwhile and let the guest write to it. Look at the
+    // table again, drop what is published, and hold the pages that are left
+    // until their bytes are in RAM.
     std::vector<uint32_t> snapshot_sizes(touched.size(), 0);
     std::vector<uint32_t> snapshot_done = done_counts;
     std::vector<uint32_t> claimed;
     for (size_t t = 0; t < touched.size(); ++t) {
       snapshot_sizes[t] = uint32_t(touched[t].second.size());
     }
-    if (claim) {
+    {
       std::unique_lock<std::mutex> lock(mutex_);
       WaitForInFlight(lock, first, last);
       max_done = 0;
@@ -540,7 +504,7 @@ class MetalLazyPublication {
     }
     std::vector<uint64_t> page_bytes(touched.size(), 0);
     uint64_t bulk_bytes = 0;
-    if (touched.size() < kBulkPages || !BulkPublishEnabled()) {
+    if (touched.size() < kBulkPages) {
       for (size_t t = 0; t < touched.size(); ++t) {
         for (uint32_t i = 0; i < done_counts[t]; ++i) {
           page_bytes[t] += CopyPage(touched[t].second[i], touched[t].first,
@@ -599,24 +563,7 @@ class MetalLazyPublication {
         const std::vector<Owner>& owners = touched[t].second;
         const uint32_t done = done_counts[t];
         for (uint32_t i = 0; i < done; ++i) {
-          if (!RemoveOwnerFromPage(page, owners[i].authority_sequence) &&
-              !claim) {
-            // XE_METAL_LAZY_CLAIM=0: the owner left the page between the
-            // snapshot and here, and the copy above was made all the same.
-            const std::vector<Owner>* left = FindPageOwners(page);
-            if (left && !left->empty()) {
-              ++stats_.superseded_copies;
-            } else {
-              const uint64_t n = ++stats_.raced_copies;
-              if (n <= 8 || (n & 1023) == 0) {
-                XELOGW("MetalLazyRace #{}: page {:08X} of seq={} was "
-                       "published by a drain or a second access while this "
-                       "access copied it ({} superseded copies so far)",
-                       n, page << kPageShift, owners[i].authority_sequence,
-                       stats_.superseded_copies);
-              }
-            }
-          }
+          RemoveOwnerFromPage(page, owners[i].authority_sequence);
           ForgetPage(owners[i].authority_sequence, page);
         }
         if (done) {
@@ -657,7 +604,7 @@ class MetalLazyPublication {
 
   size_t armed_page_count() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return (FlatPagesEnabled() ? flat_armed_pages_ : 0) + pages_.size();
+    return flat_armed_pages_ + pages_.size();
   }
 
  private:
@@ -679,7 +626,7 @@ class MetalLazyPublication {
       }
     }
     if (owners.empty()) {
-      if (FlatPagesEnabled() && page < kFlatPageCount) {
+      if (page < kFlatPageCount) {
         // Found non-empty above, emptied by the loop: the page leaves.
         --flat_armed_pages_;
       } else {
@@ -866,22 +813,11 @@ class MetalLazyPublication {
     return copied;
   }
 
-  // Page owner storage. Default: a flat array indexed by page whose emptied
-  // lists keep their capacity -- arming and retiring a large resolve no
-  // longer hashes, allocates and frees once per 4 KB page (Red Dead
-  // gameplay: ~2% of the command-processor thread). A page "exists" exactly
-  // when its list is non-empty, as with the map, which a page also leaves
-  // when its last owner goes. XE_METAL_LAZY_FLAT_PAGES=0 restores the map.
-  static bool FlatPagesEnabled() {
-    static const bool s_enabled = [] {
-      const char* v = std::getenv("XE_METAL_LAZY_FLAT_PAGES");
-      return !(v && v[0] == '0' && !v[1]);
-    }();
-    return s_enabled;
-  }
+  // Page owner storage: a flat array indexed by page whose emptied lists keep
+  // their capacity (pages >= kFlatPageCount spill to pages_).
   static constexpr uint32_t kFlatPageCount = uint32_t(1) << (29 - kPageShift);
   std::vector<Owner>* FindPageOwners(uint32_t page) {
-    if (FlatPagesEnabled() && page < kFlatPageCount) {
+    if (page < kFlatPageCount) {
       if (page >= flat_pages_.size() || flat_pages_[page].empty()) {
         return nullptr;
       }
@@ -896,7 +832,7 @@ class MetalLazyPublication {
   // The caller appends at least one owner (Arm), so a flat page that was
   // empty becomes armed here.
   std::vector<Owner>& PageOwnersForWrite(uint32_t page) {
-    if (FlatPagesEnabled() && page < kFlatPageCount) {
+    if (page < kFlatPageCount) {
       if (flat_pages_.empty()) {
         flat_pages_.resize(kFlatPageCount);
       }
@@ -909,7 +845,7 @@ class MetalLazyPublication {
     return pages_[page];
   }
   void ErasePage(uint32_t page) {
-    if (FlatPagesEnabled() && page < kFlatPageCount) {
+    if (page < kFlatPageCount) {
       if (page >= flat_pages_.size()) {
         return;
       }

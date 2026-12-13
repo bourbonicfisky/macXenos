@@ -164,32 +164,15 @@ inline bool IsStrictRgba8SignedRouteEligible(
 //     per-level plan reads levels 1..max from there.
 //   - a nonzero fetch pitch, for the same reason the single-mip route requires
 //     it (the shared TextureKey carries the raw pitch).
-inline bool SharedRouteMinMipEnabled();
 inline bool IsStrictRgba8MipRouteEligible(
     const xenos::xe_gpu_texture_fetch_t& fetch, bool is_signed, uint32_t width,
     uint32_t height, uint32_t pitch_texels) {
-  // Minimum level above 0: the same mips-only class as the generic route
-  // (Red Dead gameplay, 2026-10-05: its 128x64 RGBA8 pyramids fetched one
-  // level at a time were the four blocking consumer waits per frame; the
-  // shared cache serves mips-only keys since 2026-10-04).
   if (fetch.mip_max_level == 0 ||
       fetch.mip_min_level > fetch.mip_max_level) {
     return false;
   }
-  if (fetch.mip_min_level != 0 && !SharedRouteMinMipEnabled()) {
-    return false;
-  }
   if (!fetch.mip_address || !fetch.pitch) {
     return false;
-  }
-  // The RGBA4 -> RGBA8 expansion (non-Apple GPUs) serves mips unless
-  // XE_METAL_RGBA4_EXPAND_MIPS=0 (see SharedRgba4ExpandMipsEnabled).
-  if (const SharedTextureFormatEntry* entry =
-          FindSharedTextureFormat(fetch.format)) {
-    if (entry->load_shader == SharedLoadFamily::k16bpbRgba4ToRgba8 &&
-        !SharedRgba4ExpandMipsEnabled()) {
-      return false;
-    }
   }
   xenos::xe_gpu_texture_fetch_t as_base = fetch;
   as_base.mip_min_level = 0;
@@ -214,84 +197,18 @@ inline bool IsSharedRouteFormat(xenos::TextureFormat format) {
   return FindSharedTextureFormat(format) != nullptr;
 }
 
-// Stacked 2D textures (2D arrays, every slice at the level's array stride)
-// load through the family loaders into a 2DArray host texture. Gears of War 3
-// samples a stacked 16x16 RGBA8 texture in the draws that read its bloom
-// chain: unrouted, it forced each such draw to wait for the GPU (5-7k waits a
-// run). XE_METAL_TEX_ROUTE_STACKED=0 keeps stacked textures on the legacy
-// cache.
-inline bool SharedRouteStackedEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_TEX_ROUTE_STACKED");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
-// Linear (untiled) 2D textures load through the family loaders with the
-// upstream shaders' linear addressing (is_tiled bit clear). Rage streams its
-// 16 MB DXT5 megatexture page cache and its 5:6:5 mip chains linear, and the
-// legacy CPU untile of them was 11 ms/frame after the signed-twin fix.
-// XE_METAL_TEX_ROUTE_LINEAR=0 keeps linear textures on the legacy cache.
-inline bool SharedRouteLinearEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_TEX_ROUTE_LINEAR");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
-// Cube maps load as six array slices of the upstream guest layout into a
-// cube-array host texture (the translator samples cubes as texturecube_array).
-// RE5 renders a 128x128 RGBA8 cube map with mips every frame; unrouted, the
-// draw sampling it was a RAM-publication consumer (53 publications, 17 ms of
-// CP per frame). XE_METAL_TEX_ROUTE_CUBE=0 keeps cubes on the legacy cache.
-inline bool SharedRouteCubeEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_TEX_ROUTE_CUBE");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
-// Volume textures on the GPU load route (the load shaders' 3D path; Tomb
-// Raider's per-frame 32^3 colour LUT). XE_METAL_TEX_ROUTE_3D=0 keeps them on
-// the legacy cache.
-inline bool SharedRouteVolumeEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_TEX_ROUTE_3D");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
-// 1D textures load through the family loaders as one linear row per level
-// into a width x 1 2D host texture (2026-10-26). Before, the legacy cache
-// served them base-only from a CPU untile. XE_METAL_TEX_ROUTE_1D=0 keeps
-// them on the legacy cache.
-inline bool SharedRoute1DEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_TEX_ROUTE_1D");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
 inline bool IsSharedRouteShapeEligible(
     const xenos::xe_gpu_texture_fetch_t& fetch, uint32_t width,
     uint32_t height, uint32_t pitch_texels) {
-  const bool cube = fetch.dimension == xenos::DataDimension::kCube &&
-                    SharedRouteCubeEnabled() && width == height;
-  const bool volume = fetch.dimension == xenos::DataDimension::k3D &&
-                      SharedRouteVolumeEnabled() && fetch.tiled;
+  const bool cube =
+      fetch.dimension == xenos::DataDimension::kCube && width == height;
+  const bool volume =
+      fetch.dimension == xenos::DataDimension::k3D && fetch.tiled;
   const bool one_d = fetch.dimension == xenos::DataDimension::k1D &&
-                     SharedRoute1DEnabled() && !fetch.tiled &&
-                     !fetch.packed_mips &&
+                     !fetch.tiled && !fetch.packed_mips &&
                      width < xenos::kTexture2DCubeMaxWidthHeight;
-  if ((!fetch.tiled && !SharedRouteLinearEnabled()) ||
-      (fetch.dimension != xenos::DataDimension::k2DOrStacked && !cube &&
-       !volume && !one_d) ||
-      (fetch.stacked && !SharedRouteStackedEnabled())) {
+  if (fetch.dimension != xenos::DataDimension::k2DOrStacked && !cube &&
+      !volume && !one_d) {
     return false;
   }
   if (!fetch.base_address || !width || !height || !pitch_texels) {
@@ -344,27 +261,11 @@ inline bool IsSharedRouteEligible(const xenos::xe_gpu_texture_fetch_t& fetch,
 
 // Mipped sibling: the chain has its own guest pointer and the base rules
 // hold for the level-0 shape.
-// A fetch whose minimum level is above 0 (Red Dead resolves into mips 1 and 2
-// of its 4:4:4:4 pyramids and fetches each level alone) still loads the whole
-// chain: the shared key ignores mip_min_level and the sampler clamps the LOD
-// to [min, max] (D3D12 MinLOD/MaxLOD). XE_METAL_TEX_ROUTE_MINMIP=0 restores
-// the base-level-only mip class.
-inline bool SharedRouteMinMipEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_TEX_ROUTE_MINMIP");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
 inline bool IsSharedRouteMipEligible(const xenos::xe_gpu_texture_fetch_t& fetch,
                                      bool is_signed, uint32_t width,
                                      uint32_t height, uint32_t pitch_texels) {
   if (fetch.mip_max_level == 0 ||
       fetch.mip_min_level > fetch.mip_max_level) {
-    return false;
-  }
-  if (fetch.mip_min_level != 0 && !SharedRouteMinMipEnabled()) {
     return false;
   }
   if (!fetch.mip_address ||

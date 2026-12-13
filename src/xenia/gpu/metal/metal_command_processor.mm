@@ -15705,9 +15705,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
                  (uint64_t(base_map) << 24) |
                  (uint64_t(force_bc_w & 1)
                   << metal::kMetalSamplerKeyForceBcWShift) |
-                 (metal::SharedRouteMinMipEnabled()
-                      ? (uint64_t(nmax_level & 15) << 26)
-                      : 0ull);
+                 (uint64_t(nmax_level & 15) << 26);
         }
         // Sampler-semantics census (XE_METAL_SAMPLER_CENSUS=1): every guest
         // sampler field, raw and as the shared D3D12/Vulkan contract
@@ -21079,13 +21077,10 @@ bool MetalCommandProcessor::SharedRouteEligible(
   // fetch takes the general predicates (family loaders) like any other
   // format, else it stayed on the legacy cache (RE5's cube map 2026-10-16).
   const bool rgba8_general =
-      (!fetch.tiled && metal::SharedRouteLinearEnabled()) ||
-      (fetch.dimension == xenos::DataDimension::kCube &&
-       metal::SharedRouteCubeEnabled()) ||
-      (fetch.dimension == xenos::DataDimension::k3D &&
-       metal::SharedRouteVolumeEnabled());
-  if (rgba8_class && !rgba8_general &&
-      !(fetch.stacked && metal::SharedRouteStackedEnabled())) {
+      !fetch.tiled ||
+      fetch.dimension == xenos::DataDimension::kCube ||
+      fetch.dimension == xenos::DataDimension::k3D;
+  if (rgba8_class && !rgba8_general && !fetch.stacked) {
     if (is_signed) {
       if (metal::IsStrictRgba8SignedRouteEligible(fetch, width, height,
                                                   pitch_texels)) {
