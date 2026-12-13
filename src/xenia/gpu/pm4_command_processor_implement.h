@@ -35,7 +35,7 @@ void COMMAND_PROCESSOR::ExecuteIndirectBuffer(uint32_t ptr,
         assert_always();
         break;
       }
-    } while (reader_.read_count());
+    } while (reader_.read_count() && worker_running_);
 
     trace_writer_.WriteIndirectBufferEnd();
     reader_ = old_reader;
@@ -2584,7 +2584,7 @@ uint32_t COMMAND_PROCESSOR::ExecutePrimaryBuffer(uint32_t read_index,
       assert_always();
       break;
     }
-  } while (reader_.read_count());
+  } while (reader_.read_count() && worker_running_);
 
   COMMAND_PROCESSOR::OnPrimaryBufferEnd();
 

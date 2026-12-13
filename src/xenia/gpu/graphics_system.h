@@ -79,7 +79,6 @@ class GraphicsSystem {
 
   void RequestFrameTrace();
   void BeginTracing();
-  void EndTracing();
 
   bool is_paused() const { return paused_; }
 

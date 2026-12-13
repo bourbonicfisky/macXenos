@@ -266,7 +266,6 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
 
 void GraphicsSystem::Shutdown() {
   if (command_processor_) {
-    EndTracing();
     command_processor_->Shutdown();
     command_processor_.reset();
   }
@@ -584,8 +583,6 @@ void GraphicsSystem::RequestFrameTrace() {
 void GraphicsSystem::BeginTracing() {
   command_processor_->BeginTracing(cvars::trace_gpu_prefix);
 }
-
-void GraphicsSystem::EndTracing() { command_processor_->EndTracing(); }
 
 void GraphicsSystem::Pause() {
   paused_ = true;

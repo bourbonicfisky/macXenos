@@ -80,6 +80,8 @@ class XamState {
   uint32_t content_register_callback = 0;
 
   std::atomic<bool> is_xam_dialog_present_ = false;
+  // Set between XCustomRegisterDynamicActions and its unregister call.
+  std::atomic<bool> dynamic_actions_registered_ = false;
 
  private:
   void LoadOnlineSchema();
