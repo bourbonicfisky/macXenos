@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-328 Xbox Live Arcade games further down. Each one is started automatically,
+345 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-328 Xbox Live Arcade games are tested too, in the same way, with the same
+345 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -744,6 +744,7 @@ columns and the same build letters.
 | Radiant Silvergun | Pause menu over Arcade stage 3A | 60 <sup>i</sup> | – | – | – | Play runs at about 30 fps at the start |
 | Rainbow Islands: Towering Adventure! | Stage 1, the opening dialog | 60 <sup>i</sup> | – | – | – |  |
 | Raskulls | Pause menu over the first Story level | 60 <sup>i</sup> | – | – | – |  |
+| The Raven: Legacy of a Master Thief | Chapter 1, the train compartment | – | 60 <sup>i</sup> | – | – |  |
 | Rayman 3 HD | The opening forest tunnel | 60 <sup>i</sup> | – | – | – |  |
 | RAYSTORM HD | Pause menu over stage 1 | 60 <sup>i</sup> | – | – | – |  |
 | R.B.I. Baseball 14 | Bottom of the 1st, waiting for the pitch | 60 <sup>i</sup> | – | – | – |  |
@@ -760,9 +761,11 @@ columns and the same build letters.
 | The Secret of Monkey Island: Special Edition | New game, Guybrush on the dock at night | 60 <sup>i</sup> | – | – | – |  |
 | SEGA Bass Fishing | Arcade Mode, the Lodge | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | Serious Sam 3: BFE | Broken Wings demo, the Cairo park | 16 <sup>b</sup> | 14 <sup>a</sup> | 6 <sup>d</sup> | 11 <sup>d</sup> | Tested as the trial. The buildings behind the park can render solid black, and the level runs at about 15 on the M4 Macs and 6 on the M1 Max |
+| The Simpsons Arcade Game | Pause menu over Stage 1, Downtown | – | 60 <sup>i</sup> | – | – |  |
 | Snoopy Flying Ace | Mission 1, the Frozen Fjord ring race | 31 <sup>a</sup> | 31 <sup>a</sup> | 31 <sup>b</sup> | 31 <sup>a</sup> | Tested as the trial |
 | Sonic & Knuckles | Mushroom Hill Zone, act 1 | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | SoulCalibur II HD Online | Arcade fight, Mitsurugi vs Cassandra | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
+| The Splatters | Become a Talent, level 1 | – | 60 <sup>i</sup> | – | – |  |
 | Star Raiders | Mission 1, the turret cockpit | – | 30 <sup>i</sup> | – | – |  |
 | State of Decay | Pause menu over the opening campsite fight | – | 31 <sup>i</sup> | – | – | Much of the 3D scene is a flat lavender-blue; runs at about 31 fps rather than 30 |
 | Storm | Spring Day 01, under the welcome sign | – | 60 <sup>i</sup> | – | – |  |
@@ -789,13 +792,27 @@ columns and the same build letters.
 | Tetris Splash | The Marathon tutorial board | – | 567 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
 | Texas Cheat'em | Pause menu over a Career match | – | 60 <sup>i</sup> | – | – |  |
 | Texas Hold 'em | A Tournament table | – | 60 <sup>i</sup> | – | – | Standard Game stops responding after the bankroll summary |
+| Things on Wheels | The Prologue sandbox | – | 60 <sup>i</sup> | – | – |  |
+| Thunder Wolves | Mission 1 | – | 126 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
+| Ticket to Ride | The tutorial board | – | 60 <sup>i</sup> | – | – |  |
+| Time Pilot | Pause menu over stage 1 | – | 60 <sup>i</sup> | – | – |  |
+| TiQal | The first stage | – | 60 <sup>i</sup> | – | – |  |
 | TNT Racers | Pause menu over the tutorial race | – | 60 <sup>i</sup> | – | – | About 15 s of white frames at start-up |
+| Torchlight | The town of Torchlight | – | 60 <sup>i</sup> | – | – |  |
+| Tour de France 2009 | A stage race, the peloton | – | 60 <sup>i</sup> | – | – |  |
+| Tower Bloxx Deluxe | A Quick Game | – | 60 <sup>i</sup> | – | – |  |
 | Trials Evolution | First career event, on the start ramp | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Trials Fusion | Training Program 1, at the start line | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | A flat brown patch covers part of the track, and white specks show along some edges |
 | Trials HD | Tutorial track, at the start gate | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | TRON | Pause menu over the first stage | – | 60 <sup>i</sup> | – | – | The arcade game itself runs at about 30 fps |
+| The UnderGarden | The first level, the cavern | – | 60 <sup>i</sup> | – | – |  |
 | Virtua Fighter 2 | Pause menu over the first Arcade fight | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Virtual-On Oratorio Tangram | Observer mode CPU match, paused | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
+| The Walking Dead | Episode 1, after the opening | – | 30 <sup>i</sup> | – | – |  |
+| The Walking Dead: Michonne | Episode 1, the bushes | – | 30 <sup>i</sup> | – | – |  |
+| The Walking Dead: Season Two | Episode 1, the opening | – | 30 <sup>i</sup> | – | – |  |
+| The War of the Worlds | The first gameplay, among the wreckage | – | 60 <sup>i</sup> | – | – |  |
+| The Wolf Among Us | Episode 1, the opening | – | 30 <sup>i</sup> | – | – |  |
 
 Every figure in the tables comes from a test where the game was still running
 at the end and hit no GPU error. Notes list the problems still open in these games;
