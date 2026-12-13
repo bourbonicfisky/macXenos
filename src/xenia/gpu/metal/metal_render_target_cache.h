@@ -370,17 +370,6 @@ class MetalRenderTargetCache final : public RenderTargetCache {
                                uint32_t height, uint32_t sample_select,
                                const void* snapshot);
   void EndDirectColorResolve();
-  // XE_METAL_DIRECT_COLOR_VERIFY: run the pack-first resolve of the same
-  // request with the direct source set aside, then put it back.
-  bool IsDirectColorResolveActive() const {
-    return direct_color_source_ != nullptr;
-  }
-  void* SuspendDirectColorResolve() {
-    void* source = direct_color_source_;
-    direct_color_source_ = nullptr;
-    return source;
-  }
-  void ResumeDirectColorResolve(void* source) { direct_color_source_ = source; }
   // Direct depth resolve (default on; XE_METAL_DIRECT_DEPTH_RESOLVE=0 rolls
   // back): between Begin returning true and End, depth resolves read the
   // authoritative Depth32Float_Stencil8 attachment directly instead of packing

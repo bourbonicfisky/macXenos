@@ -531,8 +531,6 @@ class MetalCommandProcessor : public CommandProcessor {
   std::unordered_map<uint64_t, uint32_t> sampler_slot_cache_;
   uint32_t next_sampler_slot_ = 1;     // 0 == null sampler.
   uint32_t sampler_heap_slots_ = 0;    // Set when the heap is created.
-  // XE_METAL_SAMPLER_CENSUS: unique guest sampler tuple -> binding count.
-  std::unordered_map<uint64_t, uint32_t> sampler_census_;
   std::vector<void*> sampler_states_;  // id<MTLSamplerState>, retained.
 
   // Cache of id<MTLDepthStencilState> keyed by RB_DEPTHCONTROL's depth+stencil
@@ -1775,10 +1773,6 @@ class MetalCommandProcessor : public CommandProcessor {
   // bumped by the same resolve, so layout.generation == current generation
   // iff the newest resolved content at the base produced that layout.
   std::unordered_map<uint32_t, uint32_t> resolve_snapshot_generation_;
-
-  // Gamma-parity diagnostic state (XE_METAL_GAMMA_PARITY=1).
-  std::unordered_map<uint32_t, bool> gamma_parity_resolves_;
-  std::unordered_set<uint32_t> gamma_parity_reported_;
 
   // Draws encoded into the current frame command buffer since its last
   // commit — gates the commit-before-resolve submission boundary.
