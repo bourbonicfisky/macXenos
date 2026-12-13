@@ -1728,414 +1728,297 @@ uint32_t MetalTextureCache::GetTextureSlot(
   return slot;
 }
 
-uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
-    const xenos::xe_gpu_texture_fetch_t& fetch, bool is_signed) {
-  if (!trace_playback_) {
-    if (draw_invalidation_latch_.load(std::memory_order_relaxed) &&
-        t_draw_invalidation_latch_owner) {
-      // Latched draw: only this thread's own publications drain here; other
-      // threads' ranges wait for the next draw's latch (see the header).
-      DrainLatchedSelfInvalidations();
-    } else {
-      DrainPendingInvalidations();
-    }
-  }
-  EnforceSlotHeadroom();
-  // Diagnostic: log why a fetch resolves to the null (gray) texture. The
-  // gameplay gray screen is a composite pass sampling slot 0; this shows the
-  // fetch (base/format/dimension) so we know whether it's an unsupported format,
-  // a non-2D dimension, or a resolve-backed base with no data.
+struct MetalTextureCache::TextureUploadParams {
+  const xenos::xe_gpu_texture_fetch_t& fetch;
+  bool is_signed = false;
+  bool is_1d = false;
+  bool is_3d = false;
+  bool is_cube = false;
+  bool is_stacked = false;
+  uint32_t base = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t depth = 1;
+  uint32_t pitch_texels = 0;
+  uint32_t normalized_mip_min = 0;
+  uint32_t normalized_mip_max = 0;
+  uint64_t key = 0;
+  FormatPlan plan{};
+};
+
+void MetalTextureCache::LogNullTextureFetch(
+    const xenos::xe_gpu_texture_fetch_t& fetch, const char* reason) {
   static uint32_t s_null_log = 0;
-  auto log_null = [&](const char* reason) {
-    if (!std::strcmp(reason, "dim")) {
-      ++null_census_dim_;
-    } else if (!std::strcmp(reason, "fmt")) {
-      ++null_census_fmt_;
-    } else if (!std::strcmp(reason, "volume-decoded")) {
-      ++null_census_volume_decoded_;
-    } else {
-      ++null_census_other_;
-    }
-    if (s_null_log < 300) {
-      ++s_null_log;
-      XELOGI(
-          "MetalTex NULL ({}): type={} dim={} fmt={} base={:08X} {}x{} "
-          "tiled={} swz={:03X}",
-          reason, uint32_t(fetch.type), uint32_t(fetch.dimension),
-          uint32_t(fetch.format), fetch.base_address << 12,
-          fetch.size_2d.width + 1, fetch.size_2d.height + 1,
-          uint32_t(fetch.tiled), fetch.swizzle & 0xFFF);
-    }
-  };
-  if (!IsTextureFetchConstantServable(
-          fetch.type, cvars::gpu_allow_invalid_fetch_constants)) {
-    log_null("fetch-type");
-    return 0;
+  if (!std::strcmp(reason, "dim")) {
+    ++null_census_dim_;
+  } else if (!std::strcmp(reason, "fmt")) {
+    ++null_census_fmt_;
+  } else if (!std::strcmp(reason, "volume-decoded")) {
+    ++null_census_volume_decoded_;
+  } else {
+    ++null_census_other_;
   }
-  if (xe_lineage_base() && (fetch.base_address << 12) == xe_lineage_base()) {
-    XELOGW("MetalLineage ENTER draw={} base={:08X} signed={} fmt={} filters={}/{} aniso={}",
-           lineage_draw_, fetch.base_address << 12, is_signed,
-           uint32_t(fetch.format), uint32_t(fetch.mag_filter),
-           uint32_t(fetch.min_filter), uint32_t(fetch.aniso_filter));
+  if (s_null_log < 300) {
+    ++s_null_log;
+    XELOGI(
+        "MetalTex NULL ({}): type={} dim={} fmt={} base={:08X} {}x{} "
+        "tiled={} swz={:03X}",
+        reason, uint32_t(fetch.type), uint32_t(fetch.dimension),
+        uint32_t(fetch.format), fetch.base_address << 12,
+        fetch.size_2d.width + 1, fetch.size_2d.height + 1,
+        uint32_t(fetch.tiled), fetch.swizzle & 0xFFF);
   }
-  // Shader-executor harness (XE_METAL_SYNTH_FETCH=hexbase,R,G,B,A): serve a
-  // constant-color texture for that base — a known input pushed through the
-  // REAL pipeline (VS, interpolators, sampler, translated PS). Reading the
-  // RT-as-texture bridge — STAGE 3 hybrid. Served for:
-  //   - DEPTH (no guest-RAM encoding of host depth yet);
-  //   - color bases whose resolves never enqueued a RAM writeback (dest
-  //     formats the writer can't encode — 64bpp HDR etc.);
-  //   - RAM-backed color bases whose registered snapshot FULLY COVERS the
-  //     fetch (single-buffer dests: JC2's luminance-pyramid levels, SF4's
-  //     per-column dests). The snapshot holds exactly what the writeback
-  //     scatters, and sampling it is GPU-ordered — the RAM path for these
-  //     forced a mid-frame commit+wait PER CONSUMER (JC2: 39 commits/frame,
-  //     21.5 -> 12.7 fps when stage 3 went default-ON).
-  // Everything else (multi-writeback assemblies, base reuse, strips — the
-  // registered dims don't cover the fetch there) reads guest RAM: JC2's
-  // final composite reads LAST frame's 1280x720 image while the base's
-  // snapshot was re-registered 1280x384 by the mid-frame G-buffer dump —
-  // coverage fails -> RAM, exactly the case the bridge can't represent.
-  // XE_METAL_COLOR_BRIDGE=1 restores bridge-for-all-color for A/B.
-  {
-    auto rit = resolved_targets_.find(fetch.base_address << 12);
-    // XE_METAL_DEPTH_BRIDGE=0 (diagnostic, 2026-09-19): serve depth resolve
-    // destinations from guest RAM (the k_24_8 CPU decode) instead of the
-    // depth snapshot, to attribute Gears of War 3's zero occlusion counts.
-    const bool s_depth_bridge_off = DepthBridgeOff();
-    if (rit != resolved_targets_.end() && rit->second.texture &&
-        !(s_depth_bridge_off && rit->second.is_depth)) {
-      const ResolvedTarget& rt = rit->second;
-      uint32_t fetch_w = fetch.size_2d.width + 1;
-      uint32_t fetch_h = fetch.size_2d.height + 1;
-      // ONE shared decision: exact-cover and bridge conditions are
-      // composed by ClassifyResolvedFetch in this serve order.
-      ResolvedFetchServiceInputs service_in;
-      BuildResolvedServiceInputs(fetch, is_signed, &service_in);
-      ResolvedFetchService service = ClassifyResolvedFetch(service_in);
-      if (service == ResolvedFetchService::kRamContent && xe_lineage_base() &&
-          (fetch.base_address << 12) == xe_lineage_base() &&
-          service_in.scaled.scaled_session) {
-        const ScaledCoverInputs& sc = service_in.scaled;
+}
+
+bool MetalTextureCache::TryServeResolvedBridge(
+    const xenos::xe_gpu_texture_fetch_t& fetch, bool is_signed,
+    uint32_t* slot_out) {
+  auto rit = resolved_targets_.find(fetch.base_address << 12);
+  // XE_METAL_DEPTH_BRIDGE=0 (diagnostic, 2026-09-19): serve depth resolve
+  // destinations from guest RAM (the k_24_8 CPU decode) instead of the
+  // depth snapshot, to attribute Gears of War 3's zero occlusion counts.
+  const bool s_depth_bridge_off = DepthBridgeOff();
+  if (rit != resolved_targets_.end() && rit->second.texture &&
+      !(s_depth_bridge_off && rit->second.is_depth)) {
+    const ResolvedTarget& rt = rit->second;
+    uint32_t fetch_w = fetch.size_2d.width + 1;
+    uint32_t fetch_h = fetch.size_2d.height + 1;
+    // ONE shared decision: exact-cover and bridge conditions are
+    // composed by ClassifyResolvedFetch in this serve order.
+    ResolvedFetchServiceInputs service_in;
+    BuildResolvedServiceInputs(fetch, is_signed, &service_in);
+    ResolvedFetchService service = ClassifyResolvedFetch(service_in);
+    if (service == ResolvedFetchService::kRamContent && xe_lineage_base() &&
+        (fetch.base_address << 12) == xe_lineage_base() &&
+        service_in.scaled.scaled_session) {
+      const ScaledCoverInputs& sc = service_in.scaled;
+      XELOGW(
+          "MetalLineage SCALED-RAM draw={} base={:08X} fetch {}x{} pitch={} "
+          "snapshot {}x{} rows={} fmt_match={} assembly={} endian {}/{}",
+          lineage_draw_, fetch.base_address << 12, sc.fetch_width,
+          sc.fetch_height, sc.fetch_pitch_texels, sc.snapshot_width,
+          sc.snapshot_height, sc.rows_written,
+          sc.snapshot_format_matches_fetch, sc.from_assembly,
+          sc.fetch_endianness, sc.wb_endian);
+    }
+    bool covered_r32f = service_in.covered_r32f;
+    if (service == ResolvedFetchService::kExactCoverSnapshot ||
+        service == ResolvedFetchService::kScaledCoverSnapshot) {
+      // Exact-cover RGBA8 fast path: the snapshot is provably the same
+      // content the RAM upload would produce (per-condition rationale in
+      // metal_exact_cover_predicate.h and the design doc). Scaled cover
+      // (draw resolution scaling only) serves the same way: guest RAM holds
+      // the snapshot's representative pixels (metal_scaled_cover_predicate.h).
+      if (xe_lineage_base() &&
+          (fetch.base_address << 12) == xe_lineage_base()) {
         XELOGW(
-            "MetalLineage SCALED-RAM draw={} base={:08X} fetch {}x{} pitch={} "
-            "snapshot {}x{} rows={} fmt_match={} assembly={} endian {}/{}",
-            lineage_draw_, fetch.base_address << 12, sc.fetch_width,
-            sc.fetch_height, sc.fetch_pitch_texels, sc.snapshot_width,
-            sc.snapshot_height, sc.rows_written,
-            sc.snapshot_format_matches_fetch, sc.from_assembly,
-            sc.fetch_endianness, sc.wb_endian);
+            "MetalLineage EXACT-COVER draw={} base={:08X} served snapshot "
+            "{}x{} endian={} (RAM upload avoided)",
+            lineage_draw_, fetch.base_address << 12, rt.width, rt.height,
+            rt.wb_endian);
       }
-      bool covered_r32f = service_in.covered_r32f;
-      if (service == ResolvedFetchService::kExactCoverSnapshot ||
-          service == ResolvedFetchService::kScaledCoverSnapshot) {
-        // Exact-cover RGBA8 fast path: the snapshot is provably the same
-        // content the RAM upload would produce (per-condition rationale in
-        // metal_exact_cover_predicate.h and the design doc). Scaled cover
-        // (draw resolution scaling only) serves the same way: guest RAM holds
-        // the snapshot's representative pixels (metal_scaled_cover_predicate.h).
-        if (xe_lineage_base() &&
-            (fetch.base_address << 12) == xe_lineage_base()) {
-          XELOGW(
-              "MetalLineage EXACT-COVER draw={} base={:08X} served snapshot "
-              "{}x{} endian={} (RAM upload avoided)",
-              lineage_draw_, fetch.base_address << 12, rt.width, rt.height,
-              rt.wb_endian);
+      // The raw snapshot slot carries no swizzle; the ordinary RAM upload
+      // bakes the fetch swizzle into a texture view (FinalizeTexture). Serve
+      // the identity case from the raw slot, and every nonidentity guest
+      // swizzle from a per-swizzle cached view so the exact-cover fast path
+      // reads the same channels the RAM path would.
+      uint32_t guest_swizzle = fetch.swizzle & 0xFFF;
+      if (service == ResolvedFetchService::kScaledCoverSnapshot &&
+          service_in.scaled.from_raw_depth && rt.raw_depth_texture) {
+        ResolvedTarget& rt_mut = rit->second;
+        if (GuestSwizzleIsIdentity(guest_swizzle)) {
+          active_textures_.push_back(rt_mut.raw_depth_texture);
+          *slot_out = rt_mut.raw_depth_slot;
+          return true;
         }
-        // The raw snapshot slot carries no swizzle; the ordinary RAM upload
-        // bakes the fetch swizzle into a texture view (FinalizeTexture). Serve
-        // the identity case from the raw slot, and every nonidentity guest
-        // swizzle from a per-swizzle cached view so the exact-cover fast path
-        // reads the same channels the RAM path would.
-        uint32_t guest_swizzle = fetch.swizzle & 0xFFF;
-        if (service == ResolvedFetchService::kScaledCoverSnapshot &&
-            service_in.scaled.from_raw_depth && rt.raw_depth_texture) {
-          ResolvedTarget& rt_mut = rit->second;
-          if (GuestSwizzleIsIdentity(guest_swizzle)) {
-            active_textures_.push_back(rt_mut.raw_depth_texture);
-            return rt_mut.raw_depth_slot;
-          }
-          uint32_t raw_swz_slot = GetSwizzledSnapshotSlot(
-              rt_mut.raw_depth_texture, guest_swizzle,
-              rt_mut.raw_depth_swizzle_views);
-          if (raw_swz_slot) {
-            return raw_swz_slot;
-          }
-          ClearBindingAllocationFailure();
-        } else if (service == ResolvedFetchService::kScaledCoverSnapshot &&
-                   service_in.scaled.from_assembly) {
-          // The column assembly at this base, same swizzle handling. On a view
-          // failure, fall through to the RAM path (it holds the columns).
-          auto assembly_it =
-              scaled_assemblies_.find(fetch.base_address << 12);
-          if (assembly_it != scaled_assemblies_.end() &&
-              assembly_it->second.texture) {
-            ScaledAssembly& assembly = assembly_it->second;
-            if (xe_lineage_base() &&
-                (fetch.base_address << 12) == xe_lineage_base()) {
-              XELOGW(
-                  "MetalLineage SCALED-ASSEMBLY draw={} base={:08X} served "
-                  "{}x{} assembly (covered {})",
-                  lineage_draw_, fetch.base_address << 12, assembly.width,
-                  assembly.height, assembly.covered_width);
-            }
-            if (!rt.requires_fetch_swizzle ||
-                GuestSwizzleIsIdentity(guest_swizzle)) {
-              active_textures_.push_back(assembly.texture);
-              return assembly.slot;
-            }
-            uint32_t assembly_swz_slot = GetSwizzledSnapshotSlot(
-                assembly.texture, guest_swizzle, assembly.swizzle_views);
-            if (assembly_swz_slot) {
-              return assembly_swz_slot;
-            }
-            ClearBindingAllocationFailure();
-          }
-        } else if (service == ResolvedFetchService::kScaledCoverSnapshot &&
-                   ScaledCoverNeedsFit(service_in.scaled)) {
-          // The fetch reads the top rows of a taller snapshot: only the
-          // fitted copy PrepareSnapshotFit made before this draw maps the
-          // fetch's normalized coordinates onto those rows. Without it, the
-          // RAM path below holds the same rows at 1x.
-          uint32_t fit_slot = ServeFittedSnapshot(
-              rit->second, fetch_w, fetch_h, guest_swizzle,
-              !rt.requires_fetch_swizzle ||
-                  GuestSwizzleIsIdentity(guest_swizzle));
-          if (fit_slot) {
-            return fit_slot;
-          }
-          static uint32_t s_fit_misses = 0;
-          if (s_fit_misses < 8) {
-            ++s_fit_misses;
-            XELOGW("MetalTex: scaled-cover fit view missing for base {:08X} "
-                   "{}x{}; serving 1x RAM",
-                   fetch.base_address << 12, fetch_w, fetch_h);
-          }
-          ClearBindingAllocationFailure();
-        } else {
-          if (!rt.requires_fetch_swizzle ||
-              GuestSwizzleIsIdentity(guest_swizzle)) {
-            active_textures_.push_back(rt.texture);
-            return rt.slot;
-          }
-          ResolvedTarget& rt_mut = rit->second;
-          uint32_t swz_slot = GetSwizzledSnapshotSlot(
-              rt_mut.texture, guest_swizzle, rt_mut.swizzle_views);
-          if (swz_slot) {
-            return swz_slot;
-          }
-          // View creation or heap allocation failed: fall through to the
-          // guest RAM path below (which bakes the swizzle into its own view)
-          // rather than serve the unswizzled raw snapshot (wrong channels) or
-          // null. Exact-cover is RAM-backed by definition (RAM holds
-          // scatter(snapshot)), so the untile reproduces the content.
-          ClearBindingAllocationFailure();
+        uint32_t raw_swz_slot = GetSwizzledSnapshotSlot(
+            rt_mut.raw_depth_texture, guest_swizzle,
+            rt_mut.raw_depth_swizzle_views);
+        if (raw_swz_slot) {
+          *slot_out = raw_swz_slot;
+          return true;
         }
-      }
-      if (service == ResolvedFetchService::kBridgeSnapshot) {
-        // The raw snapshot / tip slots carry no swizzle, exactly like the
-        // exact-cover path; the ordinary RAM upload would bake the guest fetch
-        // swizzle into a view. Honor a non-identity swizzle here too so the
-        // bridge reads the same channels the RAM path would.
-        uint32_t guest_swizzle = fetch.swizzle & 0xFFF;
-        bool identity = !rt.requires_fetch_swizzle ||
-                        GuestSwizzleIsIdentity(guest_swizzle);
-        // RAM-backed color is the ONLY bridge source with a safe fallback when
-        // a swizzled view can't be built (its guest RAM holds the content, so
-        // the untile below reproduces it). Depth and non-RAM-backed color have
-        // no RAM decode — they must fail (null) rather than bind the raw slot
-        // with the wrong channels.
-        bool ram_fallback = rt.ram_backed && !rt.is_depth;
-        // XE_METAL_TIP_SNAP_VIEW: a 1x1 guest fetch of a larger snapshot must
-        // read guest texel (0,0); binding the full WxH snapshot lands the
-        // shader's UV mid-texture (8x8 exposure tip -> texel 4,4 — the JC2
-        // steady-dark mechanism). Serve the derived 1x1 blit instead;
-        // GPU-ordered like the snapshot itself.
-        if (covered_r32f && fetch_w == 1 && fetch_h == 1 &&
-            (rt.width > 1 || rt.height > 1) && rt.tip_texture) {
+        ClearBindingAllocationFailure();
+      } else if (service == ResolvedFetchService::kScaledCoverSnapshot &&
+                 service_in.scaled.from_assembly) {
+        // The column assembly at this base, same swizzle handling. On a view
+        // failure, fall through to the RAM path (it holds the columns).
+        auto assembly_it =
+            scaled_assemblies_.find(fetch.base_address << 12);
+        if (assembly_it != scaled_assemblies_.end() &&
+            assembly_it->second.texture) {
+          ScaledAssembly& assembly = assembly_it->second;
           if (xe_lineage_base() &&
               (fetch.base_address << 12) == xe_lineage_base()) {
             XELOGW(
-                "MetalLineage TIP-VIEW draw={} base={:08X} served derived 1x1 "
-                "(snapshot texel 0,0; rt={}x{})",
-                lineage_draw_, fetch.base_address << 12, rt.width, rt.height);
+                "MetalLineage SCALED-ASSEMBLY draw={} base={:08X} served "
+                "{}x{} assembly (covered {})",
+                lineage_draw_, fetch.base_address << 12, assembly.width,
+                assembly.height, assembly.covered_width);
           }
-          if (identity) {
-            active_textures_.push_back(rt.tip_texture);
-            return rt.tip_slot;
+          if (!rt.requires_fetch_swizzle ||
+              GuestSwizzleIsIdentity(guest_swizzle)) {
+            active_textures_.push_back(assembly.texture);
+            *slot_out = assembly.slot;
+            return true;
           }
-          // Swizzle a view of the TIP texture (not the full snapshot), cached
-          // separately so it retires with the tip's own generation.
-          uint32_t tip_swz_slot = GetSwizzledSnapshotSlot(
-              rit->second.tip_texture, guest_swizzle,
-              rit->second.tip_swizzle_views);
-          if (tip_swz_slot) {
-            return tip_swz_slot;
+          uint32_t assembly_swz_slot = GetSwizzledSnapshotSlot(
+              assembly.texture, guest_swizzle, assembly.swizzle_views);
+          if (assembly_swz_slot) {
+            *slot_out = assembly_swz_slot;
+            return true;
           }
-          // covered_r32f implies !ram_backed: the tip has no RAM fallback.
-          log_null("tip-swizzle-view");
-          return 0;
+          ClearBindingAllocationFailure();
         }
-        if (xe_lineage_base() && (fetch.base_address << 12) == xe_lineage_base()) {
-          XELOGW(
-              "MetalLineage BRIDGE draw={} base={:08X} served SNAPSHOT rt={}x{} "
-              "fetch={}x{} is_depth={} ram_backed={} covered_r32f={} "
-              "(RAM bypassed)",
-              lineage_draw_, fetch.base_address << 12, rt.width, rt.height,
-              fetch_w, fetch_h, rt.is_depth, rt.ram_backed, covered_r32f);
+      } else if (service == ResolvedFetchService::kScaledCoverSnapshot &&
+                 ScaledCoverNeedsFit(service_in.scaled)) {
+        // The fetch reads the top rows of a taller snapshot: only the
+        // fitted copy PrepareSnapshotFit made before this draw maps the
+        // fetch's normalized coordinates onto those rows. Without it, the
+        // RAM path below holds the same rows at 1x.
+        uint32_t fit_slot = ServeFittedSnapshot(
+            rit->second, fetch_w, fetch_h, guest_swizzle,
+            !rt.requires_fetch_swizzle ||
+                GuestSwizzleIsIdentity(guest_swizzle));
+        if (fit_slot) {
+          *slot_out = fit_slot;
+          return true;
         }
-        if (SnapshotFitApplies(rt, fetch_w, fetch_h, covered_r32f)) {
-          uint32_t fit_slot = ServeFittedSnapshot(rit->second, fetch_w,
-                                                  fetch_h, guest_swizzle,
-                                                  identity);
-          if (fit_slot) {
-            return fit_slot;
-          }
-          // Not prepared for this draw: the raw snapshot, as before.
+        static uint32_t s_fit_misses = 0;
+        if (s_fit_misses < 8) {
+          ++s_fit_misses;
+          XELOGW("MetalTex: scaled-cover fit view missing for base {:08X} "
+                 "{}x{}; serving 1x RAM",
+                 fetch.base_address << 12, fetch_w, fetch_h);
         }
-        if (identity) {
+        ClearBindingAllocationFailure();
+      } else {
+        if (!rt.requires_fetch_swizzle ||
+            GuestSwizzleIsIdentity(guest_swizzle)) {
           active_textures_.push_back(rt.texture);
-          return rt.slot;
+          *slot_out = rt.slot;
+          return true;
         }
+        ResolvedTarget& rt_mut = rit->second;
         uint32_t swz_slot = GetSwizzledSnapshotSlot(
-            rit->second.texture, guest_swizzle, rit->second.swizzle_views);
+            rt_mut.texture, guest_swizzle, rt_mut.swizzle_views);
         if (swz_slot) {
-          return swz_slot;
+          *slot_out = swz_slot;
+          return true;
         }
-        if (!ram_fallback) {
-          log_null("bridge-swizzle-view");
-          return 0;
-        }
-        // RAM-backed color: fall through to the guest RAM path below, which
-        // bakes the swizzle into its own view.
+        // View creation or heap allocation failed: fall through to the
+        // guest RAM path below (which bakes the swizzle into its own view)
+        // rather than serve the unswizzled raw snapshot (wrong channels) or
+        // null. Exact-cover is RAM-backed by definition (RAM holds
+        // scatter(snapshot)), so the untile reproduces the content.
         ClearBindingAllocationFailure();
       }
-      // kRamContent: RAM authoritative — fall through to the cache/untile
-      // path below.
     }
-  }
-  // 2D (or stacked), 3D and CUBE are handled. 3D uploads every depth slice
-  // from the guest 32x32x4-block tiled layout (texture_address::Tiled3D) into
-  // an MTLTextureType3D — the translated shader samples a texture3d, and
-  // serving slice 0 as a 2D texture (the pre-2026-09-17 behavior) fed DOA5's
-  // 24x24x24 color-grading LUT garbage: every composite came out blue. Cubes
-  // upload all 6 faces (guest layout: faces sequential, each a
-  // 32x32-block-aligned tiled slice) into an MTLTextureTypeCubeArray — MSC's
-  // ForceTextureArray turns the translated TextureCube SRV into
-  // texturecube_array. 1D is skipped.
-  // Stacked 2D textures (fetch.stacked: a 2D array of stack_depth+1 layers,
-  // sampled by tfetch3D through the shader's 2D-array binding with an
-  // integer layer) upload every layer at its array-slice stride. DOA5's
-  bool is_3d = fetch.dimension == xenos::DataDimension::k3D;
-  bool is_cube = fetch.dimension == xenos::DataDimension::kCube;
-  const bool is_stacked =
-      fetch.dimension == xenos::DataDimension::k2DOrStacked &&
-      fetch.stacked != 0;
-  const uint32_t depth =
-      is_3d        ? uint32_t(fetch.size_3d.depth) + 1u
-      : is_stacked ? uint32_t(fetch.size_2d.stack_depth) + 1u
-                   : 1u;
-  if (fetch.dimension == xenos::DataDimension::k1D) {
-    if (fetch.type == xenos::FetchConstantType::kTexture &&
-        (fetch.base_address || fetch.mip_address)) {
-      if (census_1d_real_++ < 16) {
-        XELOGW("MetalTex1D fmt={} base={:08X} width={} tiled={} mips={}..{} "
-               "mip_addr={:08X} signed={}",
-               uint32_t(fetch.format), fetch.base_address << 12,
-               fetch.size_1d.width + 1, uint32_t(fetch.tiled),
-               uint32_t(fetch.mip_min_level), uint32_t(fetch.mip_max_level),
-               fetch.mip_address << 12, is_signed ? 1 : 0);
+    if (service == ResolvedFetchService::kBridgeSnapshot) {
+      // The raw snapshot / tip slots carry no swizzle, exactly like the
+      // exact-cover path; the ordinary RAM upload would bake the guest fetch
+      // swizzle into a view. Honor a non-identity swizzle here too so the
+      // bridge reads the same channels the RAM path would.
+      uint32_t guest_swizzle = fetch.swizzle & 0xFFF;
+      bool identity = !rt.requires_fetch_swizzle ||
+                      GuestSwizzleIsIdentity(guest_swizzle);
+      // RAM-backed color is the ONLY bridge source with a safe fallback when
+      // a swizzled view can't be built (its guest RAM holds the content, so
+      // the untile below reproduces it). Depth and non-RAM-backed color have
+      // no RAM decode — they must fail (null) rather than bind the raw slot
+      // with the wrong channels.
+      bool ram_fallback = rt.ram_backed && !rt.is_depth;
+      // XE_METAL_TIP_SNAP_VIEW: a 1x1 guest fetch of a larger snapshot must
+      // read guest texel (0,0); binding the full WxH snapshot lands the
+      // shader's UV mid-texture (8x8 exposure tip -> texel 4,4 — the JC2
+      // steady-dark mechanism). Serve the derived 1x1 blit instead;
+      // GPU-ordered like the snapshot itself.
+      if (covered_r32f && fetch_w == 1 && fetch_h == 1 &&
+          (rt.width > 1 || rt.height > 1) && rt.tip_texture) {
+        if (xe_lineage_base() &&
+            (fetch.base_address << 12) == xe_lineage_base()) {
+          XELOGW(
+              "MetalLineage TIP-VIEW draw={} base={:08X} served derived 1x1 "
+              "(snapshot texel 0,0; rt={}x{})",
+              lineage_draw_, fetch.base_address << 12, rt.width, rt.height);
+        }
+        if (identity) {
+          active_textures_.push_back(rt.tip_texture);
+          *slot_out = rt.tip_slot;
+          return true;
+        }
+        // Swizzle a view of the TIP texture (not the full snapshot), cached
+        // separately so it retires with the tip's own generation.
+        uint32_t tip_swz_slot = GetSwizzledSnapshotSlot(
+            rit->second.tip_texture, guest_swizzle,
+            rit->second.tip_swizzle_views);
+        if (tip_swz_slot) {
+          *slot_out = tip_swz_slot;
+          return true;
+        }
+        // covered_r32f implies !ram_backed: the tip has no RAM fallback.
+        LogNullTextureFetch(fetch, "tip-swizzle-view");
+        *slot_out = 0;
+        return true;
       }
-    } else {
-      ++census_1d_empty_;
+      if (xe_lineage_base() && (fetch.base_address << 12) == xe_lineage_base()) {
+        XELOGW(
+            "MetalLineage BRIDGE draw={} base={:08X} served SNAPSHOT rt={}x{} "
+            "fetch={}x{} is_depth={} ram_backed={} covered_r32f={} "
+            "(RAM bypassed)",
+            lineage_draw_, fetch.base_address << 12, rt.width, rt.height,
+            fetch_w, fetch_h, rt.is_depth, rt.ram_backed, covered_r32f);
+      }
+      if (SnapshotFitApplies(rt, fetch_w, fetch_h, covered_r32f)) {
+        uint32_t fit_slot = ServeFittedSnapshot(rit->second, fetch_w,
+                                                fetch_h, guest_swizzle,
+                                                identity);
+        if (fit_slot) {
+          *slot_out = fit_slot;
+          return true;
+        }
+        // Not prepared for this draw: the raw snapshot, as before.
+      }
+      if (identity) {
+        active_textures_.push_back(rt.texture);
+        *slot_out = rt.slot;
+        return true;
+      }
+      uint32_t swz_slot = GetSwizzledSnapshotSlot(
+          rit->second.texture, guest_swizzle, rit->second.swizzle_views);
+      if (swz_slot) {
+        *slot_out = swz_slot;
+        return true;
+      }
+      if (!ram_fallback) {
+        LogNullTextureFetch(fetch, "bridge-swizzle-view");
+        *slot_out = 0;
+        return true;
+      }
+      // RAM-backed color: fall through to the guest RAM path below, which
+      // bakes the swizzle into its own view.
+      ClearBindingAllocationFailure();
     }
+    // kRamContent: RAM authoritative — fall through to the cache/untile
+    // path below.
   }
-  const bool is_1d = fetch.dimension == xenos::DataDimension::k1D &&
-                     !fetch.tiled &&
-                     fetch.size_1d.width < xenos::kTexture2DCubeMaxWidthHeight;
-  if (fetch.dimension != xenos::DataDimension::k2DOrStacked && !is_3d &&
-      !is_cube && !is_1d) {
-    log_null("dim");
-    return 0;
-  }
-  FormatPlan plan =
-      PlanForFormat(fetch.format, bc_supported_, packed16_supported_);
-  if (!plan.supported) {
-    log_null("fmt");
-    return 0;
-  }
-  if (is_signed && plan.host_format_signed != MTLPixelFormatInvalid) {
-    plan.host_format = plan.host_format_signed;
-  }
-  if ((is_3d || depth > 1) &&
-      (plan.decode_4444 || plan.decode_565 || plan.decode_1555 ||
-       plan.decode_r16 ||
-       plan.decode_depth_unorm ||
-       plan.decode_depth_float || plan.decode_ctx1 || plan.decode_dxt3a)) {
-    // The CPU-decoded plans are written per 2D level; no 3D/stacked consumer
-    // of them has been measured. Fail closed to the null slot, observably.
-    log_null("volume-decoded");
-    return 0;
-  }
+  return false;
+}
 
-  uint32_t width = (is_3d   ? fetch.size_3d.width
-                    : is_1d ? fetch.size_1d.width
-                            : fetch.size_2d.width) +
-                   1;
-  uint32_t height =
-      is_1d ? 1u : (is_3d ? fetch.size_3d.height : fetch.size_2d.height) + 1;
-  uint32_t base = fetch.base_address << 12;
-  uint32_t pitch_texels = fetch.pitch << 5;  // guest pitch is texels/32.
-  if (!base || !width || !height || width > 8192 || height > 8192 ||
-      base >= kPhysicalSize) {
-    log_null("bounds");
-    return 0;
-  }
-  if (!pitch_texels) {
-    pitch_texels = (width + 31) & ~31u;
-  }
-
-  // The key normalizes internally and hands the range back; the upload below
-  // uses THIS value, so identity and content cannot diverge. Normalization is
-  // also what makes the excluded fields safe: an absent mip page collapses the
-  // range to the base level, and both ends are bounded by the size-derived
-  // maximum, so fetches whose raw fields differ but whose ranges are equivalent
-  // still share one entry.
-  uint32_t normalized_mip_min = 0;
-  uint32_t normalized_mip_max = 0;
-  uint64_t key =
-      MakeTextureKey(fetch, is_signed, base, width, height, depth,
-                     pitch_texels, &normalized_mip_min, &normalized_mip_max);
+uint32_t MetalTextureCache::TryLookupCachedTexture(
+    const TextureUploadParams& p) {
+  const auto& fetch = p.fetch;
+  const bool is_signed = p.is_signed;
+  const uint32_t base = p.base;
+  const uint32_t width = p.width;
+  const uint32_t height = p.height;
+  const uint32_t depth = p.depth;
+  const uint32_t pitch_texels = p.pitch_texels;
+  const uint32_t normalized_mip_min = p.normalized_mip_min;
+  const uint32_t normalized_mip_max = p.normalized_mip_max;
+  const uint64_t key = p.key;
+  const FormatPlan& plan = p.plan;
   auto it = cache_.find(key);
-
-  // Lineage probe: this fetch of the watched base is the composite's temporal
-  // read. A cache HIT means the untile is SKIPPED and the STALE cached upload is
-  // served -- the freshly-resolved guest RAM never reaches the composite (the
-  // invalidation/ordering break). ramHash is a strided hash of the guest RAM the
-  // untile WOULD read; compare across frames vs the DRAIN ramHash to see whether
-  // this reads last frame's resolve (correct temporal) or something stale.
-  if (xe_lineage_base() && base == xe_lineage_base()) {
-    const uint8_t* g =
-        static_cast<const uint8_t*>(memory_->TranslatePhysical(base));
-    uint32_t rh = 0;
-    if (g) {
-      size_t region = std::min<size_t>(size_t(pitch_texels) * height * 4u,
-                                       size_t(kPhysicalSize - base));
-      uint32_t h = 2166136261u;
-      for (size_t i = 0; i < region; i += 37) h = (h ^ g[i]) * 16777619u;
-      rh = h;
-    }
-    bool ram_backed = false;
-    auto rit = resolved_targets_.find(base);
-    if (rit != resolved_targets_.end()) ram_backed = rit->second.ram_backed;
-    XELOGW(
-        "MetalLineage FETCH draw={} base={:08X} {}x{} pitch={} fmt={} tiled={} "
-        "endian={} cache={} ram_backed={} ramHash={:08x}",
-        lineage_draw_, base, width, height, pitch_texels,
-        uint32_t(fetch.format), uint32_t(fetch.tiled),
-        uint32_t(fetch.endianness), it != cache_.end() ? "HIT" : "MISS",
-        ram_backed, rh);
-  }
   // Census (XE_TEXTURE_KEY_CENSUS=1, diagnostic): shadow the fetch fields the
   // key deliberately omits (mip address, raw packed_mips flag, stacked flag)
   // per key and report ONLY when a cache HIT arrives carrying different ones
@@ -2253,6 +2136,26 @@ uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
       }
     }
   }
+  return 0;
+}
+
+uint32_t MetalTextureCache::UntileAndUploadTexture(
+    const TextureUploadParams& p) {
+  const auto& fetch = p.fetch;
+  const bool is_signed = p.is_signed;
+  const bool is_1d = p.is_1d;
+  const bool is_3d = p.is_3d;
+  const bool is_cube = p.is_cube;
+  const bool is_stacked = p.is_stacked;
+  const uint32_t base = p.base;
+  const uint32_t width = p.width;
+  const uint32_t height = p.height;
+  const uint32_t depth = p.depth;
+  const uint32_t pitch_texels = p.pitch_texels;
+  const uint32_t normalized_mip_min = p.normalized_mip_min;
+  const uint32_t normalized_mip_max = p.normalized_mip_max;
+  const uint64_t key = p.key;
+  const FormatPlan& plan = p.plan;
   const uint8_t* guest =
       static_cast<const uint8_t*>(memory_->TranslatePhysical(base));
   if (!guest) {
@@ -2637,7 +2540,7 @@ uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
   // The 16bpp expansions decode each cube face below; the other CPU decodes
   // have no cube consumer and stay refused.
   if (is_cube && (width != height || (plan_cpu_decoded && !plan_decode16))) {
-    log_null("cube-shape");
+    LogNullTextureFetch(fetch, "cube-shape");
     return 0;
   }
   // Mip chain: mips live at fetch.mip_address with their own layout
@@ -2886,6 +2789,177 @@ uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
                          uint64_t(plan.host_format), plan.host_swizzle,
                          is_cube, host_levels, base, watched_base_bytes,
                          entry_mip_bytes ? mip_addr : 0, entry_mip_bytes);
+}
+
+uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
+    const xenos::xe_gpu_texture_fetch_t& fetch, bool is_signed) {
+  if (!trace_playback_) {
+    if (draw_invalidation_latch_.load(std::memory_order_relaxed) &&
+        t_draw_invalidation_latch_owner) {
+      // Latched draw: only this thread's own publications drain here; other
+      // threads' ranges wait for the next draw's latch (see the header).
+      DrainLatchedSelfInvalidations();
+    } else {
+      DrainPendingInvalidations();
+    }
+  }
+  EnforceSlotHeadroom();
+  if (!IsTextureFetchConstantServable(
+          fetch.type, cvars::gpu_allow_invalid_fetch_constants)) {
+    LogNullTextureFetch(fetch, "fetch-type");
+    return 0;
+  }
+  if (xe_lineage_base() && (fetch.base_address << 12) == xe_lineage_base()) {
+    XELOGW("MetalLineage ENTER draw={} base={:08X} signed={} fmt={} filters={}/{} aniso={}",
+           lineage_draw_, fetch.base_address << 12, is_signed,
+           uint32_t(fetch.format), uint32_t(fetch.mag_filter),
+           uint32_t(fetch.min_filter), uint32_t(fetch.aniso_filter));
+  }
+  uint32_t bridge_slot = 0;
+  if (TryServeResolvedBridge(fetch, is_signed, &bridge_slot)) {
+    return bridge_slot;
+  }
+  // 2D (or stacked), 3D and CUBE are handled. 3D uploads every depth slice
+  // from the guest 32x32x4-block tiled layout (texture_address::Tiled3D) into
+  // an MTLTextureType3D — the translated shader samples a texture3d, and
+  // serving slice 0 as a 2D texture (the pre-2026-09-17 behavior) fed DOA5's
+  // 24x24x24 color-grading LUT garbage: every composite came out blue. Cubes
+  // upload all 6 faces (guest layout: faces sequential, each a
+  // 32x32-block-aligned tiled slice) into an MTLTextureTypeCubeArray — MSC's
+  // ForceTextureArray turns the translated TextureCube SRV into
+  // texturecube_array. 1D is skipped.
+  // Stacked 2D textures (fetch.stacked: a 2D array of stack_depth+1 layers,
+  // sampled by tfetch3D through the shader's 2D-array binding with an
+  // integer layer) upload every layer at its array-slice stride. DOA5's
+  bool is_3d = fetch.dimension == xenos::DataDimension::k3D;
+  bool is_cube = fetch.dimension == xenos::DataDimension::kCube;
+  const bool is_stacked =
+      fetch.dimension == xenos::DataDimension::k2DOrStacked &&
+      fetch.stacked != 0;
+  const uint32_t depth =
+      is_3d        ? uint32_t(fetch.size_3d.depth) + 1u
+      : is_stacked ? uint32_t(fetch.size_2d.stack_depth) + 1u
+                   : 1u;
+  if (fetch.dimension == xenos::DataDimension::k1D) {
+    if (fetch.type == xenos::FetchConstantType::kTexture &&
+        (fetch.base_address || fetch.mip_address)) {
+      if (census_1d_real_++ < 16) {
+        XELOGW("MetalTex1D fmt={} base={:08X} width={} tiled={} mips={}..{} "
+               "mip_addr={:08X} signed={}",
+               uint32_t(fetch.format), fetch.base_address << 12,
+               fetch.size_1d.width + 1, uint32_t(fetch.tiled),
+               uint32_t(fetch.mip_min_level), uint32_t(fetch.mip_max_level),
+               fetch.mip_address << 12, is_signed ? 1 : 0);
+      }
+    } else {
+      ++census_1d_empty_;
+    }
+  }
+  const bool is_1d = fetch.dimension == xenos::DataDimension::k1D &&
+                     !fetch.tiled &&
+                     fetch.size_1d.width < xenos::kTexture2DCubeMaxWidthHeight;
+  if (fetch.dimension != xenos::DataDimension::k2DOrStacked && !is_3d &&
+      !is_cube && !is_1d) {
+    LogNullTextureFetch(fetch, "dim");
+    return 0;
+  }
+  FormatPlan plan =
+      PlanForFormat(fetch.format, bc_supported_, packed16_supported_);
+  if (!plan.supported) {
+    LogNullTextureFetch(fetch, "fmt");
+    return 0;
+  }
+  if (is_signed && plan.host_format_signed != MTLPixelFormatInvalid) {
+    plan.host_format = plan.host_format_signed;
+  }
+  if ((is_3d || depth > 1) &&
+      (plan.decode_4444 || plan.decode_565 || plan.decode_1555 ||
+       plan.decode_r16 ||
+       plan.decode_depth_unorm ||
+       plan.decode_depth_float || plan.decode_ctx1 || plan.decode_dxt3a)) {
+    // The CPU-decoded plans are written per 2D level; no 3D/stacked consumer
+    // of them has been measured. Fail closed to the null slot, observably.
+    LogNullTextureFetch(fetch, "volume-decoded");
+    return 0;
+  }
+
+  uint32_t width = (is_3d   ? fetch.size_3d.width
+                    : is_1d ? fetch.size_1d.width
+                            : fetch.size_2d.width) +
+                   1;
+  uint32_t height =
+      is_1d ? 1u : (is_3d ? fetch.size_3d.height : fetch.size_2d.height) + 1;
+  uint32_t base = fetch.base_address << 12;
+  uint32_t pitch_texels = fetch.pitch << 5;  // guest pitch is texels/32.
+  if (!base || !width || !height || width > 8192 || height > 8192 ||
+      base >= kPhysicalSize) {
+    LogNullTextureFetch(fetch, "bounds");
+    return 0;
+  }
+  if (!pitch_texels) {
+    pitch_texels = (width + 31) & ~31u;
+  }
+
+  // The key normalizes internally and hands the range back; the upload below
+  // uses THIS value, so identity and content cannot diverge. Normalization is
+  // also what makes the excluded fields safe: an absent mip page collapses the
+  // range to the base level, and both ends are bounded by the size-derived
+  // maximum, so fetches whose raw fields differ but whose ranges are equivalent
+  // still share one entry.
+  uint32_t normalized_mip_min = 0;
+  uint32_t normalized_mip_max = 0;
+  uint64_t key =
+      MakeTextureKey(fetch, is_signed, base, width, height, depth,
+                     pitch_texels, &normalized_mip_min, &normalized_mip_max);
+  auto it = cache_.find(key);
+
+  // Lineage probe: this fetch of the watched base is the composite's temporal
+  // read. A cache HIT means the untile is SKIPPED and the STALE cached upload is
+  // served -- the freshly-resolved guest RAM never reaches the composite (the
+  // invalidation/ordering break). ramHash is a strided hash of the guest RAM the
+  // untile WOULD read; compare across frames vs the DRAIN ramHash to see whether
+  // this reads last frame's resolve (correct temporal) or something stale.
+  if (xe_lineage_base() && base == xe_lineage_base()) {
+    const uint8_t* g =
+        static_cast<const uint8_t*>(memory_->TranslatePhysical(base));
+    uint32_t rh = 0;
+    if (g) {
+      size_t region = std::min<size_t>(size_t(pitch_texels) * height * 4u,
+                                       size_t(kPhysicalSize - base));
+      uint32_t h = 2166136261u;
+      for (size_t i = 0; i < region; i += 37) h = (h ^ g[i]) * 16777619u;
+      rh = h;
+    }
+    bool ram_backed = false;
+    auto rit = resolved_targets_.find(base);
+    if (rit != resolved_targets_.end()) ram_backed = rit->second.ram_backed;
+    XELOGW(
+        "MetalLineage FETCH draw={} base={:08X} {}x{} pitch={} fmt={} tiled={} "
+        "endian={} cache={} ram_backed={} ramHash={:08x}",
+        lineage_draw_, base, width, height, pitch_texels,
+        uint32_t(fetch.format), uint32_t(fetch.tiled),
+        uint32_t(fetch.endianness), it != cache_.end() ? "HIT" : "MISS",
+        ram_backed, rh);
+  }
+  TextureUploadParams params{fetch};
+  params.is_signed = is_signed;
+  params.is_1d = is_1d;
+  params.is_3d = is_3d;
+  params.is_cube = is_cube;
+  params.is_stacked = is_stacked;
+  params.base = base;
+  params.width = width;
+  params.height = height;
+  params.depth = depth;
+  params.pitch_texels = pitch_texels;
+  params.normalized_mip_min = normalized_mip_min;
+  params.normalized_mip_max = normalized_mip_max;
+  params.key = key;
+  params.plan = plan;
+  if (uint32_t cached_slot = TryLookupCachedTexture(params)) {
+    return cached_slot;
+  }
+  return UntileAndUploadTexture(params);
 }
 
 // The SINGLE finalize tail for every producer of texture bytes (today the

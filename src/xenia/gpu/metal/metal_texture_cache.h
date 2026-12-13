@@ -862,6 +862,13 @@ class MetalTextureCache {
   // cannot serve without applying the fetch constant's swizzle.
   uint32_t GetTextureSlotUnswizzledNull(
       const xenos::xe_gpu_texture_fetch_t& fetch, bool is_signed);
+  struct TextureUploadParams;
+  void LogNullTextureFetch(const xenos::xe_gpu_texture_fetch_t& fetch,
+                           const char* reason);
+  bool TryServeResolvedBridge(const xenos::xe_gpu_texture_fetch_t& fetch,
+                              bool is_signed, uint32_t* slot_out);
+  uint32_t TryLookupCachedTexture(const TextureUploadParams& params);
+  uint32_t UntileAndUploadTexture(const TextureUploadParams& params);
   // Views of the null texture with the fetch swizzle's constant-one channels
   // applied, keyed by the normalized swizzle (constant channels only). They
   // hold no guest content, so they live as long as the cache.
