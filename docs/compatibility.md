@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-304 Xbox Live Arcade games further down. Each one is started automatically,
+324 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-304 Xbox Live Arcade games are tested too, in the same way, with the same
+324 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -571,9 +571,29 @@ columns and the same build letters.
 | Crystal Defenders | The first tutorial card | – | – | 60 <sup>i</sup> | – |  |
 | Crystal Quest | Wave 1 | – | – | 60 <sup>i</sup> | – | One of two test runs averaged 56 fps |
 | Cyberball 2072 | A Rookie League match | – | – | 60 <sup>i</sup> | – |  |
+| Dance! It's Your Stage | Pause menu over the rooftop stage | – | – | 60 <sup>i</sup> | – |  |
+| Darkstalkers Resurrection | Training Mode, Romania stage | – | – | 60 <sup>i</sup> | – |  |
+| Darwinia | The Garden island introduction | – | – | 60 <sup>i</sup> | – |  |
+| Dash of Destruction | T-Rex level 1, Borderville | – | – | 30 <sup>i</sup> | – |  |
+| Days of Thunder Arcade | A Free Race at Las Vegas | – | – | 60 <sup>i</sup> | – | Menu backgrounds draw as flat grey shapes on black |
 | Daytona USA | Pause menu over a Beginner race | – | – | 60 <sup>i</sup> | – |  |
+| Dead Rising 2: Case West | Pause menu over the first fight | – | – | 30 <sup>i</sup> | – |  |
+| Dead Rising 2: Case Zero | The Still Creek safehouse | – | – | 30 <sup>i</sup> | – |  |
+| Dead Space Ignition | Pause menu over the first hack | – | – | 60 <sup>i</sup> | – |  |
+| Deadlight | The first warehouse | – | – | 30 <sup>i</sup> | – |  |
+| Death Tank | The tutorial round | – | – | 60 <sup>i</sup> | – |  |
+| DeathSpank | The first forest clearing | – | – | 30 <sup>i</sup> | – |  |
 | DeathSpank: The Baconing | The throne-room hub | – | 30 <sup>i</sup> | – | – |  |
 | DeathSpank: Thongs of Virtue | The prison camp kitchen | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
+| Deep Black: Episode 1 | The tutorial docks | – | – | 178 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| Defender | Pause menu over wave 1 | – | – | 60 <sup>i</sup> | – |  |
+| Defenders of Ardania | The tutorial map | – | – | 136 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| Defense Grid: The Awakening | The first map | – | – | 57 <sup>i</sup> | – | Runs at 52-60 fps rather than 60 |
+| Defense Technica | Stage 01, the tutorial | – | – | 30 <sup>i</sup> | – |  |
+| Dig Dug | Pause menu over round 1 | – | – | 60 <sup>i</sup> | – |  |
+| Discs of Tron | Pause menu over the first round | – | – | 60 <sup>i</sup> | – |  |
+| Dogfight 1942 | The Midway runway tutorial | – | – | 200 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| Doom II | MAP01, Entryway | – | – | 60 <sup>i</sup> | – |  |
 | Dragon's Lair | Pause menu over the game | – | – | – | 60 <sup>i</sup> |  |
 | Dream Chronicles | The first dream room, under the tutorial dialog | – | – | – | 30 <sup>i</sup> |  |
 | Droplitz | Pause menu over the board | – | – | – | 60 <sup>i</sup> |  |
