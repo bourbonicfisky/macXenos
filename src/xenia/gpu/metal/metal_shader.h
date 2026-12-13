@@ -234,6 +234,36 @@ class MetalShader : public DxbcShader {
     *out = p.info[tfetch_index];
     return true;
   }
+  uint32_t GetTextureBindingsFetchMask() {
+    if (cached_ucode_fetch_mask_valid_) {
+      return cached_ucode_fetch_mask_;
+    }
+    uint32_t mask = 0;
+    for (const auto& binding : texture_bindings()) {
+      if (binding.fetch_constant < 32) {
+        mask |= 1u << binding.fetch_constant;
+      }
+    }
+    cached_ucode_fetch_mask_ = mask;
+    cached_ucode_fetch_mask_valid_ = true;
+    return mask;
+  }
+  uint32_t GetPostTranslationTextureFetchMask() {
+    const auto& bindings = GetTextureBindingsAfterTranslation();
+    const size_t n = bindings.size();
+    if (cached_post_xlat_fetch_mask_count_ == n) {
+      return cached_post_xlat_fetch_mask_;
+    }
+    uint32_t mask = 0;
+    for (const auto& binding : bindings) {
+      if (binding.fetch_constant < 32) {
+        mask |= 1u << binding.fetch_constant;
+      }
+    }
+    cached_post_xlat_fetch_mask_ = mask;
+    cached_post_xlat_fetch_mask_count_ = n;
+    return mask;
+  }
 
  protected:
   Translation* CreateTranslationInstance(uint64_t modification) override;
@@ -242,6 +272,10 @@ class MetalShader : public DxbcShader {
   std::mutex translate_mutex_;
   std::vector<FetchPattern> fetch_patterns_;
   uint64_t fetch_pattern_hashes_[15] = {};
+  uint32_t cached_ucode_fetch_mask_ = 0;
+  bool cached_ucode_fetch_mask_valid_ = false;
+  uint32_t cached_post_xlat_fetch_mask_ = 0;
+  size_t cached_post_xlat_fetch_mask_count_ = ~size_t(0);
 };
 
 }  // namespace metal

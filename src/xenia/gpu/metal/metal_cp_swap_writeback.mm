@@ -952,6 +952,89 @@ MetalCommandProcessor::SnapshotPendingProducers() const {
   return producers;
 }
 
+namespace {
+
+inline void SetPageRangeBits(std::array<uint64_t, 128>& bits, uint32_t first,
+                             uint32_t last) {
+  if (first >= 8192u || first > last) {
+    return;
+  }
+  if (last >= 8192u) {
+    last = 8191u;
+  }
+  const uint32_t w0 = first >> 6;
+  const uint32_t w1 = last >> 6;
+  const uint64_t lo_mask = ~uint64_t(0) << (first & 63u);
+  const uint64_t hi_mask = ~uint64_t(0) >> (63u - (last & 63u));
+  if (w0 == w1) {
+    bits[w0] |= lo_mask & hi_mask;
+  } else {
+    bits[w0] |= lo_mask;
+    for (uint32_t w = w0 + 1u; w < w1; ++w) {
+      bits[w] = ~uint64_t(0);
+    }
+    bits[w1] |= hi_mask;
+  }
+}
+
+inline bool AnyPageRangeBitSet(const std::array<uint64_t, 128>& bits,
+                               uint32_t first, uint32_t last) {
+  if (first >= 8192u || first > last) {
+    return false;
+  }
+  if (last >= 8192u) {
+    last = 8191u;
+  }
+  const uint32_t w0 = first >> 6;
+  const uint32_t w1 = last >> 6;
+  const uint64_t lo_mask = ~uint64_t(0) << (first & 63u);
+  const uint64_t hi_mask = ~uint64_t(0) >> (63u - (last & 63u));
+  if (w0 == w1) {
+    return (bits[w0] & (lo_mask & hi_mask)) != 0;
+  }
+  if (bits[w0] & lo_mask) {
+    return true;
+  }
+  for (uint32_t w = w0 + 1u; w < w1; ++w) {
+    if (bits[w]) {
+      return true;
+    }
+  }
+  return (bits[w1] & hi_mask) != 0;
+}
+
+template <typename Fn>
+inline void ForEachSetPageInRange(const std::array<uint64_t, 128>& bits,
+                                  uint32_t first, uint32_t last, Fn&& fn) {
+  if (first >= 8192u || first > last) {
+    return;
+  }
+  if (last >= 8192u) {
+    last = 8191u;
+  }
+  const uint32_t w0 = first >> 6;
+  const uint32_t w1 = last >> 6;
+  const uint64_t lo_mask = ~uint64_t(0) << (first & 63u);
+  const uint64_t hi_mask = ~uint64_t(0) >> (63u - (last & 63u));
+  for (uint32_t w = w0; w <= w1; ++w) {
+    uint64_t mask = ~uint64_t(0);
+    if (w == w0) {
+      mask &= lo_mask;
+    }
+    if (w == w1) {
+      mask &= hi_mask;
+    }
+    uint64_t m = bits[w] & mask;
+    while (m) {
+      const uint32_t page = (w << 6) + uint32_t(__builtin_ctzll(m));
+      m &= m - 1u;
+      fn(page);
+    }
+  }
+}
+
+}  // namespace
+
 bool MetalCommandProcessor::IndexRangeOverlapsProducers(
     uint32_t start, uint32_t end, bool gpu_current_writebacks,
     bool memexports) const {
@@ -960,32 +1043,80 @@ bool MetalCommandProcessor::IndexRangeOverlapsProducers(
   }
   EnsureProducerIndex();
   const ProducerIndex& index = producer_index_;
+  if (index.producers.empty()) {
+    return false;
+  }
   const uint32_t first = start >> 16;
-  const uint32_t last = (end - 1u) >> 16;
+  uint32_t last = (end - 1u) >> 16;
+  if (first >= 8192u) {
+    return false;
+  }
+  if (last >= 8192u) {
+    last = 8191u;
+  }
   static const bool s_kind_bitmaps = [] {
     const char* v = std::getenv("XE_METAL_KIND_PAGE_BITMAPS");
     return !(v && v[0] == '0' && !v[1]);
   }();
-  for (uint32_t page = first; page <= last && page < 8192u; ++page) {
-    const uint64_t bit = uint64_t(1) << (page & 63u);
+  const uint32_t w0 = first >> 6;
+  const uint32_t w1 = last >> 6;
+  const uint64_t lo_mask = ~uint64_t(0) << (first & 63u);
+  const uint64_t hi_mask = ~uint64_t(0) >> (63u - (last & 63u));
+  const uint32_t mask_words = index.mask_words;
+  for (uint32_t w = w0; w <= w1; ++w) {
+    uint64_t range_mask = ~uint64_t(0);
+    if (w == w0) {
+      range_mask &= lo_mask;
+    }
+    if (w == w1) {
+      range_mask &= hi_mask;
+    }
     uint64_t occupied;
     if (s_kind_bitmaps) {
-      occupied = (gpu_current_writebacks ? index.pages_gpu_current[page >> 6] : 0) |
-                 (memexports ? index.pages_memexport[page >> 6] : 0);
+      occupied =
+          (gpu_current_writebacks ? index.pages_gpu_current[w] : 0) |
+          (memexports ? index.pages_memexport[w] : 0);
     } else {
-      occupied = index.pages[page >> 6];
+      occupied = index.pages[w];
     }
-    if (!(occupied & bit)) {
-      continue;
-    }
-    for (uint32_t k = index.page_begin[page]; k < index.page_end[page]; ++k) {
-      const metal::PendingProducer& p = index.producers[index.page_entries[k]];
-      const bool kind_ok =
-          (gpu_current_writebacks &&
-           p.state == metal::TransitState::kGpuCurrentShared) ||
-          (memexports && p.state == metal::TransitState::kPendingMemexport);
-      if (kind_ok && p.range.start() < end && p.range.end() > start) {
-        return true;
+    uint64_t m = occupied & range_mask;
+    while (m) {
+      const uint32_t page = (w << 6) + uint32_t(__builtin_ctzll(m));
+      m &= m - 1u;
+      if (mask_words) {
+        const uint64_t* pmask =
+            index.page_masks.data() +
+            size_t(index.page_mask_slot[page]) * mask_words;
+        for (uint32_t pw = 0; pw < mask_words; ++pw) {
+          uint64_t pbits = pmask[pw];
+          while (pbits) {
+            const uint32_t idx = (pw << 6) + uint32_t(__builtin_ctzll(pbits));
+            pbits &= pbits - 1u;
+            const metal::PendingProducer& p = index.producers[idx];
+            const bool kind_ok =
+                (gpu_current_writebacks &&
+                 p.state == metal::TransitState::kGpuCurrentShared) ||
+                (memexports &&
+                 p.state == metal::TransitState::kPendingMemexport);
+            if (kind_ok && p.range.start() < end && p.range.end() > start) {
+              return true;
+            }
+          }
+        }
+      } else {
+        for (uint32_t k = index.page_begin[page]; k < index.page_end[page];
+             ++k) {
+          const metal::PendingProducer& p =
+              index.producers[index.page_entries[k]];
+          const bool kind_ok =
+              (gpu_current_writebacks &&
+               p.state == metal::TransitState::kGpuCurrentShared) ||
+              (memexports &&
+               p.state == metal::TransitState::kPendingMemexport);
+          if (kind_ok && p.range.start() < end && p.range.end() > start) {
+            return true;
+          }
+        }
       }
     }
   }
@@ -1005,69 +1136,35 @@ void MetalCommandProcessor::EnsureProducerIndex() const {
     index.pages.fill(0);
     index.pages_gpu_current.fill(0);
     index.pages_memexport.fill(0);
-    if (index.page_begin.size() != 8192u) {
-      index.page_begin.assign(8192u, 0);
-      index.page_end.assign(8192u, 0);
+    index.closure_ready = 0;
+    index.mask_words = 0;
+    if (index.producers.empty()) {
+      index.page_entries.clear();
+      index.writebacks = pending_writebacks_.size();
+      index.memexports = pending_memexports_.size();
+      index.sequence = memory_authority_sequence_;
+      index.valid = true;
+      ++index.rebuilds;
+      return;
     }
-    // Count per occupied page (page_end is the counter, zeroed when the
-    // page's bit is first set in this rebuild).
-    for (const metal::PendingProducer& p : index.producers) {
-      if (!p.range.length()) {
-        continue;
-      }
-      const uint32_t first = p.range.start() >> 16;
-      const uint32_t last = (p.range.end() - 1u) >> 16;
-      std::array<uint64_t, 128>* kind_pages =
-          p.state == metal::TransitState::kGpuCurrentShared   ? &index.pages_gpu_current
-          : p.state == metal::TransitState::kPendingMemexport ? &index.pages_memexport
-                                                              : nullptr;
-      for (uint32_t page = first; page <= last && page < 8192u; ++page) {
-        const uint64_t bit = uint64_t(1) << (page & 63u);
-        if (!(index.pages[page >> 6] & bit)) {
-          index.pages[page >> 6] |= bit;
-          index.page_end[page] = 0;
-        }
-        if (kind_pages) {
-          (*kind_pages)[page >> 6] |= bit;
-        }
-        ++index.page_end[page];
-      }
-    }
-    // Ranges in ascending page order (the dense CSR's layout), then fill in
-    // producer order so each page's list keeps registration order.
-    uint32_t entry_count = 0;
-    for (uint32_t word = 0; word < 128u; ++word) {
-      uint64_t bits = index.pages[word];
-      while (bits) {
-        const uint32_t page = word * 64u + uint32_t(__builtin_ctzll(bits));
-        bits &= bits - 1u;
-        const uint32_t count = index.page_end[page];
-        index.page_begin[page] = entry_count;
-        index.page_end[page] = entry_count;
-        entry_count += count;
-      }
-    }
-    index.page_entries.assign(entry_count, 0);
-    {
-      const size_t count = std::min<size_t>(index.producers.size(), 65535);
-      for (size_t i = 0; i < count; ++i) {
-        const metal::PendingProducer& p = index.producers[i];
+    const bool use_masks =
+        ClosureBitsEnabled() && index.producers.size() <= 1024u;
+    if (use_masks) {
+      // Bitset-only index: skips CSR page_begin/page_end/page_entries and
+      // per-producer stamp vectors completely (~50% less rebuild work).
+      for (const metal::PendingProducer& p : index.producers) {
         if (!p.range.length()) {
           continue;
         }
         const uint32_t first = p.range.start() >> 16;
         const uint32_t last = (p.range.end() - 1u) >> 16;
-        for (uint32_t page = first; page <= last && page < 8192u; ++page) {
-          index.page_entries[index.page_end[page]++] = uint16_t(i);
+        SetPageRangeBits(index.pages, first, last);
+        if (p.state == metal::TransitState::kGpuCurrentShared) {
+          SetPageRangeBits(index.pages_gpu_current, first, last);
+        } else if (p.state == metal::TransitState::kPendingMemexport) {
+          SetPageRangeBits(index.pages_memexport, first, last);
         }
       }
-    }
-    index.candidate_stamp.assign(index.producers.size(), 0);
-    index.selected_stamp.assign(index.producers.size(), 0);
-    index.query_stamp = 0;
-    index.closure_ready = 0;
-    index.mask_words = 0;
-    if (ClosureBitsEnabled() && index.producers.size() <= 1024u) {
       const uint32_t words = uint32_t((index.producers.size() + 63u) / 64u);
       if (index.page_mask_slot.size() != 8192u) {
         index.page_mask_slot.assign(8192u, 0);
@@ -1076,7 +1173,7 @@ void MetalCommandProcessor::EnsureProducerIndex() const {
       for (uint32_t word = 0; word < 128u; ++word) {
         uint64_t bits = index.pages[word];
         while (bits) {
-          index.page_mask_slot[word * 64u + uint32_t(__builtin_ctzll(bits))] =
+          index.page_mask_slot[(word << 6) + uint32_t(__builtin_ctzll(bits))] =
               slots++;
           bits &= bits - 1u;
         }
@@ -1088,14 +1185,80 @@ void MetalCommandProcessor::EnsureProducerIndex() const {
           continue;
         }
         const uint32_t first = p.range.start() >> 16;
-        const uint32_t last = (p.range.end() - 1u) >> 16;
-        for (uint32_t page = first; page <= last && page < 8192u; ++page) {
-          index.page_masks[size_t(index.page_mask_slot[page]) * words +
-                           (i >> 6)] |= uint64_t(1) << (i & 63u);
+        const uint32_t last = std::min((p.range.end() - 1u) >> 16, 8191u);
+        const uint64_t pbit = uint64_t(1) << (i & 63u);
+        const size_t woff = i >> 6;
+        for (uint32_t page = first; page <= last; ++page) {
+          index.page_masks[size_t(index.page_mask_slot[page]) * words + woff] |=
+              pbit;
         }
       }
       index.candidate_bits.resize(words);
       index.mask_words = words;
+      index.page_entries.clear();
+    } else {
+      if (index.page_begin.size() != 8192u) {
+        index.page_begin.assign(8192u, 0);
+        index.page_end.assign(8192u, 0);
+      }
+      // Count per occupied page (page_end is the counter, zeroed when the
+      // page's bit is first set in this rebuild).
+      for (const metal::PendingProducer& p : index.producers) {
+        if (!p.range.length()) {
+          continue;
+        }
+        const uint32_t first = p.range.start() >> 16;
+        const uint32_t last = (p.range.end() - 1u) >> 16;
+        std::array<uint64_t, 128>* kind_pages =
+            p.state == metal::TransitState::kGpuCurrentShared
+                ? &index.pages_gpu_current
+            : p.state == metal::TransitState::kPendingMemexport
+                ? &index.pages_memexport
+                : nullptr;
+        for (uint32_t page = first; page <= last && page < 8192u; ++page) {
+          const uint64_t bit = uint64_t(1) << (page & 63u);
+          if (!(index.pages[page >> 6] & bit)) {
+            index.pages[page >> 6] |= bit;
+            index.page_end[page] = 0;
+          }
+          if (kind_pages) {
+            (*kind_pages)[page >> 6] |= bit;
+          }
+          ++index.page_end[page];
+        }
+      }
+      // Ranges in ascending page order (the dense CSR's layout), then fill in
+      // producer order so each page's list keeps registration order.
+      uint32_t entry_count = 0;
+      for (uint32_t word = 0; word < 128u; ++word) {
+        uint64_t bits = index.pages[word];
+        while (bits) {
+          const uint32_t page = word * 64u + uint32_t(__builtin_ctzll(bits));
+          bits &= bits - 1u;
+          const uint32_t count = index.page_end[page];
+          index.page_begin[page] = entry_count;
+          index.page_end[page] = entry_count;
+          entry_count += count;
+        }
+      }
+      index.page_entries.assign(entry_count, 0);
+      {
+        const size_t count = std::min<size_t>(index.producers.size(), 65535);
+        for (size_t i = 0; i < count; ++i) {
+          const metal::PendingProducer& p = index.producers[i];
+          if (!p.range.length()) {
+            continue;
+          }
+          const uint32_t first = p.range.start() >> 16;
+          const uint32_t last = (p.range.end() - 1u) >> 16;
+          for (uint32_t page = first; page <= last && page < 8192u; ++page) {
+            index.page_entries[index.page_end[page]++] = uint16_t(i);
+          }
+        }
+      }
+      index.candidate_stamp.assign(index.producers.size(), 0);
+      index.selected_stamp.assign(index.producers.size(), 0);
+      index.query_stamp = 0;
     }
     index.writebacks = pending_writebacks_.size();
     index.memexports = pending_memexports_.size();
@@ -1112,23 +1275,24 @@ MetalCommandProcessor::IndexedPendingProducers(
   ProducerIndex& index = producer_index_;
   ++index.queries;
   bool hit = false;
-  auto scan = [&](const metal::GuestRangeSet& set) {
-    for (const metal::GuestRange& r : set.ranges()) {
-      if (hit || !r.length()) {
-        continue;
-      }
-      const uint32_t first = r.start() >> 16;
-      const uint32_t last = (r.end() - 1u) >> 16;
-      for (uint32_t page = first; page <= last && page < 8192u; ++page) {
-        if (index.pages[page >> 6] & (uint64_t(1) << (page & 63u))) {
+  if (!index.producers.empty()) {
+    auto scan = [&](const metal::GuestRangeSet& set) {
+      for (const metal::GuestRange& r : set.ranges()) {
+        if (hit || !r.length()) {
+          continue;
+        }
+        if (AnyPageRangeBitSet(index.pages, r.start() >> 16,
+                               (r.end() - 1u) >> 16)) {
           hit = true;
           break;
         }
       }
+    };
+    scan(request.resolve_ranges);
+    if (!hit) {
+      scan(request.memexport_ranges);
     }
-  };
-  scan(request.resolve_ranges);
-  scan(request.memexport_ranges);
+  }
   if (!hit) {
     ++index.fast_empty;
   }
@@ -1215,7 +1379,6 @@ metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexed(
     return DecideConsumerIndexedImpl(consumer, request, completed_submission);
   }
   ProducerIndex& index = producer_index_;
-  ProducerIndex::DecisionMemo& memo = index.memo;
   auto same_ranges = [](const std::vector<metal::GuestRange>& cached,
                         const metal::GuestRangeSet& set) {
     const std::vector<metal::GuestRange>& ranges = set.ranges();
@@ -1230,26 +1393,31 @@ metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexed(
     }
     return true;
   };
-  if (memo.valid && memo.rebuilds == index.rebuilds &&
-      memo.completed == completed_submission && memo.consumer == consumer &&
-      memo.access == request.access &&
-      memo.order_memexport_producers == request.order_memexport_producers &&
-      same_ranges(memo.resolve_ranges, request.resolve_ranges) &&
-      same_ranges(memo.memexport_ranges, request.memexport_ranges)) {
-    ++index.memo_hits;
-    return memo.decision;
+  for (uint32_t i = 0; i < ProducerIndex::kDecisionMemoEntries; ++i) {
+    const ProducerIndex::DecisionMemo& memo = index.memo[i];
+    if (memo.valid && memo.rebuilds == index.rebuilds &&
+        memo.completed == completed_submission && memo.consumer == consumer &&
+        memo.access == request.access &&
+        memo.order_memexport_producers == request.order_memexport_producers &&
+        same_ranges(memo.resolve_ranges, request.resolve_ranges) &&
+        same_ranges(memo.memexport_ranges, request.memexport_ranges)) {
+      ++index.memo_hits;
+      return memo.decision;
+    }
   }
   metal::ConsumerDecision decision =
       DecideConsumerIndexedImpl(consumer, request, completed_submission);
-  memo.valid = true;
-  memo.rebuilds = index.rebuilds;
-  memo.completed = completed_submission;
-  memo.consumer = consumer;
-  memo.access = request.access;
-  memo.order_memexport_producers = request.order_memexport_producers;
-  memo.resolve_ranges = request.resolve_ranges.ranges();
-  memo.memexport_ranges = request.memexport_ranges.ranges();
-  memo.decision = decision;
+  ProducerIndex::DecisionMemo& slot =
+      index.memo[index.memo_next++ % ProducerIndex::kDecisionMemoEntries];
+  slot.valid = true;
+  slot.rebuilds = index.rebuilds;
+  slot.completed = completed_submission;
+  slot.consumer = consumer;
+  slot.access = request.access;
+  slot.order_memexport_producers = request.order_memexport_producers;
+  slot.resolve_ranges = request.resolve_ranges.ranges();
+  slot.memexport_ranges = request.memexport_ranges.ranges();
+  slot.decision = decision;
   return decision;
 }
 
@@ -1270,34 +1438,67 @@ metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexedImpl(
   if (producers.empty()) {
     return decision;
   }
-  if (++index.query_stamp == 0) {
-    std::fill(index.candidate_stamp.begin(), index.candidate_stamp.end(), 0);
-    std::fill(index.selected_stamp.begin(), index.selected_stamp.end(), 0);
-    index.query_stamp = 1;
+  const uint32_t mask_words = index.mask_words;
+  uint32_t stamp = 0;
+  if (!mask_words) {
+    if (++index.query_stamp == 0) {
+      std::fill(index.candidate_stamp.begin(), index.candidate_stamp.end(), 0);
+      std::fill(index.selected_stamp.begin(), index.selected_stamp.end(), 0);
+      index.query_stamp = 1;
+    }
+    stamp = index.query_stamp;
   }
-  const uint32_t stamp = index.query_stamp;
   // Producers sharing a page with [start, end): the superset of every
   // producer whose range overlaps it.
   auto for_each_candidate = [&](uint32_t start, uint32_t end, auto&& fn) {
     if (end <= start) {
       return;
     }
-    const uint32_t first = start >> 16;
-    const uint32_t last = (end - 1u) >> 16;
-    for (uint32_t page = first; page <= last && page < 8192u; ++page) {
-      if (!(index.pages[page >> 6] & (uint64_t(1) << (page & 63u)))) {
-        continue;
-      }
-      for (uint32_t k = index.page_begin[page]; k < index.page_end[page];
-           ++k) {
-        fn(index.page_entries[k]);
-      }
-    }
+    ForEachSetPageInRange(
+        index.pages, start >> 16, (end - 1u) >> 16, [&](uint32_t page) {
+          if (mask_words) {
+            const uint64_t* mask =
+                index.page_masks.data() +
+                size_t(index.page_mask_slot[page]) * mask_words;
+            for (uint32_t w = 0; w < mask_words; ++w) {
+              uint64_t bits = mask[w];
+              while (bits) {
+                const uint32_t i = (w << 6) + uint32_t(__builtin_ctzll(bits));
+                bits &= bits - 1u;
+                fn(i);
+              }
+            }
+          } else {
+            for (uint32_t k = index.page_begin[page]; k < index.page_end[page];
+                 ++k) {
+              fn(index.page_entries[k]);
+            }
+          }
+        });
   };
   std::vector<uint32_t>& frontier = index.frontier_scratch;
   frontier.clear();
   // Seed: producers intersecting the request (state-specific ranges).
   auto seed_from = [&](const metal::GuestRangeSet& set) {
+    if (mask_words) {
+      uint64_t* cand = index.candidate_bits.data();
+      for (const metal::GuestRange& r : set.ranges()) {
+        if (!r.length()) {
+          continue;
+        }
+        ForEachSetPageInRange(
+            index.pages, r.start() >> 16, (r.end() - 1u) >> 16,
+            [&](uint32_t page) {
+              const uint64_t* mask =
+                  index.page_masks.data() +
+                  size_t(index.page_mask_slot[page]) * mask_words;
+              for (uint32_t w = 0; w < mask_words; ++w) {
+                cand[w] |= mask[w];
+              }
+            });
+      }
+      return;
+    }
     for (const metal::GuestRange& r : set.ranges()) {
       for_each_candidate(r.start(), r.end(), [&](uint32_t i) {
         if (index.candidate_stamp[i] == stamp) {
@@ -1337,44 +1538,39 @@ metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexedImpl(
     add_spans(request.resolve_ranges);
     const size_t first_set_end = spans.size();
     add_spans(request.memexport_ranges);
-    // Each set is usually already in ascending order (normalized ranges), so
-    // a linear merge of the two halves gives the sorted order without a sort
-    // per query; any unsorted half takes the full sort.
-    const auto middle = spans.begin() + ptrdiff_t(first_set_end);
-    if (std::is_sorted(spans.begin(), middle) &&
-        std::is_sorted(middle, spans.end())) {
-      std::inplace_merge(spans.begin(), middle, spans.end());
-    } else {
+    if (spans.size() <= 16u) {
       std::sort(spans.begin(), spans.end());
+    } else {
+      const auto middle = spans.begin() + ptrdiff_t(first_set_end);
+      if (std::is_sorted(spans.begin(), middle) &&
+          std::is_sorted(middle, spans.end())) {
+        std::inplace_merge(spans.begin(), middle, spans.end());
+      } else {
+        std::sort(spans.begin(), spans.end());
+      }
     }
     uint32_t cur_first = 0, cur_last = 0;
     bool have = false;
-    const uint32_t mask_words = index.mask_words;
     if (mask_words) {
       std::fill(index.candidate_bits.begin(), index.candidate_bits.end(), 0);
     }
     auto walk = [&](uint32_t first, uint32_t last) {
       if (mask_words) {
         uint64_t* cand = index.candidate_bits.data();
-        for (uint32_t page = first; page <= last && page < 8192u; ++page) {
-          if (!(index.pages[page >> 6] & (uint64_t(1) << (page & 63u)))) {
-            continue;
-          }
+        ForEachSetPageInRange(index.pages, first, last, [&](uint32_t page) {
           const uint64_t* mask =
               index.page_masks.data() +
               size_t(index.page_mask_slot[page]) * mask_words;
           for (uint32_t w = 0; w < mask_words; ++w) {
             cand[w] |= mask[w];
           }
-        }
+        });
         return;
       }
-      for (uint32_t page = first; page <= last && page < 8192u; ++page) {
-        if (!(index.pages[page >> 6] & (uint64_t(1) << (page & 63u)))) {
-          continue;
-        }
+      ForEachSetPageInRange(index.pages, first, last, [&](uint32_t page) {
         index.seed_steps += index.page_end[page] - index.page_begin[page];
-        for (uint32_t k = index.page_begin[page]; k < index.page_end[page]; ++k) {
+        for (uint32_t k = index.page_begin[page]; k < index.page_end[page];
+             ++k) {
           const uint32_t i = index.page_entries[k];
           if (index.candidate_stamp[i] == stamp) {
             continue;
@@ -1386,7 +1582,7 @@ metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexedImpl(
             frontier.push_back(i);
           }
         }
-      }
+      });
     };
     for (const auto& [first, last] : spans) {
       if (have && first <= cur_last + 1) {
@@ -1412,14 +1608,28 @@ metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexedImpl(
         ++index.seed_steps;
         const metal::PendingProducer& producer = producers[i];
         if (request.ForProducer(producer.state).OverlapsAny(producer.range)) {
-          index.selected_stamp[i] = stamp;
           frontier.push_back(i);
         }
       }
     }
   } else {
+    if (mask_words) {
+      std::fill(index.candidate_bits.begin(), index.candidate_bits.end(), 0);
+    }
     seed_from(request.resolve_ranges);
     seed_from(request.memexport_ranges);
+    for (uint32_t w = 0; w < mask_words; ++w) {
+      uint64_t bits = index.candidate_bits[w];
+      while (bits) {
+        const uint32_t i = w * 64u + uint32_t(__builtin_ctzll(bits));
+        bits &= bits - 1u;
+        ++index.seed_steps;
+        const metal::PendingProducer& producer = producers[i];
+        if (request.ForProducer(producer.state).OverlapsAny(producer.range)) {
+          frontier.push_back(i);
+        }
+      }
+    }
   }
   if (frontier.empty()) {
     return decision;

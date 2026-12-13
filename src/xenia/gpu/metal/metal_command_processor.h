@@ -732,8 +732,6 @@ class MetalCommandProcessor : public CommandProcessor {
   FetchRouteCacheEntry fetch_route_cache_[64] = {};
   uint64_t fetch_route_valid_mask_ = 0;
   uint64_t fetch_route_epoch_ = ~uint64_t(0);
-  // Per pixel shader (ucode hash): the fetch constants its bindings sample.
-  std::unordered_map<uint64_t, uint32_t> pixel_shader_fetch_masks_;
   void WriteRegister(uint32_t index, uint32_t value) override;
   void OnRegistersRestoredRaw(uint32_t first_register,
                               uint32_t register_count) override;
@@ -1579,30 +1577,29 @@ class MetalCommandProcessor : public CommandProcessor {
     MetalFlatIndexMap index;
     std::vector<KeySpan> spans;
     std::vector<uint32_t> key_pool;
-    std::vector<uint32_t> key_scratch;
     bool Empty() const { return spans.empty(); }
     void Clear() {
       index.Clear();
       spans.clear();
       key_pool.clear();
     }
-    bool Contains(uint64_t hash, const std::vector<uint32_t>& key) {
+    bool Contains(uint64_t hash, const uint32_t* key, uint32_t key_len) {
       const uint32_t* i = index.Find(hash);
       if (!i) {
         return false;
       }
       const KeySpan& span = spans[*i];
-      return span.length == key.size() &&
-             std::equal(key.begin(), key.end(),
-                        key_pool.begin() + span.offset);
+      return span.length == key_len &&
+             std::memcmp(key, key_pool.data() + span.offset,
+                         size_t(key_len) * sizeof(uint32_t)) == 0;
     }
-    void Insert(uint64_t hash, const std::vector<uint32_t>& key) {
+    void Insert(uint64_t hash, const uint32_t* key, uint32_t key_len) {
       // Overwritten keys stay in the pool until the next clear; bound it.
-      if (key_pool.size() + key.size() > (size_t(1) << 20)) {
+      if (key_pool.size() + key_len > (size_t(1) << 20)) {
         Clear();
       }
-      spans.push_back({uint32_t(key_pool.size()), uint32_t(key.size())});
-      key_pool.insert(key_pool.end(), key.begin(), key.end());
+      spans.push_back({uint32_t(key_pool.size()), key_len});
+      key_pool.insert(key_pool.end(), key, key + key_len);
       index.Insert(hash, uint32_t(spans.size() - 1), true);
     }
     uint64_t hits = 0, misses = 0, inserts = 0, clears = 0;
@@ -1722,8 +1719,10 @@ class MetalCommandProcessor : public CommandProcessor {
     std::vector<std::pair<uint32_t, uint32_t>> seed_spans;
     uint64_t rebuilds = 0, queries = 0, fast_empty = 0, indexed_decisions = 0,
              verify_mismatches = 0;
-    // The last indexed decision and its inputs (XE_METAL_DECISION_MEMO): a
-    // draw run re-asks the same request against an unchanged index snapshot.
+    // Small ring of recent indexed decisions (XE_METAL_DECISION_MEMO): avoids
+    // thrashing when consecutive draws alternate between 2-4 texture sets
+    // against an unchanged index snapshot.
+    static constexpr uint32_t kDecisionMemoEntries = 4;
     struct DecisionMemo {
       bool valid = false;
       uint64_t rebuilds = 0;
@@ -1733,7 +1732,8 @@ class MetalCommandProcessor : public CommandProcessor {
       bool order_memexport_producers = false;
       std::vector<metal::GuestRange> resolve_ranges, memexport_ranges;
       metal::ConsumerDecision decision;
-    } memo;
+    } memo[kDecisionMemoEntries];
+    uint32_t memo_next = 0;
     uint64_t memo_hits = 0;
     // Work per indexed decision (logged with the counters above): page
     // entries visited by the seed walk and by the predecessor closure, and

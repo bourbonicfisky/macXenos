@@ -3724,25 +3724,10 @@ bool MetalCommandProcessor::IssueDrawPrepareRenderTargetsAndPipeline(
       return !(v && v[0] == '0' && !v[1]);
     }();
     if (s_fetch_specialize) {
-      // The shader's sampled fetch constants, as a bit mask (cached per
+      // The shader's sampled fetch constants, as a bit mask (cached on the
       // shader); then the plain bits, refreshed only for constants written
       // since the last look.
-      uint32_t fetch_mask;
-      {
-        auto it = pixel_shader_fetch_masks_.find(pixel_shader->ucode_data_hash());
-        if (it == pixel_shader_fetch_masks_.end()) {
-          fetch_mask = 0;
-          for (const auto& binding : pixel_shader->texture_bindings()) {
-            if (binding.fetch_constant < 32) {
-              fetch_mask |= 1u << binding.fetch_constant;
-            }
-          }
-          pixel_shader_fetch_masks_.emplace(pixel_shader->ucode_data_hash(),
-                                            fetch_mask);
-        } else {
-          fetch_mask = it->second;
-        }
-      }
+      const uint32_t fetch_mask = pixel_shader->GetTextureBindingsFetchMask();
       uint32_t unknown = fetch_mask & ~fetch_plain_known_mask_;
       uint32_t slot;
       while (xe::bit_scan_forward(unknown, &slot)) {
@@ -4301,6 +4286,8 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
   }();
   bool tex_dep_memo_hit = false;
   uint64_t tex_dep_memo_hash = 0;
+  uint32_t tex_dep_key_buf[5 + 32 * 6];
+  uint32_t tex_dep_key_len = 0;
   if (s_tex_dep_memo &&
       (!pending_writebacks_.empty() || !pending_memexports_.empty())) {
     TexDependencyMemo& memo = tex_dependency_memo_;
@@ -4330,39 +4317,36 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
       memo.memexports = pending_memexports_.size();
       memo.trace_open = trace_open;
     }
-    std::vector<uint32_t>& key = memo.key_scratch;
-    key.clear();
     const uint64_t vs_bits = uint64_t(uintptr_t(vertex_shader));
     const uint64_t ps_bits = uint64_t(uintptr_t(pixel_shader));
-    key.push_back(uint32_t(vs_bits));
-    key.push_back(uint32_t(vs_bits >> 32));
-    key.push_back(uint32_t(ps_bits));
-    key.push_back(uint32_t(ps_bits >> 32));
+    tex_dep_key_buf[0] = uint32_t(vs_bits);
+    tex_dep_key_buf[1] = uint32_t(vs_bits >> 32);
+    tex_dep_key_buf[2] = uint32_t(ps_bits);
+    tex_dep_key_buf[3] = uint32_t(ps_bits >> 32);
     uint32_t bound_mask = 0;
-    for (MetalShader* shader : {vertex_shader, pixel_shader}) {
-      if (!shader) {
-        continue;
-      }
-      for (const auto& binding : shader->GetTextureBindingsAfterTranslation()) {
-        if (binding.fetch_constant < 32) {
-          bound_mask |= 1u << binding.fetch_constant;
-        }
-      }
+    if (vertex_shader) {
+      bound_mask |= vertex_shader->GetPostTranslationTextureFetchMask();
     }
-    key.push_back(bound_mask);
+    if (pixel_shader) {
+      bound_mask |= pixel_shader->GetPostTranslationTextureFetchMask();
+    }
+    tex_dep_key_buf[4] = bound_mask;
+    uint32_t klen = 5;
     for (uint32_t m = bound_mask; m;) {
       const uint32_t slot = uint32_t(__builtin_ctz(m));
       m &= m - 1;
       const uint32_t* w = &register_file_->values
           [XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + slot * 6];
-      key.insert(key.end(), w, w + 6);
+      std::memcpy(tex_dep_key_buf + klen, w, 6 * sizeof(uint32_t));
+      klen += 6;
     }
+    tex_dep_key_len = klen;
     uint64_t hash = 0xcbf29ce484222325ull;
-    for (uint32_t v : key) {
-      hash = (hash ^ v) * 0x100000001b3ull;
+    for (uint32_t i = 0; i < klen; ++i) {
+      hash = (hash ^ tex_dep_key_buf[i]) * 0x100000001b3ull;
     }
     tex_dep_memo_hash = hash;
-    tex_dep_memo_hit = memo.Contains(hash, key);
+    tex_dep_memo_hit = memo.Contains(hash, tex_dep_key_buf, klen);
     if (tex_dep_memo_hit) {
       ++memo.hits;
     } else {
@@ -4943,7 +4927,7 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
               authority_decision.selected.size());
         }
       } else if (no_dependency) {
-        memo.Insert(tex_dep_memo_hash, memo.key_scratch);
+        memo.Insert(tex_dep_memo_hash, tex_dep_key_buf, tex_dep_key_len);
         ++memo.inserts;
       }
     }
