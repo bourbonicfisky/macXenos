@@ -145,6 +145,39 @@ TEST_CASE("strict_handle_lookup=false keeps the masking lookup",
   }
 }
 
+TEST_CASE("Guest dispatchers retain their body address across handle lookup",
+          "[kernel][object_table][kinect]") {
+  struct Dispatcher : XObject {
+    using XObject::XObject;
+    using XObject::BindDispatcher;
+    using XObject::MatchesDispatcher;
+  };
+  using Type = XObject::Type;
+  for (auto type : {Type::Event, Type::Semaphore}) {
+    CAPTURE(type);
+    ObjectTable table;
+    auto object = make_object<Dispatcher>(type);
+    X_HANDLE handle;
+    REQUIRE(table.AddHandle(object.get(), &handle) == X_STATUS_SUCCESS);
+    constexpr uint32_t kBody = 0x41576000;
+    X_DISPATCH_HEADER header = {};
+    header.type = type == Type::Event ? 1 : 5;
+    header.signal_state = 1;
+    object->BindDispatcher(kBody, &header);
+    CHECK(header.wait_list.flink_ptr == kXObjSignature);
+    CHECK(header.wait_list.blink_ptr == handle);
+    CHECK(header.signal_state == 1);
+    auto opened = table.LookupObject<XObject>(header.wait_list.blink_ptr);
+    REQUIRE(opened);
+    CHECK(opened->guest_object() == kBody);
+    const auto expected = XObject::MapGuestTypeToHost(header.type);
+    CHECK(object->MatchesDispatcher(kBody, expected));
+    CHECK_FALSE(object->MatchesDispatcher(kBody + 0x100, type));
+    CHECK_FALSE(object->MatchesDispatcher(kBody, Type::Mutant));
+    REQUIRE(table.ReleaseHandle(handle) == X_STATUS_SUCCESS);
+  }
+}
+
 TEST_CASE("Canonical handle values", "[kernel][object_table]") {
   using T = XObject::Type;
   STATIC_REQUIRE(ObjectTable::CanonicalHandle(2, false, T::Event) ==

@@ -532,11 +532,20 @@ void XObject::SetNativePointer(uint32_t native_ptr, bool uninitialized) {
     assert_true(!(header->wait_list.blink_ptr & 0x1));
   }
 
-  // Stash pointer in struct.
-  // FIXME: This assumes the object has a dispatch header (some don't!)
-  StashHandle(header, handle());
+  BindDispatcher(native_ptr, header);
+}
 
-  guest_object_ptr_ = native_ptr;
+void XObject::BindDispatcher(uint32_t guest_ptr, X_DISPATCH_HEADER* header) {
+  guest_object_ptr_ = guest_ptr;
+  StashHandle(header, handle());
+}
+
+bool XObject::MatchesDispatcher(uint32_t guest_ptr, Type expected) const {
+  // Kernel allocations have a known host type even when the header type
+  // byte is unset. Guest-owned headers may be reused for a different type.
+  return guest_object_ptr_ == guest_ptr &&
+         (allocated_guest_object_ || expected == Type::Undefined ||
+          type_ == expected);
 }
 
 object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
@@ -569,42 +578,12 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
     result = kernel_state->object_table()
                  ->LookupObject<XObject>(handle, true)
                  .release();
-    // The stashed handle is only a number: if its object went away the slot
-    // can belong to anything now. Treat a missing object, or one that is not
-    // this header's, as an uninitialized header instead of returning it as the
-    // requested type. Objects the kernel created (CreateNative) know their
-    // guest address and are checked by it: their header's type byte is never
-    // written (NtCreateSemaphore leaves type 0, which reads as an event).
-    // Objects built from a guest header have no address and are checked by
-    // type.
+    // A copied header or a recycled handle must not resolve to an unrelated
+    // object, even if it has the same dispatcher type.
     const uint32_t guest_ptr =
         kernel_state->memory()->HostToGuestVirtual(native_ptr);
-    Type expected = Type::Undefined;
-    switch (as_type) {
-      case 0:
-      case 1:
-        expected = Type::Event;
-        break;
-      case 2:
-        expected = Type::Mutant;
-        break;
-      case 5:
-        expected = Type::Semaphore;
-        break;
-      case 6:
-        expected = Type::Thread;
-        break;
-      case 8:
-      case 9:
-        expected = Type::Timer;
-        break;
-    }
-    const bool stale =
-        !result || (result->guest_object()
-                        ? result->guest_object() != guest_ptr
-                        : expected != Type::Undefined &&
-                              result->type() != expected);
-    if (stale) {
+    const Type expected = MapGuestTypeToHost(as_type);
+    if (!result || !result->MatchesDispatcher(guest_ptr, expected)) {
       XELOGE(
           "GetNativeObject: header {:08X} (type {}) holds stale handle {:08X} "
           "({}); recreating",
@@ -671,10 +650,12 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
         assert_always();
         result = nullptr;
     }
-    // Stash pointer in struct.
-    // FIXME: This assumes the object contains a dispatch header (some don't!)
-    if (object) {
-      StashHandle(header, object->handle());
+    // Bind both directions. ObOpenObjectByPointer needs the body address
+    // to read its object type, and ObReferenceObjectByHandle must return that
+    // same address. The guest still owns the allocation.
+    if (object && !object->guest_object()) {
+      object->BindDispatcher(
+          kernel_state->memory()->HostToGuestVirtual(native_ptr), header);
     }
     result = object;
   }

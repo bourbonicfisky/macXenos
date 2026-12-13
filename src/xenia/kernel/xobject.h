@@ -276,6 +276,10 @@ class XObject {
     return reinterpret_cast<T*>(CreateNative(sizeof(T)));
   }
 
+  // Link a dispatcher body to its handle without taking ownership of memory.
+  void BindDispatcher(uint32_t guest_ptr, X_DISPATCH_HEADER* header);
+  bool MatchesDispatcher(uint32_t guest_ptr, Type expected) const;
+
   // Stash native pointer into X_DISPATCH_HEADER
   static void StashHandle(X_DISPATCH_HEADER* header, uint32_t handle) {
     header->wait_list.flink_ptr = kXObjSignature;
