@@ -45,6 +45,8 @@ add_library(xenia-gpu-metal-backend STATIC
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_pipeline_storage.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_primitive_processor.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_render_target_cache.mm
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal_rt_resolve.mm
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal_rt_vrs.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_shared_memory.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_shared_texture_cache.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_texture_cache.mm
