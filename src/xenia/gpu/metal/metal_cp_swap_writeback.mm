@@ -13,6 +13,172 @@ namespace xe {
 namespace gpu {
 namespace metal {
 
+namespace {
+// metal_completion_wait: on / off, or auto = the title's hint; the
+// XE_METAL_EXPOSURE_WAIT env (0/1) overrides. Anything else reads as auto.
+inline bool CompletionWaitEnabled() {
+  static const int s_env = [] {
+    const char* v = std::getenv("XE_METAL_EXPOSURE_WAIT");
+    return v && (v[0] == '0' || v[0] == '1') && !v[1] ? v[0] - '0' : -1;
+  }();
+  const std::string& mode = cvars::metal_completion_wait;
+  const bool enabled = s_env >= 0       ? s_env == 1
+                       : mode == "on"  ? true
+                       : mode == "off" ? false
+                                       : cvars::metal_completion_wait_title;
+  static int s_logged = -1;
+  if (s_logged != int(enabled)) {
+    s_logged = int(enabled);
+    XELOGI("Metal completion wait: mode={} title={} env={} -> {}", mode,
+           cvars::metal_completion_wait_title, s_env,
+           enabled ? "wait" : "commit only");
+  }
+  return enabled;
+}
+
+
+// Concrete task-3.3 memexport RAM-convergence target: publishes the completed
+// export's exact bytes from the shared buffer to guest RAM and invalidates
+// overlapping legacy texture-cache entries (the same direct call the drain
+// used before). It never touches shared-memory page validity -- the shared
+// buffer is the authoritative source of the converged bytes and is left
+// exactly as-is.
+//
+// The byte movement itself is delegated to MetalSharedMemory, which owns the
+// backing and is therefore the only place that can prove whether destination
+// and source are one allocation (zero-copy pre-gate task 4.2). This target
+// keeps the invalidation and reports the shared memory's FACTUAL byte count --
+// zero on a proven alias, `length` on a real mirror copy -- so nothing
+// downstream has to infer copying from the backing mode.
+class MetalMemexportConvergenceTarget
+    : public metal::MemexportConvergenceTarget {
+ public:
+  MetalMemexportConvergenceTarget(CommandProcessor* command_processor,
+                                  Memory* memory,
+                                  MetalSharedMemory* shared_memory,
+                                  metal::MetalTextureCache* texture_cache)
+      : command_processor_(command_processor),
+        memory_(memory),
+        shared_memory_(shared_memory),
+        texture_cache_(texture_cache) {}
+
+  bool CopyBufferToRam(uint32_t base, uint32_t length,
+                       uint32_t* invalidated_entries,
+                       uint64_t* bytes_copied) override {
+    // Every out parameter is defined on EVERY exit, including the early
+    // failures below. A caller that read an untouched `bytes_copied` would be
+    // reporting stack garbage as evidence of a publication.
+    *invalidated_entries = 0;
+    *bytes_copied = 0;
+    if (!memory_ || !shared_memory_) {
+      return false;
+    }
+    // Pre-write journal notify (fix-replay-guest-ram-rollback 1.2). Under the
+    // diagnostic zero-copy alias the GPU already wrote these bytes at draw
+    // execution, so the captured pre-image is unsound there — an accepted
+    // limitation of two diagnostic-only modes coinciding; production mirror
+    // mode captures before the only RAM write, this copy.
+    if (owned_only_) {
+      // A lazily armed record copies only the pages it still owns: the rest
+      // were published on first touch, discarded by a host overwrite or
+      // superseded, and RAM there may hold newer CPU data. Copying them from
+      // the buffer again clobbered Banjo-Kazooie's command buffers and shader
+      // microcode (ring allocator reusing export scratch) with exports routed.
+      const uint64_t end = uint64_t(base) + length;
+      for (const auto& [owned_start, owned_length] : *owned_only_) {
+        uint64_t sub_start = std::max<uint64_t>(base, owned_start);
+        uint64_t sub_end =
+            std::min<uint64_t>(end, uint64_t(owned_start) + owned_length);
+        if (sub_end <= sub_start) {
+          continue;
+        }
+        uint32_t sub_length = uint32_t(sub_end - sub_start);
+        if (command_processor_) {
+          command_processor_->NotifyGuestRamWrite(uint32_t(sub_start),
+                                                  sub_length);
+        }
+        metal::SharedBufferConvergenceOutcome published =
+            pre_image_
+                ? shared_memory_->ConvergeChangedWordsToRam(
+                      uint32_t(sub_start), sub_length,
+                      pre_image_->data() + (uint32_t(sub_start) -
+                                            pre_image_base_))
+                : shared_memory_->ConvergeRangeToRam(uint32_t(sub_start),
+                                                     sub_length);
+        *bytes_copied += published.bytes_copied;
+        if (!published.converged) {
+          return false;
+        }
+      }
+    } else {
+      if (command_processor_) {
+        command_processor_->NotifyGuestRamWrite(base, length);
+      }
+      metal::SharedBufferConvergenceOutcome published =
+          shared_memory_->ConvergeRangeToRam(base, length);
+      *bytes_copied = published.bytes_copied;
+      if (!published.converged) {
+        // Missing backing, missing RAM mapping, or an alias claim the addresses
+        // do not support: publish nothing and let the caller retain the
+        // record.
+        return false;
+      }
+    }
+    if (texture_cache_) {
+      // Task 5.3 proved the earlier RangeWrittenByGpu watch is equivalent in
+      // normal mode, but trace playback unregisters that global watch and
+      // skips queue draining. Keep this direct retirement globally so replayed
+      // memexports cannot leave aliases or resolved bridges stale.
+      *invalidated_entries = texture_cache_->InvalidateRange(
+          base, length,
+          metal::MetalTextureCache::InvalidationScope::kAllRepresentations,
+          "lazy-publish");
+    }
+    return true;
+  }
+
+  // Restricts the next copies to these guest ranges (a lazily armed record's
+  // still-owned pages); nullptr copies whole records.
+  void SetOwnedOnly(const std::vector<std::pair<uint32_t, uint32_t>>* owned) {
+    owned_only_ = owned;
+  }
+
+  // The owned-only copies of the next record move only the words that differ
+  // from its pre-image (indexed from `base`); nullptr copies whole pages.
+  void SetPreImage(uint32_t base, const std::vector<uint8_t>* pre_image) {
+    pre_image_base_ = base;
+    pre_image_ = pre_image;
+  }
+
+ private:
+  CommandProcessor* command_processor_;
+  Memory* memory_;
+  MetalSharedMemory* shared_memory_;
+  metal::MetalTextureCache* texture_cache_;
+  const std::vector<std::pair<uint32_t, uint32_t>>* owned_only_ = nullptr;
+  uint32_t pre_image_base_ = 0;
+  const std::vector<uint8_t>* pre_image_ = nullptr;
+};
+
+
+inline uint32_t xe_lineage_stridehash(const void* p, size_t n) {
+  const uint8_t* b = static_cast<const uint8_t*>(p);
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < n; i += 37) h = (h ^ b[i]) * 16777619u;
+  return h;
+}
+
+
+inline bool FenceCommitEnabled() {
+  static const bool s_enabled = [] {
+    const char* value = std::getenv("XE_METAL_FENCE_COMMIT");
+    return !(value && value[0] == '0' && !value[1]);
+  }();
+  return s_enabled;
+}
+
+}  // namespace
+
 // metal_eager_publish_title: demand-driven publication is on or off for a
 // whole title, and off is exactly the XE_METAL_LAZY_PUBLISH=0 state (no read
 // callback, so nothing arms and swaps / fence packets publish eagerly). Rise
@@ -669,27 +835,6 @@ bool MetalCommandProcessor::FetchOverlapsPendingGpuCurrent(
     const xenos::xe_gpu_texture_fetch_t& fetch) {
   if (pending_writebacks_.empty() && pending_memexports_.empty()) {
     return false;
-  }
-  // Bisect lever (10395 corner artifact): comma-separated hex guest bases
-  // whose fetches are treated as non-corridor. This is the single authority
-  // both the mask-time and serve-time signed gates consult, so the fetch
-  // consistently drops to the legacy drain path — no admitted-then-starved
-  // fail-closed draw skip.
-  static const char* s_signed_skip_env =
-      std::getenv("XE_METAL_SIGNED_SKIP_BASE");
-  if (s_signed_skip_env) {
-    uint32_t fetch_base = fetch.base_address << 12;
-    for (const char* p = s_signed_skip_env; *p;) {
-      char* end;
-      uint32_t v = uint32_t(strtoul(p, &end, 16));
-      if (end == p) {
-        break;
-      }
-      if (v == fetch_base) {
-        return false;
-      }
-      p = (*end == ',') ? end + 1 : end;
-    }
   }
   metal::FetchGuestRanges rng = ComputeFetchGuestRanges(fetch);
   auto base_range = metal::GuestRange::FromBounds(rng.base_begin,
@@ -5349,16 +5494,6 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     XELOGW("MetalCommandProcessor: periodic cache clear requested at swap#{}",
            swap_count_);
     ClearCaches();
-  }
-  // XE_METAL_TEX_STALE_VERIFY=N (diagnostic): every N swaps, report cached
-  // textures whose guest bytes changed without an invalidation.
-  static const uint32_t s_tex_stale_verify_every = [] {
-    const char* v = std::getenv("XE_METAL_TEX_STALE_VERIFY");
-    return v ? uint32_t(strtoul(v, nullptr, 10)) : 0u;
-  }();
-  if (s_tex_stale_verify_every && texture_cache_ && swap_count_ &&
-      (swap_count_ % s_tex_stale_verify_every) == 0) {
-    texture_cache_->VerifyCachedAgainstGuest(swap_count_);
   }
   static const bool s_snaphash_enabled = [] {
     const char* value = std::getenv("XE_METAL_SNAPHASH");

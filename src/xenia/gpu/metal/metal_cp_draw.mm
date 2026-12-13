@@ -14,49 +14,438 @@ namespace gpu {
 namespace metal {
 
 namespace {
-// Bring-up diagnostic toggle: replace the guest pixel shader with a solid color
-// so we can tell whether the vertex side (positions/constants) is producing
-// visible geometry independent of the guest pixel shader / textures.
-constexpr bool kDebugSolidFragment = false;
-
-// Returns a cached id<MTLRenderPipelineState> pairing the given guest vertex
-// function with a hardcoded solid-color fragment function.
-void* GetDebugSolidPipeline(
-    void* device_ptr, void* vs_function, void*& debug_solid_fragment,
-    std::unordered_map<void*, void*>& cache) {
-  auto it = cache.find(vs_function);
-  if (it != cache.end()) {
-    return it->second;
+// metal_unwritten_interpolators: on / off, or auto = the title's hint.
+// Anything else reads as auto.
+inline bool UnwrittenInterpolatorFillEnabled() {
+  const std::string& mode = cvars::metal_unwritten_interpolators;
+  bool enabled = mode == "on" ? true
+                 : mode == "off"
+                     ? false
+                     : cvars::metal_unwritten_interpolators_title;
+  static int s_logged = -1;
+  if (s_logged != int(enabled)) {
+    s_logged = int(enabled);
+    XELOGI("Metal unwritten interpolators: mode={} title={} -> fill {}", mode,
+           cvars::metal_unwritten_interpolators_title, enabled ? "0.5" : "0");
   }
-  id<MTLDevice> device = (__bridge id<MTLDevice>)device_ptr;
-  if (!debug_solid_fragment) {
-    NSString* src = @R"METAL(
-      #include <metal_stdlib>
-      using namespace metal;
-      fragment float4 solid_fs(constant float4& c [[buffer(8)]]) { return c; }
-    )METAL";
-    NSError* err = nil;
-    id<MTLLibrary> lib = [device newLibraryWithSource:src options:nil error:&err];
-    id<MTLFunction> fs = lib ? [lib newFunctionWithName:@"solid_fs"] : nil;
-    if (!fs) {
-      cache.emplace(vs_function, nullptr);
-      return nullptr;
-    }
-    debug_solid_fragment = (__bridge_retained void*)fs;
-  }
-  MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
-  d.vertexFunction = (__bridge id<MTLFunction>)vs_function;
-  d.fragmentFunction = (__bridge id<MTLFunction>)debug_solid_fragment;
-  d.colorAttachments[0].pixelFormat =
-      (MTLPixelFormat)MetalRenderTargetCache::kColorFormat;
-  NSError* err = nil;
-  id<MTLRenderPipelineState> ps =
-      [device newRenderPipelineStateWithDescriptor:d error:&err];
-  void* ps_ptr = ps ? (__bridge_retained void*)ps : nullptr;
-  cache.emplace(vs_function, ps_ptr);
-  return ps_ptr;
+  return enabled;
 }
 
+
+// Route-all (DEFAULT ON since 2026-09-29): the shared-buffer GPU load route
+// also serves fetches that are not resolve-backed (ordinary textures and
+// memexport-produced ones such as JC2's shadow map), the upstream D3D12 model
+// where every texture is loaded from shared memory on the GPU. JC2 15.3 ->
+// 22.9 fps live; 0 px vs the legacy path on all 40 renderable corpus traces
+// once playback stopped clobbering in-frame output (the SF4 10395 "whiteout"
+// was that artifact). XE_METAL_TEX_ROUTE_ALL=0 is the exact rollback.
+inline bool TexRouteAllEnabled() {
+  static const bool s_all = [] {
+    const char* v = std::getenv("XE_METAL_TEX_ROUTE_ALL");
+    if (!v || !v[0]) {
+      return true;
+    }
+    if (v[0] == '0' && !v[1]) {
+      return false;
+    }
+    if (!(v[0] == '1' && !v[1])) {
+      XELOGW(
+          "XE_METAL_TEX_ROUTE_ALL='{}' is malformed; failing open to the "
+          "default (on; use 0 or 1)",
+          v);
+    }
+    return true;
+  }();
+  return s_all;
+}
+// Route-all bisect (SF4 10395 oracle): XE_METAL_ROUTE_SKIP_BASE=<hex,...>
+// keeps the named not-resolve-backed bases on the legacy path at BOTH the
+// dependency declaration and the mask (the two must agree, or a fetch is
+// declared buffer-read and then served from undrained RAM).
+inline bool RouteAllSkipsBase(uint32_t fetch_base) {
+  static const char* s_env = std::getenv("XE_METAL_ROUTE_SKIP_BASE");
+  if (!s_env) {
+    return false;
+  }
+  for (const char* p = s_env; *p;) {
+    char* end;
+    uint32_t v = uint32_t(strtoul(p, &end, 16));
+    if (end == p) {
+      break;
+    }
+    if (v == fetch_base) {
+      return true;
+    }
+    p = (*end == ',') ? end + 1 : end;
+  }
+  return false;
+}
+// XE_METAL_ROUTE_DRAIN_BASE=<hex,...>: bisect lever — the named
+// not-resolve-backed bases still ROUTE at the mask but are declared RAM
+// readers at the dependency site, so their producers are awaited and drained
+// before the load (separates "the loader misreads the bytes" from "the bytes
+// are not there yet at load time").
+inline bool RouteAllDrainsBase(uint32_t fetch_base) {
+  static const char* s_env = std::getenv("XE_METAL_ROUTE_DRAIN_BASE");
+  if (!s_env) {
+    return false;
+  }
+  for (const char* p = s_env; *p;) {
+    char* end;
+    uint32_t v = uint32_t(strtoul(p, &end, 16));
+    if (end == p) {
+      break;
+    }
+    if (v == fetch_base) {
+      return true;
+    }
+    p = (*end == ',') ? end + 1 : end;
+  }
+  return false;
+}
+// XE_METAL_SCALE_CENSUS=1 (exact-1, default OFF): OBSERVATIONAL census of
+
+// XE_METAL_SCALED_COVER_ORDERING=0: a scaled-cover-served fetch over a
+// pending GPU-current resolve waits for the resolve (the pre-2026-10-03
+// behavior) instead of ordering against it on the GPU.
+inline bool ScaledCoverOrderingEnabled() {
+  static const bool s_enabled = [] {
+    const char* v = std::getenv("XE_METAL_SCALED_COVER_ORDERING");
+    return !(v && v[0] == '0' && !v[1]);
+  }();
+  return s_enabled;
+}
+
+inline bool RouteServiceOk(ResolvedFetchService service,
+                           uint32_t fetch_base = 0,
+                           bool declaration_site = false) {
+  return service == ResolvedFetchService::kRamContent ||
+         (TexRouteAllEnabled() &&
+          service == ResolvedFetchService::kNotResolveBacked &&
+          !RouteAllSkipsBase(fetch_base) &&
+          !(declaration_site && RouteAllDrainsBase(fetch_base)));
+}
+inline uint32_t fetch_width_serve(const xenos::xe_gpu_texture_fetch_t& f) {
+  switch (f.dimension) {
+    case xenos::DataDimension::k1D:
+      return f.size_1d.width + 1;
+    case xenos::DataDimension::k3D:
+      return f.size_3d.width + 1;
+    default:
+      return f.size_2d.width + 1;
+  }
+}
+inline uint32_t fetch_height_serve(const xenos::xe_gpu_texture_fetch_t& f) {
+  switch (f.dimension) {
+    case xenos::DataDimension::k1D:
+      return 1;
+    case xenos::DataDimension::k3D:
+      return f.size_3d.height + 1;
+    default:
+      return f.size_2d.height + 1;
+  }
+}
+inline uint32_t fetch_pitch_serve(const xenos::xe_gpu_texture_fetch_t& f) {
+  uint32_t w = fetch_width_serve(f);
+  return f.pitch ? (uint32_t(f.pitch) << 5) : ((w + 31u) & ~31u);
+}
+
+
+
+// XE_METAL_TESSELLATION (port-xenios-tessellation task 4.6). Strict parse per
+// the depth-semantics flag conventions: unset/empty/"0" off, "1" on, anything
+// else warns once and takes the default. Default ON since the host
+// tessellation route's promotion (2026-09-20); exact "0" is the rollback and
+// makes every tessellation path unreachable (bit-identical to the pre-route
+// OFF arm).
+inline bool MetalTessellationGateOn() {
+  static const bool s_gate_on = [] {
+    const char* value = std::getenv("XE_METAL_TESSELLATION");
+    MetalTessellationGate gate = ParseMetalTessellationGate(value);
+    if (gate == MetalTessellationGate::kMalformed) {
+      XELOGW(
+          "XE_METAL_TESSELLATION='{}' is malformed; using the default (on) "
+          "(use 0 or 1)",
+          value);
+    }
+    return MetalTessellationGateEngaged(gate);
+  }();
+  return s_gate_on;
+}
+
+
+// extend-metal-rasterizing-memexport-producers task 2.1 (design D4):
+// XE_METAL_MEMEXPORT_RASTER, default OFF, warn-once malformed. OFF is today
+// exactly -- rasterizing producers still rasterize, their exports stay
+// unrouted, and the unconditional gap report keeps counting them.
+inline bool MetalMemexportRasterGateOn() {
+  static const int s_env = [] {
+    const char* value = std::getenv("XE_METAL_MEMEXPORT_RASTER");
+    if (!value || !value[0]) {
+      return -1;
+    }
+    MetalMemexportRasterGate gate = ParseMetalMemexportRasterGate(value);
+    if (gate == MetalMemexportRasterGate::kMalformed) {
+      XELOGW(
+          "XE_METAL_MEMEXPORT_RASTER='{}' is malformed; failing closed to off "
+          "(use 0 or 1)",
+          value);
+    }
+    return MetalMemexportRasterGateEngaged(gate) ? 1 : 0;
+  }();
+  bool on;
+  if (s_env >= 0) {
+    on = s_env == 1;
+  } else {
+    // Unset: the option. on / off, or auto = the title's hint (per-title
+    // files set it for the titles that need the route). Anything else reads
+    // as auto. Evaluated dynamically so live Settings changes take effect.
+    const std::string& mode = cvars::metal_memexport_raster_mode;
+    on = mode == "on"    ? true
+         : mode == "off" ? false
+                         : cvars::metal_memexport_raster;
+  }
+  static int s_logged = -1;
+  if (s_logged != int(on)) {
+    s_logged = int(on);
+    if (s_env >= 0) {
+      XELOGI("Metal rasterizing memexport: env={} -> {}", s_env,
+             on ? "on" : "off");
+    } else {
+      XELOGI("Metal rasterizing memexport: mode={} title={} -> {}",
+             cvars::metal_memexport_raster_mode, cvars::metal_memexport_raster,
+             on ? "on" : "off");
+    }
+  }
+  return on;
+}
+
+// Pixel-stage memexport gate (default on): metal_memexport_pixel, with
+// XE_METAL_MEMEXPORT_PIXEL=0/1 overriding; malformed values keep the option.
+inline bool MetalMemexportPixelGateOn() {
+  static const int s_env = [] {
+    const char* value = std::getenv("XE_METAL_MEMEXPORT_PIXEL");
+    if (!value || !value[0]) {
+      return -1;
+    }
+    if ((value[0] == '0' || value[0] == '1') && !value[1]) {
+      return value[0] - '0';
+    }
+    XELOGW(
+        "XE_METAL_MEMEXPORT_PIXEL='{}' is malformed; keeping "
+        "metal_memexport_pixel={} (use 0 or 1)",
+        value, cvars::metal_memexport_pixel);
+    return -1;
+  }();
+  const bool on = s_env >= 0 ? s_env == 1 : cvars::metal_memexport_pixel;
+  static int s_logged = -1;
+  if (s_logged != int(on)) {
+    s_logged = int(on);
+    XELOGI("Metal pixel-stage memexport: {}", on ? "on" : "off");
+  }
+  return on;
+}
+
+// Pixel-stage memexport from a draw that binds NO render target (default on;
+// XE_METAL_MEMEXPORT_PIXEL_NO_RT=0 restores the old skip). Virtua Tennis 4
+// (53450857) builds every UI texture this way: it uploads the linear image to
+// a staging buffer, then draws one quad per texture with color writes off and
+// a pixel shader that memexports each texel to its tiled address. Skipping
+// the draw left the destination holding whatever was there before (logo
+// noise, empty or scrambled glyph pages). The draw runs in its own pass with
+// a scratch depth attachment covering the scissor; only the exports matter.
+inline bool MetalMemexportPixelNoTargetGateOn() {
+  static const bool s_gate_on = [] {
+    const char* value = std::getenv("XE_METAL_MEMEXPORT_PIXEL_NO_RT");
+    bool on = !(value && value[0] == '0' && !value[1]);
+    XELOGI("Metal pixel-stage memexport without render targets: {}",
+           on ? "on" : "off");
+    return on;
+  }();
+  return s_gate_on;
+}
+
+// A draw with no color writes, depth and stencil off and no memory export
+// changes nothing in EDRAM, but inside an open occlusion (ZPD) report it is
+// what the report counts: with the depth test off every covered sample passes.
+// Mafia II issues about a dozen such reports a frame (540-index triangle
+// lists, no pixel shader; 5-125 samples each once drawn), and every one of
+// them read 0 while they were skipped (2026-11-03, M4 mini census).
+// D3D12 and Vulkan draw such a draw into the render targets already bound, so
+// it is executed here the same way: the targets stay as they are (no
+// ownership change, write mask 0, depth state disabled) and only the sample
+// count is affected. XE_METAL_ZPD_COUNT_NO_TARGET_DRAWS=0 restores the skip.
+inline bool MetalZPDCountNoTargetDrawsOn() {
+  static const bool s_on = [] {
+    const char* value = std::getenv("XE_METAL_ZPD_COUNT_NO_TARGET_DRAWS");
+    return !(value && value[0] == '0' && !value[1]);
+  }();
+  return s_on;
+}
+
+// ATTRIBUTION DIAGNOSTICS (both default-off, log/route-filter only; neither
+// can alter behavior unless explicitly set).
+//
+// XE_METAL_MEMEXPORT_RASTER_ONLY=<hexbase>[,<hexbase>...]: with the raster
+// gate on, route ONLY producers whose destination base is in this list.
+// Bisects "which producer moved the image" one destination at a time, which
+// is the only way to attribute an image delta to a specific guest range
+// without guessing.
+inline const std::vector<uint32_t>& MemexportRasterOnlyBases() {
+  static const std::vector<uint32_t> s_bases = [] {
+    std::vector<uint32_t> bases;
+    const char* value = std::getenv("XE_METAL_MEMEXPORT_RASTER_ONLY");
+    if (!value || !value[0]) {
+      return bases;
+    }
+    const char* cursor = value;
+    while (*cursor) {
+      char* end = nullptr;
+      unsigned long parsed = std::strtoul(cursor, &end, 16);
+      if (end == cursor) {
+        break;
+      }
+      bases.push_back(uint32_t(parsed));
+      cursor = (*end == ',') ? end + 1 : end;
+    }
+    XELOGW("XE_METAL_MEMEXPORT_RASTER_ONLY: routing {} destination base(s)",
+           bases.size());
+    return bases;
+  }();
+  return s_bases;
+}
+
+// True when this destination base is admitted by the bisect filter (an empty
+// filter admits everything, so the default path is unchanged).
+inline bool MemexportRasterBaseAdmitted(uint32_t base_bytes) {
+  const std::vector<uint32_t>& bases = MemexportRasterOnlyBases();
+  if (bases.empty()) {
+    return true;
+  }
+  for (uint32_t base : bases) {
+    if (base == base_bytes) {
+      return true;
+    }
+  }
+  return false;
+}
+
+
+// XE_METAL_MEMEXPORT_RASTER_FAULT=<no-tess-range|undersize-tess-range>: fault
+// injection for the staleness backstop's own oracle. Default none. A safety
+// net never observed firing is not evidence of safety, and the only honest way
+// to observe this one is to break the mechanism it backs up.
+inline MetalMemexportRasterFault MemexportRasterFault() {
+  static const MetalMemexportRasterFault s_fault = [] {
+    const char* value = std::getenv("XE_METAL_MEMEXPORT_RASTER_FAULT");
+    MetalMemexportRasterFault fault = ParseMetalMemexportRasterFault(value);
+    if (fault != MetalMemexportRasterFault::kNone) {
+      XELOGW(
+          "XE_METAL_MEMEXPORT_RASTER_FAULT='{}': the consumer-range mutation "
+          "is deliberately broken -- the staleness backstop MUST fail closed",
+          value);
+    }
+    return fault;
+  }();
+  return s_fault;
+}
+
+
+
+// Concrete task-3.3 memexport destination-preparation target: forwards to the
+// existing SharedMemory::RequestRange the direct call site used before.
+class MetalMemexportPreparationTarget
+    : public metal::MemexportPreparationTarget {
+ public:
+  explicit MetalMemexportPreparationTarget(SharedMemory* shared_memory)
+      : shared_memory_(shared_memory) {}
+
+  bool RequestDestinationRange(uint32_t base, uint32_t length) override {
+    return shared_memory_ && shared_memory_->RequestRange(base, length);
+  }
+
+ private:
+  SharedMemory* shared_memory_;
+};
+
+// Concrete task-3.3 memexport GPU-write publication target: forwards to the
+// existing SharedMemory::RangeWrittenByGpu the direct call site used before.
+class MetalMemexportPublicationTarget
+    : public metal::MemexportPublicationTarget {
+ public:
+  explicit MetalMemexportPublicationTarget(SharedMemory* shared_memory)
+      : shared_memory_(shared_memory) {}
+
+  bool CanMarkRangeWrittenByGpu() const override {
+    return shared_memory_ != nullptr;
+  }
+
+  void MarkRangeWrittenByGpu(uint32_t base, uint32_t length) override {
+    // Clobber hunt (reopen 3.1): timeline of validity transitions on the
+    // watched range, same env as the upload watch.
+    const uint64_t s_watch = metal::GetMetalEnvFlags().upload_watch;
+    if (s_watch && base < s_watch + SharedMemory::UploadWatchLength() &&
+        base + length > s_watch) {
+      XELOGW("MetalUploadWatch MARK-GPU-WRITTEN {:08X}+{:X}", base, length);
+    }
+    shared_memory_->RangeWrittenByGpu(base, length);
+  }
+
+ private:
+  SharedMemory* shared_memory_;
+};
+
+
+inline bool MapPrimitiveType(xenos::PrimitiveType type, MTLPrimitiveType* out) {
+  switch (type) {
+    case xenos::PrimitiveType::kPointList:
+      *out = MTLPrimitiveTypePoint;
+      return true;
+    case xenos::PrimitiveType::kLineList:
+      *out = MTLPrimitiveTypeLine;
+      return true;
+    case xenos::PrimitiveType::kLineStrip:
+      *out = MTLPrimitiveTypeLineStrip;
+      return true;
+    case xenos::PrimitiveType::kTriangleList:
+      *out = MTLPrimitiveTypeTriangle;
+      return true;
+    case xenos::PrimitiveType::kTriangleStrip:
+      *out = MTLPrimitiveTypeTriangleStrip;
+      return true;
+    case xenos::PrimitiveType::kRectangleList:
+      // 3 guest vertices define a rectangle whose 4th corner (v3 = v0 + v2 - v1)
+      // the guest GPU synthesizes. IssueDraw expands rect-lists through MSC
+      // geometry emulation (the GS emits the true 4-corner rect) BEFORE reaching
+      // MapPrimitiveType, so this is only hit as the fallback when the device
+      // lacks mesh-shader support (or there's no pixel shader). Drawing 3 verts as
+      // one triangle covers only half the screen with degenerate UVs, so skip
+      // (render nothing) rather than draw garbage. See openspec
+      // reduce-apple-gpu-frametime handoff.
+      return false;
+    case xenos::PrimitiveType::kTriangleFan:
+      // No host triangle-fan primitive; IssueDraw expands it to a triangle list
+      // with a generated index buffer. Report the target host primitive here.
+      *out = MTLPrimitiveTypeTriangle;
+      return true;
+    default:
+      // Quads and patches need primitive-processor conversion or geometry
+      // emulation. Guest line loops are also intentionally not mapped here:
+      // PP3-auto maps only the shared processor's host kLineStrip result.
+      return false;
+  }
+}
+
+// SwapIndicesInto (guest index byte-swap into the host arena) and IsPp1Routable
+// (the routing predicate) are the shared production contracts, defined once in
+// metal_primitive_processor.h so the device-free conformance test exercises the
+// same code rather than a replica.
+
+
+
+}  // namespace
+
+namespace {
 uint32_t GeometryEmulationChunkVertices(IRRuntimePrimitiveType primitive,
                                         uint32_t vertex_size,
                                         uint32_t max_input_primitives,
@@ -2718,8 +3107,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         std::getenv("XE_METAL_INDEX_STALE_LOG") != nullptr;
     static const bool s_index_publish_gate = metal::ParseMetalEnvironmentFlag(
         std::getenv("XE_METAL_INDEX_PUBLISH_GATE"), true);
-    static const bool s_index_gate_verify =
-        std::getenv("XE_METAL_INDEX_GATE_VERIFY") != nullptr;
     // The same selection as the GPU index swap route below (unset: discrete
     // GPUs only; "0": none; anything else: every GPU).
     const int gpu_index_swap_mode =
@@ -2731,7 +3118,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         s_index_publish_gate && index_range_clear_of_producers &&
         index_clear_authority_sequence == memory_authority_sequence_;
     if (cpu_reads_indices && (s_index_ram_publish || s_index_stale_log) &&
-        (!gate_clear || s_index_gate_verify)) {
+        !gate_clear) {
       const metal::GuestRange& index_range = *index_dependency_range;
       const uint32_t index_bytes = uint32_t(index_range.length());
       {
@@ -2747,17 +3134,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         metal::ConsumerDecision index_decision =
             QueryPendingProducerDependencies(metal::ConsumerKind::kVertex,
                                              index_request);
-        if (gate_clear && !index_decision.selected.empty()) {
-          static std::atomic<uint64_t> s_gate_misses{0};
-          const uint64_t m = ++s_gate_misses;
-          if (m <= 1000 || (m & 1023) == 0) {
-            XELOGE(
-                "MetalIndexRamPublish GATE-MISS #{} swap#{} draw={} "
-                "index={:08X}+{:X} selected={}",
-                m, swap_count_, trace_draw_index_, index_range.start(),
-                index_bytes, index_decision.selected.size());
-          }
-        }
         if (!index_decision.selected.empty()) {
           if (s_index_stale_log) {
             // `differ`: index bytes where RAM (what the CPU swap reads) and
@@ -3100,7 +3476,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   const bool async_pipelines = MetalPipelineCache::AsyncPipelinesEnabled() &&
                                !trace_writer_.is_open() &&
                                !trace_playback_context() && !memexport_draw &&
-                               !use_geometry_emulation && !kDebugSolidFragment;
+                               !use_geometry_emulation;
   if (!async_pipelines && !pipeline_cache_->TranslateShader(*vs_translation)) {
     RecordDrawSkip(MetalDrawSkipReason::kTranslationFailure, "vs-translate");
     return true;
@@ -3550,14 +3926,8 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   if (memexport_draw) {
     // Vertex-only, rasterization disabled, zero attachments.
     pipeline = pipeline_cache_->GetOrCreateMemexportPipelineState(vs_translation);
-  } else if (kDebugSolidFragment) {
-    pipeline = GetDebugSolidPipeline(
-        static_cast<xe::ui::metal::MetalProvider*>(graphics_system_->provider())
-            ->device(),
-        vs_translation->metal_function(), debug_solid_fragment_,
-        debug_solid_pipelines_);
-  draw_trace_milestone("before-geometry-pipeline");
   } else if (use_geometry_emulation) {
+    draw_trace_milestone("before-geometry-pipeline");
     pipeline = pipeline_cache_->GetOrCreateGeometryPipelineState(
         vs_translation, ps_translation, geometry_type,
         DxbcShaderTranslator::Modification(vs_mod),
@@ -6832,18 +7202,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         encoder_stencil_ref_back_ = blend_stencil.stencil_reference_back;
       }
     }
-  }
-  if (kDebugSolidFragment) {
-    // Per-vertex-shader color so distinct draw types show as distinct regions:
-    // many colors = real structured scene geometry, one flat color = a single
-    // fullscreen quad covering everything.
-    uintptr_t p = reinterpret_cast<uintptr_t>(vs_translation->metal_function());
-    uint32_t h = uint32_t(p * 2654435761u);
-    float debug_color[4] = {0.2f + 0.8f * ((h & 0xFF) / 255.0f),
-                            0.2f + 0.8f * (((h >> 8) & 0xFF) / 255.0f),
-                            0.2f + 0.8f * (((h >> 16) & 0xFF) / 255.0f), 1.0f};
-    es.SetBytes(MetalEncodeStream::kStageFragment, debug_color,
-                sizeof(debug_color), 8);
   }
   __unsafe_unretained id<MTLBuffer> ab_buffer = (__bridge id<MTLBuffer>)ab_alloc.buffer;
   // Geometry emulation runs mesh-path pipelines (object + mesh stages), so

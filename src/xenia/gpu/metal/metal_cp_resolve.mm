@@ -13,6 +13,31 @@ namespace xe {
 namespace gpu {
 namespace metal {
 
+namespace {
+// A resolve joining a parent snapshot as a vertical strip: FindContainingSnapshot
+// gives the row of the strip's adjusted destination base, which draw_util
+// aligns down to a 32-row tile row, leaving the rest of the start row in the
+// destination offset. Adds that offset to strip_y; false (no join) for an x
+// offset, which is not a vertical strip. XE_METAL_STRIP_DEST_OFFSET=0 restores
+// joining at the base row.
+inline bool ApplyStripJoinDestOffset(const draw_util::ResolveInfo& resolve_info,
+                              uint32_t& strip_y) {
+  static const bool s_enabled = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_STRIP_DEST_OFFSET"), true);
+  if (!s_enabled) {
+    return true;
+  }
+  const auto& dest = resolve_info.copy_dest_coordinate_info;
+  if (dest.offset_x_div_8) {
+    return false;
+  }
+  strip_y += uint32_t(dest.offset_y_div_8) << 3;
+  return true;
+}
+
+
+}  // namespace
+
 // IssueCopy's diagnostic log switches, read once: getenv on every resolve
 // showed in the CP-thread profile (GTA IV on the Mac Pro).
 static bool IssueCopyWbGateLog() {

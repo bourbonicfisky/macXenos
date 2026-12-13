@@ -853,13 +853,6 @@ class MetalCommandProcessor : public CommandProcessor {
   uint32_t fb_ram_width_ = 0;
   uint32_t fb_ram_height_ = 0;
 
-  // Bring-up diagnostic: pair the real guest vertex function with a hardcoded
-  // solid-color fragment function to isolate vertex-side (positions/constants)
-  // from pixel-side (guest PS / textures). debug_solid_fragment_ is the shared
-  // id<MTLFunction>; pipelines are cached by guest vertex-function pointer.
-  void* debug_solid_fragment_ = nullptr;
-  std::unordered_map<void*, void*> debug_solid_pipelines_;
-
   // Set when at least one draw rendered into the RT this frame, so IssueSwap
   // presents the RT rather than the bring-up test pattern. Reset each swap.
   bool frame_has_render_ = false;

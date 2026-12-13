@@ -229,6 +229,86 @@ namespace metal {
 thread_local int tls_pacing_wait_site = -1;
 std::atomic<uint64_t> g_pacing_wait_site_ns[kPacingWaitSiteCount];
 
+namespace {
+// Bytes per pixel (per sample) an attachment of this MTLPixelFormat loads or
+// stores on a tile boundary. Combined depth/stencil counts its depth plane
+// here; the stencil plane is 1 byte and accounted separately (Apple GPUs store
+// the two planes apart, and Metal binds them apart).
+inline uint32_t AttachmentBytesPerPixel(MTLPixelFormat format) {
+  switch (format) {
+    case MTLPixelFormatA8Unorm:
+    case MTLPixelFormatR8Unorm:
+    case MTLPixelFormatR8Snorm:
+    case MTLPixelFormatR8Uint:
+    case MTLPixelFormatR8Sint:
+    case MTLPixelFormatStencil8:
+      return 1;
+    case MTLPixelFormatR16Unorm:
+    case MTLPixelFormatR16Snorm:
+    case MTLPixelFormatR16Uint:
+    case MTLPixelFormatR16Sint:
+    case MTLPixelFormatR16Float:
+    case MTLPixelFormatRG8Unorm:
+    case MTLPixelFormatRG8Snorm:
+    case MTLPixelFormatRG8Uint:
+    case MTLPixelFormatRG8Sint:
+    case MTLPixelFormatB5G6R5Unorm:
+    case MTLPixelFormatA1BGR5Unorm:
+    case MTLPixelFormatABGR4Unorm:
+    case MTLPixelFormatBGR5A1Unorm:
+    case MTLPixelFormatDepth16Unorm:
+      return 2;
+    case MTLPixelFormatRGBA16Unorm:
+    case MTLPixelFormatRGBA16Snorm:
+    case MTLPixelFormatRGBA16Uint:
+    case MTLPixelFormatRGBA16Sint:
+    case MTLPixelFormatRGBA16Float:
+    case MTLPixelFormatRG32Uint:
+    case MTLPixelFormatRG32Sint:
+    case MTLPixelFormatRG32Float:
+      return 8;
+    case MTLPixelFormatRGBA32Uint:
+    case MTLPixelFormatRGBA32Sint:
+    case MTLPixelFormatRGBA32Float:
+      return 16;
+    default:
+      // RGBA8/BGRA8 (+sRGB), RG16*, R32*, RGB10A2, RG11B10, RGB9E5,
+      // Depth32Float, Depth32Float_Stencil8 (depth plane).
+      return 4;
+  }
+}
+
+
+constexpr uint32_t kSystemViewEntryCount = 3;
+
+// Texture view slots: one per live host texture view (legacy cache entries,
+// shared-cache swizzle/sign views, render-target and resolve views). 4096 was
+// exhausted by GTA IV's streamed set once the shared route kept its textures
+// alive (every legacy lookup then untiled with no slot to keep the result:
+// 42 ms/frame); both caches shed LRU entries as the headroom goes, so the
+// size bounds the resident working set, not correctness. 16 bytes a slot.
+constexpr uint32_t kViewBindlessHeapSlots = 16384;
+// Unique samplers (one slot each, never evicted; the space is bounded by the
+// sampler parameters). D3D12's heap holds 2000 and rolls over; 256 was hit in
+// long sessions, turning every later new sampler into a skipped draw. Clamped
+// to the device's argument-buffer sampler limit at heap creation.
+constexpr uint32_t kSamplerBindlessHeapSlots = 2048;
+// Per-draw constants for a whole open submission must fit: a frame of ~10k
+// draws (NBA 2K11's arena light show) filled 32 MB inside one submission and
+// dropped ~700k draws a session (sysconst-alloc), since ArenaAllocate can only
+// wait for committed submissions.
+constexpr uint32_t kUploadArenaSize = 128u * 1024 * 1024;
+// XE_METAL_ARENA_SIZE=<bytes>: ring-stress override — a small ring forces
+// constant wrapping/reclaim pressure in trace replay, turning any ring
+// lifetime bug into a deterministic headless corruption vs the baselines.
+inline uint32_t UploadArenaSize() {
+  const char* v = std::getenv("XE_METAL_ARENA_SIZE");
+  return v ? uint32_t(strtoul(v, nullptr, 10)) : kUploadArenaSize;
+}
+
+
+}  // namespace
+
 MetalCommandProcessor::MetalCommandProcessor(
     MetalGraphicsSystem* graphics_system, kernel::KernelState* kernel_state)
     : CommandProcessor(graphics_system, kernel_state) {}
