@@ -19,6 +19,7 @@ endif()
 # Experimental native-Metal shader path (Apple only, opt-in).
 if(APPLE AND XENIA_GPU_METAL)
   add_subdirectory(metal)
+  add_subdirectory(benchmarks)
 endif()
 
 if(XENIA_BUILD_MISC)

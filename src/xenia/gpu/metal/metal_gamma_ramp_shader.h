@@ -49,10 +49,7 @@ static NSString* const kMetalGammaRampShader = @R"METAL(
     o.pos = float4(t * 2.0 - 1.0, 0.0, 1.0);
     return o;
   }
-  fragment float4 xe_gamma_fs(XeGammaVOut in [[stage_in]],
-                              texture2d<float> src [[texture(0)]],
-                              const device uint* ramp [[buffer(0)]]) {
-    float4 c = src.read(uint2(in.pos.xy));
+  inline float4 xe_gamma_apply(float4 c, const device uint* ramp) {
     uint ir = uint(c.r * 255.0 + 0.5);
     uint ig = uint(c.g * 255.0 + 0.5);
     uint ib = uint(c.b * 255.0 + 0.5);
@@ -60,6 +57,12 @@ static NSString* const kMetalGammaRampShader = @R"METAL(
                   float((ramp[ig] >> 10) & 0x3FFu) / 1023.0,
                   float( ramp[ib]        & 0x3FFu) / 1023.0,
                   1.0);
+  }
+  fragment float4 xe_gamma_fs(XeGammaVOut in [[stage_in]],
+                              texture2d<float> src [[texture(0)]],
+                              const device uint* ramp [[buffer(0)]]) {
+    float4 c = src.read(uint2(in.pos.xy));
+    return xe_gamma_apply(c, ramp);
   }
 )METAL";
 

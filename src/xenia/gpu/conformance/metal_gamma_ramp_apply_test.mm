@@ -25,9 +25,11 @@
 
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 #include "third_party/catch/include/catch.hpp"
+#include "xenia/gpu/benchmarks/metal_fused_present.h"
 #include "xenia/gpu/metal/metal_gamma_ramp_apply.h"
 #include "xenia/gpu/metal/metal_gamma_ramp_classify.h"
 #include "xenia/gpu/metal/metal_gamma_ramp_shader.h"
@@ -48,10 +50,11 @@ struct Rgba {
   }
 };
 
-// Runs the production shader over `pixels` with `table` and returns the result.
+// A swizzle selects the fused candidate. Otherwise run the production ramp.
 // Empty on device-unavailable so the caller can skip rather than fail.
 std::vector<Rgba> RunOnDevice(const std::vector<Rgba>& pixels,
-                              const std::vector<reg::DC_LUT_30_COLOR>& table) {
+                              const std::vector<reg::DC_LUT_30_COLOR>& table,
+                              std::optional<uint32_t> swizzle = {}) {
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) {
@@ -60,14 +63,16 @@ std::vector<Rgba> RunOnDevice(const std::vector<Rgba>& pixels,
     const uint32_t width = uint32_t(pixels.size());
     id<MTLCommandQueue> queue = [device newCommandQueue];
     NSError* err = nil;
-    id<MTLLibrary> lib = [device newLibraryWithSource:kShader
+    NSString* source = swizzle ? FusedPresentSource() : kShader;
+    id<MTLLibrary> lib = [device newLibraryWithSource:source
                                               options:nil
                                                 error:&err];
     REQUIRE(lib != nil);
     MTLRenderPipelineDescriptor* pd =
         [[MTLRenderPipelineDescriptor alloc] init];
     pd.vertexFunction = [lib newFunctionWithName:@"xe_gamma_vs"];
-    pd.fragmentFunction = [lib newFunctionWithName:@"xe_gamma_fs"];
+    NSString* fs = swizzle ? @"xe_fused_present" : @"xe_gamma_fs";
+    pd.fragmentFunction = [lib newFunctionWithName:fs];
     pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
     id<MTLRenderPipelineState> ps =
         [device newRenderPipelineStateWithDescriptor:pd error:&err];
@@ -80,11 +85,16 @@ std::vector<Rgba> RunOnDevice(const std::vector<Rgba>& pixels,
                                  mipmapped:NO];
     std_desc.usage = MTLTextureUsageShaderRead;
     std_desc.storageMode = MTLStorageModeShared;
+    if (swizzle) {
+      std_desc.textureType = MTLTextureType2DArray;
+    }
     id<MTLTexture> src = [device newTextureWithDescriptor:std_desc];
     [src replaceRegion:MTLRegionMake2D(0, 0, width, 1)
            mipmapLevel:0
+                 slice:0
              withBytes:pixels.data()
-           bytesPerRow:width * 4];
+           bytesPerRow:width * 4
+         bytesPerImage:width * 4];
 
     MTLTextureDescriptor* dst_desc = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -110,10 +120,14 @@ std::vector<Rgba> RunOnDevice(const std::vector<Rgba>& pixels,
     [enc setRenderPipelineState:ps];
     [enc setFragmentTexture:src atIndex:0];
     [enc setFragmentBuffer:ramp offset:0 atIndex:0];
+    if (swizzle) {
+      [enc setFragmentBytes:&*swizzle length:sizeof(uint32_t) atIndex:1];
+    }
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
     [cb commit];
     [cb waitUntilCompleted];
+    REQUIRE(cb.status == MTLCommandBufferStatusCompleted);
 
     std::vector<Rgba> out(width);
     [dst getBytes:out.data()
@@ -182,6 +196,30 @@ std::vector<Rgba> OracleOver(const std::vector<Rgba>& in,
 }
 
 }  // namespace
+
+TEST_CASE("Fused presentation swizzles before the standard ramp",
+          "[metal][gamma][swizzle][fused]") {
+  const auto table = AsymmetricTable();
+  auto pixels = AllLevelsGrey();
+  for (uint32_t i = 0; i < pixels.size(); ++i) {
+    pixels[i] = {uint8_t(i), uint8_t(255 - i), uint8_t(i ^ 0x55), uint8_t(i * 7)};
+  }
+  for (uint32_t swizzle : {0xA0Au, 0x688u, 0x123u, 0x9C2u}) {
+    CAPTURE(swizzle);
+    const auto got = RunOnDevice(pixels, table, swizzle);
+    if (got.empty()) {
+      WARN("No Metal device; skipping");
+      return;
+    }
+    auto expected = pixels;
+    for (auto& p : expected) {
+      const uint8_t channels[] = {p.r, p.g, p.b, p.a, 0, 255, 0, 255};
+      p = {channels[swizzle & 7], channels[(swizzle >> 3) & 7],
+           channels[(swizzle >> 6) & 7], 255};
+    }
+    REQUIRE(got == OracleOver(expected, table));
+  }
+}
 
 TEST_CASE("Device matches the CPU oracle for the seeded default ramp",
           "[metal][gamma][apply]") {
