@@ -3143,14 +3143,17 @@ TEST_CASE("Metal EDRAM authority preserves submission order and batches sources"
   CHECK(operations[0].start_tiles == 33u);
   CHECK(operations[0].end_tiles == 35u);
 
-  // Range clamping never emits an operation outside physical EDRAM.
+  // Ranges past kEdramTileCount wrap modulo physical EDRAM and never emit an
+  // operation outside [0, kEdramTileCount).
   tracker.MarkAttachment(kAttachmentA, xenos::kEdramTileCount - 2u,
                          xenos::kEdramTileCount + 10u, 10u);
   operations = tracker.SynchronizeCanonical(
       xenos::kEdramTileCount - 1u, xenos::kEdramTileCount + 20u, 11u);
-  REQUIRE(operations.size() == 1u);
+  REQUIRE(operations.size() == 2u);
   CHECK(operations[0].start_tiles == xenos::kEdramTileCount - 1u);
   CHECK(operations[0].end_tiles == xenos::kEdramTileCount);
+  CHECK(operations[1].start_tiles == 0u);
+  CHECK(operations[1].end_tiles == 10u);
 }
 
 // The 2.3 groundwork: run the canonical EDRAM pack/unpack against a REAL
