@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-252 Xbox Live Arcade games further down. Each one is started automatically,
+266 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-252 Xbox Live Arcade games are tested too, in the same way, with the same
+266 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -682,12 +682,26 @@ columns and the same build letters.
 | Pool Nation | A Free Play table | 60 <sup>i</sup> | – | – | – |  |
 | Portal: Still Alive | The first test chamber, at the first portal | 30 <sup>i</sup> | – | – | – |  |
 | PowerUp Forever | Pause menu over Arcade mode | 30 <sup>i</sup> | – | – | – |  |
+| Prince of Persia Classic | Dungeon level 1 | 60 <sup>i</sup> | – | – | – |  |
 | Prison Architect: Xbox 360 Edition | Prison Stories chapter 1, the canteen | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | Tested as the trial |
 | Puddle | Pause panel over Coffee Break | 60 <sup>i</sup> | – | – | – |  |
 | Putty Squad | The tutorial card over the Training Gym | 33 <sup>i</sup> | – | – | – | Runs at about 33 fps in the level rather than 30 |
 | Puzzle Arcade | The 35-piece jigsaw board (trial) | 50 <sup>i</sup> | – | – | – | Runs at 45-52 fps against its 60 cap |
 | PUZZLE BOBBLE Live! | Pause menu over zone A-1 | 60 <sup>i</sup> | – | – | – |  |
 | Puzzle Chronicles | The tutorial prompt over the village map | 600 <sup>i</sup> | – | – | – | Doesn't cap its own frame rate (see below) |
+| Puzzle Quest 2 | A Quick Battle board | 676 <sup>i</sup> | – | – | – | Doesn't cap its own frame rate (see below) |
+| Puzzle Quest: Challenge of the Warlords | An Instant Action battle board | 58 <sup>i</sup> | – | – | – | Some menus run at 30-55 fps |
+| Puzzle Quest: Galactrix | A Quick Battle board | 327 <sup>i</sup> | – | – | – | Doesn't cap its own frame rate (see below) |
+| Puzzlegeddon | The Basics tutorial board | 60 <sup>i</sup> | – | – | – |  |
+| QIX++ | Pause menu over Section 1 | 60 <sup>i</sup> | – | – | – |  |
+| Quake Arena Arcade | Pause menu over the training arena | 60 <sup>i</sup> | – | – | – | The arena is washed out (pinkish-white) |
+| Quantum Conundrum | The first room | 30 <sup>i</sup> | – | – | – |  |
+| Quarrel | A Quick Match, waiting for the player | 60 <sup>i</sup> | – | – | – |  |
+| Rainbow Islands: Towering Adventure! | Stage 1, the opening dialog | 60 <sup>i</sup> | – | – | – |  |
+| RAYSTORM HD | Pause menu over stage 1 | 60 <sup>i</sup> | – | – | – |  |
+| R.B.I. Baseball 14 | Bottom of the 1st, waiting for the pitch | 60 <sup>i</sup> | – | – | – |  |
+| R.I.P.D. The Game | Pause menu over the first match | 58 <sup>i</sup> | – | – | – | Play runs at 40-46 fps |
+| RISK: Factions | The campaign board | 30 <sup>i</sup> | – | – | – |  |
 | R-Type Dimensions | R-Type stage 1, in 3D | 43 <sup>a</sup> | 60 <sup>b</sup> | 41 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Rez HD | Pause menu over Area 1 | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | RISK | World Domination, a game between three computer players | 60 <sup>c</sup> | – | – | – | Tested as the trial |
