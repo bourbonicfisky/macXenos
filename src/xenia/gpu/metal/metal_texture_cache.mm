@@ -2316,43 +2316,40 @@ uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
     active_textures_.push_back(it->second.texture);
     return it->second.slot;
   }
-  if (RevalidateEnabled()) {
-    auto pk = parked_.find(key);
-    if (pk != parked_.end()) {
-      ParkedTexture parked = pk->second;
-      parked_.erase(pk);
-      // The write that parked it unwatched its region. Watch again BEFORE
-      // hashing: a store landing between the hash and the re-arm would match
-      // the old hash, fault nothing, and leave the stale texture adopted
-      // (Tiger Woods 14 / FIFA 16 glyph atlases lost single glyphs this way).
-      // A store after the re-arm queues an invalidation that parks it again.
-      if (!trace_playback_ && shared_memory_) {
-        shared_memory_->RequestWatchOnlyRange(parked.guest_base,
-                                              parked.guest_bytes);
-      }
-      const auto t0 = std::chrono::steady_clock::now();
-      const uint64_t now_hash =
-          HashGuestRegions(parked.guest_base, parked.guest_bytes,
-                           parked.mip_base, parked.mip_bytes);
-      census_revalidate_ns_ += uint64_t(
-          std::chrono::duration_cast<std::chrono::nanoseconds>(
-              std::chrono::steady_clock::now() - t0)
-              .count());
-      if (now_hash == parked.guest_hash) {
-        uint32_t slot = AllocateSlot();
-        if (slot) {
-          WriteSlotDescriptor(slot, parked.texture);
-          EmplaceEntry(key, Entry{parked.texture, slot, parked.guest_base, parked.guest_bytes,
-                                  parked.mip_base, parked.mip_bytes, parked.guest_hash});
-          active_textures_.push_back(parked.texture);
-          ++census_revalidated_;
-          return slot;
-        }
-      } else {
-        ++census_revalidate_changed_;
-      }
-      retired_textures_.emplace_back(RetireSubmission(), parked.texture);
+  if (auto pk = parked_.find(key); pk != parked_.end()) {
+    ParkedTexture parked = pk->second;
+    parked_.erase(pk);
+    // The write that parked it unwatched its region. Watch again BEFORE
+    // hashing: a store landing between the hash and the re-arm would match
+    // the old hash, fault nothing, and leave the stale texture adopted
+    // (Tiger Woods 14 / FIFA 16 glyph atlases lost single glyphs this way).
+    // A store after the re-arm queues an invalidation that parks it again.
+    if (!trace_playback_ && shared_memory_) {
+      shared_memory_->RequestWatchOnlyRange(parked.guest_base,
+                                            parked.guest_bytes);
     }
+    const auto t0 = std::chrono::steady_clock::now();
+    const uint64_t now_hash =
+        HashGuestRegions(parked.guest_base, parked.guest_bytes,
+                         parked.mip_base, parked.mip_bytes);
+    census_revalidate_ns_ += uint64_t(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - t0)
+            .count());
+    if (now_hash == parked.guest_hash) {
+      uint32_t slot = AllocateSlot();
+      if (slot) {
+        WriteSlotDescriptor(slot, parked.texture);
+        EmplaceEntry(key, Entry{parked.texture, slot, parked.guest_base, parked.guest_bytes,
+                                parked.mip_base, parked.mip_bytes, parked.guest_hash});
+        active_textures_.push_back(parked.texture);
+        ++census_revalidated_;
+        return slot;
+      }
+    } else {
+      ++census_revalidate_changed_;
+    }
+    retired_textures_.emplace_back(RetireSubmission(), parked.texture);
   }
   // Signed twin. A shader's signed and unsigned bindings of one texture key
   // apart, and the legacy path untiled the same guest bytes once per key
@@ -2584,9 +2581,7 @@ uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
   // stale texture was re-adopted for good.
   bool base_hash_ok = false;
   const uint64_t base_hash =
-      RevalidateEnabled()
-          ? HashGuestBase(base, watched_base_bytes, &base_hash_ok)
-          : 0;
+      HashGuestBase(base, watched_base_bytes, &base_hash_ok);
 
   // Untile / copy into a linear block-major staging buffer (host byte order).
   // Rows are independent — run them concurrently: stage-3 re-uploads big
@@ -4071,7 +4066,7 @@ uint32_t MetalTextureCache::InvalidateRange(uint32_t base, uint32_t length,
     // Retire, don't free: in-flight draws may still reference the texture
     // (bindless) and the slot; both drain once the submissions encoded
     // against them complete.
-    if (RevalidateEnabled() && e.guest_hash && e.texture) {
+    if (e.guest_hash && e.texture) {
       ParkEvictedEntry(it->first, e);
     } else {
       retired_textures_.emplace_back(RetireSubmission(), e.texture);
@@ -4082,63 +4077,24 @@ uint32_t MetalTextureCache::InvalidateRange(uint32_t base, uint32_t length,
     ++binding_generation_;
     return cache_.erase(it);
   };
-  if (InvalidationIndexEnabled()) {
-    // Candidates: every key filed under a bucket the invalidation touches.
-    std::vector<uint64_t> candidates;
-    if (!entry_buckets_.empty()) {
-      const uint32_t bucket_first = uint32_t(invalidation->start() >> kEntryBucketShift);
-      const uint32_t bucket_last = uint32_t((invalidation->end() - 1) >> kEntryBucketShift);
-      for (uint32_t b = bucket_first; b <= bucket_last; ++b) {
-        const std::vector<uint64_t>& keys = entry_buckets_[b];
-        candidates.insert(candidates.end(), keys.begin(), keys.end());
-      }
-      if (bucket_first != bucket_last) {
-        std::sort(candidates.begin(), candidates.end());
-        candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
-      }
+  // Candidates: every key filed under a bucket the invalidation touches.
+  std::vector<uint64_t> candidates;
+  if (!entry_buckets_.empty()) {
+    const uint32_t bucket_first = uint32_t(invalidation->start() >> kEntryBucketShift);
+    const uint32_t bucket_last = uint32_t((invalidation->end() - 1) >> kEntryBucketShift);
+    for (uint32_t b = bucket_first; b <= bucket_last; ++b) {
+      const std::vector<uint64_t>& keys = entry_buckets_[b];
+      candidates.insert(candidates.end(), keys.begin(), keys.end());
     }
-    static const bool s_verify = std::getenv("XE_METAL_TEX_INVAL_INDEX_VERIFY") != nullptr;
-    if (s_verify) {
-      std::vector<uint64_t> scanned, indexed;
-      for (const auto& [key, e] : cache_) {
-        if (overlaps_entry(e)) {
-          scanned.push_back(key);
-        }
-      }
-      for (uint64_t key : candidates) {
-        auto it = cache_.find(key);
-        if (it != cache_.end() && overlaps_entry(it->second)) {
-          indexed.push_back(key);
-        }
-      }
-      std::sort(scanned.begin(), scanned.end());
-      std::sort(indexed.begin(), indexed.end());
-      ++inval_index_verify_calls_;
-      if (scanned != indexed) {
-        if (inval_index_verify_mismatches_++ < 16) {
-          XELOGW("MetalTexInvalIndexVerify MISMATCH {:08X}+{:X}: scan={} "
-                 "index={}",
-                 base, length, scanned.size(), indexed.size());
-        }
-      }
-      if ((inval_index_verify_calls_ & 4095) == 0) {
-        XELOGI("MetalTexInvalIndexVerify: calls={} mismatches={}", inval_index_verify_calls_,
-               inval_index_verify_mismatches_);
-      }
+    if (bucket_first != bucket_last) {
+      std::sort(candidates.begin(), candidates.end());
+      candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
     }
-    for (uint64_t key : candidates) {
-      auto it = cache_.find(key);
-      if (it != cache_.end() && overlaps_entry(it->second)) {
-        evict(it);
-      }
-    }
-  } else {
-    for (auto it = cache_.begin(); it != cache_.end();) {
-      if (overlaps_entry(it->second)) {
-        it = evict(it);
-      } else {
-        ++it;
-      }
+  }
+  for (uint64_t key : candidates) {
+    auto it = cache_.find(key);
+    if (it != cache_.end() && overlaps_entry(it->second)) {
+      evict(it);
     }
   }
   if (scope == InvalidationScope::kAllRepresentations) {
@@ -4183,14 +4139,6 @@ uint32_t MetalTextureCache::InvalidateRange(uint32_t base, uint32_t length,
   return evicted;
 }
 
-bool MetalTextureCache::InvalidationIndexEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_TEX_INVAL_INDEX");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
 namespace {
 // Calls fn(bucket) once for each 1 MiB bucket an entry's base or mip range
 // covers (a bucket shared by both ranges is visited once).
@@ -4220,9 +4168,6 @@ void ForEachEntryBucket(uint32_t guest_base, uint32_t guest_bytes, uint32_t mip_
 }  // namespace
 
 void MetalTextureCache::IndexEntry(uint64_t key, const Entry& entry) {
-  if (!InvalidationIndexEnabled()) {
-    return;
-  }
   if (entry_buckets_.empty()) {
     entry_buckets_.resize(kEntryBucketCount);
   }
@@ -4231,7 +4176,7 @@ void MetalTextureCache::IndexEntry(uint64_t key, const Entry& entry) {
 }
 
 void MetalTextureCache::UnindexEntry(uint64_t key, const Entry& entry) {
-  if (!InvalidationIndexEnabled() || entry_buckets_.empty()) {
+  if (entry_buckets_.empty()) {
     return;
   }
   ForEachEntryBucket(entry.guest_base, entry.guest_bytes, entry.mip_base, entry.mip_bytes,
@@ -4259,18 +4204,7 @@ void MetalTextureCache::EmplaceEntry(uint64_t key, const Entry& entry) {
   }
 }
 
-bool MetalTextureCache::SlotLruEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_TEX_SLOT_LRU");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
 void MetalTextureCache::EnforceSlotHeadroom() {
-  if (!SlotLruEnabled()) {
-    return;
-  }
   const size_t never_allocated =
       view_heap_slots_ > next_slot_ ? size_t(view_heap_slots_ - next_slot_) : 0;
   const size_t available = never_allocated + free_slots_.size();
@@ -4302,7 +4236,7 @@ void MetalTextureCache::EnforceSlotHeadroom() {
     const Entry& e = it->second;
     // Same retirement as an invalidation: in-flight draws may still read the
     // texture and the slot until the encoding submission completes.
-    if (RevalidateEnabled() && e.guest_hash && e.texture) {
+    if (e.guest_hash && e.texture) {
       ParkEvictedEntry(it->first, e);
     } else {
       retired_textures_.emplace_back(RetireSubmission(), e.texture);
@@ -4319,14 +4253,6 @@ void MetalTextureCache::EnforceSlotHeadroom() {
            "entries (total {}, cache {})",
            available, pending, want, lru_evictions_, cache_.size());
   }
-}
-
-bool MetalTextureCache::RevalidateEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_TEX_REVALIDATE");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
 }
 
 void MetalTextureCache::VerifyCachedAgainstGuest(uint64_t swap) {
