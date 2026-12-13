@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-284 Xbox Live Arcade games further down. Each one is started automatically,
+304 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-284 Xbox Live Arcade games are tested too, in the same way, with the same
+304 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -529,6 +529,7 @@ columns and the same build letters.
 | Bloodforge | At first control, after the intro | – | – | 30 <sup>i</sup> | – |  |
 | BloodRayne: Betrayal | Chapter 1, the graveyard | – | – | 60 <sup>i</sup> | – |  |
 | Bloody Good Time | Arcade Mode, round 1 | – | – | 30 <sup>i</sup> | – |  |
+| The Bluecoats: North vs South | The 1861 campaign map | – | 710 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
 | Bomberman Battlefest | Pause menu over Battle round 1 | – | – | 60 <sup>i</sup> | – |  |
 | Bomberman LIVE | Pause menu over a Classic round | – | – | 60 <sup>i</sup> | – |  |
 | Boogie Bunnies | The level 1 tutorial hint | – | – | 60 <sup>i</sup> | – |  |
@@ -571,6 +572,7 @@ columns and the same build letters.
 | Crystal Quest | Wave 1 | – | – | 60 <sup>i</sup> | – | One of two test runs averaged 56 fps |
 | Cyberball 2072 | A Rookie League match | – | – | 60 <sup>i</sup> | – |  |
 | Daytona USA | Pause menu over a Beginner race | – | – | 60 <sup>i</sup> | – |  |
+| DeathSpank: The Baconing | The throne-room hub | – | 30 <sup>i</sup> | – | – |  |
 | DeathSpank: Thongs of Virtue | The prison camp kitchen | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Dragon's Lair | Pause menu over the game | – | – | – | 60 <sup>i</sup> |  |
 | Dream Chronicles | The first dream room, under the tutorial dialog | – | – | – | 30 <sup>i</sup> |  |
@@ -591,7 +593,9 @@ columns and the same build letters.
 | Enclevement Experiment | Round 1 instructions | – | – | – | 60 <sup>i</sup> |  |
 | EXIT | The training stage | – | – | – | 60 <sup>i</sup> |  |
 | EXIT 2 | The training stage | – | – | – | 60 <sup>i</sup> |  |
+| The Expendables 2 Videogame | Chapter 1, after the helicopter insertion | – | 30 <sup>i</sup> | – | – |  |
 | Fable II Pub Games | The Fortune's Tower tutorial betting step | – | – | – | 60 <sup>i</sup> |  |
+| The Fancy Pants Adventures | A Local Game, the opening room | – | 60 <sup>i</sup> | – | – |  |
 | Far Cry 3: Blood Dragon | After the landing, under the first tutorial box | – | – | – | 30 <sup>i</sup> |  |
 | Far Cry Classic | Training, in the dark bunker tunnel | – | – | – | 30 <sup>i</sup> | The Training load hung once in 4 runs |
 | Feeding Frenzy | Stage 1, the angelfish idle | – | – | – | 60 <sup>i</sup> | A black box covers the HUD left of the score |
@@ -632,10 +636,12 @@ columns and the same build letters.
 | The King of Fighters 2002 Unlimited Match | Team Play, a CPU vs CPU team match | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | KOF SKY STAGE | Pause menu over stage 1 | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Lara Croft and the Guardian of Light | The Temple of Light entrance, the first bomb prompt | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
+| The Legend of Korra | The Spirit World tutorial fight | – | 60 <sup>i</sup> | – | – |  |
 | Marvel Puzzle Quest: Dark Reign | The first match board | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> |  |
 | Marvel vs. Capcom Origins | Arcade mode, pause menu over the first fight | 60 <sup>i</sup> | – | – | – |  |
 | Masquerade: The Baubles of Doom | Medium, the town square after the opening movie | 60 <sup>i</sup> | – | – | – |  |
 | Matt Hazard: Blood Bath and Beyond | The Hate Boat, the pool deck | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
+| The Maw | The crash site | – | 30 <sup>i</sup> | – | – |  |
 | Max: The Curse of Brotherhood | New game, Max on the canyon ledge | 30 <sup>i</sup> | – | – | – |  |
 | Mega Man 10 | Solar Man's stage, the first room | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | Tested as the trial |
 | Mercury Hg | Discovery Mode, the tutorial board | 60 <sup>i</sup> | – | – | – |  |
@@ -746,10 +752,24 @@ columns and the same build letters.
 | Super Time Force | The HQ dialog after the intro | – | 60 <sup>i</sup> | – | – |  |
 | Swarm | Level 1, the swarm idle at the start | – | 60 <sup>i</sup> | – | – |  |
 | Switchball | Sky World level 1, the ball at rest | – | 27 <sup>i</sup> | – | – | Runs at about 27 fps on every screen |
+| Syberia | The Valadilene inn lobby, the first room | – | 60 <sup>i</sup> | – | – |  |
+| Syberia II | The train compartment, the first room | – | 60 <sup>i</sup> | – | – |  |
+| Takedown: Red Sabre | The Killhouse training mission | – | 30 <sup>i</sup> | – | – | The loading screen is corrupted |
+| Tales from Space: Mutant Blobs Attack | Level 1, the dorm room | – | 60 <sup>i</sup> | – | – |  |
+| Tales from the Borderlands | The main menu over the desert scene | – | 30 <sup>i</sup> | – | – |  |
+| Tecmo Bowl Throwback | Pause menu over a Preseason game | – | 60 <sup>i</sup> | – | – |  |
 | Teenage Mutant Ninja Turtles 1989 Arcade | Pause menu over Scene 1 | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
+| Teenage Mutant Ninja Turtles: Out of the Shadows | The Prelude, April's warehouse loft | – | 30 <sup>i</sup> | – | – |  |
+| Teenage Mutant Ninja Turtles: Turtles in Time Re-Shelled | Story scene 1, Big Apple 3 AM | – | 183 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
+| Tempest | Pause menu over Evolved wave 1 | – | 60 <sup>i</sup> | – | – |  |
+| Tetris Splash | The Marathon tutorial board | – | 567 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
+| Texas Cheat'em | Pause menu over a Career match | – | 60 <sup>i</sup> | – | – |  |
+| Texas Hold 'em | A Tournament table | – | 60 <sup>i</sup> | – | – | Standard Game stops responding after the bankroll summary |
+| TNT Racers | Pause menu over the tutorial race | – | 60 <sup>i</sup> | – | – | About 15 s of white frames at start-up |
 | Trials Evolution | First career event, on the start ramp | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Trials Fusion | Training Program 1, at the start line | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | A flat brown patch covers part of the track, and white specks show along some edges |
 | Trials HD | Tutorial track, at the start gate | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
+| TRON | Pause menu over the first stage | – | 60 <sup>i</sup> | – | – | The arcade game itself runs at about 30 fps |
 | Virtua Fighter 2 | Pause menu over the first Arcade fight | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 | Virtual-On Oratorio Tangram | Observer mode CPU match, paused | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> |  |
 
