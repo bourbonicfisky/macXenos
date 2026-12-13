@@ -5,7 +5,7 @@
 > **Multiplayer:** for games played together between Macs on a local network, see the [System Link compatibility list](system_link_compatibility.md).
 
 These are the games macXenos is tested with regularly: 407 of them, plus the
-233 Xbox Live Arcade games further down. Each one is started automatically,
+252 Xbox Live Arcade games further down. Each one is started automatically,
 played to the point shown with a scripted controller, and measured. The four
 columns are four Macs: a base M4 Mac mini, an M4 Pro MacBook Pro, an M1 Max
 MacBook Pro with 32 GB and an M5 Max Mac Studio, all at the original
@@ -463,7 +463,7 @@ smoother.
 
 ## Xbox Live Arcade
 
-233 Xbox Live Arcade games are tested too, in the same way, with the same
+252 Xbox Live Arcade games are tested too, in the same way, with the same
 columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | Notes |
@@ -530,12 +530,31 @@ columns and the same build letters.
 | BloodRayne: Betrayal | Chapter 1, the graveyard | – | – | 60 <sup>i</sup> | – |  |
 | Bloody Good Time | Arcade Mode, round 1 | – | – | 30 <sup>i</sup> | – |  |
 | Bomberman Battlefest | Pause menu over Battle round 1 | – | – | 60 <sup>i</sup> | – |  |
+| Bomberman LIVE | Pause menu over a Classic round | – | – | 60 <sup>i</sup> | – |  |
+| Boogie Bunnies | The level 1 tutorial hint | – | – | 60 <sup>i</sup> | – |  |
+| Boom Boom Rocket | The Visualizer city fly-around | – | – | 60 <sup>i</sup> | – |  |
+| Braid | World 2, Tim by the entry door | – | – | 60 <sup>i</sup> | – |  |
 | Brain Challenge | Brain Test, the Balance rule demo | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | Tested as the trial |
 | Brothers: A Tale of Two Sons | The village lane at dusk | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Bubble Bobble Neo! | Pause menu over round 1 | – | – | 60 <sup>i</sup> | – |  |
+| Buku Numeros | A Casual puzzle board | – | – | 60 <sup>i</sup> | – |  |
+| Buku Sudoku | A Casual puzzle board | – | – | 60 <sup>i</sup> | – |  |
+| BurgerTime World Tour | Level 1, the chef idle | – | – | 30 <sup>i</sup> | – |  |
 | Call of Duty Classic | Camp Toccoa, the training ground | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> |  |
 | Call of Juarez: Gunslinger | Episode 1, the road by the ruined barn | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> |  |
+| Capcom Arcade Cabinet | The Black Tiger attract loop | – | – | 60 <sup>i</sup> | – |  |
+| Carcassonne | The first turn of a Basic Game | – | – | 60 <sup>i</sup> | – |  |
 | Castle Crashers | The castle bar, after the opening cutscene | 55 <sup>b</sup> | 56 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> | Runs a little under its 60 limit, not yet explained |
+| Castle of Illusion | Level 1, Mickey by the gate | – | – | 30 <sup>i</sup> | – |  |
+| CastleStorm | The first mission's ballista tutorial | – | – | 60 <sup>i</sup> | – |  |
+| Castlevania: Harmony of Despair | Chapter 1, the castle view | – | – | 60 <sup>i</sup> | – |  |
+| Castlevania: Lords of Shadow – Mirror of Fate HD | The prologue's first encounter | – | – | 32 <sup>i</sup> | – | Runs at about 32 fps rather than 30 |
+| Catan | Board setup, placing the first settlement | – | – | 229 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| CellFactor: Psychokinetic Wars | The tutorial arena | – | – | 60 <sup>i</sup> | – |  |
+| Centipede & Millipede | The Centipede Evolved attract loop | – | – | 60 <sup>i</sup> | – |  |
+| Chessmaster LIVE | An Instant Game on the 3D board | – | – | 60 <sup>i</sup> | – |  |
+| Child of Light | Chapter 1, Aurora in the dark forest | – | – | 60 <sup>i</sup> | – |  |
+| Crystal Defenders | The first tutorial card | – | – | 60 <sup>i</sup> | – |  |
 | DeathSpank: Thongs of Virtue | The prison camp kitchen | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> |  |
 | Dragon's Lair | Pause menu over the game | – | – | – | 60 <sup>i</sup> |  |
 | Dream Chronicles | The first dream room, under the tutorial dialog | – | – | – | 30 <sup>i</sup> |  |
