@@ -236,6 +236,19 @@ class MetalCommandProcessor : public CommandProcessor {
   bool IssueDraw(xenos::PrimitiveType prim_type, uint32_t index_count,
                  IndexBufferInfo* index_buffer_info,
                  bool major_mode_explicit) override;
+  struct DrawContext;
+  struct FetchRouteCacheEntry;
+  const FetchRouteCacheEntry& GetDrawFetchRoute(uint32_t fc, bool is_signed);
+  void DrawTraceMilestone(const char* where) const;
+  bool IssueDrawPrepareShadersAndPrimitive(DrawContext& d);
+  bool IssueDrawPrepareTargetsAndMemexport(DrawContext& d);
+  bool IssueDrawPrepareVertexAndIndexMemory(DrawContext& d);
+  bool IssueDrawPrepareRenderTargetsAndPipeline(DrawContext& d);
+  bool IssueDrawRouteTextures(DrawContext& d);
+  bool IssueDrawPreparePrimitivesAndEncoder(DrawContext& d);
+  bool IssueDrawMarshalConstants(DrawContext& d);
+  bool IssueDrawBindDescriptorsAndTessellate(DrawContext& d);
+  bool IssueDrawBindResourcesAndEmit(DrawContext& d);
   bool IssueCopy() override;
   struct ColorResolveWritebackContext;
   struct DepthResolveWritebackContext;
