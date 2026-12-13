@@ -9,6 +9,7 @@
 
 #include "xenia/gpu/metal/metal_shared_memory.h"
 
+#include "xenia/gpu/metal/metal_env_flags.h"
 #include "xenia/gpu/metal/metal_lazy_publication.h"
 
 #include <algorithm>
@@ -1262,10 +1263,7 @@ bool MetalSharedMemory::UploadRanges(
       // Clobber hunt (reopen 3.1, XE_METAL_UPLOAD_WATCH=<hex base>): name
       // every upload that copies guest RAM over a watched buffer range —
       // the confirmed mechanism that destroys GPU-current resolve content.
-      static const uint64_t s_upload_watch = [] {
-        const char* v = std::getenv("XE_METAL_UPLOAD_WATCH");
-        return v ? strtoull(v, nullptr, 16) : 0ull;
-      }();
+      const uint64_t s_upload_watch = metal::GetMetalEnvFlags().upload_watch;
       if (s_upload_watch &&
           upload_start < s_upload_watch + SharedMemory::UploadWatchLength() &&
           upload_start + upload_length > s_upload_watch) {
@@ -1318,10 +1316,7 @@ bool MetalSharedMemory::UploadRanges(
         // XE_METAL_LINEAGE=<base hex>: every upload covering the watched base
         // reports whether it copies the base's bytes (RAM over the buffer) or
         // skips them as a pending GPU-current span, with both words.
-        static const uint32_t s_lineage_base = [] {
-          const char* v = std::getenv("XE_METAL_LINEAGE");
-          return v ? uint32_t(strtoul(v, nullptr, 16)) : 0u;
-        }();
+        const uint32_t s_lineage_base = metal::GetMetalEnvFlags().lineage_base;
         if (s_lineage_base && s_lineage_base >= upload_start &&
             s_lineage_base < upload_start + upload_length) {
           bool copies_base = false;

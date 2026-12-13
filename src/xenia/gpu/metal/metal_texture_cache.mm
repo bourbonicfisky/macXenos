@@ -10,6 +10,7 @@
 #include "xenia/gpu/metal/metal_texture_cache.h"
 #include "xenia/gpu/metal/metal_draw_resolution_scale.h"
 #include "xenia/gpu/metal/metal_edram_authority.h"
+#include "xenia/gpu/metal/metal_env_flags.h"
 #include "xenia/gpu/metal/metal_exact_cover_predicate.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/metal/metal_fetch_constant_type.h"
@@ -232,11 +233,7 @@ FormatPlan PlanForFormat(xenos::TextureFormat format, bool bc_supported,
       // expansion takes the mipped ones). Unserved there until 2026-11-06:
       // Fable II 20.7 fps on the Radeon Pro 580X. XE_METAL_TEX_1555=0
       // restores the unserved plan on every GPU.
-      static const bool s_1555 = [] {
-        const char* v = std::getenv("XE_METAL_TEX_1555");
-        return !(v && v[0] == '0' && !v[1]);
-      }();
-      if (!s_1555) {
+      if (!GetMetalEnvFlags().tex_1555) {
         return {false, false, 0, 0, 0, MTLPixelFormatInvalid};
       }
       if (!packed16_supported) {
@@ -401,7 +398,7 @@ MetalTextureCache::MetalTextureCache(void* device, Memory* memory,
   // XE_METAL_PACKED16_FALLBACK=1 takes the non-Apple path on Apple GPUs too
   // (to check the CPU expansion against the native format).
   packed16_supported_ = [mtl_device supportsFamily:MTLGPUFamilyApple1] &&
-                        !std::getenv("XE_METAL_PACKED16_FALLBACK");
+                        !GetMetalEnvFlags().packed16_fallback;
   if (shared_memory_) {
     shared_memory_watch_ = shared_memory_->RegisterGlobalWatch(
         SharedMemoryGlobalWatchCallback, this);
@@ -834,10 +831,7 @@ void MetalTextureCache::QueueInvalidation(uint32_t address_first,
   }
   // XE_METAL_LINEAGE=<base>: who queues invalidations over the watched base
   // (the thread, and whether a draw latch deferred it).
-  static const uint32_t s_lineage_queue = [] {
-    const char* v = std::getenv("XE_METAL_LINEAGE");
-    return v ? uint32_t(strtoul(v, nullptr, 16)) : 0u;
-  }();
+  const uint32_t s_lineage_queue = GetMetalEnvFlags().lineage_base;
   if (s_lineage_queue && s_lineage_queue >= address_first &&
       s_lineage_queue <= address_last) {
     char thread_name[64] = {};
@@ -894,8 +888,7 @@ void MetalTextureCache::DrainPendingInvalidations() {
     pending_invalidations_nonempty_.store(false, std::memory_order_relaxed);
   }
   uint32_t evicted = 0;
-  static const bool s_census =
-      std::getenv("XE_METAL_UNTILE_TIMING") != nullptr;
+  const bool s_census = GetMetalEnvFlags().untile_timing;
   for (const auto& range : invalidations) {
     uint32_t n = InvalidateRange(range.first, range.second,
                                  InvalidationScope::kAllRepresentations,
@@ -923,11 +916,7 @@ void MetalTextureCache::DrainPendingInvalidations() {
 // so the whole Frame-N-resolve -> RAM-scatter -> Frame-N+1-fetch chain is
 // visible in one run and the failing edge is identified (not iterated visually).
 static uint32_t xe_lineage_base() {
-  static uint32_t b = [] {
-    const char* v = std::getenv("XE_METAL_LINEAGE");
-    return v ? uint32_t(strtoul(v, nullptr, 16)) : 0u;
-  }();
-  return b;
+  return GetMetalEnvFlags().lineage_base;
 }
 static uint32_t xe_lineage_fnv(const void* p, size_t n) {
   const uint8_t* b = static_cast<const uint8_t*>(p);
@@ -1026,10 +1015,7 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
     ResolvedFetchServiceInputs* out) const {
   // Stage 3 is DEFAULT ON (XE_METAL_STAGE3=0 disables) — keep in sync with
   // the writeback-cap reader in metal_command_processor.mm.
-  static const bool s_stage3 = [] {
-    const char* v = std::getenv("XE_METAL_STAGE3");
-    return !v || v[0] != '0';
-  }();
+  const bool s_stage3 = GetMetalEnvFlags().stage3;
   static const bool s_color_bridge =
       !s_stage3 || std::getenv("XE_METAL_COLOR_BRIDGE") != nullptr;
   static const bool s_tip_ram_fetch =
@@ -1101,12 +1087,10 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
         std::getenv("XE_METAL_SCALED_COVER_EXPAND"), true);
     const bool fetch_is_rgba16_float =
         ScaledCoverRGBA16FloatFormat(fetch.format, s_expand_cover);
-    static const bool s_packed_cover = ParseMetalEnvironmentFlag(
-        std::getenv("XE_METAL_SCALED_PACKED_COLOR"), true);
-    static const bool s_16bit_cover = ParseMetalEnvironmentFlag(
-        std::getenv("XE_METAL_SCALED_16BIT_COLOR"), true);
-    static const bool s_ext_fmt_cover = ParseMetalEnvironmentFlag(
-        std::getenv("XE_METAL_SCALED_COVER_EXTENDED_FMT"), true);
+    const auto& env = GetMetalEnvFlags();
+    const bool s_packed_cover = env.scaled_packed_color;
+    const bool s_16bit_cover = env.scaled_16bit_color;
+    const bool s_ext_fmt_cover = env.scaled_cover_extended_fmt;
     static const bool s_aligned_pitch_cover = ParseMetalEnvironmentFlag(
         std::getenv("XE_METAL_SCALED_COVER_ALIGNED_PITCH"), true);
     const bool fetch_is_packed_color =
@@ -1263,8 +1247,8 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
     // Scaled raw packed D24S8/D24FS8 RGBA8Unorm companion for depth resolves
     // fetched as k_8_8_8_8 color (e.g. Far Cry 3 / GTA IV depth+stencil
     // restores). XE_METAL_SCALED_RAW_DEPTH_COVER=0 restores 1x RAM.
-    static const bool s_scaled_raw_depth_cover = ParseMetalEnvironmentFlag(
-        std::getenv("XE_METAL_SCALED_RAW_DEPTH_COVER"), true);
+    const bool s_scaled_raw_depth_cover =
+        GetMetalEnvFlags().scaled_raw_depth_cover;
     if (s_scaled_raw_depth_cover && rt.is_depth && rt.raw_depth_texture &&
         fetch.format == xenos::TextureFormat::k_8_8_8_8) {
       scaled.from_raw_depth = true;
@@ -2419,8 +2403,7 @@ uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
   // shared-route eligibility reads, so a table entry that does not engage
   // can be attributed (RDR 2026-10-04).
   {
-    static const bool s_untile_diag =
-        std::getenv("XE_METAL_UNTILE_TIMING") != nullptr;
+    const bool s_untile_diag = GetMetalEnvFlags().untile_timing;
     // Unique by (base, level range, signedness), bounded.
     static std::set<uint64_t> s_4444_shapes;
     // XE_METAL_UNTILE_TIMING=1: the first resolve-backed (or 4:4:4:4)
@@ -2478,8 +2461,7 @@ uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
       cache->untile_total_count_ += 1;
     }
   };
-  static const bool s_untile_timing =
-      std::getenv("XE_METAL_UNTILE_TIMING") != nullptr;
+  const bool s_untile_timing = GetMetalEnvFlags().untile_timing;
   std::optional<UntileTimingScope> untile_timing_scope;
   if (s_untile_timing) {
     const bool resolve_backed =
@@ -3002,8 +2984,7 @@ uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
     // content test must not change valid texture semantics, so it is confined
     // to playback. XE_METAL_MIP_ZERO_GUARD_LIVE=1 restores the previous
     // content-based demotion everywhere (exact rollback).
-    static const bool s_zero_guard_live =
-        std::getenv("XE_METAL_MIP_ZERO_GUARD_LIVE") != nullptr;
+    const bool s_zero_guard_live = GetMetalEnvFlags().mip_zero_guard_live;
     const uint32_t* probe = reinterpret_cast<const uint32_t*>(
         memory_->TranslatePhysical(mip_addr));
     if (!probe) {
@@ -4070,8 +4051,7 @@ uint32_t MetalTextureCache::InvalidateRange(uint32_t base, uint32_t length,
     return 0;
   }
   uint32_t evicted = 0;
-  static const bool s_census =
-      std::getenv("XE_METAL_UNTILE_TIMING") != nullptr;
+  const bool s_census = GetMetalEnvFlags().untile_timing;
   InvalidationSiteBucket* census = nullptr;
   if (s_census) {
     census = &inval_census_[site ? site : "other"];

@@ -31,6 +31,7 @@
 #include "xenia/gpu/metal/metal_command_processor.h"
 #include "xenia/gpu/metal/metal_edram_msl.h"
 #include "xenia/gpu/metal/metal_encode_stream.h"
+#include "xenia/gpu/metal/metal_env_flags.h"
 #include "xenia/gpu/render_target_transfer_class.h"
 #include "xenia/gpu/xenos.h"
 
@@ -1457,8 +1458,7 @@ bool MetalRenderTargetCache::Update(bool is_rasterization_done,
   {
     // Diagnostic census (XE_METAL_MSAA_STENCIL_CENSUS=1): how often 2x/4x
     // depth targets are drawn with stencil on, packed and materialized.
-    static const bool s_census =
-        std::getenv("XE_METAL_MSAA_STENCIL_CENSUS") != nullptr;
+    const bool s_census = GetMetalEnvFlags().msaa_stencil_census;
     if (s_census) {
       ++msaa_stencil_census_[0];
       if (accumulated[0] &&
@@ -1920,9 +1920,7 @@ bool MetalRenderTargetCache::EncodeCanonicalAuthorityOperation(
   // Diagnostic (XE_METAL_CANONICAL_SYNC_LOG=1): every pack into and
   // materialize out of canonical EDRAM, to find who reads tiles that a direct
   // colour resolve left stale (interleave with --replay_draw_log).
-  static const bool s_sync_log =
-      std::getenv("XE_METAL_CANONICAL_SYNC_LOG") != nullptr;
-  if (s_sync_log) {
+  if (GetMetalEnvFlags().canonical_sync_log) {
     XELOGW("MetalCanonicalSync {} req={} depth={} fmt={} msaa={} base={} "
            "pitch={} tiles=[{},{})",
            materialize ? "materialize" : "pack", uint32_t(sync_requester_),
@@ -2038,8 +2036,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
   // color owner (marking it written would make it pack over the owner).
   const bool sync_aliased_depth = aliased_depth_sync_.valid;
   aliased_depth_sync_.valid = false;
-  static const bool s_memo_expand = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_RASTER_SYNC_MEMO_EXPAND"), true);
+  const bool s_memo_expand = GetMetalEnvFlags().raster_sync_memo_expand;
   const uint64_t pre_sync_version = canonical_authority_.version();
   struct SyncedSlotSpan {
     uint32_t slot;
@@ -2117,8 +2114,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
     bool defer_clear = false;
     uint32_t defer_lo = 0, defer_hi = 0;
     // XE_METAL_CLEAR_LOAD_LOG=1: why a materialize did not become a clear.
-    static const bool s_clear_load_log =
-        std::getenv("XE_METAL_CLEAR_LOAD_LOG") != nullptr;
+    const bool s_clear_load_log = GetMetalEnvFlags().clear_load_log;
     auto clear_load_decline = [&](const char* why, uint32_t a, uint32_t b) {
       static uint32_t s_logs = 0;
       if (s_clear_load_log && s_logs++ < 64) {
@@ -2175,8 +2171,7 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
                     draw_overwrite_rect_[2] >= float(rt_width) &&
                     draw_overwrite_rect_[1] <= y0 &&
                     draw_overwrite_rect_[3] >= y1;
-        static const bool s_ow_log =
-            std::getenv("XE_METAL_OVERWRITE_LOG") != nullptr;
+        const bool s_ow_log = GetMetalEnvFlags().overwrite_log;
         static uint32_t s_ow_logs[1 + xenos::kMaxColorRenderTargets] = {};
         if (s_ow_log && s_ow_logs[slot] < 100) {
           ++s_ow_logs[slot];
@@ -2515,9 +2510,11 @@ bool MetalRenderTargetCache::PrepareCurrentRasterViews() {
         if (rt_key.is_depth && slot == 0) {
           const uint32_t sc = dst_ms ? dst_mrt->sample_count() : 1u;
           const ShadowDepthPipelines* sp = EnsureShadowDepthPipelines(sc);
+          static const bool s_stencil_export_enabled = MetalSwitchEnabled(
+              cvars::metal_stencil_export,
+              std::getenv("XE_METAL_STENCIL_EXPORT"));
           const bool stencil_export =
-              MetalSwitchEnabled(cvars::metal_stencil_export,
-                                 std::getenv("XE_METAL_STENCIL_EXPORT")) &&
+              s_stencil_export_enabled &&
               sp && sp->mat_depth_sten_range != nullptr;
           if (stencil_export) {
             two_source_for_inpass = MetalSelectTwoSourceIntersections(
@@ -2870,8 +2867,7 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
   const uint32_t* lengths = last_update_used_render_target_lengths_tiles();
   const uint32_t* starts = last_update_used_render_target_starts_tiles();
   const bool census = MetalCommandProcessor::PassCensusEnabled();
-  static const bool s_memo_expand = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_RASTER_SYNC_MEMO_EXPAND"), true);
+  const bool s_memo_expand = GetMetalEnvFlags().raster_sync_memo_expand;
   const uint64_t pre_mark_version = canonical_authority_.version();
   struct WrittenSlotSpan {
     uint32_t slot;
@@ -3498,7 +3494,7 @@ void MetalRenderTargetCache::PerformTransfers(
         // leg. XE_METAL_D2C_REAL=1 encodes the real depth bits instead
         // (hardware-accurate raw reinterpret, for titles that genuinely
         // read them).
-        static const bool s_d2c_real = std::getenv("XE_METAL_D2C_REAL");
+        const bool s_d2c_real = GetMetalEnvFlags().d2c_real;
         // Same-frame ping-pong rule, now through the key-identity classifier
         // (Sonic's DoF pass writes a packed motion-vector/CoC map as 4x
         // depth bits over the blur buffer's tiles and the composite decodes
@@ -5012,8 +5008,7 @@ bool MetalRenderTargetCache::EncodeCanonicalDepthMsaaPack(
     const void* command_buffer, RenderTarget* render_target,
     uint32_t start_tiles, uint32_t end_tiles) {
   ++msaa_stencil_census_[3];
-  static const bool s_census =
-      std::getenv("XE_METAL_MSAA_STENCIL_CENSUS") != nullptr;
+  const bool s_census = GetMetalEnvFlags().msaa_stencil_census;
   if (s_census && render_target) {
     const uint32_t key = render_target->key().key;
     const uint64_t last_draw = msaa_census_last_draw_[key];
@@ -6377,7 +6372,7 @@ void MetalRenderTargetCache::PerformDepthToColorTransfer(
   // measured WORSE vs Vulkan truth).
   static const uint32_t s_stencil0_bit =
       (std::getenv("XE_METAL_D2C_STENCILFF") ? 0x10000u : 0u) |
-      (std::getenv("XE_METAL_D2C_REAL") ? 0x20000u : 0u);
+      (GetMetalEnvFlags().d2c_real ? 0x20000u : 0u);
   // Ping-pong bit transport: the caller proved this transfer returns tiles
   // the dest color key lent THIS frame — the guest wrote real payload bits
   // through the depth plane (Sonic's vector map). Zero words here decode as
@@ -7289,15 +7284,12 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
            fill_hpo};
   static_assert(sizeof(ResolveParams) == 30u * sizeof(uint32_t));
   // Match the guest-memory writer's quantization, including half-way cases.
-  static const bool s_scaled_packed_color = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_SCALED_PACKED_COLOR"), true);
-  if (s_scaled_packed_color && (sx > 1 || sy > 1) && !is_depth &&
+  const auto& env = GetMetalEnvFlags();
+  if (env.scaled_packed_color && (sx > 1 || sy > 1) && !is_depth &&
       dest_pixel_format == uint64_t(MTLPixelFormatRGB10A2Unorm)) {
     params.dest_format = uint32_t(xenos::ColorFormat::k_2_10_10_10);
   }
-  static const bool s_canonical_resolve_log =
-      std::getenv("XE_METAL_RESOLVE_LOG") != nullptr;
-  if (s_canonical_resolve_log && width >= 512) {
+  if (env.resolve_log && width >= 512) {
     XELOGW("MetalCanonicalResolve {}x{} depth={} format={} storage_format={} "
            "raw_copy={} dest_swap={} dest_pixel_format={} msaa={} base_tiles={}",
            width, height, is_depth, format, uint32_t(storage_format), raw_copy,
@@ -8138,8 +8130,7 @@ bool MetalRenderTargetCache::PerformCanonicalResolveClear(
   // resolve_canonical_clear overwrites every word of every span tile, so
   // packing dirty attachments beforehand moves bytes that are immediately
   // discarded. XE_METAL_RESOLVE_CLEAR_SKIP_PACK=0 restores the pre-clear pack.
-  static const bool s_skip_whole_pack = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_RESOLVE_CLEAR_SKIP_PACK"), true);
+  const bool s_skip_whole_pack = GetMetalEnvFlags().resolve_clear_skip_pack;
   const uint32_t clear_tile_w =
       (is_64bpp ? (xenos::kEdramTileWidthSamples >> 1u)
                 : xenos::kEdramTileWidthSamples) >>
@@ -8163,8 +8154,7 @@ bool MetalRenderTargetCache::PerformCanonicalResolveClear(
   // consumes the tiles via ClearLoad / overwrite-skip, the canonical clear
   // kernel never runs at all; any canonical reader flushes them first via
   // clear_canonical_tiles_range.
-  static const bool s_lazy_clear = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_LAZY_CANONICAL_CLEAR"), true);
+  const bool s_lazy_clear = GetMetalEnvFlags().lazy_canonical_clear;
   const bool defer_lazy_clear = s_lazy_clear && overwrites_all_span_tiles;
   if (!overwrites_all_span_tiles &&
       !PrepareCanonicalEdramForResolve(span_base, row_length_used, rows,
@@ -8250,7 +8240,7 @@ bool MetalRenderTargetCache::PerformCanonicalResolveClear(
         defer_lazy_clear ||
         (source_x == 0 && !(source_y % tile_h) && !(height % tile_h) &&
          width + tile_w > row_length_used * tile_w);
-    static const bool s_clear_log = std::getenv("XE_METAL_CLEAR_LOAD_LOG") != nullptr;
+    const bool s_clear_log = GetMetalEnvFlags().clear_load_log;
     static uint32_t s_clear_logs = 0;
     if (s_clear_log && s_clear_logs++ < 64) {
       XELOGW("MetalClearLoad clear span_base={} rows={} len={} pitch={} depth={} "
@@ -9639,12 +9629,10 @@ bool MetalRenderTargetCache::PerformAttachmentColorResolveClear(
   // PerformCanonicalResolveClear records a zero-GPU-cost lazy clear so the
   // next draw pass opens with MTLLoadActionClear instead of running a separate
   // Load+Draw+Store clear pass.
-  static const bool s_attachment_clear_load = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_ATTACHMENT_CLEAR_LOAD"), true);
-  static const bool s_lazy_clear_for_att = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_LAZY_CANONICAL_CLEAR"), true);
-  static const bool s_skip_whole_pack_for_att = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_RESOLVE_CLEAR_SKIP_PACK"), true);
+  const auto& env = GetMetalEnvFlags();
+  const bool s_attachment_clear_load = env.attachment_clear_load;
+  const bool s_lazy_clear_for_att = env.lazy_canonical_clear;
+  const bool s_skip_whole_pack_for_att = env.resolve_clear_skip_pack;
   PendingClearLoad clear_load_val;
   const bool clear_load_exact =
       ComputeClearLoadValue(key, clear_lo, clear_hi, &clear_load_val);
@@ -9956,12 +9944,10 @@ bool MetalRenderTargetCache::PerformAttachmentDepthResolveClear(
   // When the clear covers whole tiles of the entire owned span, fall back to
   // PerformCanonicalResolveClear so lazy clear deferral turns it into a
   // zero-GPU-cost MTLLoadActionClear on the next draw pass.
-  static const bool s_attachment_clear_load = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_ATTACHMENT_CLEAR_LOAD"), true);
-  static const bool s_lazy_clear_for_att = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_LAZY_CANONICAL_CLEAR"), true);
-  static const bool s_skip_whole_pack_for_att = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_RESOLVE_CLEAR_SKIP_PACK"), true);
+  const auto& env = GetMetalEnvFlags();
+  const bool s_attachment_clear_load = env.attachment_clear_load;
+  const bool s_lazy_clear_for_att = env.lazy_canonical_clear;
+  const bool s_skip_whole_pack_for_att = env.resolve_clear_skip_pack;
   if (s_attachment_clear_load && s_lazy_clear_for_att &&
       s_skip_whole_pack_for_att && ClearLoadEnabled() &&
       row_length_used == span_pitch && span_pitch == surface_pitch_tiles) {
@@ -10801,7 +10787,7 @@ bool MetalRenderTargetCache::BeginDirectColorResolve(
   direct_color_ms_ = ms;
   direct_color_variant_ = variant;
   direct_color_rt_format_ = uint32_t(rt_color_format);
-  if (std::getenv("XE_METAL_CANONICAL_SYNC_LOG")) {
+  if (GetMetalEnvFlags().canonical_sync_log) {
     XELOGW("MetalCanonicalSync direct-resolve fmt={} msaa={} base={} pitch={} "
            "span=[{},+{}x{} step {}] src=({},{}) {}x{} (canonical not packed)",
            direct_color_rt_format_, msaa_samples, base_tiles, pitch_tiles,
@@ -10965,9 +10951,7 @@ bool MetalRenderTargetCache::ResolveCanonicalColorFused(
     void* destination_buffer, uint32_t width, uint32_t height,
     const CanonicalScatterDest& scatter, uint32_t dest_number,
     ResolveForward* forward, bool fill_half_pixel_offset) {
-  static const bool s_fused = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_RESOLVE_FUSED"), true);
-  if (!s_fused || !SnapshotComputeEnabled() || !sample_edram_raster_enabled_ ||
+  if (!GetMetalEnvFlags().resolve_fused || !SnapshotComputeEnabled() || !sample_edram_raster_enabled_ ||
       !canonical_edram_ || !command_buffer || !dest_snapshot ||
       !destination_buffer || !width || !height || dest_bpp_log2 > 4u ||
       !EnsureCanonicalMaterializePipeline()) {
@@ -11097,10 +11081,8 @@ bool MetalRenderTargetCache::ResolveCanonicalColorFused(
            0u,
            fill_hpo};
   static_assert(sizeof(ResolveParams) == 30u * sizeof(uint32_t));
-  static const bool s_scaled_packed_color = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_SCALED_PACKED_COLOR"), true);
   const uint32_t snap_pack_1010102 =
-      (s_scaled_packed_color && (sx > 1 || sy > 1) &&
+      (GetMetalEnvFlags().scaled_packed_color && (sx > 1 || sy > 1) &&
        dest_pixel_format == uint64_t(MTLPixelFormatRGB10A2Unorm))
           ? 1u
           : 0u;
@@ -11153,9 +11135,7 @@ bool MetalRenderTargetCache::ResolveCanonicalDepthFused(
     void* destination_buffer, uint32_t width, uint32_t height,
     uint32_t dest_endian, const CanonicalScatterDest& scatter,
     ResolveForward* forward, bool fill_half_pixel_offset) {
-  static const bool s_fused = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_RESOLVE_FUSED"), true);
-  if (!s_fused || !SnapshotComputeEnabled() || !sample_edram_raster_enabled_ ||
+  if (!GetMetalEnvFlags().resolve_fused || !SnapshotComputeEnabled() || !sample_edram_raster_enabled_ ||
       !canonical_edram_ || !command_buffer || !dest_snapshot ||
       !destination_buffer || !width || !height ||
       !EnsureCanonicalMaterializePipeline()) {

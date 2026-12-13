@@ -49,6 +49,7 @@ static_assert(MTLPixelFormatRGBA16Float == xe::gpu::metal::kMtlPixelFormatRGBA16
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/gpu/metal/metal_edram_authority.h"
+#include "xenia/gpu/metal/metal_env_flags.h"
 #include "xenia/gpu/metal/metal_load_shader_pipelines.h"
 #include "xenia/gpu/metal/metal_shared_memory.h"
 #include "xenia/gpu/metal/metal_texture_cache.h"
@@ -318,7 +319,7 @@ bool MetalSharedTextureCache::Initialize() {
   // too (A/B of the expansions against the packed formats).
   SharedTexturePacked16Supported().store(
       [(__bridge id<MTLDevice>)device_ supportsFamily:MTLGPUFamilyApple1] &&
-          !std::getenv("XE_METAL_PACKED16_FALLBACK"),
+          !GetMetalEnvFlags().packed16_fallback,
       std::memory_order_relaxed);
   SharedTextureBcSupported().store(
       [(__bridge id<MTLDevice>)device_ supportsBCTextureCompression],
@@ -591,8 +592,7 @@ bool MetalSharedTextureCache::LoadTextureDataFromResidentMemoryImpl(
   // telemetry is evidence, not a substitute -- older or future traces could
   // engage. New-capture mip recording is unaffected (that is the warm sweep,
   // which only records regions already up to date).
-  static const bool s_zero_guard_live =
-      std::getenv("XE_METAL_MIP_ZERO_GUARD_LIVE") != nullptr;
+  const bool s_zero_guard_live = GetMetalEnvFlags().mip_zero_guard_live;
   if (mipped && load_mips && (trace_playback_ || s_zero_guard_live)) {
     uint32_t mip_addr = uint32_t(key.mip_page) << 12;
     // Bound FIRST: the subtraction below underflows for an out-of-range
@@ -2076,8 +2076,7 @@ bool MetalSharedTextureCache::FindResolveForward(
     uint32_t extent_bytes, ResolveForwardTarget* out) {
   // XE_METAL_RESOLVE_FORWARD_LOG=1: why resolves are not forwarded (the
   // first 300, then one in 32).
-  static const bool s_log =
-      std::getenv("XE_METAL_RESOLVE_FORWARD_LOG") != nullptr;
+  const bool s_log = GetMetalEnvFlags().resolve_forward_log;
   static uint32_t s_logs = 0;
   auto note = [&](const char* why, const TextureKey* key) {
     if (ResolveForwardTraced(dest_base) ||
@@ -2224,8 +2223,7 @@ void MetalSharedTextureCache::CompleteResolveForward(
   ++texture->loads;
   texture->MarkAsUsed();
   ++census_forwarded_;
-  static const bool s_log =
-      std::getenv("XE_METAL_RESOLVE_FORWARD_LOG") != nullptr;
+  const bool s_log = GetMetalEnvFlags().resolve_forward_log;
   static uint32_t s_logs = 0;
   if (ResolveForwardTraced(base) ||
       (s_log && (s_logs++ < 300 || (s_logs & 31u) == 0))) {

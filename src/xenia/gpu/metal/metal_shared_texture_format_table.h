@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdlib>
 
+#include "xenia/gpu/metal/metal_env_flags.h"
 #include "xenia/gpu/xenos.h"
 
 namespace xe {
@@ -556,11 +557,7 @@ inline const SharedTextureFormatEntry* FindSharedTextureFormatUncached(
       }
     }
     if (table[i].format == xenos::TextureFormat::k_1_5_5_5) {
-      static const bool s_1555 = [] {
-        const char* v = std::getenv("XE_METAL_TEX_1555");
-        return !(v && v[0] == '0' && !v[1]);
-      }();
-      if (!s_1555) {
+      if (!GetMetalEnvFlags().tex_1555) {
         return nullptr;
       }
       // BGR5A1Unorm with packed16, the RGBA8 expansion entry without.
