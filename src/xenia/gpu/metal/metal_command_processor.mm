@@ -2931,7 +2931,7 @@ bool MetalCommandProcessor::SetupContext() {
   // misidentified from fps profiles alone — the log states the truth.
   XELOGI(
       "MetalCommandProcessor: MODE submission={} arena={} ({} MB) retire-tags={}",
-      (std::getenv("XE_METAL_SYNC_WAIT") || !AsyncSubmissionEnabled())
+      (metal::GetMetalEnvFlags().sync_wait || !AsyncSubmissionEnabled())
           ? "SYNC-WAIT"
           : "async",
       S7ArenaResetOff() ? "reset-per-buffer" : "ring",
@@ -7978,9 +7978,8 @@ void MetalCommandProcessor::EndFrameEncoder(metal::SeamBoundaryReason reason) {
   // PROMOTED default (async). XE_METAL_SYNC_WAIT restores the commit+wait on
   // the ring/tags lifetime (arm-B diagnostic); XE_METAL_ASYNC=0 restores the
   // full pre-promotion sync semantics via AsyncSubmissionEnabled().
-  static const bool s_sync_wait =
-      std::getenv("XE_METAL_SYNC_WAIT") != nullptr ||
-      !AsyncSubmissionEnabled();
+  const bool s_sync_wait =
+      metal::GetMetalEnvFlags().sync_wait || !AsyncSubmissionEnabled();
   // Bisect lever: XE_METAL_SYNC_WAIT_REASONS=<hex mask of SeamBoundaryReason>
   // waits for completion only after commits for those reasons.
   static const uint32_t s_sync_wait_reasons = [] {
@@ -11099,7 +11098,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   // XE_METAL_RT_CONSUMER_ALL) arms them.
   static const bool s_rt_consumer_log =
       std::getenv("XE_METAL_RT_CONSUMER_LOG") != nullptr ||
-      std::getenv("XE_METAL_RT_CONSUMER_ALL") != nullptr;
+      metal::GetMetalEnvFlags().rt_consumer_all;
   // DIAGNOSTIC: the quarter-res lighting producer — log draws into small-pitch
   // color RTs (the inferred-lighting buffer) with everything they sample.
   if (s_rt_consumer_log && color_bound && pixel_shader &&
@@ -11148,8 +11147,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       static std::unordered_set<uint64_t> s_seen_consumer_ps;
       // XE_METAL_RT_CONSUMER_ALL=1 logs every consuming draw, not only the
       // first per (pixel shader, RT config), for per-draw bisection.
-      static const bool s_consumer_all =
-          std::getenv("XE_METAL_RT_CONSUMER_ALL") != nullptr;
+      const bool s_consumer_all = metal::GetMetalEnvFlags().rt_consumer_all;
       uint64_t seen_key = pixel_shader->ucode_data_hash() ^
                           (uint64_t(rt0_info.value) << 1);
       if (s_seen_consumer_ps.insert(seen_key).second || s_consumer_all) {
@@ -11675,11 +11673,11 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         std::getenv("XE_METAL_INDEX_GATE_VERIFY") != nullptr;
     // The same selection as the GPU index swap route below (unset: discrete
     // GPUs only; "0": none; anything else: every GPU).
-    static const char* s_gpu_index_swap_env =
-        std::getenv("XE_METAL_GPU_INDEX_SWAP");
+    const int gpu_index_swap_mode =
+        metal::GetMetalEnvFlags().gpu_index_swap_mode;
     const bool cpu_reads_indices =
-        s_gpu_index_swap_env ? std::strcmp(s_gpu_index_swap_env, "0") == 0
-                             : !discrete_mirror_;
+        gpu_index_swap_mode >= 0 ? (gpu_index_swap_mode == 0)
+                                 : !discrete_mirror_;
     const bool gate_clear =
         s_index_publish_gate && index_range_clear_of_producers &&
         index_clear_authority_sequence == memory_authority_sequence_;
@@ -14032,13 +14030,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   bool direct_index = false;
   xenos::Endian direct_index_endian = xenos::Endian::kNone;
   uint32_t direct_index_offset = 0;
-  static const int s_gpu_index_swap = [] {
-    const char* v = std::getenv("XE_METAL_GPU_INDEX_SWAP");
-    if (!v) {
-      return -1;  // discrete GPUs only
-    }
-    return std::strcmp(v, "0") != 0 ? 1 : 0;
-  }();
+  const int s_gpu_index_swap = metal::GetMetalEnvFlags().gpu_index_swap_mode;
   const bool gpu_index_swap =
       s_gpu_index_swap > 0 || (s_gpu_index_swap < 0 && discrete_mirror_);
   if (gpu_index_swap && pp_routed && !use_tessellation_emulation &&
@@ -14695,10 +14687,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     // + window-offset registers for draws using that pixel shader — the
     // tonemap half-screen blocks landed at different texture rows while the
     // guest reuses the same EDRAM tiles for both halves.
-    static const uint64_t s_vp_ps_hash = [] {
-      const char* v = std::getenv("XE_METAL_EXPO_TRACE");
-      return v ? strtoull(v, nullptr, 16) : 0ull;
-    }();
+    const uint64_t s_vp_ps_hash = metal::GetMetalEnvFlags().expo_trace_hash;
     // XE_METAL_VP_RANGE=A,B additionally logs EVERY draw in that trace-draw
     // range (the window-offset placement audit over the post-tonemap chain).
     static const auto s_vp_range = []() -> std::pair<int64_t, int64_t> {
@@ -15191,10 +15180,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     // Exposure telemetry (XE_METAL_EXPO_TRACE=<ps hash hex>): capture the
     // tonemap shader's first float constants — the exposure value the game
     // computed FROM our luminance writebacks and fed back into rendering.
-    static const uint64_t s_expo_ps_hash = [] {
-      const char* v = std::getenv("XE_METAL_EXPO_TRACE");
-      return v ? strtoull(v, nullptr, 16) : 0ull;
-    }();
+    const uint64_t s_expo_ps_hash = metal::GetMetalEnvFlags().expo_trace_hash;
     if (s_expo_ps_hash && float_pixel_alloc.cpu_ptr &&
         pixel_shader->ucode_data_hash() == s_expo_ps_hash) {
       std::memcpy(expo_tonemap_c0_, float_pixel_alloc.cpu_ptr,
@@ -17932,11 +17918,9 @@ bool MetalCommandProcessor::IssueCopy() {
         // OWNER texture's top-left region at resolve time (forces a mid-frame
         // commit) — splits "the producing draw rendered zero" from "the
         // resolve remap reads the wrong place".
-        static const char* s_probe_resolve =
-            std::getenv("XE_METAL_PROBE_RESOLVE");
-        if (probe && s_probe_resolve &&
-            uint32_t(strtoul(s_probe_resolve, nullptr, 16)) ==
-                resolve_info.copy_dest_base) {
+        const auto& env_probe = metal::GetMetalEnvFlags();
+        if (probe && env_probe.probe_resolve &&
+            env_probe.probe_resolve_base == resolve_info.copy_dest_base) {
           EndFrameEncoderAndWait(metal::SeamBoundaryReason::kDebugProbe);
           PrepareTransferCommandBuffer(uint32_t(metal::MetalTransferSite::kResolve));
           id<MTLTexture> owner_tex = (__bridge id<MTLTexture>)probe;
@@ -22860,9 +22844,8 @@ metal::ProducerDrainOutcome MetalCommandProcessor::DrainPendingWritebacks(
       // writeback with its guest ADDRESS + first float, so the true luminance
       // destination and its per-swap trajectory are unambiguous (grep
       // MetalExpoWB, group by addr). Gated by XE_METAL_EXPO_TRACE.
-      static const bool s_expo_addr =
-          std::getenv("XE_METAL_EXPO_TRACE") != nullptr;
-      if (s_expo_addr && wb.bpp >= 4u && count <= 256) {
+      if (metal::GetMetalEnvFlags().expo_trace && wb.bpp >= 4u &&
+          count <= 256) {
         float f0, f1;
         std::memcpy(&f0, &src_words[0], sizeof(f0));
         std::memcpy(&f1, count > 1 ? &src_words[1] : &src_words[0], sizeof(f1));
@@ -25658,9 +25641,7 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
       // — luminance we wrote back, exposure constant the game fed back into
       // the tonemap, luma that came out. NOTE: luma lags one swap (async strip
       // readback); align by shifting the luma column when analyzing.
-      static const bool s_expo_trace =
-          std::getenv("XE_METAL_EXPO_TRACE") != nullptr;
-      if (s_expo_trace) {
+      if (metal::GetMetalEnvFlags().expo_trace) {
         XELOGI(
             "MetalExpo swap#{}: wb={:.6f} ({}w) expc=({:.5f},{:.5f},{:.5f},"
             "{:.5f}){} luma={:.1f}",

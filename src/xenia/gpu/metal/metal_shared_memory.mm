@@ -358,18 +358,7 @@ bool MetalSharedMemory::RequestConsumedRange(uint32_t start, uint32_t length) {
   return NoteConsumed(start, length, result);
 }
 
-bool MetalSharedMemory::ConsumedPageIndexEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_CONSUMED_PAGE_INDEX");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
 void MetalSharedMemory::IndexConsumedRange(uint32_t index) {
-  if (!ConsumedPageIndexEnabled()) {
-    return;
-  }
   const ConsumedRange& r = consumed_ranges_[index];
   if (r.second <= r.first) {
     return;
@@ -696,17 +685,6 @@ MetalSharedMemory::VramFetchStats MetalSharedMemory::ConsumeVramFetchStats() {
   return stats;
 }
 
-void MetalSharedMemory::RebuildConsumedIndex() {
-  consumed_index_.Clear();
-  consumed_index_.Reserve(consumed_ranges_.size());
-  ClearConsumedPages();
-  for (uint32_t i = 0; i < consumed_ranges_.size(); ++i) {
-    const ConsumedRange& r = consumed_ranges_[i];
-    consumed_index_.Insert((uint64_t(r.first) << 32) | r.second, i, false);
-    IndexConsumedRange(i);
-  }
-}
-
 bool MetalSharedMemory::NoteConsumed(uint32_t start, uint32_t length,
                                      bool result) {
   uint32_t end = start + length;
@@ -722,23 +700,13 @@ bool MetalSharedMemory::NoteConsumed(uint32_t start, uint32_t length,
       }
     }
   }
-  if (ConsumedPageIndexEnabled()) {
-    // A containing range covers start's page; the list is ascending, so the
-    // first match is the one the scan below would find.
-    if (!consumed_pages_.empty() && (start >> kConsumedPageShift) < consumed_pages_.size()) {
-      for (uint32_t i : consumed_pages_[start >> kConsumedPageShift]) {
-        ConsumedRange& range = consumed_ranges_[i];
-        if (start >= range.first && end <= range.second) {
-          range.submission = std::max(range.submission, submission);
-          return result;
-        }
-      }
-    }
-  } else {
-    for (auto& range : consumed_ranges_) {
+  // A containing range covers start's page; the list is ascending, so the
+  // first match is the earliest containing range.
+  if (!consumed_pages_.empty() &&
+      (start >> kConsumedPageShift) < consumed_pages_.size()) {
+    for (uint32_t i : consumed_pages_[start >> kConsumedPageShift]) {
+      ConsumedRange& range = consumed_ranges_[i];
       if (start >= range.first && end <= range.second) {
-        // Already covered — but the NEWER submission now also reads it; keep
-        // the range protected until the newest reader completes.
         range.submission = std::max(range.submission, submission);
         return result;
       }
@@ -853,26 +821,7 @@ void MetalSharedMemory::ReleaseConsumedRanges(uint64_t completed_submission) {
     return;
   }
   // Compact in place and remap both indices: survivors keep their order, so
-  // every page list stays ascending. Until 2026-10-19 any release rebuilt
-  // both from scratch, freeing and reallocating every hash node, once per
-  // completed submission (Burnout: ~11 a frame, 1.5% of the CP thread). The
-  // hash is only a shortcut (a miss falls back to the page scan), so a
-  // duplicate key losing its entry costs a scan, never a wrong answer.
-  // XE_METAL_CONSUMED_REBUILD=1 restores the rebuild.
-  static const bool s_rebuild = [] {
-    const char* v = std::getenv("XE_METAL_CONSUMED_REBUILD");
-    return v && v[0] == '1' && !v[1];
-  }();
-  if (s_rebuild) {
-    consumed_ranges_.erase(
-        std::remove_if(consumed_ranges_.begin(), consumed_ranges_.end(),
-                       [&](const ConsumedRange& range) {
-                         return range.submission <= completed_submission;
-                       }),
-        consumed_ranges_.end());
-    RebuildConsumedIndex();
-    return;
-  }
+  // every page list stays ascending.
   constexpr uint32_t kRemoved = UINT32_MAX;
   consumed_remap_.resize(count);
   for (uint32_t i = 0; i < first_removed; ++i) {
@@ -897,24 +846,22 @@ void MetalSharedMemory::ReleaseConsumedRanges(uint64_t completed_submission) {
     consumed_index_.Insert((uint64_t(range.first) << 32) | range.second, i,
                            true);
   }
-  if (ConsumedPageIndexEnabled()) {
-    size_t pages_kept = 0;
-    for (uint32_t page : consumed_pages_touched_) {
-      std::vector<uint32_t>& list = consumed_pages_[page];
-      size_t out = 0;
-      for (uint32_t index : list) {
-        const uint32_t mapped = consumed_remap_[index];
-        if (mapped != kRemoved) {
-          list[out++] = mapped;
-        }
-      }
-      list.resize(out);
-      if (out) {
-        consumed_pages_touched_[pages_kept++] = page;
+  size_t pages_kept = 0;
+  for (uint32_t page : consumed_pages_touched_) {
+    std::vector<uint32_t>& list = consumed_pages_[page];
+    size_t out = 0;
+    for (uint32_t index : list) {
+      const uint32_t mapped = consumed_remap_[index];
+      if (mapped != kRemoved) {
+        list[out++] = mapped;
       }
     }
-    consumed_pages_touched_.resize(pages_kept);
+    list.resize(out);
+    if (out) {
+      consumed_pages_touched_[pages_kept++] = page;
+    }
   }
+  consumed_pages_touched_.resize(pages_kept);
 }
 
 ZeroCopyOverlapSnapshot MetalSharedMemory::zero_copy_overlap_snapshot() const {
@@ -1101,33 +1048,25 @@ bool MetalSharedMemory::UploadRanges(
       }
       return false;
     };
-    if (ConsumedPageIndexEnabled()) {
-      // Candidates from the pages the upload covers, visited in ascending
-      // range order like the scan (first-hazard bookkeeping is identical).
-      if (!consumed_pages_.empty() && range_end > range_start) {
-        upload_candidates_.clear();
-        const uint32_t first = range_start >> kConsumedPageShift;
-        const uint32_t last = std::min(uint32_t((range_end - 1) >> kConsumedPageShift),
-                                       uint32_t(consumed_pages_.size() - 1));
-        for (uint32_t page = first; page <= last; ++page) {
-          const std::vector<uint32_t>& list = consumed_pages_[page];
-          upload_candidates_.insert(upload_candidates_.end(), list.begin(), list.end());
-        }
-        if (first != last) {
-          std::sort(upload_candidates_.begin(), upload_candidates_.end());
-          upload_candidates_.erase(
-              std::unique(upload_candidates_.begin(), upload_candidates_.end()),
-              upload_candidates_.end());
-        }
-        for (uint32_t c : upload_candidates_) {
-          if (test(consumed_ranges_[c])) {
-            break;
-          }
-        }
+    // Candidates from the pages the upload covers, visited in ascending
+    // range order (first-hazard bookkeeping is deterministic).
+    if (!consumed_pages_.empty() && range_end > range_start) {
+      upload_candidates_.clear();
+      const uint32_t first = range_start >> kConsumedPageShift;
+      const uint32_t last = std::min(uint32_t((range_end - 1) >> kConsumedPageShift),
+                                     uint32_t(consumed_pages_.size() - 1));
+      for (uint32_t page = first; page <= last; ++page) {
+        const std::vector<uint32_t>& list = consumed_pages_[page];
+        upload_candidates_.insert(upload_candidates_.end(), list.begin(), list.end());
       }
-    } else {
-      for (const auto& consumed : consumed_ranges_) {
-        if (test(consumed)) {
+      if (first != last) {
+        std::sort(upload_candidates_.begin(), upload_candidates_.end());
+        upload_candidates_.erase(
+            std::unique(upload_candidates_.begin(), upload_candidates_.end()),
+            upload_candidates_.end());
+      }
+      for (uint32_t c : upload_candidates_) {
+        if (test(consumed_ranges_[c])) {
           break;
         }
       }

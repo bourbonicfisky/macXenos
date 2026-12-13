@@ -147,8 +147,7 @@ class MetalSharedTextureCache : public TextureCache {
   // Holds GetServedSlot's nonzero answer for this binding until the next
   // prep: called by the draw's route verification for each binding it found
   // servable, so the bind that follows serves the same content even when a
-  // CPU write invalidates the texture in between
-  // (XE_METAL_SERVE_LATCH=0 disables).
+  // CPU write invalidates the texture in between.
   void LatchServe(uint32_t fetch_constant_index);
   // Diagnostic: why GetServedSlot returned 0 for this binding (static
   // string; "served" when it would not have).
@@ -285,13 +284,10 @@ class MetalSharedTextureCache : public TextureCache {
     uint32_t host_swizzle = 0;
     void* sampled_view = nullptr;  // id<MTLTexture> (2DArray view), retained.
     uint32_t slot = 0;             // 0 = unbound.
-    // Lazy RGBA8Snorm view of the same texture for SIGNED bindings.
-    void* signed_view = nullptr;   // retained id<MTLTexture>, or null.
+    // Lazy RGBA8Snorm view of the same texture for SIGNED bindings (owned by
+    // the texture's view cache).
+    void* signed_view = nullptr;   // borrowed id<MTLTexture>, or null.
     uint32_t signed_slot = 0;      // 0 = not yet created.
-    // True when this binding owns its views and slots (the per-binding mode,
-    // XE_METAL_ROUTE_VIEW_CACHE=0); otherwise they belong to the texture's
-    // view cache and the binding only refers to them.
-    bool owns_views = false;
     // The texture was up to date when this draw's prep (PrepareEligible ->
     // RequestTextures) finished: a watch firing between prep and serve marks
     // it for the NEXT request, and the content loaded at prep is what the
@@ -305,8 +301,7 @@ class MetalSharedTextureCache : public TextureCache {
   };
   void ReleaseBindingSlot(BindingSlot& binding_slot);
   // A 2DArray view (full mip range, host swizzle) of `texture` in a bindless
-  // slot: from the texture's view cache, or created into it. In the
-  // per-binding mode the view is created unowned and the caller owns it.
+  // slot: from the texture's view cache, or created into it.
   bool AcquireView(MetalTexture& texture, uint32_t host_swizzle,
                    bool is_signed, void** view_out, uint32_t* slot_out);
   // Forgets every binding slot that refers to `texture` (it is being
@@ -355,9 +350,8 @@ class MetalSharedTextureCache : public TextureCache {
   std::vector<ScratchBuffer> scratch_;
   uint64_t family_load_count_ = 0;
 
-  // Hash revalidation of a base-region reload (XE_METAL_SHARED_REVALIDATE=0
-  // disables): a CPU write watch fires on every write into a texture's
-  // pages, including rewrites of identical bytes (streamed atlases, UI,
+  // Hash revalidation of a base-region reload: a CPU write watch fires on
+  // every write into a texture's pages, including rewrites of identical bytes (streamed atlases, UI,
   // double-buffered uploads), and every reload here ends the open render
   // pass. When the previous load's XXH3 of the guest base bytes still
   // matches for every region the reload would read (base and/or mips, hashed

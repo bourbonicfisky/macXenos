@@ -88,17 +88,6 @@ static MTLTextureSwizzle HostSwizzleComponentToMetal(uint32_t component) {
   }
 }
 
-// Per-texture view cache (default). XE_METAL_ROUTE_VIEW_CACHE=0 returns to a
-// view and slot per binding, re-created whenever a fetch constant changes
-// texture.
-static bool RouteViewCacheEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_ROUTE_VIEW_CACHE");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
 // The xe_resolve_forward_store kind a resolve can write this texture with:
 // single-level tiled 2D textures whose load is a plain copy of the guest
 // dwords (after the fetch endianness), else 0.
@@ -765,11 +754,7 @@ bool MetalSharedTextureCache::LoadTextureDataFromResidentMemoryImpl(
     // XE_METAL_TEX_SIDE_LOAD=2 (diagnostic only; reloads of a texture an
     // earlier draw of this submission sampled then race it): every load takes
     // the side buffer, so no load ends a render pass.
-    static const bool s_force_side = [] {
-      const char* v = std::getenv("XE_METAL_TEX_SIDE_LOAD");
-      return v && v[0] == '2' && !v[1];
-    }();
-    if (eligible || s_force_side) {
+    if (eligible || GetMetalEnvFlags().tex_side_load_force) {
       side_load_ = true;
       ++census_side_loads_;
     }
@@ -1002,27 +987,7 @@ bool MetalSharedTextureCache::LoadLevelsDirect(
 }
 
 namespace {
-bool SharedRevalidateEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_SHARED_REVALIDATE");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-bool ServeStaleEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_SHARED_SERVE_STALE");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-bool SideLoadEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_TEX_SIDE_LOAD");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
+bool SideLoadEnabled() { return GetMetalEnvFlags().tex_side_load; }
 }  // namespace
 
 bool MetalSharedTextureCache::ServedByCurrentSubmission(
@@ -1060,9 +1025,6 @@ uint64_t MetalSharedTextureCache::HashGuestBase(uint32_t base,
 bool MetalSharedTextureCache::RevalidateRegions(
     MetalTexture& texture, bool load_base, uint32_t base, uint32_t base_bytes,
     bool load_mips, uint32_t mips, uint32_t mips_bytes) {
-  if (!SharedRevalidateEnabled()) {
-    return false;
-  }
   const uint64_t total = (load_base ? uint64_t(base_bytes) : 0) +
                          (load_mips ? uint64_t(mips_bytes) : 0);
   if (!total || total > kRevalidateMaxBytes) {
@@ -1088,15 +1050,6 @@ bool MetalSharedTextureCache::RevalidateRegions(
   if ((load_base && metal_shared_memory.AnyPageGpuWritten(base, base_bytes)) ||
       (load_mips && metal_shared_memory.AnyPageGpuWritten(mips, mips_bytes))) {
     ++census_revalidate_gpu_skipped_;
-    // Attribution probe (frame output is wrong):
-    // XE_METAL_PROBE_SKIP_GPU_RELOAD=1 keeps the old content of textures
-    // reloaded over GPU-written pages, to size what serving them without a load
-    // could save.
-    static const bool s_probe_skip =
-        std::getenv("XE_METAL_PROBE_SKIP_GPU_RELOAD") != nullptr;
-    if (s_probe_skip) {
-      return true;
-    }
     // XE_METAL_REVAL_LOG=1: which textures reload over GPU-written pages
     // (bounded). A block-compressed texture here means the flag is wider
     // than the resolve that set it, or the title really resolves there.
@@ -1698,7 +1651,6 @@ void MetalSharedTextureCache::UpdateTextureBindingsImpl(
     binding_slot.host_swizzle = swizzle;
     binding_slot.sampled_view = view_ptr;
     binding_slot.slot = slot;
-    binding_slot.owns_views = !RouteViewCacheEnabled();
   }
 }
 
@@ -1707,14 +1659,11 @@ bool MetalSharedTextureCache::AcquireView(MetalTexture& texture,
                                           bool is_signed, void** view_out,
                                           uint32_t* slot_out) {
   ++serve_generation_;
-  const bool cached = RouteViewCacheEnabled();
-  if (cached) {
-    for (const MetalTexture::CachedView& view : texture.views) {
-      if (view.host_swizzle == host_swizzle && view.is_signed == is_signed) {
-        *view_out = view.view;
-        *slot_out = view.slot;
-        return true;
-      }
+  for (const MetalTexture::CachedView& view : texture.views) {
+    if (view.host_swizzle == host_swizzle && view.is_signed == is_signed) {
+      *view_out = view.view;
+      *slot_out = view.slot;
+      return true;
     }
   }
   if (!legacy_) {
@@ -1764,9 +1713,7 @@ bool MetalSharedTextureCache::AcquireView(MetalTexture& texture,
   ++external_slots_held_;
   void* view_ptr = (__bridge_retained void*)view;
   legacy_->BindExternalSlot(slot, view_ptr);
-  if (cached) {
-    texture.views.push_back({host_swizzle, is_signed, view_ptr, slot});
-  }
+  texture.views.push_back({host_swizzle, is_signed, view_ptr, slot});
   *view_out = view_ptr;
   *slot_out = slot;
   return true;
@@ -1799,48 +1746,7 @@ void MetalSharedTextureCache::ClearCache() {
 
 void MetalSharedTextureCache::ReleaseBindingSlot(BindingSlot& binding_slot) {
   ++serve_generation_;
-  if (!binding_slot.slot && !binding_slot.sampled_view) {
-    binding_slot = BindingSlot{};
-    return;
-  }
-  if (!binding_slot.owns_views) {
-    // The texture's view cache owns them.
-    binding_slot = BindingSlot{};
-    return;
-  }
-  if (legacy_) {
-    // In-flight draws may still index the slot / sample the view: retire
-    // both through the single submission-gated legacy pools.
-    if (binding_slot.slot) {
-      legacy_->RetireExternalSlot(binding_slot.slot);
-      if (external_slots_held_) {
-        --external_slots_held_;
-      }
-    }
-    if (binding_slot.sampled_view) {
-      legacy_->RetireExternalTexture(binding_slot.sampled_view);
-    }
-    if (binding_slot.signed_slot) {
-      legacy_->RetireExternalSlot(binding_slot.signed_slot);
-      if (external_slots_held_) {
-        --external_slots_held_;
-      }
-    }
-    if (binding_slot.signed_view) {
-      legacy_->RetireExternalTexture(binding_slot.signed_view);
-    }
-  } else {
-    if (binding_slot.sampled_view) {
-      id<MTLTexture> released =
-          (__bridge_transfer id<MTLTexture>)binding_slot.sampled_view;
-      (void)released;
-    }
-    if (binding_slot.signed_view) {
-      id<MTLTexture> released =
-          (__bridge_transfer id<MTLTexture>)binding_slot.signed_view;
-      (void)released;
-    }
-  }
+  // Views and slots are owned by the texture's view cache.
   binding_slot = BindingSlot{};
 }
 
@@ -1889,11 +1795,7 @@ void MetalSharedTextureCache::PrepareEligible(uint32_t eligible_mask,
 }
 
 void MetalSharedTextureCache::LatchServe(uint32_t fetch_constant_index) {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_SERVE_LATCH");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  if (s_enabled && fetch_constant_index < xenos::kTextureFetchConstantCount) {
+  if (fetch_constant_index < xenos::kTextureFetchConstantCount) {
     binding_slots_[fetch_constant_index].serve_latched = true;
   }
 }
@@ -1928,9 +1830,6 @@ uint32_t MetalSharedTextureCache::GetServedSlot(uint32_t fetch_constant_index,
     // draw's route verification already served it (serve_latched: Far Cry 2
     // streams into 128x128 DXT1 textures it is drawing with, and a write
     // landing between the verification and the bind dropped the draw).
-    if (!ServeStaleEnabled()) {
-      return 0;
-    }
     if (!(binding_slot.prep_current ||
           (submission_provider_ &&
            ServedByCurrentSubmission(*metal_texture,
@@ -2023,12 +1922,11 @@ const char* MetalSharedTextureCache::UnservedReason(
     return "slot-texture-mismatch";
   }
   const bool stale_ok =
-      ServeStaleEnabled() &&
-      (binding_slot.prep_current || binding_slot.serve_latched ||
-       (submission_provider_ &&
-        ServedByCurrentSubmission(
-            *static_cast<const MetalTexture*>(binding->texture),
-            submission_provider_())));
+      binding_slot.prep_current || binding_slot.serve_latched ||
+      (submission_provider_ &&
+       ServedByCurrentSubmission(
+           *static_cast<const MetalTexture*>(binding->texture),
+           submission_provider_()));
   if (binding->texture->base_outdated_lockless() && !stale_ok) {
     return "base-outdated";
   }

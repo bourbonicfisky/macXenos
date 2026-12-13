@@ -6458,9 +6458,7 @@ void* MetalRenderTargetCache::GetResolveSourceTexture(
   // Ownership forensics (rides XE_METAL_PROBE_RESOLVE, any value): the span
   // and EVERY owner rect, not just the dominant — the transferless 2x->1x
   // ownership flip hides in this list.
-  static const bool s_probe_owners =
-      std::getenv("XE_METAL_PROBE_RESOLVE") != nullptr;
-  if (s_probe_owners) {
+  if (GetMetalEnvFlags().probe_resolve) {
     XELOGW(
         "MetalOwners @draw {}: span base={} rowlen={} rows={} pitch={} depth={}",
         command_processor_.trace_draw_index(), edram_base, row_length_used,

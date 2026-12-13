@@ -46,6 +46,10 @@ struct MetalEnvFlags {
   bool mip_zero_guard_live = false;
   bool packed16_fallback = false;
   bool d2c_real = false;
+  bool sync_wait = false;
+  bool tex_side_load = true;
+  bool tex_side_load_force = false;
+  int gpu_index_swap_mode = -1;  // -1: discrete GPUs only, 0: off, 1: all GPUs
 
   // Diagnostic / logging / census / trace switches (default OFF).
   bool resolve_log = false;
@@ -66,12 +70,17 @@ struct MetalEnvFlags {
   bool hostread_log = false;
   bool gamma_parity = false;
   bool sampler_census = false;
+  bool rt_consumer_all = false;
+  bool expo_trace = false;
+  bool probe_resolve = false;
 
   // Numeric diagnostic parameters.
   uint32_t lineage_base = 0;
   int64_t draw_trace = -1;
   uint64_t upload_watch = 0;
   uint32_t dump_snapshot = 0;
+  uint64_t expo_trace_hash = 0;
+  uint32_t probe_resolve_base = 0;
 };
 
 inline const MetalEnvFlags& GetMetalEnvFlags() {
@@ -109,6 +118,14 @@ inline const MetalEnvFlags& GetMetalEnvFlags() {
     f.mip_zero_guard_live = is_set("XE_METAL_MIP_ZERO_GUARD_LIVE");
     f.packed16_fallback = is_set("XE_METAL_PACKED16_FALLBACK");
     f.d2c_real = is_set("XE_METAL_D2C_REAL");
+    f.sync_wait = is_set("XE_METAL_SYNC_WAIT");
+    if (const char* v = std::getenv("XE_METAL_TEX_SIDE_LOAD")) {
+      f.tex_side_load = !(v[0] == '0' && !v[1]);
+      f.tex_side_load_force = v[0] == '2' && !v[1];
+    }
+    if (const char* v = std::getenv("XE_METAL_GPU_INDEX_SWAP")) {
+      f.gpu_index_swap_mode = std::strcmp(v, "0") != 0 ? 1 : 0;
+    }
 
     if (const char* v = std::getenv("XE_METAL_RESOLVE_LOG")) {
       f.resolve_log = true;
@@ -132,6 +149,15 @@ inline const MetalEnvFlags& GetMetalEnvFlags() {
     f.hostread_log = is_set("XE_METAL_HOSTREAD_LOG");
     f.gamma_parity = is_set("XE_METAL_GAMMA_PARITY");
     f.sampler_census = is_set("XE_METAL_SAMPLER_CENSUS");
+    f.rt_consumer_all = is_set("XE_METAL_RT_CONSUMER_ALL");
+    if (const char* v = std::getenv("XE_METAL_EXPO_TRACE")) {
+      f.expo_trace = true;
+      f.expo_trace_hash = std::strtoull(v, nullptr, 16);
+    }
+    if (const char* v = std::getenv("XE_METAL_PROBE_RESOLVE")) {
+      f.probe_resolve = true;
+      f.probe_resolve_base = uint32_t(std::strtoul(v, nullptr, 16));
+    }
 
     if (const char* v = std::getenv("XE_METAL_LINEAGE")) {
       f.lineage_base = uint32_t(std::strtoul(v, nullptr, 16));
