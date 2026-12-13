@@ -1694,18 +1694,9 @@ bool MetalCommandProcessor::DumpEdramToBuffer(
   constexpr uint32_t kTileBytes = 80 * 16 * 4;
   edram_out.assign(xenos::kEdramSizeBytes, 0);
   std::vector<uint8_t>& edram = edram_out;
-  static const bool s_dump_owner_log = std::getenv("XE_METAL_DUMP_OWNER_LOG");
   for (const auto& owner : owners) {
     if (owner.is_64bpp) {
       continue;  // 64bpp encode not implemented in the dump yet.
-    }
-    if (s_dump_owner_log) {
-      id<MTLTexture> ot = (__bridge id<MTLTexture>)owner.texture;
-      XELOGW("MetalDumpOwner: tex={} {}x{} depth={} msaa={} base={} pitch={} "
-             "rows[{},{})",
-             owner.texture, ot.width, ot.height, owner.is_depth,
-             owner.msaa_samples, owner.base_tiles, owner.pitch_tiles,
-             owner.row_first, owner.row_first + owner.rows);
     }
     // Per-owner autorelease pool: with per-draw capture (--capture_edram_*)
     // this runs thousands of times on a pool-less replay thread; the
@@ -2952,13 +2943,11 @@ bool MetalCommandProcessor::SetupContext() {
       "XE_METAL_NO_WRITEBACK",   "XE_METAL_WB_HOLD",
       "XE_METAL_SERIALIZE_RESOLVES", "XE_METAL_FLUSH_ALL_UPLOADS",
       "XE_METAL_FAULT_INJECT",  "XE_METAL_EXPO_TRACE",
-      "XE_METAL_CHAIN_TRACE",   "XE_METAL_NO_RESOLVE_COMMIT",
+      "XE_METAL_NO_RESOLVE_COMMIT",
       "XE_METAL_COLOR_BRIDGE",  "XE_METAL_STAGE3",
       "XE_METAL_SAMPLE_EDRAM",  "XE_METAL_SAMPLE_EDRAM_RASTER",
       "XE_METAL_MEMEXPORT",
-      "XE_METAL_DUMP_RT",
-      "XE_METAL_PRESENT_BASE",   "XE_METAL_PEEK",
-      "XE_METAL_DUMP_PS",
+      "XE_METAL_PRESENT_BASE",
   };
   for (const char* env : kDebugEnvs) {
     if (const char* value = std::getenv(env)) {
@@ -4038,214 +4027,6 @@ uint64_t MetalCommandProcessor::PassAttachmentKey(bool dummy_depth,
 // fragment time, Far Cry 3 2x 2026-10-31), so this names the passes itself.
 // CP thread: Attach / EndPass / TakeCommitRange. Completion handlers: Resolve.
 namespace {
-struct PassTimingAgg {
-  uint64_t vertex_ticks = 0;
-  uint64_t fragment_ticks = 0;
-  uint64_t passes = 0;
-  uint64_t draws = 0;
-  uint32_t msaa = 0;
-};
-struct PassTimingState {
-  // Four samples per pass; Apple caps a sample buffer at 32 KiB (4096
-  // samples), which holds ~10 frames of passes in flight.
-  static constexpr uint32_t kPasses = 1024;
-  id<MTLCounterSampleBuffer> buffer = nil;
-  bool init_tried = false;
-  struct Slot {
-    uint64_t rt_key;
-    uint32_t draw_start;
-    uint32_t draws;
-    uint32_t msaa;
-  };
-  std::array<Slot, kPasses> slots{};
-  uint64_t next = 0;       // CP thread
-  uint64_t committed = 0;  // CP thread
-  int64_t open = -1;       // CP thread
-  uint64_t overruns = 0;   // CP thread
-  std::atomic<uint64_t> resolved{0};
-  std::mutex mutex;  // guards everything below
-  std::unordered_map<uint64_t, PassTimingAgg> agg;
-  std::unordered_map<uint64_t, std::string> describe;
-  uint64_t invalid = 0;
-  MTLTimestamp cal_gpu = 0;
-  std::chrono::steady_clock::time_point cal_time;
-};
-PassTimingState& PassTiming() {
-  static PassTimingState state;
-  return state;
-}
-bool PassTimingEnabled() {
-  static const bool enabled = [] {
-    const char* v = std::getenv("XE_METAL_PASS_TIMING");
-    return v && v[0] == '1' && !v[1];
-  }();
-  return enabled;
-}
-void PassTimingAttach(MTLRenderPassDescriptor* pass, id<MTLDevice> device,
-                      uint64_t rt_key, uint32_t msaa, uint32_t draw_start,
-                      const std::function<std::string()>& describe) {
-  PassTimingState& pt = PassTiming();
-  if (!pt.init_tried) {
-    pt.init_tried = true;
-    id<MTLCounterSet> timestamps = nil;
-    for (id<MTLCounterSet> set in device.counterSets) {
-      if ([set.name isEqualToString:MTLCommonCounterSetTimestamp]) {
-        timestamps = set;
-      }
-    }
-    if (timestamps &&
-        [device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) {
-      MTLCounterSampleBufferDescriptor* desc =
-          [[MTLCounterSampleBufferDescriptor alloc] init];
-      desc.counterSet = timestamps;
-      desc.storageMode = MTLStorageModeShared;
-      desc.sampleCount = PassTimingState::kPasses * 4;
-      desc.label = @"xe pass timing";
-      NSError* error = nil;
-      pt.buffer = [device newCounterSampleBufferWithDescriptor:desc
-                                                        error:&error];
-      if (!pt.buffer) {
-        XELOGW("MetalPassTiming: no sample buffer ({})",
-               error ? [[error localizedDescription] UTF8String] : "nil");
-      }
-    } else {
-      XELOGW("MetalPassTiming: stage-boundary timestamps unsupported");
-    }
-    MTLTimestamp cpu = 0;
-    [device sampleTimestamps:&cpu gpuTimestamp:&pt.cal_gpu];
-    pt.cal_time = std::chrono::steady_clock::now();
-  }
-  // The descriptor may be reused: clear a previous pass's attachment.
-  pass.sampleBufferAttachments[0].sampleBuffer = nil;
-  pt.open = -1;
-  if (!pt.buffer) {
-    return;
-  }
-  if (pt.next - pt.resolved.load(std::memory_order_acquire) >=
-      PassTimingState::kPasses) {
-    ++pt.overruns;
-    return;
-  }
-  const uint32_t slot = uint32_t(pt.next % PassTimingState::kPasses);
-  MTLRenderPassSampleBufferAttachmentDescriptor* a =
-      pass.sampleBufferAttachments[0];
-  a.sampleBuffer = pt.buffer;
-  a.startOfVertexSampleIndex = slot * 4;
-  a.endOfVertexSampleIndex = slot * 4 + 1;
-  a.startOfFragmentSampleIndex = slot * 4 + 2;
-  a.endOfFragmentSampleIndex = slot * 4 + 3;
-  pt.slots[slot] = {rt_key, draw_start, 0, msaa};
-  pt.open = int64_t(pt.next++);
-  std::lock_guard<std::mutex> lock(pt.mutex);
-  if (!pt.describe.count(rt_key)) {
-    pt.describe.emplace(rt_key, describe());
-  }
-}
-void PassTimingEndPass(uint32_t draw_count) {
-  PassTimingState& pt = PassTiming();
-  if (pt.open >= 0) {
-    auto& slot = pt.slots[uint64_t(pt.open) % PassTimingState::kPasses];
-    slot.draws = draw_count - slot.draw_start;
-    pt.open = -1;
-  }
-}
-std::pair<uint64_t, uint64_t> PassTimingTakeCommitRange() {
-  PassTimingState& pt = PassTiming();
-  // A pass still open belongs to the next command buffer's range.
-  const uint64_t end = pt.open >= 0 ? uint64_t(pt.open) : pt.next;
-  std::pair<uint64_t, uint64_t> range{pt.committed, end};
-  pt.committed = end;
-  return range;
-}
-void PassTimingResolve(std::pair<uint64_t, uint64_t> range) {
-  PassTimingState& pt = PassTiming();
-  if (range.second > range.first && pt.buffer) {
-    std::lock_guard<std::mutex> lock(pt.mutex);
-    for (uint64_t i = range.first; i < range.second; ++i) {
-      const uint32_t slot = uint32_t(i % PassTimingState::kPasses);
-      NSData* data =
-          [pt.buffer resolveCounterRange:NSMakeRange(slot * 4, 4)];
-      if (!data || data.length < 4 * sizeof(MTLCounterResultTimestamp)) {
-        ++pt.invalid;
-        continue;
-      }
-      const auto* t =
-          static_cast<const MTLCounterResultTimestamp*>(data.bytes);
-      const auto& s = pt.slots[slot];
-      PassTimingAgg& agg = pt.agg[s.rt_key];
-      agg.msaa = s.msaa;
-      ++agg.passes;
-      agg.draws += s.draws;
-      bool ok = true;
-      for (int k = 0; k < 4; ++k) {
-        ok &= t[k].timestamp != MTLCounterErrorValue && t[k].timestamp != 0;
-      }
-      if (!ok || t[1].timestamp < t[0].timestamp ||
-          t[3].timestamp < t[2].timestamp) {
-        ++pt.invalid;
-        continue;
-      }
-      agg.vertex_ticks += t[1].timestamp - t[0].timestamp;
-      agg.fragment_ticks += t[3].timestamp - t[2].timestamp;
-    }
-  }
-  pt.resolved.store(range.second, std::memory_order_release);
-}
-std::string PassTimingReport(uint32_t swaps, uint64_t count) {
-  PassTimingState& pt = PassTiming();
-  if (!pt.buffer) {
-    return "MetalPassTiming: unavailable";
-  }
-  MTLTimestamp cpu = 0, gpu = 0;
-  [pt.buffer.device sampleTimestamps:&cpu gpuTimestamp:&gpu];
-  const auto now = std::chrono::steady_clock::now();
-  std::lock_guard<std::mutex> lock(pt.mutex);
-  // GPU timestamp ticks are not specified as nanoseconds; calibrate against
-  // the host steady clock over the report interval.
-  const double elapsed_ns =
-      std::chrono::duration<double, std::nano>(now - pt.cal_time).count();
-  const double ns_per_tick =
-      gpu > pt.cal_gpu ? elapsed_ns / double(gpu - pt.cal_gpu) : 1.0;
-  pt.cal_gpu = gpu;
-  pt.cal_time = now;
-  std::vector<std::pair<uint64_t, PassTimingAgg>> rows(pt.agg.begin(),
-                                                       pt.agg.end());
-  std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
-    return a.second.vertex_ticks + a.second.fragment_ticks >
-           b.second.vertex_ticks + b.second.fragment_ticks;
-  });
-  double total_v = 0, total_f = 0, total_passes = 0;
-  for (const auto& [key, a] : rows) {
-    total_v += double(a.vertex_ticks);
-    total_f += double(a.fragment_ticks);
-    total_passes += double(a.passes);
-  }
-  const double to_ms = ns_per_tick / 1.0e6 / double(swaps);
-  std::string out = fmt::format(
-      "MetalPassTiming swap#{}: {:.1f} passes/frame vertex {:.2f} fragment "
-      "{:.2f} ms/frame (stage spans; overlap between passes is not "
-      "removed), {} keys, {} invalid, {} overruns, {:.3f} ns/tick",
-      count, total_passes / double(swaps), total_v * to_ms, total_f * to_ms,
-      rows.size(), pt.invalid, pt.overruns, ns_per_tick);
-  for (size_t i = 0; i < rows.size() && i < 12; ++i) {
-    const auto& [key, a] = rows[i];
-    auto d = pt.describe.find(key);
-    out += fmt::format(
-        "\n  rt={:016X} msaa={} {:5.1f} passes/frame {:6.1f} draws/pass "
-        "vertex {:6.2f} fragment {:6.2f} ms/frame  {}",
-        key, a.msaa, double(a.passes) / double(swaps),
-        double(a.draws) / std::max<double>(double(a.passes), 1.0),
-        double(a.vertex_ticks) * to_ms, double(a.fragment_ticks) * to_ms,
-        d != pt.describe.end() ? d->second.substr(0, 160) : "");
-  }
-  pt.agg.clear();
-  pt.invalid = 0;
-  pt.overruns = 0;
-  return out;
-}
-}  // namespace
-
-namespace {
 // XE_METAL_FIRST_DRAW_LOAD_SKIP=0 rolls back (default on): a pass whose first
 // draw provably writes every sample of an attachment (ComputeDrawOverwrite)
 // over the attachment's WHOLE texture opens that attachment with DontCare
@@ -4587,26 +4368,6 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   // USF4 fights 45.4 -> 49.4 fps (reduce-edram-pass-traffic).
   const bool ms_resolve_store =
       raster_sample_count > 1u && MsaaResolveOnStoreEnabled();
-  // Attribution probes (frame output is wrong with either): measure what the
-  // per-pass attachment load / store traffic costs on the GPU by dropping it.
-  // XE_METAL_PROBE_LOAD_DONTCARE=1 loads nothing, XE_METAL_PROBE_STORE_DONTCARE=1
-  // stores nothing (MSAA resolve-on-store keeps its resolve). Compare GPU busy
-  // against the baseline run; the difference is the traffic share.
-  static const bool s_probe_load_dontcare = [] {
-    const char* v = std::getenv("XE_METAL_PROBE_LOAD_DONTCARE");
-    return v && v[0] == '1' && !v[1];
-  }();
-  static const bool s_probe_store_dontcare = [] {
-    const char* v = std::getenv("XE_METAL_PROBE_STORE_DONTCARE");
-    return v && v[0] == '1' && !v[1];
-  }();
-  const MTLLoadAction probe_load =
-      s_probe_load_dontcare ? MTLLoadActionDontCare : MTLLoadActionLoad;
-  const MTLStoreAction probe_store =
-      s_probe_store_dontcare ? MTLStoreActionDontCare : MTLStoreActionStore;
-  const MTLStoreAction probe_store_resolve =
-      s_probe_store_dontcare ? MTLStoreActionMultisampleResolve
-                             : MTLStoreActionStoreAndMultisampleResolve;
   for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
     if (!color_targets[i]) {
       continue;
@@ -4615,7 +4376,7 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
     // ownership transfers / persistence, clears from guest resolve clears.
     pass.colorAttachments[i].texture =
         (__bridge id<MTLTexture>)color_targets[i];
-    pass.colorAttachments[i].loadAction = probe_load;
+    pass.colorAttachments[i].loadAction = MTLLoadActionLoad;
     double clear_color[4];
     bool color_is_overwrite = false;
     if (render_target_cache_->TakePendingClearLoad(i, clear_color,
@@ -4639,9 +4400,10 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
     if (ms_resolve_store) {
       pass.colorAttachments[i].resolveTexture =
           (__bridge id<MTLTexture>)color_resolves[i];
-      pass.colorAttachments[i].storeAction = probe_store_resolve;
+      pass.colorAttachments[i].storeAction =
+          MTLStoreActionStoreAndMultisampleResolve;
     } else {
-      pass.colorAttachments[i].storeAction = probe_store;
+      pass.colorAttachments[i].storeAction = MTLStoreActionStore;
     }
   }
   // Depth attachment: cleared to the GUEST's depth-clear value (RB_DEPTH_CLEAR,
@@ -4664,7 +4426,7 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
       !depth_inpass_dontcare && FirstDrawOverwritesAttachment(0, depth);
   if (depth && bind_depth_plane) {
     pass.depthAttachment.texture = (__bridge id<MTLTexture>)depth;
-    pass.depthAttachment.loadAction = probe_load;
+    pass.depthAttachment.loadAction = MTLLoadActionLoad;
     if (depth_clear_load) {
       if (depth_is_overwrite) {
         pass.depthAttachment.loadAction = MTLLoadActionDontCare;
@@ -4683,14 +4445,15 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
           (__bridge id<MTLTexture>)depth_resolve;
       pass.depthAttachment.depthResolveFilter =
           MTLMultisampleDepthResolveFilterSample0;
-      pass.depthAttachment.storeAction = probe_store_resolve;
+      pass.depthAttachment.storeAction =
+          MTLStoreActionStoreAndMultisampleResolve;
     } else {
-      pass.depthAttachment.storeAction = probe_store;
+      pass.depthAttachment.storeAction = MTLStoreActionStore;
     }
   }
   if (depth && bind_stencil_plane) {
     pass.stencilAttachment.texture = (__bridge id<MTLTexture>)depth;
-    pass.stencilAttachment.loadAction = probe_load;
+    pass.stencilAttachment.loadAction = MTLLoadActionLoad;
     if (depth_clear_load) {
       if (depth_is_overwrite) {
         pass.stencilAttachment.loadAction = MTLLoadActionDontCare;
@@ -4706,9 +4469,10 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
           (__bridge id<MTLTexture>)depth_resolve;
       pass.stencilAttachment.stencilResolveFilter =
           MTLMultisampleStencilResolveFilterSample0;
-      pass.stencilAttachment.storeAction = probe_store_resolve;
+      pass.stencilAttachment.storeAction =
+          MTLStoreActionStoreAndMultisampleResolve;
     } else {
-      pass.stencilAttachment.storeAction = probe_store;
+      pass.stencilAttachment.storeAction = MTLStoreActionStore;
     }
   }
   if (!depth && primary_color_target && dummy_depth_pass_) {
@@ -4793,44 +4557,6 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
         vrs_color_mask, vrs_has_depth, pass_min_width, pass_min_height,
         raster_sample_count, scratch_only_pass, false, drain_for_vrs, this,
         vrs_active_overwrite_mask);
-  }
-  // Attribution probe: XE_METAL_PROBE_RT_BOUND_ROWS=N caps every draw pass's
-  // render area to N rows (and the attachments' width). Host render targets
-  // are allocated at EDRAM-capacity height (a 1280-wide 32bpp target is 2048
-  // rows), so a 720-row game loads and stores 1328 untouched rows per pass
-  // unless the pass is bounded. Draws past row N are clipped, so the frame is
-  // only right when the title never renders below N; the GPU busy delta is
-  // what the probe measures (RE5 2026-10-16).
-  static const uint32_t s_probe_bound_rows = [] {
-    const char* v = std::getenv("XE_METAL_PROBE_RT_BOUND_ROWS");
-    return v ? uint32_t(strtoul(v, nullptr, 10)) : 0u;
-  }();
-  if (s_probe_bound_rows) {
-    NSUInteger min_w = 0, min_h = 0;
-    auto note_attachment = [&](id<MTLTexture> t) {
-      if (!t) {
-        return;
-      }
-      min_w = min_w ? std::min<NSUInteger>(min_w, t.width) : t.width;
-      min_h = min_h ? std::min<NSUInteger>(min_h, t.height) : t.height;
-    };
-    for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-      note_attachment(pass.colorAttachments[i].texture);
-    }
-    note_attachment(pass.depthAttachment.texture);
-    if (min_w && min_h) {
-      pass.renderTargetWidth = min_w;
-      pass.renderTargetHeight =
-          std::min<NSUInteger>(min_h, NSUInteger(s_probe_bound_rows));
-    }
-  }
-
-  if (PassTimingEnabled()) {
-    PassTimingAttach(
-        pass, command_buffer.device, want_key,
-        memexport_pass_ ? 1u : render_target_cache_->current_msaa_samples(),
-        draw_count_,
-        [this] { return render_target_cache_->DescribeCurrentAttachments(); });
   }
   const bool deferred_pass = DeferredPassLifecycle();
   MTLRenderPassDescriptor* final_pass =
@@ -6162,8 +5888,7 @@ bool MetalCommandProcessor::MsaaResolveOnStoreEnabled() {
     if (value && value[0] == '1' && !value[1]) {
       return true;
     }
-    for (const char* diag : {"XE_METAL_PROBE_RESOLVE", "XE_METAL_DUMP_DEPTH",
-                             "XE_METAL_DUMP_RT", "XE_METAL_PRECLEAR_RT"}) {
+    for (const char* diag : {"XE_METAL_PROBE_RESOLVE", "XE_METAL_PRECLEAR_RT"}) {
       if (std::getenv(diag)) {
         return true;
       }
@@ -7581,102 +7306,6 @@ bool MetalCommandProcessor::AwaitQueryResolve(ReportHandle report_handle,
          (report->second.pending_segments == 0 && report->second.ended);
 }
 
-// XE_METAL_RESOLVE_CONSUMER_CENSUS=1 (diagnostic, default off): for each
-// resolve, the draw distance to the first texture fetch overlapping its
-// destination and how many render passes ended in between (the resolve's own
-// pass end makes 1 = the consumer sits in the pass resumed after the resolve,
-// the case an in-pass resolve could keep open). Resolves never fetched before
-// the swap count as unconsumed. Reported with MetalFrameStats.
-namespace {
-struct ResolveConsumerCensus {
-  struct Entry {
-    metal::GuestRange range;
-    uint64_t draw;
-    uint64_t pass_ends;
-    uint32_t cls;  // bit 0 depth, bit 1 >= 1 MB
-  };
-  std::vector<Entry> live;
-  uint64_t pass_ends = 0;
-  uint64_t resolves[4] = {};
-  uint64_t unconsumed[4] = {};
-  // Draw distance buckets: 0, 1, 2-9, 10-99, 100-999, 1000+.
-  uint64_t distance[4][6] = {};
-  // Pass ends in between: 0, 1, 2, 3+.
-  uint64_t passes[4][4] = {};
-};
-ResolveConsumerCensus& RcCensus() {
-  static ResolveConsumerCensus census;
-  return census;
-}
-bool RcCensusEnabled() {
-  static const bool enabled =
-      std::getenv("XE_METAL_RESOLVE_CONSUMER_CENSUS") != nullptr;
-  return enabled;
-}
-void RcCensusNoteResolve(uint32_t start, uint32_t length, uint64_t draw,
-                         bool depth) {
-  auto range = metal::GuestRange::FromBaseLength(start, length);
-  if (!range) {
-    return;
-  }
-  ResolveConsumerCensus& c = RcCensus();
-  uint32_t cls = (depth ? 1u : 0u) | (length >= 1024 * 1024 ? 2u : 0u);
-  ++c.resolves[cls];
-  c.live.push_back({*range, draw, c.pass_ends, cls});
-}
-void RcCensusNoteTextureRequest(const metal::GuestRangeSet& ranges,
-                                uint64_t draw) {
-  ResolveConsumerCensus& c = RcCensus();
-  if (c.live.empty() || ranges.empty()) {
-    return;
-  }
-  for (size_t i = 0; i < c.live.size();) {
-    const ResolveConsumerCensus::Entry& e = c.live[i];
-    if (!ranges.OverlapsAny(e.range)) {
-      ++i;
-      continue;
-    }
-    uint64_t d = draw - e.draw;
-    uint32_t db = d == 0 ? 0 : d == 1 ? 1 : d < 10 ? 2 : d < 100 ? 3
-                  : d < 1000 ? 4 : 5;
-    ++c.distance[e.cls][db];
-    ++c.passes[e.cls][std::min<uint64_t>(c.pass_ends - e.pass_ends, 3)];
-    c.live[i] = c.live.back();
-    c.live.pop_back();
-  }
-}
-void RcCensusNoteSwap(uint32_t swap) {
-  ResolveConsumerCensus& c = RcCensus();
-  for (const ResolveConsumerCensus::Entry& e : c.live) {
-    ++c.unconsumed[e.cls];
-  }
-  c.live.clear();
-  if ((swap & 127) || !swap) {
-    return;
-  }
-  static const char* const kNames[4] = {"color<1MB", "depth<1MB", "color>=1MB",
-                                        "depth>=1MB"};
-  for (uint32_t k = 0; k < 4; ++k) {
-    if (!c.resolves[k]) {
-      continue;
-    }
-    XELOGI(
-        "MetalResolveConsumers swap#{} {}: {:.1f}/frame unconsumed {:.1f} "
-        "dist[0,1,2-9,10-99,100-999,1000+]={},{},{},{},{},{} "
-        "pass_ends[0,1,2,3+]={},{},{},{}",
-        swap, kNames[k], double(c.resolves[k]) / 128.0,
-        double(c.unconsumed[k]) / 128.0, c.distance[k][0], c.distance[k][1],
-        c.distance[k][2], c.distance[k][3], c.distance[k][4],
-        c.distance[k][5], c.passes[k][0], c.passes[k][1], c.passes[k][2],
-        c.passes[k][3]);
-  }
-  ResolveConsumerCensus fresh;
-  std::swap(fresh.live, c.live);
-  fresh.pass_ends = c.pass_ends;
-  c = fresh;
-}
-}  // namespace
-
 void MetalCommandProcessor::EndRenderEncoder(metal::MetalPassEndReason reason,
                                              uint32_t detail,
                                              bool resolve_touches_pass) {
@@ -7694,9 +7323,6 @@ void MetalCommandProcessor::EndRenderEncoder(metal::MetalPassEndReason reason,
   // visibility-carrying encoder.
   if (zpd_query_open_) {
     CloseQuerySegment();
-  }
-  if (RcCensusEnabled()) {
-    ++RcCensus().pass_ends;
   }
   if (frame_encoder_deferred_) {
     encode_stream_->EndRenderPass();
@@ -7722,9 +7348,6 @@ void MetalCommandProcessor::EndRenderEncoder(metal::MetalPassEndReason reason,
   }
   id<MTLRenderCommandEncoder> encoder =
       (__bridge_transfer id<MTLRenderCommandEncoder>)frame_render_encoder_;
-  if (PassTimingEnabled()) {
-    PassTimingEndPass(draw_count_);
-  }
   frame_render_encoder_ = nullptr;
   frame_open_ = false;
   encoder_has_zpd_visibility_ = false;
@@ -7922,15 +7545,9 @@ void MetalCommandProcessor::EndFrameEncoder(metal::SeamBoundaryReason reason) {
       }
     }
   } reservation{&epoch_outstanding_[submit_epoch % kFaultEpochSlots]};
-  const std::pair<uint64_t, uint64_t> pass_timing_range =
-      PassTimingEnabled() ? PassTimingTakeCommitRange()
-                          : std::pair<uint64_t, uint64_t>{0, 0};
   [command_buffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {
     if (GpuBusyTimingEnabled()) {
       NoteGpuBusyInterval(cb.GPUStartTime, cb.GPUEndTime);
-    }
-    if (PassTimingEnabled()) {
-      PassTimingResolve(pass_timing_range);
     }
     if (cb.status == MTLCommandBufferStatusError) {
       std::lock_guard<std::mutex> lock(fault_mutex_);
@@ -8450,179 +8067,6 @@ void MetalCommandProcessor::ServiceLazyRearm() {
              completed_submission_.load(std::memory_order_acquire));
     }
     RearmLazyPublications();
-  }
-}
-
-// Diagnostics XE_METAL_DUMP_RT / XE_METAL_DUMP_RT_PS (see the block): called
-// from every IssueDraw encode path that ends a draw, including the
-// geometry-emulated one that returns before the common tail.
-void MetalCommandProcessor::DumpBoundColorRtDiagnostic(
-    const Shader* pixel_shader) {
-  // Diagnostic: XE_METAL_DUMP_RT=<trace draw index> dumps the bound color-0
-  // RT texture to /tmp/xe_rt_<index>.ppm right after that draw encodes —
-  // TEXTURE-space ground truth vs the EDRAM-mapped view of the capture
-  // pipeline (splits "content mislaid in the texture" from "the dump/EDRAM
-  // mapping mislays it").
-  static const int64_t s_dump_rt_at = [] {
-    const char* v = std::getenv("XE_METAL_DUMP_RT");
-    return v ? strtoll(v, nullptr, 10) : -1ll;
-  }();
-  // Live variant: XE_METAL_DUMP_RT_PS=<pixel shader ucode hash hex>[:<every>]
-  // dumps the bound color-0 RT after every <every>-th draw using that pixel
-  // shader (default every 60th) to /tmp/xe_rtps_<swap>_<n>.ppm, so a live
-  // pass output can be compared with the same pass in a replay.
-  // Several shaders: "hash[:every],hash[:every],...". Each has its own
-  // occurrence counter; the file name carries the swap, the shader's hash
-  // prefix and its occurrence count.
-  struct DumpRtPsEntry {
-    uint64_t hash;
-    uint32_t every;
-    uint32_t seen;
-  };
-  static std::vector<DumpRtPsEntry> s_dump_rt_ps = [] {
-    std::vector<DumpRtPsEntry> entries;
-    const char* v = std::getenv("XE_METAL_DUMP_RT_PS");
-    if (!v) return entries;
-    std::string spec(v);
-    size_t pos = 0;
-    while (pos < spec.size()) {
-      size_t comma = spec.find(',', pos);
-      std::string item = spec.substr(
-          pos, comma == std::string::npos ? std::string::npos : comma - pos);
-      char* end = nullptr;
-      uint64_t hash = strtoull(item.c_str(), &end, 16);
-      uint32_t every = 60u;
-      if (end && *end == ':') {
-        every = !strcmp(end + 1, "trace")
-                    ? 0u
-                    : uint32_t(strtoul(end + 1, nullptr, 10));
-        if (every == 0u && strcmp(end + 1, "trace") != 0) every = 60u;
-      }
-      if (hash) entries.push_back({hash, every, 0u});
-      if (comma == std::string::npos) break;
-      pos = comma + 1;
-    }
-    return entries;
-  }();
-  bool dump_ps_now = false;
-  uint32_t s_dump_rt_ps_seen = 0;
-  uint64_t dump_ps_hash = 0;
-  if (pixel_shader) {
-    for (DumpRtPsEntry& e : s_dump_rt_ps) {
-      if (e.hash == pixel_shader->ucode_data_hash()) {
-        ++e.seen;
-        if (e.every == 0u ? trace_writer_.is_open() : (e.seen % e.every) == 0) {
-          dump_ps_now = true;
-          s_dump_rt_ps_seen = e.seen;
-          dump_ps_hash = e.hash;
-        }
-        break;
-      }
-    }
-  }
-  // XE_METAL_DUMP_RT_CONSTS=<c,c,...>: with every dump, log those pixel
-  // shader float constants (exposure / curve parameters live vs replay).
-  if (dump_ps_now) {
-    static const std::vector<uint32_t> s_dump_consts = [] {
-      std::vector<uint32_t> out;
-      const char* v = std::getenv("XE_METAL_DUMP_RT_CONSTS");
-      if (!v) return out;
-      std::string spec(v);
-      size_t pos = 0;
-      while (pos < spec.size()) {
-        size_t comma = spec.find(',', pos);
-        out.push_back(uint32_t(strtoul(spec.substr(pos).c_str(), nullptr, 10)));
-        if (comma == std::string::npos) break;
-        pos = comma + 1;
-      }
-      return out;
-    }();
-    for (uint32_t c : s_dump_consts) {
-      if (c >= 256) continue;
-      uint32_t r = XE_GPU_REG_SHADER_CONSTANT_256_X + c * 4;
-      XELOGW("XE_METAL_DUMP_RT: swap#{} ps c{} = ({}, {}, {}, {})", swap_count_,
-             c, register_file_->Get<float>(r), register_file_->Get<float>(r + 1),
-             register_file_->Get<float>(r + 2), register_file_->Get<float>(r + 3));
-    }
-  }
-  if (dump_ps_now ||
-      (s_dump_rt_at >= 0 && int64_t(trace_draw_index_) - 1 == s_dump_rt_at)) {
-    EndFrameEncoderAndWait(metal::SeamBoundaryReason::kDebugProbe);
-    void* rt_ptr = render_target_cache_->current_color_texture(0, nullptr);
-    if (rt_ptr) {
-      __unsafe_unretained id<MTLTexture> rt_tex = (__bridge id<MTLTexture>)rt_ptr;
-      uint32_t tw = uint32_t(rt_tex.width), th = uint32_t(rt_tex.height);
-      uint32_t bpp = 4;
-      switch (rt_tex.pixelFormat) {
-        case MTLPixelFormatRGBA16Float:
-        case MTLPixelFormatRGBA16Unorm:
-        case MTLPixelFormatRGBA16Snorm:
-        case MTLPixelFormatRGBA16Uint:
-        case MTLPixelFormatRG32Float:
-        case MTLPixelFormatRG32Uint:
-          bpp = 8;
-          break;
-        case MTLPixelFormatRGBA32Float:
-        case MTLPixelFormatRGBA32Uint:
-          bpp = 16;
-          break;
-        default:
-          break;
-      }
-      id<MTLBuffer> rb =
-          [rt_tex.device newBufferWithLength:size_t(tw) * th * bpp
-                                     options:MTLResourceStorageModeShared];
-      __unsafe_unretained id<MTLCommandQueue> dq = (__bridge id<MTLCommandQueue>)
-          static_cast<xe::ui::metal::MetalProvider*>(
-              graphics_system_->provider())->command_queue();
-      if (rb && dq) {
-        id<MTLCommandBuffer> dcb = [dq commandBuffer];
-        id<MTLBlitCommandEncoder> dbl = [dcb blitCommandEncoder];
-        [dbl copyFromTexture:rt_tex
-                  sourceSlice:0
-                  sourceLevel:0
-                 sourceOrigin:MTLOriginMake(0, 0, 0)
-                   sourceSize:MTLSizeMake(tw, th, 1)
-                     toBuffer:rb
-            destinationOffset:0
-       destinationBytesPerRow:tw * bpp
-     destinationBytesPerImage:size_t(tw) * th * bpp];
-        [dbl endEncoding];
-        [dcb commit];
-        [dcb waitUntilCompleted];
-        std::string path =
-            dump_ps_now ? fmt::format("/tmp/xe_rtps_{}_{:08X}_{}.ppm",
-                                      swap_count_, uint32_t(dump_ps_hash >> 32),
-                                      s_dump_rt_ps_seen)
-                        : fmt::format("/tmp/xe_rt_{}.ppm", s_dump_rt_at);
-        if (bpp != 4) {
-          // Raw texels beside the PPM for 64/128-bit targets (half floats);
-          // the PPM shows each texel's first 3 bytes.
-          if (FILE* fr = fopen((path + ".raw").c_str(), "wb")) {
-            fwrite(rb.contents, 1, size_t(tw) * th * bpp, fr);
-            fclose(fr);
-          }
-        }
-        FILE* f = fopen(path.c_str(), "wb");
-        if (f) {
-          fprintf(f, "P6\n%u %u\n255\n", tw, th);
-          const uint8_t* px = static_cast<const uint8_t*>(rb.contents);
-          uint64_t a_sum = 0;
-          uint8_t a_min = 255, a_max = 0;
-          for (size_t i = 0; i < size_t(tw) * th; ++i) {
-            fwrite(px + i * bpp, 1, 3, f);  // RGBA8 storage: bytes are R,G,B.
-            uint8_t a = px[i * bpp + 3];
-            a_sum += a;
-            a_min = std::min(a_min, a);
-            a_max = std::max(a_max, a);
-          }
-          fclose(f);
-          XELOGW("XE_METAL_DUMP_RT: wrote {} ({}x{} fmt={} bpp={}) alpha min={} max={} mean={:.2f}",
-                 path, tw, th, uint32_t(rt_tex.pixelFormat), bpp, a_min, a_max,
-                 double(a_sum) / (double(tw) * th));
-        }
-      }
-    }
   }
 }
 
@@ -9189,146 +8633,19 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       xenos::EdramMode::kCopy) {
     return IssueCopy();
   }
-  // Diagnostic (XE_METAL_SKIP_DRAWS=<first>-<last>): drop the geometry draws
-  // with trace draw indices in the range (as XE_METAL_DRAW_TRACE counts), for
-  // bisecting which draw produces a defect in a replayed frame.
-  {
-    static const std::pair<int64_t, int64_t> s_skip_draws = [] {
-      const char* v = std::getenv("XE_METAL_SKIP_DRAWS");
-      if (!v) {
-        return std::pair<int64_t, int64_t>(-1, -2);
-      }
-      char* end;
-      int64_t first = strtoll(v, &end, 10);
-      int64_t last = *end == '-' ? strtoll(end + 1, nullptr, 10) : first;
-      XELOGW("MetalSkipDraws: dropping draws {}..{}", first, last);
-      return std::pair<int64_t, int64_t>(first, last);
-    }();
-    const int64_t draw = int64_t(trace_draw_index_) - 1;
-    if (draw >= s_skip_draws.first && draw <= s_skip_draws.second) {
-      return true;
-    }
-    // XE_METAL_SKIP_PRIM=<xenos primitive type>: drop every draw of one type.
-    static const int s_skip_prim = [] {
-      const char* v = std::getenv("XE_METAL_SKIP_PRIM");
-      return v ? std::atoi(v) : -1;
-    }();
-    if (int(prim_type) == s_skip_prim) {
-      return true;
-    }
-  }
-
-
-  // XE_METAL_DRAW_PHASE_TIMING=1: nanoseconds between consecutive milestones
-  // of IssueDraw, accumulated per label (plus "tail" from the last milestone
-  // to the function's exit), reported per stats tick as ms/frame. The
-  // attribution for the inlined body of IssueDraw that samplers cannot split.
-  static const bool s_phase_timing =
-      std::getenv("XE_METAL_DRAW_PHASE_TIMING") != nullptr;
-  struct PhaseTimer {
-    bool on;
-    uint64_t last;
-    MetalCommandProcessor* self;
-    ~PhaseTimer() {
-      if (on) {
-        self->NoteDrawPhase("tail", last);
-      }
-    }
-  } phase_timer{s_phase_timing,
-                s_phase_timing ? uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                     std::chrono::steady_clock::now().time_since_epoch()).count())
-                               : 0,
-                this};
   auto draw_trace_milestone = [&](const char* where) {
     const int64_t s_draw_trace_ms = metal::GetMetalEnvFlags().draw_trace;
     if (s_draw_trace_ms >= 0 && int64_t(trace_draw_index_) - 1 == s_draw_trace_ms) {
       XELOGW("MetalDrawTrace {} draw={}", where, s_draw_trace_ms);
     }
-    if (phase_timer.on) {
-      phase_timer.last = NoteDrawPhase(where, phase_timer.last);
-    }
   };
   auto* vertex_shader = static_cast<MetalShader*>(active_vertex_shader());
   auto* pixel_shader = static_cast<MetalShader*>(active_pixel_shader());
-  // Replay experiment (XE_METAL_PS_CONST_OVERRIDE=<ps hash hex>:<c>=<x,y,z,w>
-  // [;...]): overwrite pixel-shader float constants in the register file
-  // before this draw marshals them. Diagnostic only.
-  {
-    struct PsConstOverride {
-      uint64_t hash;
-      uint32_t c;
-      float v[4];
-    };
-    static const std::vector<PsConstOverride> s_overrides = [] {
-      std::vector<PsConstOverride> out;
-      const char* env = std::getenv("XE_METAL_PS_CONST_OVERRIDE");
-      if (!env) return out;
-      std::string spec(env);
-      size_t pos = 0;
-      while (pos < spec.size()) {
-        size_t semi = spec.find(';', pos);
-        std::string item = spec.substr(
-            pos, semi == std::string::npos ? std::string::npos : semi - pos);
-        PsConstOverride o{};
-        char* end = nullptr;
-        o.hash = strtoull(item.c_str(), &end, 16);
-        if (end && *end == ':') {
-          o.c = uint32_t(strtoul(end + 1, &end, 10));
-          if (end && *end == '=') {
-            const char* p = end + 1;
-            for (int i = 0; i < 4; ++i) {
-              o.v[i] = strtof(p, &end);
-              p = (end && *end == ',') ? end + 1 : end;
-            }
-            if (o.hash && o.c < 256) out.push_back(o);
-          }
-        }
-        if (semi == std::string::npos) break;
-        pos = semi + 1;
-      }
-      return out;
-    }();
-    if (!s_overrides.empty() && pixel_shader) {
-      for (const PsConstOverride& o : s_overrides) {
-        if (o.hash != pixel_shader->ucode_data_hash()) continue;
-        uint32_t r = XE_GPU_REG_SHADER_CONSTANT_256_X + o.c * 4;
-        for (int i = 0; i < 4; ++i) {
-          uint32_t bits;
-          std::memcpy(&bits, &o.v[i], 4);
-          // Through WriteRegister so constant dirty tracking and memos see it.
-          WriteRegister(r + i, bits);
-        }
-        static uint32_t s_override_logs = 0;
-        if (s_override_logs++ < 4) {
-          XELOGW("MetalPsConstOverride: ps={:016X} c{} = ({}, {}, {}, {})",
-                 o.hash, o.c, o.v[0], o.v[1], o.v[2], o.v[3]);
-        }
-      }
-    }
-  }
   if (!vertex_shader || !pipeline_cache_ || !upload_arena_) {
     RecordDrawSkip(!vertex_shader ? MetalDrawSkipReason::kInvalidGuestState
                                   : MetalDrawSkipReason::kResourceFailure,
                    !vertex_shader ? "no-vertex-shader" : "draw-objects-missing");
     return true;
-  }
-  // CEILING PROBE (re5-perf-20261015): XE_METAL_PROBE_SKIP_SMALL_RT=<pitch>
-  // skips every draw whose RB_SURFACE_INFO pitch is <= that many pixels. RE5
-  // renders a 128x128 cube map (6 faces + ~42 per-mip quad passes) every
-  // frame; the ~48 tiny passes cost ~10 ms of GPU fixed overhead. The probe
-  // measures what removing that overhead would buy; the cube content is wrong
-  // while it is on. Never on by default.
-  static const uint32_t s_probe_skip_small_rt = [] {
-    const char* v = std::getenv("XE_METAL_PROBE_SKIP_SMALL_RT");
-    return v ? uint32_t(strtoul(v, nullptr, 10)) : 0u;
-  }();
-  if (s_probe_skip_small_rt) {
-    const uint32_t surface_pitch =
-        (*register_file_)[XE_GPU_REG_RB_SURFACE_INFO] & 0x3FFFu;
-    if (surface_pitch && surface_pitch <= s_probe_skip_small_rt) {
-      RecordDrawSkip(MetalDrawSkipReason::kExpectedNoEffect, "probe-small-rt");
-      return true;
-    }
   }
 
   // --- Gated tessellation route (port-xenios-tessellation task 4.1, design
@@ -9551,146 +8868,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   // path). With the gate off use_tessellation_emulation is always false and
   // this is exactly the pre-existing expression.
   draw_trace_milestone("after-shaders");
-  // XE_METAL_REPEAT_DRAW_CENSUS=1 (diagnostic): how many draws repeat the
-  // previous draw's texture inputs -- the same shader pair, and no fetch
-  // constant either shader binds rewritten since -- and how many of those
-  // also have no pending GPU producer (resolve writeback or memexport) that
-  // could change what a texture serves. Those draws are the ceiling of a
-  // per-draw texture-binding reuse (Burnout: ~7,700 draws a frame, ~20% of
-  // the command-processor thread in per-draw texture work, 2026-10-19).
-  {
-    static const bool s_repeat_census =
-        std::getenv("XE_METAL_REPEAT_DRAW_CENSUS") != nullptr;
-    if (s_repeat_census) {
-      static const void* s_prev_vs = nullptr;
-      static const void* s_prev_ps = nullptr;
-      static uint64_t s_draws = 0, s_same_shaders = 0, s_repeat = 0,
-                      s_repeat_quiet = 0, s_textured = 0;
-      uint32_t bound_mask = 0;
-      for (MetalShader* shader : {vertex_shader, pixel_shader}) {
-        if (!shader) {
-          continue;
-        }
-        for (const auto& binding : shader->GetTextureBindingsAfterTranslation()) {
-          if (binding.fetch_constant < 32) {
-            bound_mask |= 1u << binding.fetch_constant;
-          }
-        }
-      }
-      ++s_draws;
-      if (bound_mask) {
-        ++s_textured;
-      }
-      if (vertex_shader == s_prev_vs && pixel_shader == s_prev_ps) {
-        ++s_same_shaders;
-        if (bound_mask && !(fetch_constant_dirty_mask_ & bound_mask)) {
-          ++s_repeat;
-          if (pending_writebacks_.empty() && pending_memexports_.empty()) {
-            ++s_repeat_quiet;
-          }
-        }
-      }
-      s_prev_vs = vertex_shader;
-      s_prev_ps = pixel_shader;
-      if ((s_draws & 65535) == 0) {
-        XELOGI(
-            "MetalRepeatDrawCensus draws={} textured={:.1f}% same-shaders="
-            "{:.1f}% textured-repeat={:.1f}% repeat-without-pending="
-            "{:.1f}%",
-            s_draws, 100.0 * double(s_textured) / double(s_draws),
-            100.0 * double(s_same_shaders) / double(s_draws),
-            100.0 * double(s_repeat) / double(s_draws),
-            100.0 * double(s_repeat_quiet) / double(s_draws));
-      }
-      // v2: per binding, are the slot's six fetch words unchanged since the
-      // slot was last bound, and is the producer state (authority sequence,
-      // pending writeback/memexport counts) unchanged since then? That pair
-      // is the ceiling of a per-slot memo of the texture phase.
-      {
-        struct SlotSeen {
-          uint32_t words[6];
-          uint64_t sequence;
-          size_t writebacks, memexports;
-          bool valid;
-        };
-        static SlotSeen s_seen[32] = {};
-        static uint64_t s_bindings = 0, s_same_words = 0, s_same_all = 0,
-                        s_draws_tex = 0, s_draws_all = 0;
-        bool draw_all = bound_mask != 0;
-        for (uint32_t slot = 0; slot < 32; ++slot) {
-          if (!(bound_mask & (1u << slot))) {
-            continue;
-          }
-          const uint32_t* w =
-              &register_file_->values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 +
-                                      slot * 6];
-          SlotSeen& seen = s_seen[slot];
-          ++s_bindings;
-          const bool same_words =
-              seen.valid && std::memcmp(seen.words, w, sizeof(seen.words)) == 0;
-          const bool same_state =
-              seen.valid && seen.sequence == memory_authority_sequence_ &&
-              seen.writebacks == pending_writebacks_.size() &&
-              seen.memexports == pending_memexports_.size();
-          s_same_words += same_words;
-          s_same_all += same_words && same_state;
-          draw_all = draw_all && same_words && same_state;
-          std::memcpy(seen.words, w, sizeof(seen.words));
-          seen.sequence = memory_authority_sequence_;
-          seen.writebacks = pending_writebacks_.size();
-          seen.memexports = pending_memexports_.size();
-          seen.valid = true;
-        }
-        s_draws_tex += bound_mask != 0;
-        s_draws_all += draw_all;
-        if ((s_draws & 65535) == 0 && s_bindings) {
-          XELOGI(
-              "MetalSlotReuseCensus bindings={} same-words={:.1f}% "
-              "same-words+producers={:.1f}% | textured draws all-reusable="
-              "{:.1f}%",
-              s_bindings, 100.0 * double(s_same_words) / double(s_bindings),
-              100.0 * double(s_same_all) / double(s_bindings),
-              s_draws_tex ? 100.0 * double(s_draws_all) / double(s_draws_tex)
-                          : 0.0);
-        }
-      }
-    }
-  }
-  // Diagnostic (XE_METAL_DRAW_LIST=<first>-<last>): one line per draw in the
-  // range (as XE_METAL_DRAW_TRACE counts) with its shaders and depth state,
-  // for finding which draws of a replayed frame make up a pass.
-  {
-    static const std::pair<int64_t, int64_t> s_draw_list = [] {
-      const char* v = std::getenv("XE_METAL_DRAW_LIST");
-      if (!v) {
-        return std::pair<int64_t, int64_t>(-1, -2);
-      }
-      char* end;
-      int64_t first = strtoll(v, &end, 10);
-      int64_t last = *end == '-' ? strtoll(end + 1, nullptr, 10) : first;
-      return std::pair<int64_t, int64_t>(first, last);
-    }();
-    const int64_t draw = int64_t(trace_draw_index_) - 1;
-    if (draw >= s_draw_list.first && draw <= s_draw_list.second) {
-      XELOGW("MetalDrawList draw={} prim={} count={} vs={:016X} ps={:016X} "
-             "depthcontrol={:08X} color_mask={:08X} colorcontrol={:08X} "
-             "window_offset={:08X} su_sc_mode={:08X} ps_rts={:X} ps_kill={} "
-             "ps_depth={} blend0={:08X} stencilrefmask={:08X}",
-             draw, uint32_t(prim_type), index_count,
-             vertex_shader ? vertex_shader->ucode_data_hash() : 0ull,
-             pixel_shader ? pixel_shader->ucode_data_hash() : 0ull,
-             (*register_file_)[XE_GPU_REG_RB_DEPTHCONTROL],
-             (*register_file_)[XE_GPU_REG_RB_COLOR_MASK],
-             (*register_file_)[XE_GPU_REG_RB_COLORCONTROL],
-             (*register_file_)[XE_GPU_REG_PA_SC_WINDOW_OFFSET],
-             (*register_file_)[XE_GPU_REG_PA_SU_SC_MODE_CNTL],
-             pixel_shader ? pixel_shader->writes_color_targets() : 0u,
-             pixel_shader && pixel_shader->kills_pixels() ? 1 : 0,
-             pixel_shader && pixel_shader->writes_depth() ? 1 : 0,
-             (*register_file_)[XE_GPU_REG_RB_BLENDCONTROL0],
-             (*register_file_)[XE_GPU_REG_RB_STENCILREFMASK]);
-    }
-  }
   const int64_t s_draw_trace_shader = metal::GetMetalEnvFlags().draw_trace;
   if (s_draw_trace_shader >= 0 &&
       int64_t(trace_draw_index_) - 1 == s_draw_trace_shader) {
@@ -9947,155 +9124,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   // so the draw rasterizes depth only. GPU busy with it on is the ceiling the
   // translated pixel shaders' ALU, texture and colour-write work could buy.
   // Classes (the value): 1 = every such shader; 2 = only shaders with dynamic
-  // register addressing; 3 = only shaders with >= 6 texture bindings; 4 =
-  // only shaders of >= 512 ucode dwords; 5 = only shaders whose static
-  // register bound is >= 32; 6 = the hash buckets or hashes below. The
-  // complement of a class's gain is what the rest costs.
-  static const uint32_t s_diag_ps_null = [] {
-    const char* v = std::getenv("XE_METAL_DIAG_PS_NULL");
-    return v ? uint32_t(strtoul(v, nullptr, 10)) : 0u;
-  }();
-  if (s_diag_ps_null && pixel_shader && !use_geometry_emulation &&
-      !pixel_shader->kills_pixels() && !pixel_shader->writes_depth() &&
-      !pixel_shader->memexport_eM_written()) {
-    bool in_class = true;
-    switch (s_diag_ps_null) {
-      case 2:
-        in_class = pixel_shader->uses_register_dynamic_addressing();
-        break;
-      case 3:
-        in_class = pixel_shader->texture_bindings().size() >= 6;
-        break;
-      case 4:
-        in_class = pixel_shader->ucode_dword_count() >= 512;
-        break;
-      case 5:
-        in_class = pixel_shader->register_static_address_bound() >= 32;
-        break;
-      case 6:
-        // Hash buckets for bisecting: XE_METAL_DIAG_PS_NULL_BUCKET=k/n drops
-        // the shaders whose ucode hash is k mod n; XE_METAL_DIAG_PS_NULL_HASH
-        // (comma-separated hex) drops exactly those.
-        {
-          static const std::pair<uint64_t, uint64_t> s_bucket = [] {
-            const char* v = std::getenv("XE_METAL_DIAG_PS_NULL_BUCKET");
-            uint64_t k = 0, n = 0;
-            if (v) {
-              char* end = nullptr;
-              k = strtoull(v, &end, 10);
-              if (end && *end == '/') n = strtoull(end + 1, nullptr, 10);
-            }
-            return std::make_pair(k, n);
-          }();
-          static const std::unordered_set<uint64_t> s_hashes = [] {
-            std::unordered_set<uint64_t> hashes;
-            const char* v = std::getenv("XE_METAL_DIAG_PS_NULL_HASH");
-            while (v && *v) {
-              char* end = nullptr;
-              hashes.insert(strtoull(v, &end, 16));
-              v = (end && *end == ',') ? end + 1 : nullptr;
-            }
-            return hashes;
-          }();
-          uint64_t hash = pixel_shader->ucode_data_hash();
-          in_class = (s_bucket.second &&
-                      hash % s_bucket.second == s_bucket.first) ||
-                     s_hashes.count(hash) != 0;
-        }
-        break;
-      default:
-        break;
-    }
-    if (in_class) {
-      pixel_shader = nullptr;
-    }
-  }
-  // XE_METAL_PS_CLASS_CENSUS=1: one line per distinct pixel shader (bounded)
-  // with the class fields above, to size the classes.
-  static const bool s_ps_class_census =
-      std::getenv("XE_METAL_PS_CLASS_CENSUS") != nullptr;
-  if (s_ps_class_census && pixel_shader) {
-    static std::unordered_set<uint64_t> s_seen;
-    if (s_seen.size() < 2048 &&
-        s_seen.insert(pixel_shader->ucode_data_hash()).second) {
-      XELOGI("MetalPsClass ps={:016X} dyn={} fetches={} dwords={} regs={} "
-             "kill={} depth={} memexport={}",
-             pixel_shader->ucode_data_hash(),
-             pixel_shader->uses_register_dynamic_addressing() ? 1 : 0,
-             pixel_shader->texture_bindings().size(),
-             pixel_shader->ucode_dword_count(),
-             pixel_shader->register_static_address_bound(),
-             pixel_shader->kills_pixels() ? 1 : 0,
-             pixel_shader->writes_depth() ? 1 : 0,
-             pixel_shader->memexport_eM_written() ? 1 : 0);
-    }
-    // Draw counts per shader, the top 24 logged every 2^20 draws.
-    static std::unordered_map<uint64_t, uint64_t> s_draws;
-    static uint64_t s_total = 0;
-    ++s_draws[pixel_shader->ucode_data_hash()];
-    if ((++s_total & ((1u << 20) - 1)) == 0) {
-      std::vector<std::pair<uint64_t, uint64_t>> top(s_draws.begin(),
-                                                     s_draws.end());
-      std::sort(top.begin(), top.end(),
-                [](const auto& a, const auto& b) { return a.second > b.second; });
-      top.resize(std::min<size_t>(top.size(), 24));
-      std::string line;
-      for (const auto& [hash, count] : top) {
-        line += fmt::format(" {:016X}:{:.2f}", hash, double(count) / s_total);
-      }
-      XELOGI("MetalPsDraws total={}{}", s_total, line);
-    }
-  }
-  // Diagnostic: XE_METAL_DUMP_PS=<hex ucode hash> writes that pixel shader's
-  // ucode disassembly to /tmp/xe_ps_<hash>.txt once, for single-shader
-  // forensics (what inputs drive the color output).
-  static const char* const s_dump_ps_env = std::getenv("XE_METAL_DUMP_PS");
-  if (const char* dump_ps = s_dump_ps_env) {
-    uint64_t dump_hash = strtoull(dump_ps, nullptr, 16);
-    // Matches the PS hash OR the VS hash (several VSes share one PS).
-    if ((pixel_shader && pixel_shader->ucode_data_hash() == dump_hash) ||
-        vertex_shader->ucode_data_hash() == dump_hash) {
-      static bool s_dumped = false;
-      if (!s_dumped) {
-        s_dumped = true;
-        auto write_disasm = [](const char* kind, uint64_t hash,
-                               const std::string& text) {
-          std::string path = fmt::format("/tmp/xe_{}_{:016X}.txt", kind, hash);
-          FILE* f = fopen(path.c_str(), "w");
-          if (f) {
-            fwrite(text.data(), 1, text.size(), f);
-            fclose(f);
-            XELOGI("MetalCommandProcessor: dumped {} disasm to {}", kind, path);
-          }
-        };
-        write_disasm("ps", pixel_shader->ucode_data_hash(),
-                     pixel_shader->ucode_disassembly());
-        // The paired vertex shader (feeds the PS's interpolators).
-        write_disasm("vs", vertex_shader->ucode_data_hash(),
-                     vertex_shader->ucode_disassembly());
-        // Raw ucode words too — the shader-executor harness's input.
-        auto write_ucode = [](const char* kind, uint64_t hash,
-                              const std::vector<uint32_t>& words) {
-          std::string path =
-              fmt::format("/tmp/xe_{}_{:016X}.ucode.bin", kind, hash);
-          FILE* f = fopen(path.c_str(), "wb");
-          if (f) {
-            fwrite(words.data(), sizeof(uint32_t), words.size(), f);
-            fclose(f);
-            XELOGI("MetalCommandProcessor: dumped {} ucode ({} words) to {}",
-                   kind, words.size(), path);
-          }
-        };
-        if (pixel_shader) {
-          write_ucode("ps", pixel_shader->ucode_data_hash(),
-                      pixel_shader->ucode_data());
-        }
-        write_ucode("vs", vertex_shader->ucode_data_hash(),
-                    vertex_shader->ucode_data());
-      }
-    }
-  }
-
   // --- Guest render-target binding. The normalized color mask folds
   // RB_MODECONTROL + RB_COLOR_MASK + the PS's static writes; each enabled
   // color slot's EDRAM base/format and RB_DEPTH_INFO key the per-target views
@@ -11789,130 +10817,12 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     }
   }
 
-  // VB sentinel probe (XE_METAL_VB_SENTINEL=<draw>): overwrite the draw's
-  // vertex floats with per-dword sentinels z = (w+1)*8 + 0.5 so a consumer
-  // like frc(z*c254) encodes WHICH dword the translated vfetch actually
-  // read into the output color (o1.y = (w+1)/8 + 0.0078 -> G ~= 7,15,22,
-  // 29,36,44 * tex.a for w=0..5). Settles offset-vs-endian in the
-  // light-VS zero-output hunt empirically.
-  static const int64_t s_vb_sentinel = [] {
-    const char* v = std::getenv("XE_METAL_VB_SENTINEL");
-    return v ? strtoll(v, nullptr, 10) : -1ll;
-  }();
-  if (s_vb_sentinel >= 0 &&
-      int64_t(trace_draw_index_) - 1 == s_vb_sentinel && vertex_shader) {
-    for (const auto& vb : vertex_shader->vertex_bindings()) {
-      xenos::xe_gpu_vertex_fetch_t vf = regs.GetVertexFetch(vb.fetch_constant);
-      uint32_t vaddr = vf.address << 2;
-      uint32_t stride = vb.stride_words ? vb.stride_words : 4;
-      if (!vaddr || !vf.size) continue;
-      uint32_t* vdata =
-          reinterpret_cast<uint32_t*>(memory_->TranslatePhysical(vaddr));
-      uint32_t vcount = std::min<uint32_t>(vf.size / stride, 8);
-      for (uint32_t vtx = 0; vtx < vcount; ++vtx) {
-        // Keep dwords 0-2 (position) intact — sentinel only the tail
-        // (uv/packed attributes) so the quad still rasterizes.
-        for (uint32_t w = 3; w < stride && w < 8; ++w) {
-          float sentinel = float(w + 1) * 8.0f + 0.5f;
-          uint32_t bits;
-          std::memcpy(&bits, &sentinel, 4);
-          vdata[vtx * stride + w] =
-              xenos::GpuSwapInline(bits, xenos::Endian(vf.endian));
-        }
-      }
-      if (shared_memory_) {
-        shared_memory_->MemoryInvalidationCallback(vaddr, vf.size * 4, true);
-      }
-      XELOGW("MetalVBSentinel: draw {} fc={} addr={:08X} patched {} verts",
-             s_vb_sentinel, vb.fetch_constant, vaddr, vcount);
-    }
-  }
-
   // Revalidate each exact vfetch interval only after all selected producer
-  // records have converged to RAM and after the diagnostic writer above. This
-  // is still before RenderTargetCache::Update and BeginFrameEncoder, so both
-  // CPU shader interpretation and the consuming Metal draw see the same bytes.
-  static const char* s_log_vf = std::getenv("XE_METAL_LOG_VF");
-  bool log_vf =
-      s_log_vf &&
-      vertex_shader->ucode_data_hash() == strtoull(s_log_vf, nullptr, 16);
-  // DIAGNOSTIC (JC2 shadow-clear): XE_METAL_LOG_VF_DUMP=<vs hash> dumps the
-  // index stream head and every non-zero 7-dword vertex of each vertex fetch
-  // range for draws using that vertex shader (first 4 draws).
-  static const char* s_log_vf_dump = std::getenv("XE_METAL_LOG_VF_DUMP");
-  static uint32_t s_log_vf_dump_count = 0;
-  if (s_log_vf_dump && s_log_vf_dump_count < 4 &&
-      vertex_shader->ucode_data_hash() ==
-          strtoull(s_log_vf_dump, nullptr, 16)) {
-    ++s_log_vf_dump_count;
-    std::string idx;
-    if (index_buffer_info && index_buffer_info->guest_base) {
-      const uint8_t* ib = memory_->TranslatePhysical(index_buffer_info->guest_base);
-      bool i32 = index_buffer_info->format == xenos::IndexFormat::kInt32;
-      for (uint32_t k = 0; k < std::min<uint32_t>(index_count, 8) && ib; ++k) {
-        uint32_t v = 0;
-        if (i32) {
-          std::memcpy(&v, ib + k * 4, 4);
-          v = xe::byte_swap(v);
-        } else {
-          uint16_t v16;
-          std::memcpy(&v16, ib + k * 2, 2);
-          v = xe::byte_swap(v16);
-        }
-        idx += fmt::format("{}{}", k ? "," : "", v);
-      }
-    }
-    XELOGW("MetalVfDump draw={} prim={} index_count={} ib_base={:08X} idx=[{}] "
-           "indx_offset={}",
-           trace_draw_index_, uint32_t(prim_type), index_count,
-           index_buffer_info ? index_buffer_info->guest_base : 0u, idx,
-           regs.Get<uint32_t>(XE_GPU_REG_VGT_INDX_OFFSET));
-    for (const VertexFetchDependency& dep : vertex_fetch_dependencies) {
-      const uint8_t* vb = memory_->TranslatePhysical(dep.range.start());
-      uint32_t bytes = uint32_t(dep.range.length());
-      std::string dump;
-      uint32_t shown = 0;
-      for (uint32_t v = 0; (v + 1) * 28 <= bytes && shown < 12; ++v) {
-        float fl[7];
-        bool nz = false;
-        for (uint32_t k = 0; k < 7; ++k) {
-          uint32_t raw;
-          std::memcpy(&raw, vb + v * 28 + k * 4, 4);
-          raw = xe::byte_swap(raw);
-          std::memcpy(&fl[k], &raw, 4);
-          nz |= raw != 0;
-        }
-        if (!nz) continue;
-        ++shown;
-        dump += fmt::format(" v{}=({:g},{:g},{:g},{:g},{:g},{:g},{:g})", v,
-                            fl[0], fl[1], fl[2], fl[3], fl[4], fl[5], fl[6]);
-      }
-      XELOGW("MetalVfDump   fc={} base={:08X} bytes={} endian={}:{}",
-             dep.fetch_constant, dep.range.start(), bytes,
-             uint32_t(dep.fetch.endian), dump);
-    }
-  }
-  static uint32_t s_log_vf_count = 0;
+  // records have converged to RAM. This is still before
+  // RenderTargetCache::Update and BeginFrameEncoder, so both CPU shader
+  // interpretation and the consuming Metal draw see the same bytes.
   for (const VertexFetchDependency& dependency :
        vertex_fetch_dependencies) {
-    if (log_vf && s_log_vf_count < 24) {
-      ++s_log_vf_count;
-      const uint32_t* words = reinterpret_cast<const uint32_t*>(
-          memory_->TranslatePhysical(dependency.range.start()));
-      uint32_t sampled_words[4] = {};
-      if (words) {
-        std::memcpy(sampled_words, words,
-                    std::min<size_t>(dependency.range.length(),
-                                     sizeof(sampled_words)));
-      }
-      XELOGW("MetalVF draw={} slot={} type={} addr={:08X} size_dw={} "
-             "endian={} words={:08X} {:08X} {:08X} {:08X}",
-             trace_draw_index_, dependency.fetch_constant,
-             uint32_t(dependency.fetch.type), dependency.range.start(),
-             uint32_t(dependency.fetch.size),
-             uint32_t(dependency.fetch.endian), sampled_words[0],
-             sampled_words[1], sampled_words[2], sampled_words[3]);
-    }
     bool vertex_range_ok;
     if (MetalSharedMemory::VfetchRenameEnabled() && !trace_writer_.is_open()) {
       MetalSharedMemory::VfetchRename rename;
@@ -12178,24 +11088,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   // that reads its domain registers from the host-generated record stream
   // (dxbc_shader_translator.h Modification::vertex.domain_as_vertex).
   vs_mod_decoded.vertex.domain_as_vertex = use_tessellation_emulation ? 1 : 0;
-  {
-    static const bool s_imask_log = std::getenv("XE_METAL_IMASK_LOG") != nullptr;
-    static uint32_t s_imask_logs = 0;
-    if (s_imask_log && s_imask_logs < 64 && pixel_shader) {
-      ++s_imask_logs;
-      XELOGW("MetalInterp draw={} vs={:016X} ps={:016X} vs_writes={:X} ps_input={:X} "
-             "mask={:X} pgen={} ps_num_reg={} vs_num_reg={}",
-             trace_draw_index_, vertex_shader->ucode_data_hash(),
-             pixel_shader->ucode_data_hash(),
-             vertex_shader->writes_interpolators(),
-             pixel_shader->GetInterpolatorInputMask(
-                 sq_program_cntl, regs.Get<reg::SQ_CONTEXT_MISC>(),
-                 ps_param_gen_pos),
-             interpolator_mask, ps_param_gen_pos,
-             uint32_t(sq_program_cntl.ps_num_reg),
-             uint32_t(sq_program_cntl.vs_num_reg));
-    }
-  }
   {
     auto pa_cl_clip_cntl = regs.Get<reg::PA_CL_CLIP_CNTL>();
     uint32_t user_clip_planes =
@@ -13130,21 +12022,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           // Snapshot serving cannot observe buffer-resident memexport bytes.
           memexport_order_safe = false;
         }
-        // CEILING PROBE (re5-perf-20261015): XE_METAL_PROBE_SKIP_CUBE_DEPS=1
-        // drops cube fetches from the dependency request. Cube maps cannot
-        // take the shared route, so a per-frame rendered cube (RE5's 128x128
-        // environment probe, mips 0-7) makes its draw a RAM consumer that
-        // drains ~55 GPU-resident resolves every frame. The probe serves
-        // stale RAM (wrong reflections) and only measures what GPU-side cube
-        // serving would be worth. Never on by default.
-        static const bool s_probe_skip_cube_deps = [] {
-          const char* v = std::getenv("XE_METAL_PROBE_SKIP_CUBE_DEPS");
-          return v && v[0] == '1' && !v[1];
-        }();
-        if (s_probe_skip_cube_deps &&
-            f.dimension == xenos::DataDimension::kCube) {
-          continue;
-        }
         if (!bridge_served) {
           request.resolve_ranges.Add(base_range);
           if (rng.mip_end > rng.mip_begin) {
@@ -13315,10 +12192,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         XELOGI("MetalGpuOrdering: buffer-read declared={} blocked={}",
                s_ord_eligible, s_ord_blocked);
       }
-    }
-    if (RcCensusEnabled()) {
-      RcCensusNoteTextureRequest(texture_request.resolve_ranges,
-                                 trace_draw_index_);
     }
     metal::ConsumerDecision authority_decision =
         QueryPendingProducerDependencies(metal::ConsumerKind::kTexture,
@@ -14432,35 +13305,15 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     // memexport shadow LUT copied garbage and the world rendered dark, with a
     // correct ("flash") frame whenever the game happened to leave alpha test
     // disabled. XE_METAL_PS_COVERAGE_LEGACY=1 restores the unconditional
-    // alpha test (rollback); XE_METAL_ALPHA_TEST_LOG=1 logs alpha-tested
-    // color-masked draws.
-    static const bool s_ps_coverage_legacy =
-        std::getenv("XE_METAL_PS_COVERAGE_LEGACY") != nullptr;
-    static const bool s_alpha_test_log =
-        std::getenv("XE_METAL_ALPHA_TEST_LOG") != nullptr;
     const bool ps_coverage_effects =
         regs.Get<reg::RB_MODECONTROL>().edram_mode ==
             xenos::EdramMode::kColorDepth &&
         pixel_shader && pixel_shader->is_ucode_analyzed() &&
         draw_util::IsPixelShaderNeededWithRasterization(*pixel_shader, regs);
     bool alpha_to_mask_effects = true;
-    if (!s_ps_coverage_legacy && !ps_coverage_effects) {
+    if (!ps_coverage_effects) {
       alpha_test_function = xenos::CompareFunction::kAlways;
       alpha_to_mask_effects = false;
-    }
-    if (s_alpha_test_log && rb_colorcontrol.alpha_test_enable) {
-      static uint32_t s_alpha_logs = 0;
-      if (s_alpha_logs++ < 64) {
-        XELOGW(
-            "MetalAlphaTest draw={} func={} ref={} colorcontrol={:08X} "
-            "color_bound={} rb_color_mask={:08X} edram_mode={} "
-            "ps_coverage_effects={}",
-            trace_draw_index_, uint32_t(rb_colorcontrol.alpha_func),
-            regs.Get<float>(XE_GPU_REG_RB_ALPHA_REF), rb_colorcontrol.value,
-            color_bound ? 1 : 0, regs.Get<reg::RB_COLOR_MASK>().value,
-            uint32_t(regs.Get<reg::RB_MODECONTROL>().edram_mode),
-            ps_coverage_effects ? 1 : 0);
-      }
     }
     flags |= uint32_t(alpha_test_function)
              << DxbcShaderTranslator::kSysFlag_AlphaPassIfLess_Shift;
@@ -14581,50 +13434,8 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         }
       }
     };
-    // A/B: XE_METAL_NO_SIGNS=1 leaves signs zeroed (all-unsigned, no gamma
-    // decode) to isolate sign-driven fetch behavior (signed-SRV selection).
-    static const bool s_no_signs = std::getenv("XE_METAL_NO_SIGNS") != nullptr;
-    if (!s_no_signs) {
-      fill_texture_signs(vertex_shader);
-      fill_texture_signs(pixel_shader);
-    }
-    // Sonic black-sky task 3.2 (diagnostic, replay-scale): one line per
-    // texture binding per draw, so a captured frame's sampled-source
-    // inventory can be walked offline. Bounded hard for live safety.
-    // The value is the line budget (any non-number = 8192).
-    static const uint32_t s_draw_tex_log = [] {
-      const char* v = std::getenv("XE_METAL_DRAW_TEX_LOG");
-      if (!v) return 0u;
-      uint32_t lines = uint32_t(strtoul(v, nullptr, 10));
-      return lines > 1 ? lines : 8192u;
-    }();
-    if (s_draw_tex_log) {
-      static uint32_t s_draw_tex_lines = 0;
-      auto log_bindings = [&](MetalShader* shader, const char* stage) {
-        if (!shader) return;
-        for (const auto& binding : shader->GetTextureBindingsAfterTranslation()) {
-          if (s_draw_tex_lines >= s_draw_tex_log) return;
-          ++s_draw_tex_lines;
-          auto fetch = regs.GetTextureFetch(binding.fetch_constant);
-          XELOGI(
-              "DrawTex draw={} {} fc={} base={:08X} fmt={} {}x{} pitch={} "
-              "endian={} signed={} type={} num_format={} exp_adjust={} "
-              "signs={},{},{},{} tiled={} packed_mips={} dim={} mips={}",
-              trace_draw_index_, stage, binding.fetch_constant,
-              fetch.base_address << 12, uint32_t(fetch.format),
-              fetch.size_2d.width + 1, fetch.size_2d.height + 1,
-              uint32_t(fetch.pitch) << 5, uint32_t(fetch.endianness),
-              binding.is_signed ? 1 : 0, uint32_t(fetch.type),
-              uint32_t(fetch.num_format), int32_t(fetch.exp_adjust),
-              uint32_t(fetch.sign_x), uint32_t(fetch.sign_y),
-              uint32_t(fetch.sign_z), uint32_t(fetch.sign_w),
-              uint32_t(fetch.tiled), uint32_t(fetch.packed_mips),
-              uint32_t(fetch.dimension), uint32_t(fetch.mip_max_level));
-        }
-      };
-      log_bindings(vertex_shader, "vs");
-      log_bindings(pixel_shader, "ps");
-    }
+    fill_texture_signs(vertex_shader);
+    fill_texture_signs(pixel_shader);
     // Color exponent bias multiplies the pixel output. Metal stores the fixed
     // 16-bit formats in SNORM host targets, which truncate to -1..1, so unlike
     // a backend configured for full-range fixed16 storage we must not apply
@@ -14684,20 +13495,9 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     // tonemap half-screen blocks landed at different texture rows while the
     // guest reuses the same EDRAM tiles for both halves.
     const uint64_t s_vp_ps_hash = metal::GetMetalEnvFlags().expo_trace_hash;
-    // XE_METAL_VP_RANGE=A,B additionally logs EVERY draw in that trace-draw
-    // range (the window-offset placement audit over the post-tonemap chain).
-    static const auto s_vp_range = []() -> std::pair<int64_t, int64_t> {
-      const char* v = std::getenv("XE_METAL_VP_RANGE");
-      if (!v) return {-1, -1};
-      int64_t a = 0, b = 0;
-      if (sscanf(v, "%lld,%lld", &a, &b) != 2) return {-1, -1};
-      return {a, b};
-    }();
     int64_t vp_draw_index = int64_t(trace_draw_index_) - 1;
-    bool vp_log = (s_vp_ps_hash && pixel_shader &&
-                   pixel_shader->ucode_data_hash() == s_vp_ps_hash) ||
-                  (vp_draw_index >= s_vp_range.first &&
-                   vp_draw_index <= s_vp_range.second);
+    bool vp_log = s_vp_ps_hash && pixel_shader &&
+                  pixel_shader->ucode_data_hash() == s_vp_ps_hash;
     if (vp_log) {
       auto win_off = regs.Get<reg::PA_SC_WINDOW_OFFSET>();
       auto sc_mode = regs.Get<reg::PA_SU_SC_MODE_CNTL>();
@@ -14859,13 +13659,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       } else if (face_state.cull_mode == MetalCullMode::kBack) {
         cull_mode = MTLCullModeBack;
       }
-      // Diagnostic (Sonic black-sky task 3.4): XE_METAL_NO_CULL=1 forces
-      // MTLCullModeNone for every draw, to test whether missing coverage
-      // is host face-culling of well-formed guest triangles.
-      static const bool s_no_cull = std::getenv("XE_METAL_NO_CULL") != nullptr;
-      if (s_no_cull) {
-        cull_mode = MTLCullModeNone;
-      }
       if (!state_dedupe || fs.cull != int32_t(cull_mode)) {
         es.SetCullMode(cull_mode);
         fs.cull = int32_t(cull_mode);
@@ -14997,35 +13790,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
                         uint32_t(metal_scissor.width) >= render_width;
     }
   draw_trace_milestone("before-rt-probe");
-    // Diagnostic (XE_METAL_RT_PROBE=<draw>): the attachments this draw is
-    // encoded against.
-    // Accepts a single draw or an inclusive range "a-b".
-    static const std::pair<int64_t, int64_t> s_rt_probe_range = [] {
-      const char* v = std::getenv("XE_METAL_RT_PROBE");
-      if (!v) return std::make_pair(int64_t(-1), int64_t(-1));
-      char* end = nullptr;
-      int64_t a = strtoll(v, &end, 10);
-      int64_t b = (end && *end == '-') ? strtoll(end + 1, nullptr, 10) : a;
-      return std::make_pair(a, b);
-    }();
-    const int64_t s_rt_probe = int64_t(trace_draw_index_) - 1;
-    if (s_rt_probe_range.first >= 0 && s_rt_probe >= s_rt_probe_range.first &&
-        s_rt_probe <= s_rt_probe_range.second) {
-      __unsafe_unretained id<MTLTexture> dt =
-          (__bridge id<MTLTexture>)render_target_cache_->current_depth_texture();
-      XELOGW("MetalRTProbe draw={} depth_bound={} color={} depth_tex={:X} {}x{} "
-             "samples={} fmt={} attachment_key={:016X} z=({},{}) zfunc={} "
-             "zwrite={} extent=({},{})",
-             s_rt_probe, depth_bound ? 1 : 0, have_color ? 1 : 0,
-             uint64_t(uintptr_t((__bridge void*)dt)),
-             dt ? uint32_t(dt.width) : 0, dt ? uint32_t(dt.height) : 0,
-             dt ? uint32_t(dt.sampleCount) : 0,
-             dt ? uint32_t(dt.pixelFormat) : 0,
-             render_target_cache_->current_attachment_key(),
-             viewport_info.z_min, viewport_info.z_max,
-             uint32_t(norm_depth.zfunc), uint32_t(norm_depth.z_write_enable),
-             viewport_info.xy_extent[0], viewport_info.xy_extent[1]);
-    }
     // Diagnostic (scene depth stuck at clear): log each unique depth
     // configuration of depth-bound draws once — z range, func, write, target.
     if (depth_bound) {
@@ -15072,28 +13836,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   std::memcpy(system_alloc.cpu_ptr, &system_constants, sizeof(system_constants));
 
   // Float constants, packed per the shader's float_bitmap (b1). Vertex + pixel.
-  // Diagnostic (XE_METAL_FORCE_FLOAT=<v|p><index>:<x>,<y>,<z>,<w>): pin one
-  // guest float constant of the vertex (v) or pixel (p) bank for every draw
-  // (interpolant/constant flow attribution, e.g. Halo 3 light-volume o4).
-  struct ForceFloat {
-    bool set = false;
-    bool pixel = false;
-    uint32_t index = 0;
-    float value[4] = {};
-  };
-  static const ForceFloat s_force_float = [] {
-    ForceFloat f;
-    const char* v = std::getenv("XE_METAL_FORCE_FLOAT");
-    if (v && (v[0] == 'v' || v[0] == 'p')) {
-      f.pixel = v[0] == 'p';
-      if (std::sscanf(v + 1, "%u:%f,%f,%f,%f", &f.index, &f.value[0],
-                      &f.value[1], &f.value[2], &f.value[3]) == 5 &&
-          f.index < 256) {
-        f.set = true;
-      }
-    }
-    return f;
-  }();
   auto marshal_floats = [&](const Shader::ConstantRegisterMap& map, uint32_t reg_base,
                             MetalUploadAllocation* out) -> bool {
     uint32_t count = GetMetalPackedFloatConstantCount(map);
@@ -15101,23 +13843,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     if (!ArenaAllocate(bytes, 256, out)) {
       return false;
     }
-    const bool force_here =
-        s_force_float.set &&
-        reg_base == (s_force_float.pixel ? XE_GPU_REG_SHADER_CONSTANT_256_X
-                                         : XE_GPU_REG_SHADER_CONSTANT_000_X);
-    uint32_t saved[4] = {};
-    uint32_t* forced_words = nullptr;
-    if (force_here) {
-      forced_words = const_cast<uint32_t*>(
-          &regs.values[reg_base + s_force_float.index * 4]);
-      std::memcpy(saved, forced_words, sizeof(saved));
-      std::memcpy(forced_words, s_force_float.value, sizeof(saved));
-    }
-    bool packed = PackMetalFloatConstants(regs, map, reg_base, out->cpu_ptr, bytes);
-    if (forced_words) {
-      std::memcpy(forced_words, saved, sizeof(saved));
-    }
-    return packed;
+    return PackMetalFloatConstants(regs, map, reg_base, out->cpu_ptr, bytes);
   };
   MetalUploadAllocation float_vertex_alloc{};
   if (!marshal_floats(vs_map, XE_GPU_REG_SHADER_CONSTANT_000_X,
@@ -15125,45 +13851,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     RecordDrawSkip(MetalDrawSkipReason::kResourceFailure,
                    "float-consts-vs-alloc");
     return true;
-  }
-  // Forensics (with XE_METAL_DUMP_PS): log the packed VS b1 upload once —
-  // bitmap words + the packed values for the HIGH constants (bitmap word 3,
-  // c192-255: the terrain lighting bank) + direct register reads to compare.
-  if (const char* dump_ps2 = s_dump_ps_env) {
-    if (pixel_shader &&
-        pixel_shader->ucode_data_hash() == strtoull(dump_ps2, nullptr, 16)) {
-      static bool s_logged_b1 = false;
-      if (!s_logged_b1) {
-        s_logged_b1 = true;
-        XELOGI("MetalB1: vs bitmap {:016X} {:016X} {:016X} {:016X}",
-               vs_map.float_bitmap[0], vs_map.float_bitmap[1],
-               vs_map.float_bitmap[2], vs_map.float_bitmap[3]);
-        const float* packed = static_cast<const float*>(
-            static_cast<const void*>(float_vertex_alloc.cpu_ptr));
-        uint32_t packed_idx = 0;
-        for (uint32_t i = 0; i < 4; ++i) {
-          uint64_t entry = vs_map.float_bitmap[i];
-          uint32_t index;
-          while (xe::bit_scan_forward(entry, &index)) {
-            entry = xe::clear_lowest_bit(entry);
-            uint32_t creg = i * 64 + index;
-            if (creg >= 224 || creg < 12) {
-              const float* direct = reinterpret_cast<const float*>(
-                  &regs[XE_GPU_REG_SHADER_CONSTANT_000_X + (i << 8) +
-                        (index << 2)]);
-              XELOGI(
-                  "MetalB1: c{} packed[{}]=({}, {}, {}, {}) direct=({}, {}, "
-                  "{}, {})",
-                  creg, packed_idx, packed[packed_idx * 4],
-                  packed[packed_idx * 4 + 1], packed[packed_idx * 4 + 2],
-                  packed[packed_idx * 4 + 3], direct[0], direct[1], direct[2],
-                  direct[3]);
-            }
-            ++packed_idx;
-          }
-        }
-      }
-    }
   }
   MetalUploadAllocation float_pixel_alloc{};
   if (pixel_shader) {
@@ -15224,22 +13911,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
                            MetalUploadAllocation* out) -> bool {
     if (!ArenaAllocate(bytes, 256, out)) return false;
     std::memcpy(out->cpu_ptr, &regs[reg_base], bytes);
-    // Diagnostic (XE_METAL_FORCE_BOOL=<index>:<0|1>): override one guest
-    // boolean constant in the uploaded block, to attribute a defect to a
-    // cexec/branch it gates.
-    static const std::pair<int, int> s_force_bool = [] {
-      const char* v = std::getenv("XE_METAL_FORCE_BOOL");
-      int idx = -1, val = 0;
-      if (v && std::sscanf(v, "%d:%d", &idx, &val) == 2) return std::make_pair(idx, val);
-      return std::make_pair(-1, 0);
-    }();
-    if (s_force_bool.first >= 0 && s_force_bool.first < 256 &&
-        reg_base == XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031) {
-      uint32_t* words = static_cast<uint32_t*>(out->cpu_ptr);
-      uint32_t w = uint32_t(s_force_bool.first) >> 5;
-      uint32_t bit = 1u << (uint32_t(s_force_bool.first) & 31u);
-      words[w] = s_force_bool.second ? (words[w] | bit) : (words[w] & ~bit);
-    }
     return true;
   };
   MetalUploadAllocation bool_loop_alloc{};
@@ -15341,24 +14012,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       return false;
     }
     if (shader) {
-      // XE_METAL_TEX_PROBE=<draw>: log every texture binding's fetch fields +
-      // resolved bindless slot at that trace draw (slot 0 = null texture ->
-      // the shader samples zero; the light-draw zero-output suspect).
-      // XE_METAL_TEX_PROBE=A-B probes every draw in that inclusive range.
-      static const std::pair<int64_t, int64_t> s_tex_probe_range = [] {
-        const char* v = std::getenv("XE_METAL_TEX_PROBE");
-        if (!v) {
-          return std::pair<int64_t, int64_t>{-1, -1};
-        }
-        char* end = nullptr;
-        int64_t a = strtoll(v, &end, 10);
-        int64_t b = (end && *end == '-') ? strtoll(end + 1, nullptr, 10) : a;
-        return std::pair<int64_t, int64_t>{a, b};
-      }();
-      const int64_t probe_draw = int64_t(trace_draw_index_) - 1;
-      bool probe = s_tex_probe_range.first >= 0 &&
-                   probe_draw >= s_tex_probe_range.first &&
-                   probe_draw <= s_tex_probe_range.second;
       const bool s_skip_dead_sign_bind =
           metal::GetMetalEnvFlags().dead_sign_serve;
       for (const auto& binding : shader->GetTextureBindingsAfterTranslation()) {
@@ -15423,21 +14076,12 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
             return false;
           }
           uint32_t texture_slot = routed_slot;
-          if (probe && routed_slot) {
-            XELOGI("MetalTexProbe draw={} routed slot fc={} -> {}", probe_draw,
-                   binding.fetch_constant, routed_slot);
-          }
           if (!texture_slot) {
             // A failed shared-cache candidate may still have a correct legacy
             // fallback. Only propagate failure if that fallback also can't
             // create the required object or heap slot.
             texture_cache_->ClearBindingAllocationFailure();
             texture_slot = texture_cache_->GetTextureSlot(fetch, binding.is_signed);
-            if (probe) {
-              XELOGI("MetalTexProbe draw={} legacy GetTextureSlot fc={} signed={} -> {}",
-                     probe_draw, binding.fetch_constant, binding.is_signed,
-                     texture_slot);
-            }
             if (texture_cache_->binding_allocation_failed()) {
               XELOGW("MetalCommandProcessor: skipping draw after texture "
                      "binding allocation failure");
@@ -15482,33 +14126,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           indices[binding.bindless_descriptor_index] = texture_slot;
           if (MetalTextureCache::SlotAuditEnabled()) {
             audit_draw_slots_.push_back(texture_slot);
-          }
-          // The audit's ENCODED side: this is the slot the shader will index,
-          // captured with the identity the descriptor holds right now. The
-          // stage mask is the draw's own requirement, taken from the same
-          // GetMetalBindingStageMask the residency declarations use.
-          if (probe) {
-            XELOGI(
-                "MetalTexProbe draw={} {} fc={} descidx={} -> slot={} "
-                "type={} fmt={} base={:08X} size={}x{} endian={} tiled={} "
-                "stacked={} packedmips={} miplevels={}-{} mipaddr={:08X} "
-                "lodbias={} filters=mag{}/min{}/mip{} aniso={} clamp=({},{},{}) "
-                "swz={:03X} raw={:08X},{:08X},{:08X},{:08X},{:08X},{:08X}",
-                probe_draw, shader->type() == xenos::ShaderType::kPixel ? "PS" : "VS",
-                binding.fetch_constant, binding.bindless_descriptor_index,
-                indices[binding.bindless_descriptor_index],
-                uint32_t(fetch.dimension), uint32_t(fetch.format),
-                fetch.base_address << 12, fetch.size_2d.width + 1,
-                fetch.size_2d.height + 1, uint32_t(fetch.endianness),
-                uint32_t(fetch.tiled), uint32_t(fetch.stacked),
-                uint32_t(fetch.packed_mips), fetch.mip_min_level,
-                fetch.mip_max_level, fetch.mip_address << 12,
-                int32_t(fetch.lod_bias), uint32_t(fetch.mag_filter),
-                uint32_t(fetch.min_filter), uint32_t(fetch.mip_filter),
-                uint32_t(fetch.aniso_filter), uint32_t(fetch.clamp_x),
-                uint32_t(fetch.clamp_y), uint32_t(fetch.clamp_z),
-                uint32_t(fetch.swizzle), fetch.dword_0, fetch.dword_1,
-                fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5);
           }
         }
       }
@@ -15783,7 +14400,7 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       return uint32_t(std::strtoul(v, nullptr, 10));
     }
     // The memo skips the per-binding diagnostics.
-    if (std::getenv("XE_METAL_TEX_PROBE") || std::getenv("XE_GPU_DELTA_CENSUS")) {
+    if (std::getenv("XE_GPU_DELTA_CENSUS")) {
       return 0u;
     }
     return 1u;
@@ -16890,7 +15507,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     frame_has_render_ = true;
     ++draw_count_;
     ++geo_draw_count_;
-    DumpBoundColorRtDiagnostic(pixel_shader);
     return true;
   }
 
@@ -17336,72 +15952,6 @@ bool MetalCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
            draw_count_, uint32_t(prim_type), index_count,
            index_buffer_info ? "indexed" : "auto");
   }
-  // Diagnostic: XE_METAL_DUMP_DEPTH=<trace draw index> dumps the bound depth
-  // texture (D32F) to /tmp/xe_depth_<index>.ppm as sqrt-toned grayscale right
-  // after that draw encodes — splits "depth VALUES wrong" from "the d2c
-  // reinterpret scrambles correct values" (smooth image = values fine).
-  static const int64_t s_dump_depth_at = [] {
-    const char* v = std::getenv("XE_METAL_DUMP_DEPTH");
-    return v ? strtoll(v, nullptr, 10) : -1ll;
-  }();
-  if (s_dump_depth_at >= 0 && int64_t(trace_draw_index_) - 1 == s_dump_depth_at) {
-    EndFrameEncoderAndWait(metal::SeamBoundaryReason::kDebugProbe);
-    void* dt_ptr = render_target_cache_->current_depth_texture();
-    XELOGW("XE_METAL_DUMP_DEPTH: probe at draw {} depth_texture={}",
-           s_dump_depth_at, dt_ptr != nullptr);
-    if (dt_ptr) {
-      __unsafe_unretained id<MTLTexture> dt = (__bridge id<MTLTexture>)dt_ptr;
-      uint32_t tw = uint32_t(dt.width), th = uint32_t(dt.height);
-      id<MTLBuffer> rb =
-          [dt.device newBufferWithLength:size_t(tw) * th * 4
-                                 options:MTLResourceStorageModeShared];
-      __unsafe_unretained id<MTLCommandQueue> dq = (__bridge id<MTLCommandQueue>)
-          static_cast<xe::ui::metal::MetalProvider*>(
-              graphics_system_->provider())->command_queue();
-      if (rb && dq) {
-        id<MTLCommandBuffer> dcb = [dq commandBuffer];
-        id<MTLBlitCommandEncoder> dbl = [dcb blitCommandEncoder];
-        [dbl copyFromTexture:dt
-                  sourceSlice:0
-                  sourceLevel:0
-                 sourceOrigin:MTLOriginMake(0, 0, 0)
-                   sourceSize:MTLSizeMake(tw, th, 1)
-                     toBuffer:rb
-            destinationOffset:0
-       destinationBytesPerRow:tw * 4
-     destinationBytesPerImage:size_t(tw) * th * 4];
-        [dbl endEncoding];
-        [dcb commit];
-        [dcb waitUntilCompleted];
-        {
-          // Raw float32 companion for exact-value comparisons.
-          std::string raw_path =
-              fmt::format("/tmp/xe_depth_{}.f32", s_dump_depth_at);
-          FILE* rf = fopen(raw_path.c_str(), "wb");
-          if (rf) {
-            fwrite(rb.contents, 4, size_t(tw) * th, rf);
-            fclose(rf);
-          }
-        }
-        std::string path = fmt::format("/tmp/xe_depth_{}.ppm", s_dump_depth_at);
-        FILE* f = fopen(path.c_str(), "wb");
-        if (f) {
-          fprintf(f, "P6\n%u %u\n255\n", tw, th);
-          const float* px = static_cast<const float*>(rb.contents);
-          for (size_t i = 0; i < size_t(tw) * th; ++i) {
-            float v = px[i];
-            v = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
-            uint8_t g = uint8_t(std::sqrt(v) * 255.f + 0.5f);
-            uint8_t rgb[3] = {g, g, g};
-            fwrite(rgb, 1, 3, f);
-          }
-          fclose(f);
-          XELOGW("XE_METAL_DUMP_DEPTH: wrote {} ({}x{})", path, tw, th);
-        }
-      }
-    }
-  }
-  DumpBoundColorRtDiagnostic(pixel_shader);
   return true;
 }
 
@@ -17485,47 +16035,7 @@ void* MetalCommandProcessor::GetOrCreateDepthStencilState(
   desc.depthCompareFunction = dc.z_enable
                                   ? ToMetalCompareFunction(dc.zfunc)
                                   : MTLCompareFunctionAlways;
-  // Diagnostic (Sonic black-sky task 3.4): XE_METAL_NO_DEPTH_TEST=1 forces
-  // the depth compare to ALWAYS (writes unchanged) so missing coverage can
-  // be attributed to a depth-test failure against the host attachment.
-  static const bool s_no_depth_test =
-      std::getenv("XE_METAL_NO_DEPTH_TEST") != nullptr;
-  if (s_no_depth_test) {
-    desc.depthCompareFunction = MTLCompareFunctionAlways;
-  }
-  // Diagnostic (2026-09-19, Gears of War 3 occlusion): XE_METAL_ZFUNC_INVERT=1
-  // maps GEQUAL to LESS (and vice versa) so a zero-count query can be split
-  // into "fragment depth below the buffer" vs "compare never passes (NaN)".
-  static const bool s_zfunc_invert =
-      std::getenv("XE_METAL_ZFUNC_INVERT") != nullptr;
-  if (s_zfunc_invert && dc.z_enable) {
-    if (dc.zfunc == xenos::CompareFunction::kGreaterEqual) {
-      desc.depthCompareFunction = MTLCompareFunctionLess;
-    } else if (dc.zfunc == xenos::CompareFunction::kLess) {
-      desc.depthCompareFunction = MTLCompareFunctionGreaterEqual;
-    }
-  }
   desc.depthWriteEnabled = dc.z_enable && dc.z_write_enable;
-  // Diagnostic: XE_METAL_FORCE_ZWRITE=1 writes depth on every depth-enabled
-  // draw so a depth-only draw's exported values can be dumped.
-  static const bool s_force_zwrite =
-      std::getenv("XE_METAL_FORCE_ZWRITE") != nullptr;
-  if (s_force_zwrite && dc.z_enable) {
-    desc.depthWriteEnabled = true;
-  }
-  {
-    static const bool s_ds_log = std::getenv("XE_METAL_DEPTHSTATE_LOG") != nullptr;
-    static uint32_t s_ds_logs = 0;
-    if (s_ds_log && s_ds_logs < 64) {
-      ++s_ds_logs;
-      XELOGW("MetalDepthState draw={} z_enable={} zfunc={} z_write={} "
-             "stencil={} -> compare={} write={}",
-             trace_draw_index_, uint32_t(dc.z_enable), uint32_t(dc.zfunc),
-             uint32_t(dc.z_write_enable), uint32_t(dc.stencil_enable),
-             uint32_t(desc.depthCompareFunction),
-             uint32_t(desc.depthWriteEnabled));
-    }
-  }
   if (dc.stencil_enable) {
     MTLStencilDescriptor* front = [[MTLStencilDescriptor alloc] init];
     front.stencilCompareFunction = ToMetalCompareFunction(dc.stencilfunc);
@@ -17715,18 +16225,6 @@ bool MetalCommandProcessor::IssueCopy() {
     }
     resolve_info.copy_dest_extent_length = 0;
   }
-  // CEILING PROBE (re5-perf-20261015): XE_METAL_PROBE_SKIP_SMALL_RESOLVE=<bytes>
-  // skips (copy AND clear) every resolve whose destination extent is at most
-  // that many bytes -- RE5's ~77 cube-face/mip resolves per frame (4-64 KB
-  // each) cost ~4 ms of per-op GPU overhead. Measurement only; never default.
-  static const uint32_t s_probe_skip_small_resolve = [] {
-    const char* v = std::getenv("XE_METAL_PROBE_SKIP_SMALL_RESOLVE");
-    return v ? uint32_t(strtoul(v, nullptr, 10)) : 0u;
-  }();
-  if (s_probe_skip_small_resolve && resolve_info.copy_dest_extent_length &&
-      resolve_info.copy_dest_extent_length <= s_probe_skip_small_resolve) {
-    return true;
-  }
   {
     // Upstream-delta census (2026-10-09): depth resolved out of a
     // multisampled surface (Canary cc4981a46: tiled MSAA titles resolve
@@ -17755,75 +16253,6 @@ bool MetalCommandProcessor::IssueCopy() {
     metal::ScaleCoverageCensus::Get().RecordResolve(
         resolve_info.copy_dest_extent_start,
         resolve_info.copy_dest_extent_length);
-  }
-  // XE_METAL_RESOLVE_CLASS_CENSUS=1 (diagnostic, default off): resolves per
-  // frame by class -- depth/color, EDRAM format, MSAA, destination format,
-  // copy and clear, and whether the source span is an attachment of the open
-  // render pass (the in-pass / from-attachment resolve candidates).
-  static const bool s_resolve_class_census =
-      std::getenv("XE_METAL_RESOLVE_CLASS_CENSUS") != nullptr;
-  if (s_resolve_class_census && render_target_cache_) {
-    struct ClassStat {
-      uint64_t count = 0;
-      uint64_t bytes = 0;
-    };
-    static std::map<uint64_t, ClassStat> s_classes;
-    static uint32_t s_census_swap = 0;
-    const bool depth = resolve_info.IsCopyingDepth();
-    const draw_util::ResolveEdramInfo& edram =
-        depth ? resolve_info.depth_edram_info : resolve_info.color_edram_info;
-    uint32_t span_base, span_row_length, span_rows, span_pitch;
-    resolve_info.GetCopyEdramTileSpan(span_base, span_row_length, span_rows, span_pitch);
-    const bool open_attached = frame_open_ && frame_render_encoder_ &&
-                               render_target_cache_->ResolveSpanTouchesCurrentAttachments(
-                                   span_base, span_row_length, span_rows, span_pitch);
-    const bool copies = resolve_info.copy_dest_extent_length != 0;
-    const bool clears = resolve_info.IsClearingColor() || resolve_info.IsClearingDepth();
-    const uint64_t key = uint64_t(depth) | (uint64_t(edram.format) << 1) |
-                         (uint64_t(uint32_t(edram.msaa_samples)) << 6) |
-                         (uint64_t(uint32_t(resolve_info.copy_dest_info.copy_dest_format)) << 8) |
-                         (uint64_t(copies) << 16) | (uint64_t(clears) << 17) |
-                         (uint64_t(open_attached) << 18) |
-                         (uint64_t(copies && last_frontbuffer_bytes_ &&
-                                   resolve_info.copy_dest_extent_start <
-                                       last_frontbuffer_base_ + last_frontbuffer_bytes_ &&
-                                   resolve_info.copy_dest_extent_start +
-                                           resolve_info.copy_dest_extent_length >
-                                       last_frontbuffer_base_)
-                          << 19);
-    ClassStat& stat = s_classes[key];
-    ++stat.count;
-    stat.bytes += resolve_info.copy_dest_extent_length;
-    if (!s_census_swap) {
-      s_census_swap = swap_count_;
-    }
-    const uint32_t frames = swap_count_ - s_census_swap;
-    if (frames >= 128) {
-      std::vector<std::pair<uint64_t, uint64_t>> ranked;
-      for (const auto& [k, v] : s_classes) {
-        ranked.emplace_back(v.count, k);
-      }
-      std::sort(ranked.rbegin(), ranked.rend());
-      std::string out;
-      for (size_t i = 0; i < ranked.size() && i < 14; ++i) {
-        const uint64_t k = ranked[i].second;
-        const ClassStat& v = s_classes[k];
-        out += fmt::format(" [{} fmt={} msaa={} dst={}{}{}{}{} {:.1f}/f {:.0f}KB/f]",
-                           (k & 1) ? "depth" : "color", (k >> 1) & 31, (k >> 6) & 3, (k >> 8) & 255,
-                           ((k >> 16) & 1) ? " copy" : "", ((k >> 17) & 1) ? " clear" : "",
-                           ((k >> 18) & 1) ? " open-attached" : "",
-                           ((k >> 19) & 1) ? " FRONTBUFFER" : "", double(v.count) / frames,
-                           double(v.bytes) / 1024.0 / frames);
-      }
-      XELOGI("MetalResolveClassCensus frames={}:{}", frames, out);
-      s_classes.clear();
-      s_census_swap = swap_count_;
-    }
-  }
-  if (RcCensusEnabled() && resolve_info.copy_dest_extent_length) {
-    RcCensusNoteResolve(resolve_info.copy_dest_extent_start,
-                        resolve_info.copy_dest_extent_length, trace_draw_index_,
-                        resolve_info.IsCopyingDepth());
   }
   // Commit encoded draws BEFORE processing the resolve (default-on;
   // XE_METAL_NO_RESOLVE_COMMIT=1 restores the old whole-frame buffer for A/B).
@@ -20387,63 +18816,6 @@ bool MetalCommandProcessor::IssueCopy() {
   if (s_serialize_resolves) {
     EndFrameEncoderAndWait(metal::SeamBoundaryReason::kDebugProbe);
   }
-  // XE_METAL_RESOLVE_DUMP: after each resolve completes, write its destination
-  // extent's guest bytes to /tmp/xe_rd_<draw>_<base>.bin, so a 1x and a scaled
-  // replay can be compared resolve by resolve.
-  // XE_METAL_RESOLVE_DUMP=1 dumps every resolve (replay use);
-  // XE_METAL_RESOLVE_DUMP=<hex dest base>[:<every>] dumps only resolves to
-  // that destination base, every <every>-th one (live use: one pass output
-  // at a comparable cost to a screenshot).
-  struct ResolveDumpSpec {
-    bool enabled;
-    uint32_t base;
-    uint32_t every;
-  };
-  static const ResolveDumpSpec s_resolve_dump_spec = [] {
-    const char* v = std::getenv("XE_METAL_RESOLVE_DUMP");
-    if (!v) return ResolveDumpSpec{false, 0u, 1u};
-    if (!strcmp(v, "1")) return ResolveDumpSpec{true, 0u, 1u};
-    char* end = nullptr;
-    uint32_t base = uint32_t(strtoul(v, &end, 16));
-    // ":trace" = only while a frame trace is being recorded (every = 0), so
-    // the live bytes and the trace's replay describe the same frame.
-    uint32_t every = 1u;
-    if (end && *end == ':') {
-      every = !strcmp(end + 1, "trace") ? 0u
-                                        : uint32_t(strtoul(end + 1, nullptr, 10));
-      if (every == 0u && strcmp(end + 1, "trace") != 0) every = 1u;
-    }
-    return ResolveDumpSpec{true, base, every};
-  }();
-  static uint32_t s_resolve_dump_seen = 0;
-  const bool s_resolve_dump =
-      s_resolve_dump_spec.enabled &&
-      (!s_resolve_dump_spec.base ||
-       (resolve_info.copy_dest_base == s_resolve_dump_spec.base &&
-        (s_resolve_dump_spec.every == 0u
-             ? (trace_writer_.is_open() && (++s_resolve_dump_seen, true))
-             : (++s_resolve_dump_seen % s_resolve_dump_spec.every) == 0)));
-  if (s_resolve_dump && resolve_info.copy_dest_extent_length) {
-    EndFrameEncoderAndWait(metal::SeamBoundaryReason::kDebugProbe);
-    std::string path =
-        s_resolve_dump_spec.base
-            ? fmt::format("/tmp/xe_rd_s{}_{:08X}_{}.bin", swap_count_,
-                          resolve_info.copy_dest_base, s_resolve_dump_seen)
-            : fmt::format("/tmp/xe_rd_{:06}_{:08X}.bin", trace_draw_index_,
-                          resolve_info.copy_dest_base);
-    if (FILE* f = fopen(path.c_str(), "wb")) {
-      // The shared buffer, not guest RAM: GPU-resident publication leaves
-      // resolved bytes only in the buffer.
-      shared_memory_->EnsureCpuCurrent(resolve_info.copy_dest_extent_start,
-                                       resolve_info.copy_dest_extent_length);
-      id<MTLBuffer> shared_buffer =
-          (__bridge id<MTLBuffer>)shared_memory_->GetCpuBuffer();
-      fwrite(static_cast<const uint8_t*>([shared_buffer contents]) +
-                 resolve_info.copy_dest_extent_start,
-             1, resolve_info.copy_dest_extent_length, f);
-      fclose(f);
-    }
-  }
   return true;
 }
 
@@ -21899,92 +20271,17 @@ MetalCommandProcessor::QueryPendingProducerDependencies(
   // from the two existing producer queues and owns no authority state. The
   // caller executes the promoted one-boundary commit/wait and selective
   // drain policy for the returned decision.
-  // Cost census (XE_METAL_DECIDE_CENSUS=1, diagnostic): producers scanned,
-  // records selected, and time per consumer query.
-  static const bool s_decide_census =
-      std::getenv("XE_METAL_DECIDE_CENSUS") != nullptr;
-  const bool s_index = metal::GetMetalEnvFlags().producer_index;
-  if (!s_decide_census) {
-    if (s_index) {
-      bool any_page_hit = false;
-      const std::vector<metal::PendingProducer>& producers =
-          IndexedPendingProducers(&any_page_hit, request);
-      const uint64_t completed =
-          completed_submission_.load(std::memory_order_acquire);
-      if (!any_page_hit) {
-        if (LeanDecisionEnabled()) {
-          // The no-dependency decision DecideConsumer returns for an empty
-          // producer list, minus the unread `requested` copy.
-          metal::ConsumerDecision none;
-          none.consumer = consumer;
-          none.revalidate_gpu_bytes = metal::ConsumerReadsSharedBuffer(consumer);
-          return none;
-        }
-        static const std::vector<metal::PendingProducer> s_none;
-        return metal::DecideConsumer(consumer, request, s_none, completed);
-      }
-      metal::ConsumerDecision indexed =
-          DecideConsumerIndexed(consumer, request, completed);
-      if (metal::GetMetalEnvFlags().producer_index_verify) {
-        metal::ConsumerDecision full =
-            metal::DecideConsumer(consumer, request, producers, completed);
-        bool same = full.selected.size() == indexed.selected.size() &&
-                    full.action == indexed.action &&
-                    full.await == indexed.await && full.drain == indexed.drain &&
-                    full.requires_gpu_ordering == indexed.requires_gpu_ordering &&
-                    full.max_wait_submission == indexed.max_wait_submission &&
-                    full.max_order_submission == indexed.max_order_submission;
-        for (size_t i = 0; same && i < full.selected.size(); ++i) {
-          same = full.selected[i].sequence == indexed.selected[i].sequence;
-        }
-        if (!same) {
-          ++producer_index_.verify_mismatches;
-          if (producer_index_.verify_mismatches <= 16) {
-            XELOGE("MetalProducerIndex VERIFY MISMATCH #{}: full {} sel action={} "
-                   "await={} | indexed {} sel action={} await={}",
-                   producer_index_.verify_mismatches, full.selected.size(),
-                   uint32_t(full.action), full.await ? 1 : 0,
-                   indexed.selected.size(), uint32_t(indexed.action),
-                   indexed.await ? 1 : 0);
-          }
-        }
-        return full;
-      }
-      return indexed;
-    }
-    return metal::DecideConsumer(
-        consumer, request, SnapshotPendingProducers(),
-        completed_submission_.load(std::memory_order_acquire));
+  bool any_page_hit = false;
+  IndexedPendingProducers(&any_page_hit, request);
+  const uint64_t completed =
+      completed_submission_.load(std::memory_order_acquire);
+  if (!any_page_hit) {
+    metal::ConsumerDecision none;
+    none.consumer = consumer;
+    none.revalidate_gpu_bytes = metal::ConsumerReadsSharedBuffer(consumer);
+    return none;
   }
-  static uint64_t s_calls = 0, s_producers = 0, s_max_producers = 0,
-                  s_selected = 0, s_nonempty = 0, s_snapshot_ns = 0,
-                  s_decide_ns = 0;
-  auto t0 = std::chrono::steady_clock::now();
-  std::vector<metal::PendingProducer> producers = SnapshotPendingProducers();
-  auto t1 = std::chrono::steady_clock::now();
-  metal::ConsumerDecision decision = metal::DecideConsumer(
-      consumer, request, producers,
-      completed_submission_.load(std::memory_order_acquire));
-  auto t2 = std::chrono::steady_clock::now();
-  ++s_calls;
-  s_producers += producers.size();
-  s_max_producers = std::max<uint64_t>(s_max_producers, producers.size());
-  s_selected += decision.selected.size();
-  s_nonempty += decision.selected.empty() ? 0 : 1;
-  s_snapshot_ns += uint64_t(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
-  s_decide_ns += uint64_t(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count());
-  if ((s_calls & 65535) == 0) {
-    XELOGI(
-        "MetalDecideCensus: calls={} producers avg {:.1f} max {} | selected "
-        "avg {:.2f} (non-empty {:.1f}%) | snapshot {:.2f} us/call, decide "
-        "{:.2f} us/call",
-        s_calls, double(s_producers) / s_calls, s_max_producers,
-        double(s_selected) / s_calls, 100.0 * s_nonempty / s_calls,
-        s_snapshot_ns / 1000.0 / s_calls, s_decide_ns / 1000.0 / s_calls);
-  }
-  return decision;
+  return DecideConsumerIndexed(consumer, request, completed);
 }
 
 metal::ProducerDrainOutcome MetalCommandProcessor::DrainPendingWritebacks(
@@ -24130,31 +22427,6 @@ void MetalCommandProcessor::ShutdownResidencySet(void* queue_ptr) {
          residency_removes_, residency_commits_);
 }
 
-uint64_t MetalCommandProcessor::NoteDrawPhase(const char* label,
-                                              uint64_t last_ns) {
-  const uint64_t now = uint64_t(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(
-          std::chrono::steady_clock::now().time_since_epoch())
-          .count());
-  draw_phase_ns_[label] += now - last_ns;
-  return now;
-}
-
-std::string MetalCommandProcessor::FormatDrawPhases(uint32_t frames) {
-  std::string out = "MetalDrawPhases ms/frame:";
-  uint64_t total = 0;
-  for (const auto& kv : draw_phase_ns_) {
-    total += kv.second;
-  }
-  for (const auto& kv : draw_phase_ns_) {
-    out += fmt::format(" {}={:.2f}", kv.first,
-                       double(kv.second) / 1e6 / std::max(1u, frames));
-  }
-  out += fmt::format(" | total={:.2f}", double(total) / 1e6 / std::max(1u, frames));
-  draw_phase_ns_.clear();
-  return out;
-}
-
 bool MetalCommandProcessor::PrepareGuestMemoryForCompletionExposure() {
   // Completion notifications do not identify the range the guest CPU will
   // inspect next. Publish every existing deferred producer before exposing the
@@ -24498,33 +22770,6 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                 recent_frontbuffers_.rend());
     recent_frontbuffers_[0] = {frontbuffer_ptr, last_frontbuffer_bytes_};
   }
-  // XE_METAL_BUFDUMP=<hexbase>,<hexlen>: at every swap, after waiting for the
-  // GPU, write the shared-buffer bytes and the guest-RAM bytes of that range
-  // to /tmp/bufdump_<swap>.{buf,ram} (scatter-vs-RAM oracle for a fixture).
-  {
-    static const std::string s_bufdump = [] {
-      const char* v = std::getenv("XE_METAL_BUFDUMP");
-      return std::string(v ? v : "");
-    }();
-    if (!s_bufdump.empty() && shared_memory_ && memory_) {
-      uint32_t base = uint32_t(strtoul(s_bufdump.c_str(), nullptr, 16));
-      const char* comma = strchr(s_bufdump.c_str(), ',');
-      uint32_t len = comma ? uint32_t(strtoul(comma + 1, nullptr, 16)) : 0x1000;
-      EndFrameEncoderAndWait(metal::SeamBoundaryReason::kDebugProbe);
-      id<MTLBuffer> b = (__bridge id<MTLBuffer>)shared_memory_->GetCpuBuffer();
-      const uint8_t* bc = b ? static_cast<const uint8_t*>(b.contents) : nullptr;
-      const uint8_t* rc = memory_->TranslatePhysical<const uint8_t*>(base);
-      if (bc && rc) {
-        std::string fb = fmt::format("/tmp/bufdump_{}.buf", swap_count_);
-        std::string fr = fmt::format("/tmp/bufdump_{}.ram", swap_count_);
-        FILE* f = fopen(fb.c_str(), "wb");
-        if (f) { fwrite(bc + base, 1, len, f); fclose(f); }
-        f = fopen(fr.c_str(), "wb");
-        if (f) { fwrite(rc, 1, len, f); fclose(f); }
-        XELOGI("MetalBufDump swap#{} {:08X}+{:X} -> {} / {}", swap_count_, base, len, fb, fr);
-      }
-    }
-  }
   // Cycle the GPU-thread autorelease pool once per frame: drain everything
   // autoreleased while encoding the frame just ended (command buffers,
   // encoders, pass descriptors, label strings — the thread has no run-loop
@@ -24570,61 +22815,6 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     // Base-class per-frame reset so a failed creation is retried rather than
     // sticking as a permanently invalid binding.
     shared_texture_cache_->BeginFrame();
-  }
-  // Diagnostic: XE_METAL_PEEK=addr1,addr2,... (hex) logs the first guest-RAM
-  // words at each address — ground truth for what a buffer SHOULD hold (traces
-  // carry the previous frame's memory; our backend never writes guest RAM).
-  if (const char* peek = std::getenv("XE_METAL_PEEK")) {
-    static bool s_peeked = false;
-    if (!s_peeked) {
-      s_peeked = true;
-      char* dup = strdup(peek);
-      for (char* tok = strtok(dup, ","); tok; tok = strtok(nullptr, ",")) {
-        uint32_t raw_address = uint32_t(strtoul(tok, nullptr, 16));
-        uint32_t physical_address = xenos::CpuToGpu(raw_address);
-        bool base_in_range =
-            metal::GuestRange::FromExactBaseLength(physical_address, 16)
-                .has_value();
-        bool base_ready =
-            base_in_range &&
-            PrepareGuestMemoryForHostRead(physical_address, 16);
-        uint64_t middle_address_64 =
-            uint64_t(physical_address) + 0x60000u;
-        bool middle_in_range =
-            middle_address_64 <= UINT32_MAX &&
-            metal::GuestRange::FromExactBaseLength(
-                static_cast<uint32_t>(middle_address_64), 16)
-                .has_value();
-        uint32_t middle_address = static_cast<uint32_t>(middle_address_64);
-        bool middle_ready =
-            !middle_in_range ||
-            PrepareGuestMemoryForHostRead(middle_address, 16);
-        if (!base_ready || !middle_ready) {
-          XELOGE("MetalPeek {:08X}: failed to converge diagnostic range",
-                 physical_address);
-          continue;
-        }
-        const uint32_t* p = reinterpret_cast<const uint32_t*>(
-            memory_->TranslatePhysical(physical_address));
-        if (p) {
-          // Middle of the buffer too (offset +0x60000 = row ~300 of a 1280-wide
-          // 32bpp image) to skip letterbox/border rows.
-          const uint32_t* q =
-              middle_in_range
-                  ? reinterpret_cast<const uint32_t*>(
-                        memory_->TranslatePhysical(middle_address))
-                  : nullptr;
-          XELOGI(
-              "MetalPeek {:08X}: {:08X} {:08X} {:08X} {:08X} | +60000: {:08X} "
-              "{:08X} {:08X} {:08X}",
-              physical_address, p[0], p[1], p[2], p[3], q ? q[0] : 0,
-              q ? q[1] : 0, q ? q[2] : 0, q ? q[3] : 0);
-        } else {
-          XELOGI("MetalPeek {:08X}: unmapped", physical_address);
-        }
-      }
-      free(dup);
-    }
   }
   // Flush the frame's draws + resolve blits before presenting. Unconditional:
   // when the frame's LAST GPU work is a resolve (or a skipped draw), the render
@@ -24878,9 +23068,6 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
       s_pacing = fresh;
     }
   }
-  if (RcCensusEnabled()) {
-    RcCensusNoteSwap(count);
-  }
   if (ZPDCensusEnabled()) {
     // Occlusion-culling pops seen from the draw side (XE_GPU_ZPD_CENSUS): a
     // frame whose draw count falls at least K below both neighbours (dip1),
@@ -25077,9 +23264,6 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                m.verified, m.mismatches);
         m.hits = m.misses = m.verified = 0;
       }
-      if (PassTimingEnabled()) {
-        XELOGI("{}", PassTimingReport(128, count));
-      }
       if (GpuBusyTimingEnabled()) {
         double busy_ms = ConsumeGpuBusySeconds() * 1000.0;
         XELOGI("MetalGpuBusy swap#{}: {:.2f} ms/frame busy, {:.1f}% of wall",
@@ -25089,9 +23273,6 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
       if (texture_cache_) {
         XELOGI("{}", texture_cache_->FormatDimensionCensus());
         MetalTextureCache::ByteCensus bc = texture_cache_->CensusBytes();
-        if (!draw_phase_ns_.empty()) {
-          XELOGI("{}", FormatDrawPhases(128));
-        }
         if (direct_index_draws_) {
           XELOGI("MetalDirectIndex swap#{}: gpu-swapped {:.1f}/frame", count,
                  double(direct_index_draws_) / 128.0);
@@ -25692,78 +23873,6 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
 
   // Chain-trace probe (XE_METAL_CHAIN_TRACE=hex,hex,...): per-swap content
   // fingerprint of the listed guest-base snapshots — a center 4-pixel strip
-  // of each, read back async (one swap of lag, same pattern as the luma
-  // probe). With constant exposure constants but an alternating presented
-  // frame (the MetalExpo finding), walking these fingerprints upstream finds
-  // the FIRST pipeline stage whose content alternates — the flicker origin.
-  {
-    static std::vector<uint32_t> s_chain_bases = [] {
-      std::vector<uint32_t> bases;
-      if (const char* env = std::getenv("XE_METAL_CHAIN_TRACE")) {
-        char* dup = strdup(env);
-        for (char* tok = strtok(dup, ","); tok; tok = strtok(nullptr, ",")) {
-          bases.push_back(uint32_t(strtoul(tok, nullptr, 16)));
-        }
-        free(dup);
-      }
-      return bases;
-    }();
-    if (!s_chain_bases.empty() && render_target_cache_) {
-      static id<MTLBuffer> s_chain_rb = nil;
-      static bool s_chain_pending = false;
-      constexpr uint32_t kPixelsPerBase = 4;
-      const uint32_t stride = kPixelsPerBase * 4;
-      if (s_chain_pending && s_chain_rb) {
-        const uint32_t* words = static_cast<const uint32_t*>(s_chain_rb.contents);
-        std::string line;
-        for (size_t i = 0; i < s_chain_bases.size(); ++i) {
-          line += fmt::format(" {:08X}={:08X},{:08X},{:08X},{:08X}",
-                              s_chain_bases[i], words[i * kPixelsPerBase],
-                              words[i * kPixelsPerBase + 1],
-                              words[i * kPixelsPerBase + 2],
-                              words[i * kPixelsPerBase + 3]);
-        }
-        XELOGI("MetalChain swap#{}:{}", count, line);
-      }
-      if (!s_chain_rb) {
-        id<MTLDevice> dev = (__bridge id<MTLDevice>)
-            static_cast<xe::ui::metal::MetalProvider*>(
-                graphics_system_->provider())->device();
-        s_chain_rb =
-            [dev newBufferWithLength:s_chain_bases.size() * stride
-                             options:MTLResourceStorageModeShared];
-      }
-      if (s_chain_rb) {
-        id<MTLCommandBuffer> ccb = [queue commandBuffer];
-        id<MTLBlitCommandEncoder> cbl = [ccb blitCommandEncoder];
-        cbl.label = @"cp:chain-trace";
-        for (size_t i = 0; i < s_chain_bases.size(); ++i) {
-          void* snap = render_target_cache_->GetResolveSnapshot(s_chain_bases[i]);
-          if (!snap) {
-            continue;
-          }
-          id<MTLTexture> tex = (__bridge id<MTLTexture>)snap;
-          uint32_t cx = uint32_t(tex.width) / 2, cy = uint32_t(tex.height) / 2;
-          if (cx + kPixelsPerBase > tex.width) {
-            cx = 0;
-          }
-          [cbl copyFromTexture:tex
-                    sourceSlice:0
-                    sourceLevel:0
-                   sourceOrigin:MTLOriginMake(cx, cy, 0)
-                     sourceSize:MTLSizeMake(kPixelsPerBase, 1, 1)
-                       toBuffer:s_chain_rb
-              destinationOffset:i * stride
-         destinationBytesPerRow:stride
-       destinationBytesPerImage:stride];
-        }
-        [cbl endEncoding];
-        [ccb commit];
-        s_chain_pending = true;
-      }
-    }
-  }
-
   double t = double(count % 120) / 120.0;
   double pattern_r = t, pattern_g = 1.0 - t, pattern_b = 0.5;
 

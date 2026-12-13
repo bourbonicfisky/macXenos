@@ -1108,7 +1108,6 @@ class MetalCommandProcessor : public CommandProcessor {
   std::unordered_set<uint64_t> faulted_submissions_;
   void PublishCompletedSubmission(uint64_t submission);
   void PumpCompletedActions();
-  void DumpBoundColorRtDiagnostic(const Shader* pixel_shader);
   void ServiceLazyCommitRequest();
   void OnIdlePoll() override {
     ServiceLazyCommitRequest();
@@ -1796,10 +1795,6 @@ class MetalCommandProcessor : public CommandProcessor {
     uint32_t buffer_offset;
   };
   std::vector<DrawVfetchRename> draw_vfetch_renames_;
-  // XE_METAL_DRAW_PHASE_TIMING: per-milestone nanoseconds inside IssueDraw.
-  std::map<std::string, uint64_t> draw_phase_ns_;
-  uint64_t NoteDrawPhase(const char* label, uint64_t last_ns);
-  std::string FormatDrawPhases(uint32_t frames);
   // Residency set (macOS 15+, XE_METAL_RESIDENCY_SET=0 rollback to the
   // per-encoder sweep): every slot-reachable texture is added once (hooked at
   // the bindless slot descriptor write) and removed when its retired object
