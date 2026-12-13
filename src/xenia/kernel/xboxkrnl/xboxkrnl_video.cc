@@ -590,6 +590,7 @@ void ApplyTitleVdGlobalDevice(KernelState* kernel_state) {
 void RegisterVideoExports(xe::cpu::ExportResolver* export_resolver,
                           KernelState* kernel_state) {
   auto memory = kernel_state->memory();
+  vd_global_device_preset_block_ = 0;
 
   // VdGlobalDevice (4b)
   // Pointer to the title's D3D device. D3D stores the device here when it

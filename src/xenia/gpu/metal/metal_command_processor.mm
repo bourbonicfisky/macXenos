@@ -8841,7 +8841,7 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
     }
     const uint32_t rt_mask = (normalized_color_mask >> (i * 4)) & 0xFu;
     uint32_t required_mask = 0xFu;
-    if (s_expand_v2 && ds_always_passes) {
+    if (s_expand_v2) {
       auto color_info = regs.Get<reg::RB_COLOR_INFO>(
           reg::RB_COLOR_INFO::rt_register_indices[i]);
       switch (color_info.color_format) {
@@ -8871,7 +8871,7 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
         blend.alpha_destblend == xenos::BlendFactor::kZero &&
         blend.alpha_comb_fcn == xenos::BlendOp::kAdd;
     const bool dest_independent =
-        s_expand_v2 && ds_always_passes &&
+        s_expand_v2 &&
         blend.color_destblend == xenos::BlendFactor::kZero &&
         factor_ignores_dest(blend.color_srcblend) &&
         op_ignores_zero_dest(blend.color_comb_fcn) &&

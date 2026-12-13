@@ -111,38 +111,36 @@ struct SharedTextureFormatEntry {
 
 // MTLPixelFormat raw values (Metal/MTLPixelFormat.h), duplicated here so the
 // table is usable from C++ translation units and tests.
-enum : uint32_t {
-  kMtlPixelFormatInvalid = 0,
-  kMtlPixelFormatR8Unorm = 10,
-  kMtlPixelFormatB5G6R5Unorm = 40,
-  kMtlPixelFormatABGR4Unorm = 42,
-  kMtlPixelFormatBGR5A1Unorm = 43,
-  kMtlPixelFormatR8Snorm = 12,
-  kMtlPixelFormatR16Unorm = 20,
-  kMtlPixelFormatR16Snorm = 22,
-  kMtlPixelFormatR16Float = 25,
-  kMtlPixelFormatRG8Unorm = 30,
-  kMtlPixelFormatRG8Snorm = 32,
-  kMtlPixelFormatR32Float = 55,
-  kMtlPixelFormatRG32Float = 105,
-  kMtlPixelFormatRGBA32Float = 125,
-  kMtlPixelFormatRG16Unorm = 60,
-  kMtlPixelFormatRG16Snorm = 62,
-  kMtlPixelFormatRG16Float = 65,
-  kMtlPixelFormatRGBA8Unorm = 70,
-  kMtlPixelFormatRGBA8Snorm = 72,
-  kMtlPixelFormatRGB10A2Unorm = 90,
-  kMtlPixelFormatRGBA16Unorm = 110,
-  kMtlPixelFormatRGBA16Snorm = 112,
-  kMtlPixelFormatRGBA16Float = 115,
-  kMtlPixelFormatBC1_RGBA = 130,
-  kMtlPixelFormatBC2_RGBA = 132,
-  kMtlPixelFormatBC3_RGBA = 134,
-  kMtlPixelFormatBC4_RUnorm = 140,
-  kMtlPixelFormatBC4_RSnorm = 141,
-  kMtlPixelFormatBC5_RGUnorm = 142,
-  kMtlPixelFormatBC5_RGSnorm = 143,
-};
+inline constexpr uint32_t kMtlPixelFormatInvalid = 0;
+inline constexpr uint32_t kMtlPixelFormatR8Unorm = 10;
+inline constexpr uint32_t kMtlPixelFormatB5G6R5Unorm = 40;
+inline constexpr uint32_t kMtlPixelFormatABGR4Unorm = 42;
+inline constexpr uint32_t kMtlPixelFormatBGR5A1Unorm = 43;
+inline constexpr uint32_t kMtlPixelFormatR8Snorm = 12;
+inline constexpr uint32_t kMtlPixelFormatR16Unorm = 20;
+inline constexpr uint32_t kMtlPixelFormatR16Snorm = 22;
+inline constexpr uint32_t kMtlPixelFormatR16Float = 25;
+inline constexpr uint32_t kMtlPixelFormatRG8Unorm = 30;
+inline constexpr uint32_t kMtlPixelFormatRG8Snorm = 32;
+inline constexpr uint32_t kMtlPixelFormatR32Float = 55;
+inline constexpr uint32_t kMtlPixelFormatRG32Float = 105;
+inline constexpr uint32_t kMtlPixelFormatRGBA32Float = 125;
+inline constexpr uint32_t kMtlPixelFormatRG16Unorm = 60;
+inline constexpr uint32_t kMtlPixelFormatRG16Snorm = 62;
+inline constexpr uint32_t kMtlPixelFormatRG16Float = 65;
+inline constexpr uint32_t kMtlPixelFormatRGBA8Unorm = 70;
+inline constexpr uint32_t kMtlPixelFormatRGBA8Snorm = 72;
+inline constexpr uint32_t kMtlPixelFormatRGB10A2Unorm = 90;
+inline constexpr uint32_t kMtlPixelFormatRGBA16Unorm = 110;
+inline constexpr uint32_t kMtlPixelFormatRGBA16Snorm = 112;
+inline constexpr uint32_t kMtlPixelFormatRGBA16Float = 115;
+inline constexpr uint32_t kMtlPixelFormatBC1_RGBA = 130;
+inline constexpr uint32_t kMtlPixelFormatBC2_RGBA = 132;
+inline constexpr uint32_t kMtlPixelFormatBC3_RGBA = 134;
+inline constexpr uint32_t kMtlPixelFormatBC4_RUnorm = 140;
+inline constexpr uint32_t kMtlPixelFormatBC4_RSnorm = 141;
+inline constexpr uint32_t kMtlPixelFormatBC5_RGUnorm = 142;
+inline constexpr uint32_t kMtlPixelFormatBC5_RGSnorm = 143;
 
 inline const SharedTextureFormatEntry* SharedTextureFormatTable(
     size_t* count_out) {

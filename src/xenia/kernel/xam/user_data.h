@@ -166,6 +166,9 @@ class UserData {
         case X_USER_DATA_TYPE::DOUBLE:
         case X_USER_DATA_TYPE::INT64:
           return sizeof(uint64_t);
+
+        default:
+          break;
       }
 
       return sizeof(uint64_t);
