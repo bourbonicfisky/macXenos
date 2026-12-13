@@ -647,7 +647,7 @@ std::string MetalCommandProcessor::GetCaptureDeviceInfoJson() const {
 void* MetalCommandProcessor::GetRamFrontbufferTexture(uint32_t base,
                                                       uint32_t width,
                                                       uint32_t height) {
-  if (!base || !width || !height || width > 2048 || height > 2048) {
+  if (!base || !width || !height || width > 4096 || height > 4096) {
     return nullptr;
   }
   const uint8_t* guest = memory_->TranslatePhysical<const uint8_t*>(base);
