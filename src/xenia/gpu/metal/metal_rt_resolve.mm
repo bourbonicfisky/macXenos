@@ -807,15 +807,20 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
             destination.pixelFormat == MTLPixelFormatRGBA8Unorm) ||
            (src_tex.pixelFormat == MTLPixelFormatRGBA8Unorm &&
             destination.pixelFormat == MTLPixelFormatBGRA8Unorm));
-      const bool vrs_direct_ok =
+      const bool vrs_common_ok =
           !direct_color_ms_ && !raw_copy && !dest_swap &&
           exp_bias_scale == 1.0f && dest_int_bits == 0u &&
           effective_sample_select == 0u && params.dest_format == 0u &&
           direct_color_rt_format_ == uint32_t(storage_format) && fmt_compat &&
           destination.textureType == MTLTextureType2DArray &&
-          (destination.usage & MTLTextureUsageShaderWrite) &&
           EnsureVrsPipelines();
-      if (vrs_direct_ok) {
+      const bool vrs_compute_ok =
+          vrs_common_ok && (destination.usage & MTLTextureUsageShaderWrite);
+      const bool vrs_fragment_ok =
+          !vrs_compute_ok && vrs_common_ok &&
+          GetMetalEnvFlags().vrs_fragment_resolve &&
+          (destination.usage & MTLTextureUsageRenderTarget);
+      if (vrs_compute_ok || vrs_fragment_ok) {
         const uint32_t src_x_px = source_x * sx;
         const uint32_t src_y_px = source_y * sy;
         const uint32_t dst_x_px = dest_x_offset * sx;
@@ -830,26 +835,68 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
             uint32_t src_x, src_y, dst_x, dst_y, w, h, logical_w, logical_h;
           } vp{src_x_px, src_y_px, dst_x_px, dst_y_px, w_px, h_px,
                vrs_rt->vrs_logical_width(), vrs_rt->vrs_logical_height()};
-          id<MTLComputePipelineState> cs =
-              (__bridge id<MTLComputePipelineState>)
-                  vrs_resolve_color_cs_pipeline_;
-          id<MTLComputeCommandEncoder> compute =
-              [command computeCommandEncoder];
-          compute.label = @"rtcache:vrs-direct-color-resolve-cs";
-          [compute setComputePipelineState:cs];
-          [compute setTexture:destination atIndex:0];
-          [compute setTexture:src_tex atIndex:1];
-          [compute setBuffer:(__bridge id<MTLBuffer>)vrs_rt->active_vrs_params()
-                      offset:0
-                     atIndex:0];
-          [compute setBytes:&vp length:sizeof(vp) atIndex:1];
-          const NSUInteger tw = cs.threadExecutionWidth;
-          const NSUInteger th =
-              std::max<NSUInteger>(1, cs.maxTotalThreadsPerThreadgroup / tw);
-          [compute dispatchThreads:MTLSizeMake(w_px, h_px, 1)
-              threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
-          [compute endEncoding];
-          return true;
+          if (vrs_compute_ok) {
+            id<MTLComputePipelineState> cs =
+                (__bridge id<MTLComputePipelineState>)
+                    vrs_resolve_color_cs_pipeline_;
+            id<MTLComputeCommandEncoder> compute =
+                [command computeCommandEncoder];
+            compute.label = @"rtcache:vrs-direct-color-resolve-cs";
+            [compute setComputePipelineState:cs];
+            [compute setTexture:destination atIndex:0];
+            [compute setTexture:src_tex atIndex:1];
+            [compute setBuffer:(__bridge id<MTLBuffer>)vrs_rt->active_vrs_params()
+                        offset:0
+                       atIndex:0];
+            [compute setBytes:&vp length:sizeof(vp) atIndex:1];
+            const NSUInteger tw = cs.threadExecutionWidth;
+            const NSUInteger th =
+                std::max<NSUInteger>(1, cs.maxTotalThreadsPerThreadgroup / tw);
+            [compute dispatchThreads:MTLSizeMake(w_px, h_px, 1)
+                threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
+            [compute endEncoding];
+            return true;
+          }
+          // Direct fragment-shader VRS resolve into a compressed scaled
+          // snapshot (which omits MTLTextureUsageShaderWrite so Apple GPU
+          // lossless texture compression stays active).
+          void* fs_pso = GetOrCreateVrsResolveColorFsPipeline(
+              uint64_t(destination.pixelFormat));
+          if (fs_pso) {
+            const bool full_cover =
+                dst_x_px == 0u && dst_y_px == 0u &&
+                w_px == destination.width && h_px == destination.height;
+            MTLRenderPassDescriptor* rpd =
+                [MTLRenderPassDescriptor renderPassDescriptor];
+            rpd.colorAttachments[0].texture = destination;
+            rpd.colorAttachments[0].slice = 0;
+            rpd.colorAttachments[0].level = 0;
+            rpd.colorAttachments[0].loadAction =
+                full_cover ? MTLLoadActionDontCare : MTLLoadActionLoad;
+            rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> enc =
+                [command renderCommandEncoderWithDescriptor:rpd];
+            enc.label = @"rtcache:vrs-direct-color-resolve-fs";
+            MTLViewport viewport = {double(dst_x_px), double(dst_y_px),
+                                    double(w_px),     double(h_px),
+                                    0.0,              1.0};
+            [enc setViewport:viewport];
+            MTLScissorRect scissor = {dst_x_px, dst_y_px, w_px, h_px};
+            [enc setScissorRect:scissor];
+            [enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)
+                                            fs_pso];
+            [enc setFragmentTexture:src_tex atIndex:0];
+            [enc setFragmentBuffer:(__bridge id<MTLBuffer>)
+                                       vrs_rt->active_vrs_params()
+                            offset:0
+                           atIndex:0];
+            [enc setFragmentBytes:&vp length:sizeof(vp) atIndex:1];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                    vertexStart:0
+                    vertexCount:3];
+            [enc endEncoding];
+            return true;
+          }
         }
       }
       ExpandVrsRenderTarget(command_buffer, vrs_rt);
@@ -4056,6 +4103,132 @@ bool MetalRenderTargetCache::CompressSnapshotsEnabled() const {
   return draw_resolution_scale_x() > 1 || draw_resolution_scale_y() > 1;
 }
 
+static uint64_t SnapshotPixelFormatBytesPerPixel(uint64_t pixel_format) {
+  switch ((MTLPixelFormat)pixel_format) {
+    case MTLPixelFormatR8Unorm:
+    case MTLPixelFormatR8Snorm:
+    case MTLPixelFormatR8Uint:
+    case MTLPixelFormatR8Sint:
+      return 1u;
+    case MTLPixelFormatR16Float:
+    case MTLPixelFormatR16Unorm:
+    case MTLPixelFormatR16Snorm:
+    case MTLPixelFormatRG8Unorm:
+    case MTLPixelFormatRG8Snorm:
+    case MTLPixelFormatB5G6R5Unorm:
+    case MTLPixelFormatA1BGR5Unorm:
+    case MTLPixelFormatABGR4Unorm:
+      return 2u;
+    case MTLPixelFormatRGBA16Float:
+    case MTLPixelFormatRGBA16Unorm:
+    case MTLPixelFormatRGBA16Snorm:
+    case MTLPixelFormatRG32Float:
+      return 8u;
+    case MTLPixelFormatRGBA32Float:
+      return 16u;
+    default:
+      return 4u;
+  }
+}
+
+uint64_t MetalRenderTargetCache::SnapshotSpareBudgetBytes() const {
+  // Global cap on idle cold snapshot spares across all guest bases so 8 GB
+  // Macs (M1 / Neo) don't accumulate hundreds of MB of unused 2x/3x spares.
+  // XE_METAL_SNAPSHOT_SPARE_BUDGET_MB=0 disables the global cap (exact
+  // rollback); positive values set an explicit MiB cap.
+  static const int64_t s_override_mb = []() -> int64_t {
+    const char* v = std::getenv("XE_METAL_SNAPSHOT_SPARE_BUDGET_MB");
+    if (!v || !v[0]) return -1;
+    return std::strtoll(v, nullptr, 10);
+  }();
+  if (s_override_mb == 0) {
+    return 0;  // Disabled: unlimited global spares.
+  }
+  if (s_override_mb > 0) {
+    return uint64_t(s_override_mb) * 1024ull * 1024ull;
+  }
+  id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+  const uint64_t working_set =
+      device ? uint64_t(device.recommendedMaxWorkingSetSize) : 0ull;
+  constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
+  constexpr uint64_t kMiB = 1024ull * 1024ull;
+  if (working_set > 0 && working_set <= 6ull * kGiB) {
+    return 96ull * kMiB;   // 8 GB unified-memory Macs (M1 / MacBook Neo)
+  }
+  if (working_set > 0 && working_set <= 12ull * kGiB) {
+    return 192ull * kMiB;  // 16 GB Macs (base M4)
+  }
+  return 384ull * kMiB;    // 24+ GB Macs
+}
+
+void MetalRenderTargetCache::TrimColdSnapshotSpares(uint64_t protected_key) {
+  const uint64_t budget = SnapshotSpareBudgetBytes();
+  if (budget == 0) {
+    return;
+  }
+  const uint64_t sx = draw_resolution_scale_x();
+  const uint64_t sy = draw_resolution_scale_y();
+  auto spare_bytes = [&](const SnapshotVariant& v) -> uint64_t {
+    return uint64_t(v.width) * sx * uint64_t(v.height) * sy *
+           SnapshotPixelFormatBytesPerPixel(v.pixel_format);
+  };
+  uint64_t total_bytes = 0;
+  for (const auto& entry : resolve_snapshots_) {
+    for (const auto& v : entry.second.spares) {
+      if (v.texture) {
+        total_bytes += spare_bytes(v);
+      }
+    }
+  }
+  while (total_bytes > budget) {
+    uint64_t victim_key = 0;
+    size_t victim_idx = SIZE_MAX;
+    uint64_t oldest_seq = UINT64_MAX;
+    // Prefer evicting spares from other guest bases first; only evict from
+    // `protected_key` if no other base has spares left.
+    for (int pass = 0; pass < 2 && victim_idx == SIZE_MAX; ++pass) {
+      for (const auto& entry : resolve_snapshots_) {
+        if (pass == 0 && entry.first == protected_key) {
+          continue;
+        }
+        const auto& spares = entry.second.spares;
+        for (size_t i = 0; i < spares.size(); ++i) {
+          if (spares[i].texture && spares[i].last_use_seq < oldest_seq) {
+            oldest_seq = spares[i].last_use_seq;
+            victim_key = entry.first;
+            victim_idx = i;
+          }
+        }
+      }
+    }
+    if (victim_idx == SIZE_MAX) {
+      break;
+    }
+    auto& spares = resolve_snapshots_[victim_key].spares;
+    SnapshotVariant evicted = spares[victim_idx];
+    spares.erase(spares.begin() + ptrdiff_t(victim_idx));
+    const uint64_t evicted_bytes = spare_bytes(evicted);
+    total_bytes = total_bytes > evicted_bytes ? (total_bytes - evicted_bytes) : 0;
+    if (evicted.texture) {
+      if (snapshot_retire_callback_) {
+        snapshot_retire_callback_(evicted.texture);
+      }
+      deferred_texture_releases_.emplace_back(
+          MetalCommandProcessor::S7TagsOff()
+              ? 0
+              : command_processor_.CurrentEncodingSubmission(),
+          evicted.texture);
+    }
+    if (evicted.view_2d) {
+      deferred_texture_releases_.emplace_back(
+          MetalCommandProcessor::S7TagsOff()
+              ? 0
+              : command_processor_.CurrentEncodingSubmission(),
+          evicted.view_2d);
+    }
+  }
+}
+
 void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
                                                     uint32_t width,
                                                     uint32_t height,
@@ -4087,7 +4260,8 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
         if (it->second.texture) {
           spares[i] = SnapshotVariant{it->second.texture, it->second.view_2d,
                                       it->second.width, it->second.height,
-                                      it->second.pixel_format};
+                                      it->second.pixel_format,
+                                      ++snapshot_spare_use_seq_};
         } else {
           spares.erase(spares.begin() + ptrdiff_t(i));
         }
@@ -4107,7 +4281,8 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
       if (s_reuse_pool) {
         preserved_spares.push_back(SnapshotVariant{
             it->second.texture, it->second.view_2d, it->second.width,
-            it->second.height, it->second.pixel_format});
+            it->second.height, it->second.pixel_format,
+            ++snapshot_spare_use_seq_});
         it->second.texture = nullptr;
         it->second.view_2d = nullptr;
         const uint64_t host_pixels =
@@ -4198,6 +4373,9 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
   slot.height = height;
   slot.pixel_format = pixel_format;
   slot.spares = std::move(preserved_spares);
+  if (s_reuse_pool && !slot.spares.empty()) {
+    TrimColdSnapshotSpares(snap_key);
+  }
   return slot.texture;
 }
 

@@ -559,6 +559,10 @@ void MetalRenderTargetCache::Shutdown() {
   }
   vrs_expand_scratch_textures_.clear();
   release_compute_pipeline(vrs_resolve_color_cs_pipeline_);
+  for (auto& pair : vrs_resolve_color_fs_pipelines_) {
+    release_render_pipeline(pair.second);
+  }
+  vrs_resolve_color_fs_pipelines_.clear();
   release_compute_pipeline(vrs_expand_color_cs_pipeline_);
   release_render_pipeline(vrs_expand_depth_fs_pipeline_);
   release_render_pipeline(vrs_expand_stencil_fs_pipeline_);

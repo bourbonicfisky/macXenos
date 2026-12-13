@@ -55,6 +55,21 @@ kernel void resolve_vrs_color_cs(
   dst.write(c, uint2(p.dst_x + gid.x, p.dst_y + gid.y), 0);
 }
 
+// Fragment-shader equivalent of resolve_vrs_color_cs for compressed scaled
+// snapshot targets that omit MTLTextureUsageShaderWrite (preserving Apple GPU
+// lossless texture compression while still resolving VRS directly in one pass).
+fragment float4 resolve_vrs_color_fs(
+    float4 pos [[position]],
+    texture2d<float, access::sample> src [[texture(0)]],
+    constant rasterization_rate_map_data& map_data [[buffer(0)]],
+    constant VrsResolveParams& p [[buffer(1)]]) {
+  float2 screen_pos = float2(p.src_x, p.src_y) + (pos.xy - float2(p.dst_x, p.dst_y));
+  float2 phys_pos =
+      vrs_screen_to_phys(map_data, screen_pos, p.logical_w, p.logical_h);
+  constexpr sampler s(coord::pixel, filter::linear, address::clamp_to_edge);
+  return src.sample(s, phys_pos);
+}
+
 kernel void expand_vrs_color_cs(
     texture2d<float, access::write> dst [[texture(0)]],
     texture2d<float, access::sample> src [[texture(1)]],

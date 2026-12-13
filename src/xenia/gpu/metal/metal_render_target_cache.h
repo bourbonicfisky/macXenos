@@ -1502,11 +1502,13 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   std::unordered_map<uint64_t, void*> vrs_expand_scratch_textures_;
   void* vrs_library_ = nullptr;
   void* vrs_resolve_color_cs_pipeline_ = nullptr;
+  std::unordered_map<uint64_t, void*> vrs_resolve_color_fs_pipelines_;
   void* vrs_expand_color_cs_pipeline_ = nullptr;
   void* vrs_expand_depth_fs_pipeline_ = nullptr;
   void* vrs_expand_stencil_fs_pipeline_ = nullptr;
   void* vrs_expand_depth_dss_ = nullptr;
   bool EnsureVrsPipelines();
+  void* GetOrCreateVrsResolveColorFsPipeline(uint64_t pixel_format);
   const VrsMapEntry* GetOrCreateVrsMap(uint32_t logical_w, uint32_t logical_h,
                                        uint32_t mode);
   // Its compute form for single-sample attachments (one generic kernel).
@@ -1665,6 +1667,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint32_t width = 0;
     uint32_t height = 0;
     uint64_t pixel_format = 0;
+    uint64_t last_use_seq = 0;
   };
   struct Snapshot {
     void* texture = nullptr;  // id<MTLTexture> (2DArray), retained.
@@ -1689,6 +1692,9 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // The snapshot texture at `snap_key`, created or replaced (exact-size reuse,
   // in-flight-safe retirement) at the draw resolution scale.
   bool CompressSnapshotsEnabled() const;
+  uint64_t SnapshotSpareBudgetBytes() const;
+  void TrimColdSnapshotSpares(uint64_t protected_key);
+  uint64_t snapshot_spare_use_seq_ = 0;
   void* EnsureSnapshotTexture(uint64_t snap_key, uint32_t width,
                               uint32_t height, uint64_t pixel_format,
                               bool skip_initial_clear = false);

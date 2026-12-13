@@ -125,6 +125,36 @@ bool MetalRenderTargetCache::EnsureVrsPipelines() {
   return true;
 }
 
+void* MetalRenderTargetCache::GetOrCreateVrsResolveColorFsPipeline(
+    uint64_t pixel_format) {
+  auto it = vrs_resolve_color_fs_pipelines_.find(pixel_format);
+  if (it != vrs_resolve_color_fs_pipelines_.end()) {
+    return it->second;
+  }
+  if (!EnsureVrsPipelines() || !vrs_library_) {
+    return nullptr;
+  }
+  id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+  id<MTLLibrary> lib = (__bridge id<MTLLibrary>)vrs_library_;
+  MTLRenderPipelineDescriptor* desc =
+      [[MTLRenderPipelineDescriptor alloc] init];
+  desc.vertexFunction = [lib newFunctionWithName:@"expand_vrs_depth_vs"];
+  desc.fragmentFunction = [lib newFunctionWithName:@"resolve_vrs_color_fs"];
+  desc.colorAttachments[0].pixelFormat = (MTLPixelFormat)pixel_format;
+  NSError* error = nil;
+  id<MTLRenderPipelineState> pso =
+      [device newRenderPipelineStateWithDescriptor:desc error:&error];
+  if (!pso) {
+    XELOGE("MetalVRS: color fragment resolve PSO failed for format {}: {}",
+           pixel_format, error ? error.localizedDescription.UTF8String : "?");
+    vrs_resolve_color_fs_pipelines_[pixel_format] = nullptr;
+    return nullptr;
+  }
+  void* retained = (__bridge_retained void*)pso;
+  vrs_resolve_color_fs_pipelines_[pixel_format] = retained;
+  return retained;
+}
+
 const MetalRenderTargetCache::VrsMapEntry*
 MetalRenderTargetCache::GetOrCreateVrsMap(uint32_t logical_w,
                                           uint32_t logical_h, uint32_t mode) {

@@ -47,6 +47,7 @@ struct MetalEnvFlags {
   bool tex_side_load = true;
   bool tex_side_load_force = false;
   bool fused_present = true;
+  bool vrs_fragment_resolve = true;
   int gpu_index_swap_mode = -1;  // -1: discrete GPUs only, 0: off, 1: all GPUs
 
   // Diagnostic / logging / census / trace switches (default OFF).
@@ -103,6 +104,7 @@ inline const MetalEnvFlags& GetMetalEnvFlags() {
     f.gpu_resolve_3d = flag_on("XE_METAL_GPU_RESOLVE_3D");
     f.raster_sync_memo_expand = flag_on("XE_METAL_RASTER_SYNC_MEMO_EXPAND");
     f.fused_present = flag_on("XE_METAL_FUSED_PRESENT");
+    f.vrs_fragment_resolve = flag_on("XE_METAL_VRS_FRAGMENT_RESOLVE");
     f.mip_zero_guard_live = is_set("XE_METAL_MIP_ZERO_GUARD_LIVE");
     f.packed16_fallback = is_set("XE_METAL_PACKED16_FALLBACK");
     f.sync_wait = is_set("XE_METAL_SYNC_WAIT");
