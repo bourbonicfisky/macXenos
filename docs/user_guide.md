@@ -52,6 +52,25 @@ You can also start a game with **File > Open**, or from Terminal:
 open -n /Applications/macXenos.app --args "/path/to/game.iso"
 ```
 
+### DLC and title updates (Installed Content)
+
+To add DLC packages or Title Updates, choose **Home > Install content** (or
+**File > Install Content…**) and select the package file. You can view every
+installed DLC package and Title Update — filter by type (`Y`), reveal files in
+Finder (`X`), or remove packages — from **Home > Installed Content** or **View
+> Installed Content…** in the menu bar. Games with installed DLC or updates
+also show **DLC** and **TU** badges in **All games**.
+
+### Achievements
+
+To browse your unlocked and locked Xbox 360 achievements — including icons,
+descriptions, gamerscore progress and unlock dates — open **Home >
+Achievements**, **Profiles > View achievements**, or **View > Achievements…**
+in the menu bar. Inside a game's list, press `Y` to filter (**All**,
+**Unlocked**, **Locked**) and `X` to reveal or hide secret achievements. You
+can also turn on in-game achievement unlock notifications right from the
+**Home > Achievements** pane.
+
 The first time you play a game it may stutter for a while. macXenos is
 building that game's shaders and saves them for next time, so later runs are
 smoother.
@@ -143,7 +162,15 @@ Everything here is on the **Graphics** blade.
   defaults are right for every game. See
   [A game looks wrong](troubleshooting.md#a-game-looks-wrong) for what each
   one does.
-- **Refresh rate**, **FPS counter** and **Screen** options are here too.
+- **Screen & aspect ratio.** Under **Graphics > Screen**, choose **Preserve
+  aspect ratio** (default, with black letterbox or pillarbox bars) or **Fill
+  screen (stretch)** — also available live in the menu bar under **View >
+  Preserve Aspect Ratio**. The aspect ratio follows your **Video output**
+  resolution and **Widescreen** console setting. **Start in full screen**,
+  gradient dithering, auto-hiding the cursor and window sizing are here too.
+- **Refresh rate** and **FPS counter** are here too. In the **Debug** menu,
+  **⌘0 / ⌘- / ⌘=** (or **⌃0 / ⌃- / ⌃=**) reset, halve or double game speed
+  without needing a numpad.
 
 ## Profiles
 
@@ -214,8 +241,9 @@ under the same name and set `is_enabled = false`; your copy replaces the
 built-in one. `--apply_patches=false` turns off every patch.
 
 To keep everything next to the app instead (for example on an external
-drive), put an empty file named `portable.txt` in
-`macXenos.app/Contents/MacOS/`.
+drive), put an empty file named `portable.txt` in the same folder next to
+`macXenos.app`. That keeps your config and saves safe across automatic app
+updates.
 
 ## Performance
 
