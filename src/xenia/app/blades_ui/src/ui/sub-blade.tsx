@@ -26,9 +26,21 @@ import { playSound } from "./sound";
 
 // --- Which one is open ------------------------------------------------------------
 
-export type SubBladeId = "all-games" | "game-folders" | "gamer-picture" | "acknowledgements" | "installed-content";
+export type SubBladeId =
+  | "all-games"
+  | "game-folders"
+  | "gamer-picture"
+  | "acknowledgements"
+  | "installed-content"
+  | "achievements";
 
-const HASH_SUB_BLADES: readonly SubBladeId[] = ["all-games", "game-folders", "acknowledgements", "installed-content"];
+const HASH_SUB_BLADES: readonly SubBladeId[] = [
+  "all-games",
+  "game-folders",
+  "acknowledgements",
+  "installed-content",
+  "achievements"
+];
 
 let openId: SubBladeId | null = null;
 const listeners = new Set<() => void>();
@@ -43,7 +55,7 @@ export function openSubBlade(id: SubBladeId) {
 export function closeSubBlade() {
   openId = null;
   if (typeof window !== "undefined") {
-    const hash = window.location.hash.replace("#", "") as SubBladeId;
+    const hash = window.location.hash.replace("#", "").split("/")[0] as SubBladeId;
     if (HASH_SUB_BLADES.includes(hash)) {
       history.replaceState(null, "", "#home");
     }
@@ -62,10 +74,10 @@ export function useSubBladeOpen(id: SubBladeId) {
   );
 }
 
-// A deep link opens one too (#all-games, #game-folders, #acknowledgements, #installed-content).
+// A deep link opens one too (#all-games, #game-folders, #acknowledgements, #installed-content, #achievements[/TITLE_ID]).
 if (typeof window !== "undefined") {
   const fromHash = () => {
-    const id = window.location.hash.replace("#", "") as SubBladeId;
+    const id = window.location.hash.replace("#", "").split("/")[0] as SubBladeId;
     if (HASH_SUB_BLADES.includes(id)) openSubBlade(id);
   };
   window.addEventListener("hashchange", fromHash);

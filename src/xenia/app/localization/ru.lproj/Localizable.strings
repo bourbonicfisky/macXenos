@@ -82,6 +82,9 @@
 /* native.menu.installedContent */
 "Installed Content..." = "Установленный контент…";
 
+/* native.menu.achievements */
+"Achievements..." = "Достижения...";
+
 /* native.menu.fullscreen */
 "Fullscreen" = "Полноэкранный режим";
 

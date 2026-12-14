@@ -32,6 +32,7 @@
 #pragma clang diagnostic pop
 #endif
 
+#include "xenia/app/achievement_view.h"
 #include "xenia/app/blades_model.h"
 #include "xenia/app/game_library.h"
 #include "xenia/base/assert.h"
@@ -750,6 +751,16 @@ bool EmulatorWindow::Initialize() {
   SetControllerHomeButtonHandler([this]() { TogglePreferences(""); });
   SetControllerHomeButtonClaimed(cvars::preferences_button == "guide");
 
+  // A title asking for the Achievements UI (XamShowAchievementsUI) opens the
+  // Blades Achievements sub-blade focused on that title.
+  emulator_->set_on_show_achievements_ui([this](uint32_t title_id) -> bool {
+    app_context().CallInUIThread([this, title_id]() {
+      ShowPreferences(title_id ? fmt::format("achievements/{:08X}", title_id)
+                               : std::string("achievements"));
+    });
+    return true;
+  });
+
   // A title asking for another title (XamLoaderLaunchTitle) is served the way
   // the lifecycle Reboot is: flush config + the shader cache, then spawn a
   // fresh process on the new target with the loader data on its command line.
@@ -897,6 +908,9 @@ bool EmulatorWindow::Initialize() {
     display_menu->AddChild(MenuItem::Create(
         MenuItem::Type::kString, "Installed Content...", "",
         [this]() { ShowPreferences("installed-content"); }));
+    display_menu->AddChild(MenuItem::Create(
+        MenuItem::Type::kString, "Achievements...", "",
+        [this]() { ShowPreferences("achievements"); }));
   }
   display_menu->AddChild(MenuItem::Create(MenuItem::Type::kSeparator));
   {
@@ -3401,6 +3415,12 @@ std::filesystem::path EmulatorWindow::TitleIconPath(uint32_t title_id) const {
          fmt::format("{:08X}.png", title_id);
 }
 
+std::filesystem::path EmulatorWindow::AchievementIconPath(
+    uint32_t title_id, uint32_t image_id) const {
+  return emulator_->storage_root() / "title_icons" /
+         AchievementIconFilename(title_id, image_id);
+}
+
 void EmulatorWindow::SaveTitleIcon(uint32_t title_id,
                                    std::span<const uint8_t> png) const {
   // Only a PNG (the console's title icons are), and only once.
@@ -3410,6 +3430,24 @@ void EmulatorWindow::SaveTitleIcon(uint32_t title_id,
     return;
   }
   const std::filesystem::path path = TitleIconPath(title_id);
+  std::error_code ec;
+  if (std::filesystem::exists(path, ec)) {
+    return;
+  }
+  std::filesystem::create_directories(path.parent_path(), ec);
+  std::ofstream file(path, std::ofstream::binary | std::ofstream::trunc);
+  file.write(reinterpret_cast<const char*>(png.data()),
+             std::streamsize(png.size()));
+}
+
+void EmulatorWindow::SaveAchievementIcon(uint32_t title_id, uint32_t image_id,
+                                         std::span<const uint8_t> png) const {
+  static constexpr uint8_t kPngSignature[] = {0x89, 'P', 'N', 'G'};
+  if (!title_id || !image_id || png.size() < sizeof(kPngSignature) ||
+      std::memcmp(png.data(), kPngSignature, sizeof(kPngSignature)) != 0) {
+    return;
+  }
+  const std::filesystem::path path = AchievementIconPath(title_id, image_id);
   std::error_code ec;
   if (std::filesystem::exists(path, ec)) {
     return;

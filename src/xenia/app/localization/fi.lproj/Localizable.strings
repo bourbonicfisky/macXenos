@@ -82,6 +82,9 @@
 /* native.menu.installedContent */
 "Installed Content..." = "Asennettu sisältö…";
 
+/* native.menu.achievements */
+"Achievements..." = "Saavutukset...";
+
 /* native.menu.fullscreen */
 "Fullscreen" = "Koko näyttö";
 

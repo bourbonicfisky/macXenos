@@ -579,4 +579,66 @@
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
 }
 
+/* Achievements sub-blade (achievements.tsx): icons, progress bar, detail card. */
+.ach-icon {
+  width: 2.5em;
+  height: 2.5em;
+  flex-shrink: 0;
+  border-radius: 4px;
+  object-fit: cover;
+  background: rgba(0, 0, 0, 0.28);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), 0 2px 4px rgba(0, 0, 0, 0.25);
+}
+
+.ach-icon--large {
+  width: 3.8em;
+  height: 3.8em;
+  border-radius: 6px;
+}
+
+.ach-icon[data-locked] {
+  filter: grayscale(0.9) brightness(0.68);
+  opacity: 0.78;
+}
+
+.ach-icon-fallback {
+  display: inline-grid;
+  place-items: center;
+}
+
+.ach-icon-fallback .glyph {
+  width: 1.5em;
+  height: 1.5em;
+  margin: 0;
+}
+
+.ach-icon--large.ach-icon-fallback .glyph {
+  width: 2.2em;
+  height: 2.2em;
+}
+
+.ach-card {
+  padding: 0.9em 1.05em;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--b-lo) 45%, rgba(0, 0, 0, 0.24));
+  border: 1px solid color-mix(in srgb, var(--b-rim) 36%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.ach-bar {
+  height: 0.45em;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.35);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+.ach-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #6fda22 0%, #b4ff4d 100%);
+  box-shadow: 0 0 6px rgba(130, 230, 40, 0.55);
+}
+
 } /* @layer components */

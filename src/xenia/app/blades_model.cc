@@ -27,6 +27,7 @@
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/writer.h"
 #include "third_party/tomlplusplus/toml.hpp"
+#include "xenia/app/achievement_view.h"
 #include "xenia/app/emulator_window.h"
 #include "xenia/app/game_library.h"
 #if XE_PLATFORM_MAC
@@ -43,6 +44,7 @@
 #include "xenia/apu/sdl/sdl_audio_input.h"
 #include "xenia/base/string_util.h"
 #include "xenia/base/system.h"
+#include "xenia/kernel/xam/achievement_manager.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/user_tracker.h"
 #include "xenia/kernel/xam/xam_state.h"
@@ -464,6 +466,12 @@ void BladesModel::WriteRenderer(StateWriter& w) {
   w.Bool(title_open);
   w.Key("titleName");
   w.String(title_open ? emulator->title_name().c_str() : "");
+  w.Key("titleId");
+  const std::string active_title_id =
+      title_open && emulator->title_id()
+          ? fmt::format("{:08X}", emulator->title_id())
+          : std::string();
+  w.String(active_title_id.c_str());
 
   w.Key("upscalers");
   w.StartArray();
@@ -809,6 +817,11 @@ void BladesModel::WriteTitles(StateWriter& w, const PlayedTitles& played) {
     w.Int64(int64_t(entry.last_run_time));
     w.Key("icon");
     w.String(icon.c_str());
+    if (title_id) {
+      const std::string id_hex = fmt::format("{:08X}", title_id);
+      w.Key("titleId");
+      w.String(id_hex.c_str());
+    }
     write_progress(title_id);
     w.EndObject();
   }
@@ -985,6 +998,199 @@ void BladesModel::WriteTitles(StateWriter& w, const PlayedTitles& played) {
     w.Uint64(progress.total);
     w.EndObject();
   }
+}
+
+void BladesModel::WriteAchievements(StateWriter& w) {
+  Emulator* emulator = window_.emulator();
+  kernel::KernelState* kernel = emulator ? emulator->kernel_state() : nullptr;
+
+  std::vector<AchievementTitleSummary> summaries;
+  std::set<uint32_t> seen_titles;
+
+  if (kernel) {
+    auto* xam = kernel->xam_state();
+    auto* profiles = xam ? xam->profile_manager() : nullptr;
+    auto* tracker = xam ? xam->user_tracker() : nullptr;
+    auto* ach_mgr = xam ? xam->achievement_manager() : nullptr;
+
+    for (uint8_t slot = 0;
+         profiles && tracker && ach_mgr && slot < XUserMaxUserCount; ++slot) {
+      auto* profile = profiles->GetProfile(slot);
+      if (!profile) {
+        continue;
+      }
+      const uint64_t xuid = profile->xuid();
+      const std::string gamertag = profile->name();
+
+      for (const auto& title : tracker->GetPlayedTitles(xuid)) {
+        if (!title.id || seen_titles.count(title.id)) {
+          continue;
+        }
+        const auto raw_items = ach_mgr->GetTitleAchievements(xuid, title.id);
+        if (raw_items.empty() && !title.achievements_count) {
+          continue;
+        }
+        seen_titles.insert(title.id);
+
+        AchievementTitleSummary summary;
+        summary.title_id = title.id;
+        summary.name = SanitizeAchievementString(xe::to_utf8(title.title_name));
+        if (summary.name.empty()) {
+          summary.name = fmt::format("{:08X}", title.id);
+        }
+        summary.xuid = xuid;
+        summary.gamertag = gamertag;
+        summary.last_played = std::chrono::duration_cast<std::chrono::seconds>(
+                                  title.last_played.time_since_epoch())
+                                  .count();
+        window_.SaveTitleIcon(title.id, title.icon);
+        {
+          std::error_code ec;
+          if (std::filesystem::exists(window_.TitleIconPath(title.id), ec)) {
+            summary.icon = fmt::format("/title-icons/{:08X}.png", title.id);
+          }
+        }
+
+        summary.items.reserve(raw_items.size());
+        uint32_t unlocked_count = 0;
+        uint32_t earned_score = 0;
+        uint32_t total_score = 0;
+
+        for (const auto& ach : raw_items) {
+          AchievementViewItem item;
+          item.id = ach.achievement_id;
+          item.image_id = ach.image_id;
+          item.gamerscore = ach.gamerscore;
+          item.unlocked = ach.IsUnlocked();
+          item.unlocked_online = ach.IsUnlockedOnline();
+          item.secret =
+              (ach.flags &
+               static_cast<uint32_t>(
+                   kernel::xam::AchievementFlags::kShowUnachieved)) == 0;
+          const uint64_t raw_unlock_ft =
+              (static_cast<uint64_t>(ach.unlock_time.high_part) << 32) |
+              ach.unlock_time.low_part;
+          item.unlock_time =
+              item.unlocked && ach.unlock_time.is_valid()
+                  ? FiletimeToUnixSeconds(raw_unlock_ft)
+                  : 0;
+          item.name =
+              SanitizeAchievementString(xe::to_utf8(ach.achievement_name));
+          item.description =
+              SanitizeAchievementString(xe::to_utf8(ach.unlocked_description));
+          item.unachieved =
+              SanitizeAchievementString(xe::to_utf8(ach.locked_description));
+
+          if (ach.image_id) {
+            const uint64_t icon_key =
+                (uint64_t(title.id) << 32) | uint64_t(ach.image_id);
+            if (!saved_achievement_icons_.count(icon_key)) {
+              const auto png =
+                  ach_mgr->GetAchievementIcon(xuid, title.id, ach.achievement_id);
+              if (!png.empty()) {
+                window_.SaveAchievementIcon(title.id, ach.image_id, png);
+              }
+              std::error_code ec;
+              if (std::filesystem::exists(
+                      window_.AchievementIconPath(title.id, ach.image_id), ec)) {
+                saved_achievement_icons_.insert(icon_key);
+              }
+            }
+            if (saved_achievement_icons_.count(icon_key)) {
+              item.icon = "/title-icons/" +
+                          AchievementIconFilename(title.id, ach.image_id);
+            }
+          }
+
+          if (item.unlocked) {
+            ++unlocked_count;
+            earned_score += item.gamerscore;
+          }
+          total_score += item.gamerscore;
+          summary.items.push_back(std::move(item));
+        }
+
+        SortAchievementViewItems(summary.items);
+
+        summary.unlocked =
+            raw_items.empty() ? title.unlocked_achievements_count : unlocked_count;
+        summary.total = raw_items.empty() ? title.achievements_count
+                                          : uint32_t(summary.items.size());
+        summary.score =
+            raw_items.empty() ? title.title_earned_gamerscore : earned_score;
+        summary.max_score =
+            raw_items.empty() ? title.gamerscore_amount : total_score;
+
+        summaries.push_back(std::move(summary));
+      }
+    }
+  }
+
+  std::sort(summaries.begin(), summaries.end(),
+            [](const AchievementTitleSummary& a,
+               const AchievementTitleSummary& b) {
+              if (a.last_played != b.last_played) {
+                return a.last_played > b.last_played;
+              }
+              return a.name < b.name;
+            });
+
+  w.Key("achievementTitles");
+  w.StartArray();
+  for (const auto& summary : summaries) {
+    const std::string title_hex = fmt::format("{:08X}", summary.title_id);
+    const std::string xuid_hex = fmt::format("{:016X}", summary.xuid);
+    w.StartObject();
+    w.Key("titleId");
+    w.String(title_hex.c_str());
+    w.Key("name");
+    w.String(summary.name.c_str());
+    w.Key("icon");
+    w.String(summary.icon.c_str());
+    w.Key("xuid");
+    w.String(xuid_hex.c_str());
+    w.Key("gamertag");
+    w.String(summary.gamertag.c_str());
+    w.Key("unlocked");
+    w.Uint(summary.unlocked);
+    w.Key("total");
+    w.Uint(summary.total);
+    w.Key("score");
+    w.Uint(summary.score);
+    w.Key("maxScore");
+    w.Uint(summary.max_score);
+    w.Key("lastPlayed");
+    w.Int64(summary.last_played);
+    w.Key("items");
+    w.StartArray();
+    for (const auto& item : summary.items) {
+      w.StartObject();
+      w.Key("id");
+      w.Uint(item.id);
+      w.Key("name");
+      w.String(item.name.c_str());
+      w.Key("description");
+      w.String(item.description.c_str());
+      w.Key("unachieved");
+      w.String(item.unachieved.c_str());
+      w.Key("gamerscore");
+      w.Uint(item.gamerscore);
+      w.Key("unlocked");
+      w.Bool(item.unlocked);
+      w.Key("unlockedOnline");
+      w.Bool(item.unlocked_online);
+      w.Key("secret");
+      w.Bool(item.secret);
+      w.Key("unlockTime");
+      w.Int64(item.unlock_time);
+      w.Key("icon");
+      w.String(item.icon.c_str());
+      w.EndObject();
+    }
+    w.EndArray();
+    w.EndObject();
+  }
+  w.EndArray();
 }
 
 const std::vector<InstalledContentItem>&
@@ -1367,6 +1573,7 @@ std::string BladesModel::BuildStateJson() {
   WriteControllers(w);
   WriteConsole(w);
   WriteTitles(w, CollectPlayedTitles());
+  WriteAchievements(w);
   WriteMusicPlayer(w);
   WriteAudioOutputs(w);
   WriteAudioInputs(w);

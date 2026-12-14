@@ -5,6 +5,7 @@ import { send, useNative, type NativeState, type Profile } from "../native";
 import { showToast } from "../ui/toast";
 import { Aside, PaneAction } from "./parts";
 import { Gamercard } from "../ui/gamercard";
+import { openAchievements } from "../ui/achievements";
 import { openPicturePicker } from "../ui/picture-picker";
 import { t } from "../i18n";
 
@@ -131,6 +132,9 @@ function ProfilePane({ xuid }: { xuid: string }) {
   return (
     <>
       <PaneAction onSelect={() => openPicturePicker(profile.xuid)}>{t("profiles.picker.change")}</PaneAction>
+      {profile.slot >= 0 ? (
+        <PaneAction onSelect={() => openAchievements()}>{t("profiles.viewAchievements")}</PaneAction>
+      ) : null}
       <p className="pref-group m-0">{t("profiles.signInAs")}</p>
       <SignIn profile={profile} />
       <p className="pref-group m-0">{t("profiles.gamertag")}</p>

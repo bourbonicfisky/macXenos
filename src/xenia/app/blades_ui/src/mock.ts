@@ -13,6 +13,7 @@ export function mockState(): NativeState {
     selectedRenderer: "metal",
     titleOpen: false,
     titleName: "",
+    titleId: "",
     upscalers: ["bilinear", "cas", "fsr", "metalfx"],
     cvars: structuredClone(cvars as unknown as Record<string, Cvar>),
     controllers: [
@@ -194,6 +195,58 @@ export function mockState(): NativeState {
         name: "Casino Night Pinball",
         bytes: 41_500_000,
         path: "/Users/player/Library/Application Support/macXenos/content/0000000000000000/53450848/00000002/53450848_CASINO"
+      }
+    ],
+    achievementTitles: [
+      {
+        titleId: "4D5307E6",
+        name: "Halo 3",
+        icon: "",
+        xuid: "E000000000000001",
+        gamertag: "Player 1",
+        unlocked: 1,
+        total: 3,
+        score: 20,
+        maxScore: 60,
+        lastPlayed: 1789900000,
+        items: [
+          {
+            id: 1,
+            name: "Landfall",
+            description: "Finished the first mission of the Campaign on Normal, Heroic, or Legendary.",
+            unachieved: "Finish the first mission of the Campaign on Normal, Heroic, or Legendary.",
+            gamerscore: 20,
+            unlocked: true,
+            unlockedOnline: false,
+            secret: false,
+            unlockTime: 1789900000,
+            icon: ""
+          },
+          {
+            id: 2,
+            name: "Holdout",
+            description: "Finished the second mission of the Campaign on Normal, Heroic, or Legendary.",
+            unachieved: "Finish the second mission of the Campaign on Normal, Heroic, or Legendary.",
+            gamerscore: 20,
+            unlocked: false,
+            unlockedOnline: false,
+            secret: false,
+            unlockTime: 0,
+            icon: ""
+          },
+          {
+            id: 3,
+            name: "Iron",
+            description: "Found the Iron Skull on Sierra 117.",
+            unachieved: "",
+            gamerscore: 20,
+            unlocked: false,
+            unlockedOnline: false,
+            secret: true,
+            unlockTime: 0,
+            icon: ""
+          }
+        ]
       }
     ],
     allGames: []

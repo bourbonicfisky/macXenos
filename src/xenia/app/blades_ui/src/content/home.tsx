@@ -2,8 +2,10 @@ import type { BladeDef } from "../ui/blade";
 import type { MenuItem } from "../ui/blade-menu";
 import { AppIcon } from "../ui/app-icon";
 import { openAllGames } from "../ui/all-games";
+import { openAchievements } from "../ui/achievements";
 import { openFolderEditor } from "../ui/folder-editor";
 import { openInstalledContent } from "../ui/installed-content";
+import { Check } from "../ui/settings-controls";
 import { ScanProgress } from "../ui/scan-progress";
 import { send, useNative, type NativeState } from "../native";
 import { Aside, PaneAction } from "./parts";
@@ -188,6 +190,28 @@ export function home(state: NativeState): BladeDef {
         </>
       ),
       onSelect: openAllGames
+    },
+    {
+      id: "achievements",
+      label: t("home.achievements"),
+      glyph: "star",
+      value: (() => {
+        const unlocked = state.achievementTitles.reduce((sum, entry) => sum + entry.unlocked, 0);
+        const total = state.achievementTitles.reduce((sum, entry) => sum + entry.total, 0);
+        return total ? <>{`${unlocked} / ${total}`}</> : undefined;
+      })(),
+      heading: t("home.achievements"),
+      detail: (
+        <>
+          <p>{t("home.achievements.detail")}</p>
+          <div className="flex flex-wrap gap-x-[0.6em]">
+            <PaneAction onSelect={() => openAchievements(state.titleOpen && state.titleId ? state.titleId : undefined)}>
+              {t("home.achievements.open")}
+            </PaneAction>
+          </div>
+          <Check name="show_achievement_notification" label={t("home.achievements.notifications")} />
+        </>
+      )
     }
   );
 

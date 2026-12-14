@@ -357,6 +357,16 @@ class Emulator {
     on_launch_new_title_ = std::move(callback);
   }
 
+  // A title asked to show the Achievements UI (XamShowAchievementsUI).
+  // Returns true when the host UI handled it (e.g. macOS Blades dashboard).
+  using ShowAchievementsUICallback = std::function<bool(uint32_t title_id)>;
+  const ShowAchievementsUICallback& on_show_achievements_ui() const {
+    return on_show_achievements_ui_;
+  }
+  void set_on_show_achievements_ui(ShowAchievementsUICallback callback) {
+    on_show_achievements_ui_ = std::move(callback);
+  }
+
   // Logs every guest thread's blocking call, wait handles and back chain (for
   // diagnosing guest hangs in unattended runs).
   void LogGuestThreadStates(std::string_view reason);
@@ -441,6 +451,7 @@ class Emulator {
   threading::Fence restore_fence_;  // Fired on restore finish.
 
   LaunchNewTitleCallback on_launch_new_title_;
+  ShowAchievementsUICallback on_show_achievements_ui_;
 
   std::string game_mount_path_;
   std::atomic<bool> slow_disk_monitor_enabled_{false};

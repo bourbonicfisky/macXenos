@@ -9,6 +9,7 @@ import { toggleTheme } from "./theme";
 import { getNative, send } from "../native";
 import { Toast } from "./toast";
 import { AllGames } from "./all-games";
+import { Achievements } from "./achievements";
 import { FolderEditor } from "./folder-editor";
 import { InstalledContent } from "./installed-content";
 import { Acknowledgements } from "./acknowledgements";
@@ -147,6 +148,7 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
 
       {/* Sub-blades wear their own colours, not the blade they open from. */}
       <AllGames tone="amber" />
+      <Achievements tone="green" />
       <FolderEditor />
       <InstalledContent />
       <Acknowledgements />

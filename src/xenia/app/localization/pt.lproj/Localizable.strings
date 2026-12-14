@@ -82,6 +82,9 @@
 /* native.menu.installedContent */
 "Installed Content..." = "Conteúdo instalado…";
 
+/* native.menu.achievements */
+"Achievements..." = "Conquistas...";
+
 /* native.menu.fullscreen */
 "Fullscreen" = "Tela Cheia";
 

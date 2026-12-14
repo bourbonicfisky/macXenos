@@ -82,6 +82,9 @@
 /* native.menu.installedContent */
 "Installed Content..." = "Installed Content...";
 
+/* native.menu.achievements */
+"Achievements..." = "Achievements...";
+
 /* native.menu.fullscreen */
 "Fullscreen" = "Fullscreen";
 

@@ -82,6 +82,9 @@
 /* native.menu.installedContent */
 "Installed Content..." = "Installeret indhold…";
 
+/* native.menu.achievements */
+"Achievements..." = "Præstationer...";
+
 /* native.menu.fullscreen */
 "Fullscreen" = "Fuld skærm";
 

@@ -82,6 +82,9 @@
 /* native.menu.installedContent */
 "Installed Content..." = "설치된 콘텐츠…";
 
+/* native.menu.achievements */
+"Achievements..." = "도전 과제...";
+
 /* native.menu.fullscreen */
 "Fullscreen" = "전체 화면";
 

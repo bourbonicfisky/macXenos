@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -88,6 +89,7 @@ class BladesModel {
   void WriteConsole(StateWriter& w);
   PlayedTitles CollectPlayedTitles();
   void WriteTitles(StateWriter& w, const PlayedTitles& played);
+  void WriteAchievements(StateWriter& w);
   void WriteMusicPlayer(StateWriter& w);
   void WriteAudioOutputs(StateWriter& w);
   void WriteAudioInputs(StateWriter& w);
@@ -118,6 +120,7 @@ class BladesModel {
   const std::vector<InstalledContentItem>& EnsureInstalledContent();
 
   std::map<uint64_t, ProfileStats> profile_stats_;
+  std::set<uint64_t> saved_achievement_icons_;
   // The gamer-picture download's progress last sent to the page, in tenths
   // of a percent, so Poll pushes as it moves.
   int gamer_pictures_progress_sent_ = -1;

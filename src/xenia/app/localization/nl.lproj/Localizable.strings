@@ -82,6 +82,9 @@
 /* native.menu.installedContent */
 "Installed Content..." = "Geïnstalleerde content…";
 
+/* native.menu.achievements */
+"Achievements..." = "Prestaties...";
+
 /* native.menu.fullscreen */
 "Fullscreen" = "Schermvullende weergave";
 

@@ -1303,6 +1303,12 @@ dword_result_t XamShowAchievementsUI_entry(dword_t user_index,
     return X_ERROR_NO_SUCH_USER;
   }
 
+  if (const auto& show_cb =
+          kernel_state()->emulator()->on_show_achievements_ui();
+      show_cb && show_cb(proper_title_id)) {
+    return X_ERROR_SUCCESS;
+  }
+
   xe::ui::ImGuiDrawer* imgui_drawer =
       kernel_state()->emulator()->imgui_drawer();
 
@@ -1312,7 +1318,7 @@ dword_result_t XamShowAchievementsUI_entry(dword_t user_index,
                                  &info.value(), user),
       close);
 }
-DECLARE_XAM_EXPORT1(XamShowAchievementsUI, kUserProfiles, kStub);
+DECLARE_XAM_EXPORT1(XamShowAchievementsUI, kUserProfiles, kImplemented);
 
 dword_result_t XamShowGamerCardUI_entry(dword_t user_index) {
   auto user = kernel_state()->xam_state()->GetUserProfile(user_index);

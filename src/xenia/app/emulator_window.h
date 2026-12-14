@@ -102,6 +102,8 @@ class EmulatorWindow {
   // Where a game's icon is kept once seen (<storage>/title_icons/ID.png),
   // for the dashboard's Home blade.
   std::filesystem::path TitleIconPath(uint32_t title_id) const;
+  std::filesystem::path AchievementIconPath(uint32_t title_id,
+                                            uint32_t image_id) const;
   // The downloaded dashboard sounds (dashboard_sounds_mac.h).
   std::filesystem::path DashboardSoundsPath() const;
   // "missing", "downloading", "ready" or "failed" ("unavailable" off macOS).
@@ -121,6 +123,8 @@ class EmulatorWindow {
   // Asks for folders to add to the game folders.
   void AddGameFolders();
   void SaveTitleIcon(uint32_t title_id, std::span<const uint8_t> png) const;
+  void SaveAchievementIcon(uint32_t title_id, uint32_t image_id,
+                           std::span<const uint8_t> png) const;
   // Creates or removes the frame rate counter to match show_fps.
   void UpdateFpsOverlay();
   // Updates cursor auto-hide state to match hide_cursor_on_idle, running title,

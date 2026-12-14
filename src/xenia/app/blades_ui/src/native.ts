@@ -88,6 +88,33 @@ export type InstalledContentItem = {
   path: string;
 };
 
+export type AchievementItem = {
+  id: number;
+  name: string;
+  description: string;
+  unachieved: string;
+  gamerscore: number;
+  unlocked: boolean;
+  unlockedOnline: boolean;
+  secret: boolean;
+  unlockTime: number;
+  icon: string;
+};
+
+export type AchievementTitle = {
+  titleId: string;
+  name: string;
+  icon: string;
+  xuid: string;
+  gamertag: string;
+  unlocked: number;
+  total: number;
+  score: number;
+  maxScore: number;
+  lastPlayed: number;
+  items: AchievementItem[];
+};
+
 /** The folders the app looks in for games (game_library.h). */
 export type GameFolders = {
   folders: string[];
@@ -191,6 +218,7 @@ export type NativeState = {
   selectedRenderer: Renderer;
   titleOpen: boolean;
   titleName: string;
+  titleId: string;
   /** Upscalers the running presenter offers (MetalFX is Metal-only). */
   upscalers: string[];
   /** Every setting the app reports; a few may be missing (another
@@ -216,6 +244,8 @@ export type NativeState = {
   allGames: RecentTitle[];
   /** Installed DLC (00000002) and Title Updates (000B0000) under content_root. */
   installedContent: InstalledContentItem[];
+  /** Per-title achievement lists for signed-in profiles. */
+  achievementTitles: AchievementTitle[];
   gameFolders: GameFolders;
   musicPlayer: MusicPlayer;
   audioOutputs: AudioOutput[];
@@ -397,6 +427,7 @@ function emptyState(): NativeState {
     selectedRenderer: "none",
     titleOpen: false,
     titleName: "",
+    titleId: "",
     upscalers: ["bilinear", "cas", "fsr"],
     cvars: {},
     controllers: [],
@@ -407,6 +438,7 @@ function emptyState(): NativeState {
     recentTitles: [],
     allGames: [],
     installedContent: [],
+    achievementTitles: [],
     gameFolders: { folders: [], scanning: false, found: 0, checked: 0, total: 0 },
     musicPlayer: { available: false, state: "idle", volume: 1 },
     audioOutputs: [],
