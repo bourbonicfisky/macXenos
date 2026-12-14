@@ -271,6 +271,9 @@ class Presenter {
     // 4D5307E6 main menu (prominently in Custom Games, especially with FSR -
     // banding around the clouds can be clearly seen without dithering with 8bpc
     // final host output).
+    bool GetLetterbox() const { return letterbox_; }
+    void SetLetterbox(bool new_letterbox) { letterbox_ = new_letterbox; }
+
     bool GetDither() const { return dither_; }
     void SetDither(bool new_dither) { dither_ = new_dither; }
 
@@ -279,6 +282,7 @@ class Presenter {
     // and must use the kBilinear effect as the image must be as close to the
     // original front buffer as possible.
     bool allow_overscan_cutoff_ = false;
+    bool letterbox_ = true;
     Effect effect_ = Effect::kBilinear;
     float cas_additional_sharpness_ = kCasAdditionalSharpnessDefault;
     uint32_t fsr_max_upsampling_passes_ = kFsrMaxUpscalingPassesMax;
@@ -662,6 +666,10 @@ class Presenter {
       const GuestOutputProperties& properties, uint32_t host_rt_width,
       uint32_t host_rt_height, uint32_t max_rt_width, uint32_t max_rt_height,
       const GuestOutputPaintConfig& config) const;
+  void SetSurfaceSizeForTesting(uint32_t width, uint32_t height) {
+    surface_width_in_paint_connection_ = width;
+    surface_height_in_paint_connection_ = height;
+  }
   // is_8bpc_out_ref is where to write whether the source actually has no more
   // than 8 bits of precision per channel (though the image provided by the
   // refresher may still have a higher storage precision) - if not written, it

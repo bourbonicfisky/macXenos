@@ -61,6 +61,7 @@ class MenuItem {
 
   virtual void SetEnabled(bool enabled) {}
   virtual void SetText(const std::string& text) { text_ = text; }
+  virtual void SetChecked(bool checked) {}
 
  protected:
   MenuItem(Type type, const std::string& text, const std::string& hotkey,

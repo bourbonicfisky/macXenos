@@ -85,6 +85,9 @@
 /* native.menu.fullscreen */
 "Fullscreen" = "Tela Cheia";
 
+/* native.menu.preserveAspectRatio */
+"Preserve Aspect Ratio" = "Manter proporção da tela";
+
 /* native.menu.screenshot */
 "Take Screenshot" = "Capturar Tela";
 

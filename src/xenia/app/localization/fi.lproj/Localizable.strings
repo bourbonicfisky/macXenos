@@ -85,6 +85,9 @@
 /* native.menu.fullscreen */
 "Fullscreen" = "Koko näyttö";
 
+/* native.menu.preserveAspectRatio */
+"Preserve Aspect Ratio" = "Säilytä kuvasuhde";
+
 /* native.menu.screenshot */
 "Take Screenshot" = "Ota kuvakaappaus";
 

@@ -5601,8 +5601,10 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
     }
     return true;
   };
-  presenter->RefreshGuestOutput(present_width, present_height, /*aspect_x=*/16,
-                                /*aspect_y=*/9, refresher);
+  auto aspect = graphics_system_->GetScaledAspectRatio();
+  presenter->RefreshGuestOutput(present_width, present_height,
+                                aspect.first ? aspect.first : 16,
+                                aspect.second ? aspect.second : 9, refresher);
 }
 
 void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,

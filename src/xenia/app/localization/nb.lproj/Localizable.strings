@@ -85,6 +85,9 @@
 /* native.menu.fullscreen */
 "Fullscreen" = "Fullskjerm";
 
+/* native.menu.preserveAspectRatio */
+"Preserve Aspect Ratio" = "Behold sideforhold";
+
 /* native.menu.screenshot */
 "Take Screenshot" = "Ta skjermbilde";
 

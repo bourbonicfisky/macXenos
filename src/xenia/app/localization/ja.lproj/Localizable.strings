@@ -85,6 +85,9 @@
 /* native.menu.fullscreen */
 "Fullscreen" = "フルスクリーン";
 
+/* native.menu.preserveAspectRatio */
+"Preserve Aspect Ratio" = "アスペクト比を維持";
+
 /* native.menu.screenshot */
 "Take Screenshot" = "スクリーンショットを撮る";
 

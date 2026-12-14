@@ -85,6 +85,9 @@
 /* native.menu.fullscreen */
 "Fullscreen" = "Полноэкранный режим";
 
+/* native.menu.preserveAspectRatio */
+"Preserve Aspect Ratio" = "Сохранять соотношение сторон";
+
 /* native.menu.screenshot */
 "Take Screenshot" = "Сделать снимок экрана";
 

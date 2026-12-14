@@ -114,11 +114,20 @@ static void ShowMacAboutPanel() {
 - (void)windowDidResignKey:(NSNotification*)notification {
   window_->HandleFocus(false);
 }
+- (void)windowWillEnterFullScreen:(NSNotification*)notification {
+  window_->HandleNativeFullscreenWillChange(true);
+}
 - (void)windowDidEnterFullScreen:(NSNotification*)notification {
   window_->HandleNativeFullscreenChange(true);
 }
+- (void)windowWillExitFullScreen:(NSNotification*)notification {
+  window_->HandleNativeFullscreenWillChange(false);
+}
 - (void)windowDidExitFullScreen:(NSNotification*)notification {
   window_->HandleNativeFullscreenChange(false);
+}
+- (void)windowDidChangeBackingProperties:(NSNotification*)notification {
+  window_->HandleBackingPropertiesChange();
 }
 @end
 
@@ -583,6 +592,15 @@ void MacMenuItem::SetText(const std::string& text) {
   }
 }
 
+void MacMenuItem::SetChecked(bool checked) {
+  @autoreleasepool {
+    NSMenuItem* item = (__bridge NSMenuItem*)ns_menu_item_;
+    if (item) {
+      item.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+  }
+}
+
 void MacMenuItem::OnChildAdded(MenuItem* generic_child_item) {
   @autoreleasepool {
     auto child = static_cast<MacMenuItem*>(generic_child_item);
@@ -932,6 +950,14 @@ void MacWindow::UpdateSizeFromView() {
   if (!view) {
     return;
   }
+  NSWindow* window = (__bridge NSWindow*)window_;
+  CAMetalLayer* layer = (CAMetalLayer*)view.layer;
+  if (window && layer) {
+    CGFloat scale = [window backingScaleFactor];
+    if (scale > 0.0 && layer.contentsScale != scale) {
+      layer.contentsScale = scale;
+    }
+  }
   NSSize backing = [view convertSizeToBacking:view.bounds.size];
   // Test aid: XE_MAC_DRAWABLE_SCALE=2..4 multiplies the drawable as if the
   // display had that much higher density (the compositor scales it down to the
@@ -947,16 +973,18 @@ void MacWindow::UpdateSizeFromView() {
   uint32_t physical_width = uint32_t(backing.width);
   uint32_t physical_height = uint32_t(backing.height);
   // Keep the CAMetalLayer's drawable size in physical pixels.
-  CAMetalLayer* layer = (CAMetalLayer*)view.layer;
   layer.drawableSize = CGSizeMake(backing.width, backing.height);
   WindowDestructionReceiver destruction_receiver(this);
   // canary's OnActualSizeUpdate takes a WindowResizeAction; a native/user resize
   // is kManual (matching window_gtk.cc / window_win.cc) and persists the size to
-  // window_size_x/y. A programmatic auto-size (SetDesiredLogicalSizeImpl) is not
-  // a user action, so report it as non-manual to avoid clobbering those cvars.
-  WindowResizeAction action = applying_desired_size_
-                                  ? WindowResizeAction::kAutoMaximize
-                                  : WindowResizeAction::kManual;
+  // window_size_x/y. A programmatic auto-size or fullscreen transition is not a
+  // manual windowed resize, so avoid clobbering those cvars.
+  const bool native_fullscreen =
+      window && (([window styleMask] & NSWindowStyleMaskFullScreen) != 0);
+  WindowResizeAction action =
+      (applying_desired_size_ || in_fullscreen_transition_ || native_fullscreen)
+          ? WindowResizeAction::kAutoMaximize
+          : WindowResizeAction::kManual;
   OnActualSizeUpdate(physical_width, physical_height, action,
                      destruction_receiver);
 }
@@ -965,8 +993,20 @@ void MacWindow::HandleResize() {
   UpdateSizeFromView();
 }
 
+void MacWindow::HandleNativeFullscreenWillChange(bool /*entering*/) {
+  in_fullscreen_transition_ = true;
+}
+
 void MacWindow::HandleNativeFullscreenChange(bool is_fullscreen) {
+  in_fullscreen_transition_ = false;
   SetFullscreen(is_fullscreen);
+  // Ensure the presenter's surface size matches the final fullscreen / windowed
+  // display dimensions immediately after AppKit finishes the animation.
+  UpdateSizeFromView();
+}
+
+void MacWindow::HandleBackingPropertiesChange() {
+  UpdateSizeFromView();
 }
 
 void MacWindow::HandleKeyEvent(void* ns_event, bool is_down) {

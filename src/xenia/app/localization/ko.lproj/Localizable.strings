@@ -85,6 +85,9 @@
 /* native.menu.fullscreen */
 "Fullscreen" = "전체 화면";
 
+/* native.menu.preserveAspectRatio */
+"Preserve Aspect Ratio" = "화면 비율 유지";
+
 /* native.menu.screenshot */
 "Take Screenshot" = "스크린샷 찍기";
 

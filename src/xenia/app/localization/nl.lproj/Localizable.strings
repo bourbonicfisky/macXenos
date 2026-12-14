@@ -85,6 +85,9 @@
 /* native.menu.fullscreen */
 "Fullscreen" = "Schermvullende weergave";
 
+/* native.menu.preserveAspectRatio */
+"Preserve Aspect Ratio" = "Beeldverhouding behouden";
+
 /* native.menu.screenshot */
 "Take Screenshot" = "Maak schermafbeelding";
 

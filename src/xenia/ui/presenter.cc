@@ -487,6 +487,10 @@ void Presenter::SetGuestOutputPaintConfigFromUIThread(
     modified = true;
     request_repaint = true;
   }
+  if (guest_output_paint_config_.GetLetterbox() != new_config.GetLetterbox()) {
+    modified = true;
+    request_repaint = true;
+  }
   if (modified) {
     {
       std::unique_lock<std::mutex> config_lock(
@@ -730,7 +734,7 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
                                        present_safe_area);
       letterbox = true;
     }
-    if (letterbox && cvars::present_letterbox) {
+    if (letterbox && config.GetLetterbox()) {
       output_width = rescale_unsigned(
           surface_height_in_paint_connection_ * 100,
           properties.display_aspect_ratio_x,
@@ -772,7 +776,7 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
                                       present_safe_area);
       letterbox = true;
     }
-    if (letterbox && cvars::present_letterbox) {
+    if (letterbox && config.GetLetterbox()) {
       output_height = rescale_unsigned(
           surface_width_in_paint_connection_ * 100,
           properties.display_aspect_ratio_y,

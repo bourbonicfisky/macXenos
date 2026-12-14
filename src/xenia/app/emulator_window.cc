@@ -99,6 +99,8 @@ DECLARE_string(readback_resolve);
 
 DECLARE_bool(readback_memexport);
 
+DECLARE_bool(present_letterbox);
+
 DEFINE_bool(fullscreen, false, "Whether to launch the emulator in fullscreen.",
             "Display");
 
@@ -901,6 +903,12 @@ bool EmulatorWindow::Initialize() {
     display_menu->AddChild(
         MenuItem::Create(MenuItem::Type::kString, "&Fullscreen", "F11",
                          std::bind(&EmulatorWindow::ToggleFullscreen, this)));
+    auto preserve_aspect_item = MenuItem::Create(
+        MenuItem::Type::kString, "Preserve Aspect Ratio", "",
+        std::bind(&EmulatorWindow::TogglePreserveAspectRatio, this));
+    preserve_aspect_ratio_menu_item_ = preserve_aspect_item.get();
+    preserve_aspect_ratio_menu_item_->SetChecked(cvars::present_letterbox);
+    display_menu->AddChild(std::move(preserve_aspect_item));
     display_menu->AddChild(
         MenuItem::Create(MenuItem::Type::kString, "&Take Screenshot", "F12",
                          std::bind(&EmulatorWindow::TakeScreenshot, this)));
@@ -1089,6 +1097,7 @@ EmulatorWindow::GetGuestOutputPaintConfigForCvars() {
   paint_config.SetFsrSharpnessReduction(
       float(cvars::postprocess_ffx_fsr_sharpness_reduction));
   paint_config.SetDither(cvars::postprocess_dither);
+  paint_config.SetLetterbox(cvars::present_letterbox);
   return paint_config;
 }
 
@@ -1110,6 +1119,9 @@ uint32_t EmulatorWindow::ActiveRendererMask() const {
 }
 
 void EmulatorWindow::ApplyDisplayConfigForCvars() {
+  if (preserve_aspect_ratio_menu_item_) {
+    preserve_aspect_ratio_menu_item_->SetChecked(cvars::present_letterbox);
+  }
   gpu::GraphicsSystem* graphics_system = emulator_->graphics_system();
   if (!graphics_system) {
     return;
@@ -2057,6 +2069,27 @@ void EmulatorWindow::UpdateCursorVisibility() {
 
 void EmulatorWindow::ToggleFullscreen() {
   SetFullscreen(!window_->IsFullscreen());
+}
+
+void EmulatorWindow::TogglePreserveAspectRatio() {
+  const bool next = !cvars::present_letterbox;
+  if (cvar::ConfigVars) {
+    auto it = cvar::ConfigVars->find("present_letterbox");
+    if (it != cvar::ConfigVars->end()) {
+      if (auto* var = dynamic_cast<cvar::ConfigVar<bool>*>(it->second)) {
+        var->OverrideConfigValue(next);
+      }
+    }
+  } else {
+    cvars::present_letterbox = next;
+  }
+  config::SaveConfig();
+  ApplyDisplayConfigForCvars();
+#if XE_PLATFORM_MAC
+  if (blades_overlay_ && blades_overlay_->visible() && blades_model_) {
+    blades_overlay_->PushState(blades_model_->BuildStateJson());
+  }
+#endif
 }
 
 // --- Preferences (the blades) ------------------------------------------------

@@ -65,6 +65,20 @@ const WINDOW_SIZING: Option[] = [
   { value: "off", get label() { return t("graphics.keepMySize"); }, get short() { return t("graphics.keep"); } }
 ];
 
+const ASPECT_RATIO: Option[] = [
+  {
+    value: true,
+    get label() { return t("graphics.screen.preserveAspect"); },
+    get short() { return t("graphics.screen.preserveAspectShort"); },
+    recommended: true
+  },
+  {
+    value: false,
+    get label() { return t("graphics.screen.fillScreen"); },
+    get short() { return t("graphics.screen.fillScreenShort"); }
+  }
+];
+
 export function graphics(state: NativeState): BladeDef {
   const upscalerValue = String(state.cvars.postprocess_scaling_and_sharpening?.value ?? "");
   const upscaler =
@@ -330,11 +344,13 @@ export function graphics(state: NativeState): BladeDef {
       id: "screen",
       label: t("graphics.screen"),
       glyph: "monitor",
+      value: <Value name="present_letterbox" options={ASPECT_RATIO} />,
       heading: t("graphics.screen"),
       detail: (
         <>
           <p>{t("graphics.screen.detail")}</p>
-          <Check name="present_letterbox" label={t("graphics.screen.letterbox")} />
+          <p className="pref-group">{t("graphics.screen.aspectRatio")}</p>
+          <Options name="present_letterbox" title={t("graphics.screen.aspectRatio")} options={ASPECT_RATIO} />
           <Check name="postprocess_dither" label={t("graphics.screen.dither")} />
           <Check name="fullscreen" label={t("graphics.startInFullScreen")} />
           <Check name="hide_cursor_on_idle" label={t("graphics.screen.hideCursor")} />

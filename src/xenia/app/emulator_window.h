@@ -132,6 +132,7 @@ class EmulatorWindow {
   void UpdateTitle();
   void SetFullscreen(bool fullscreen);
   void ToggleFullscreen();
+  void TogglePreserveAspectRatio();
   void SetInitializingShaderStorage(bool initializing);
   void ShowSlowDiskNotification(double mb_per_sec,
                                 const std::string& storage_location);
@@ -384,6 +385,7 @@ class EmulatorWindow {
   ui::MenuItem* stop_menu_item_ = nullptr;
   ui::MenuItem* reboot_menu_item_ = nullptr;
   ui::MenuItem* full_reboot_menu_item_ = nullptr;
+  ui::MenuItem* preserve_aspect_ratio_menu_item_ = nullptr;
   ui::WindowedAppContext& app_context_;
   EmulatorWindowListener window_listener_;
   std::unique_ptr<ui::Window> window_;

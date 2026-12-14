@@ -59,7 +59,9 @@ class MacWindow : public Window {
   void HandleResize();
   void HandleNativeClose();
   void HandleFocus(bool has_focus);
+  void HandleNativeFullscreenWillChange(bool entering);
   void HandleNativeFullscreenChange(bool is_fullscreen);
+  void HandleBackingPropertiesChange();
 
   // Called by the content NSView on keyDown:/keyUp:. ns_event is an opaque
   // NSEvent* (this header is included from plain C++ too). Translates the native
@@ -114,6 +116,7 @@ class MacWindow : public Window {
   // the resulting size feedback isn't mistaken for a user (kManual) resize and
   // doesn't overwrite the window_size_x/y cvars.
   bool applying_desired_size_ = false;
+  bool in_fullscreen_transition_ = false;
 
   // Opaque Objective-C pointers (this header is included from plain C++ too).
   void* window_ = nullptr;     // NSWindow*
@@ -141,6 +144,7 @@ class MacMenuItem final : public MenuItem {
 
   void SetEnabled(bool enabled) override;
   void SetText(const std::string& text) override;
+  void SetChecked(bool checked) override;
 
   using MenuItem::OnSelected;
 
