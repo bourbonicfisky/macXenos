@@ -79,6 +79,9 @@
 /* native.menu.graphicsSettings */
 "Graphics settings..." = "Grafiikka-asetukset…";
 
+/* native.menu.installedContent */
+"Installed Content..." = "Asennettu sisältö…";
+
 /* native.menu.fullscreen */
 "Fullscreen" = "Koko näyttö";
 

@@ -79,6 +79,9 @@
 /* native.menu.graphicsSettings */
 "Graphics settings..." = "Ajustes de Gráficos…";
 
+/* native.menu.installedContent */
+"Installed Content..." = "Conteúdo instalado…";
+
 /* native.menu.fullscreen */
 "Fullscreen" = "Tela Cheia";
 

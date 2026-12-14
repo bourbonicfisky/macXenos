@@ -109,6 +109,15 @@ export function AllGames({ tone }: { tone: BladeTone }) {
         </span>
       </span>
     ) : null;
+  const contentBadge = (game: RecentTitle) => {
+    const dlc = game.dlcCount ?? 0;
+    const updates = game.updateCount ?? 0;
+    if (!dlc && !updates) return null;
+    const parts: string[] = [];
+    if (dlc) parts.push(t("allGames.badge.dlc", { count: dlc }));
+    if (updates) parts.push(t("allGames.badge.update", { count: updates }));
+    return <span className="game-content-badge">{parts.join(" · ")}</span>;
+  };
 
   return (
     <SubBlade
@@ -155,6 +164,7 @@ export function AllGames({ tone }: { tone: BladeTone }) {
             {games.map((game, index) => (
               <li key={game.path} className="min-w-0">
                 <button type="button" {...rowProps(index)} className="game-card relative grid w-full">
+                  {contentBadge(game)}
                   <img
                     className="game-card-icon"
                     src={game.icon || "/macxenos-icon-dark.webp"}
@@ -178,7 +188,10 @@ export function AllGames({ tone }: { tone: BladeTone }) {
                     <span className="subblade-name truncate">{titleOf(game)}</span>
                     <span className="subblade-sub truncate">{sub(game)}</span>
                   </span>
-                  {score(game) ?? <span />}
+                  <span className="inline-flex items-center gap-[0.5em]">
+                    {contentBadge(game)}
+                    {score(game)}
+                  </span>
                 </button>
               </li>
             ))}

@@ -877,6 +877,24 @@ void BladesModel::WriteTitles(StateWriter& w, const PlayedTitles& played) {
       if (!row.title_id) row.title_id = title_id;
     }
 
+    const auto& installed = EnsureInstalledContent();
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> content_counts;
+    for (const auto& item : installed) {
+      auto& counts = content_counts[item.title_id];
+      if (item.kind == InstalledContentKind::kDlc) {
+        ++counts.first;
+      } else {
+        ++counts.second;
+      }
+    }
+
+    std::map<uint32_t, std::string> title_names_by_id;
+    for (const Row& row : rows) {
+      if (row.title_id && !row.name.empty()) {
+        title_names_by_id.try_emplace(row.title_id, row.name);
+      }
+    }
+
     w.Key("allGames");
     w.StartArray();
     for (const Row& row : rows) {
@@ -892,7 +910,58 @@ void BladesModel::WriteTitles(StateWriter& w, const PlayedTitles& played) {
       w.String(icon.c_str());
       w.Key("disc");
       w.Int(row.disc);
+      if (row.title_id) {
+        const std::string id_hex = fmt::format("{:08X}", row.title_id);
+        w.Key("titleId");
+        w.String(id_hex.c_str());
+        if (auto it = content_counts.find(row.title_id);
+            it != content_counts.end()) {
+          if (it->second.first) {
+            w.Key("dlcCount");
+            w.Uint(it->second.first);
+          }
+          if (it->second.second) {
+            w.Key("updateCount");
+            w.Uint(it->second.second);
+          }
+        }
+      }
       write_progress(row.title_id);
+      w.EndObject();
+    }
+    w.EndArray();
+
+    w.Key("installedContent");
+    w.StartArray();
+    for (const auto& item : installed) {
+      std::string game_name = item.title_name;
+      if (auto it = title_names_by_id.find(item.title_id);
+          it != title_names_by_id.end()) {
+        game_name = it->second;
+      }
+      const std::string icon = icon_url(item.title_id);
+      const std::string path_utf8 = xe::path_to_utf8(item.data_path);
+      w.StartObject();
+      w.Key("xuid");
+      w.String(item.xuid.c_str());
+      w.Key("titleId");
+      w.String(item.title_id_hex.c_str());
+      w.Key("titleName");
+      w.String(game_name.c_str());
+      w.Key("icon");
+      w.String(icon.c_str());
+      w.Key("kind");
+      w.String(item.kind == InstalledContentKind::kDlc ? "dlc" : "update");
+      w.Key("contentType");
+      w.String(item.content_type_hex.c_str());
+      w.Key("fileName");
+      w.String(item.file_name.c_str());
+      w.Key("name");
+      w.String(item.name.c_str());
+      w.Key("bytes");
+      w.Uint64(item.bytes);
+      w.Key("path");
+      w.String(path_utf8.c_str());
       w.EndObject();
     }
     w.EndArray();
@@ -916,6 +985,26 @@ void BladesModel::WriteTitles(StateWriter& w, const PlayedTitles& played) {
     w.Uint64(progress.total);
     w.EndObject();
   }
+}
+
+const std::vector<InstalledContentItem>&
+BladesModel::EnsureInstalledContent() {
+  if (installed_content_loaded_) {
+    return installed_content_;
+  }
+  installed_content_loaded_ = true;
+  installed_content_.clear();
+  Emulator* emulator = window_.emulator();
+  if (!emulator) {
+    return installed_content_;
+  }
+  installed_content_ = ScanInstalledContent(emulator->content_root());
+  for (const auto& item : installed_content_) {
+    if (!item.title_icon.empty()) {
+      window_.SaveTitleIcon(item.title_id, item.title_icon);
+    }
+  }
+  return installed_content_;
 }
 
 void BladesModel::WriteMusicPlayer(StateWriter& w) {
@@ -1656,6 +1745,43 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
   }
   if (op == "gamerPicturesDelete") {
     window_.DeleteGamerPictures();
+    return Result::kPush;
+  }
+
+  if (op == "installedContentReveal" || op == "installedContentDelete" ||
+      op == "installedContentRefresh") {
+    if (op == "installedContentRefresh") {
+      InvalidateInstalledContent();
+      return Result::kPush;
+    }
+    if (!emulator) {
+      return Result::kNone;
+    }
+    InstalledContentKey key{
+        string_member("xuid"),
+        string_member("titleId"),
+        string_member("contentType"),
+        string_member("fileName"),
+    };
+    if (op == "installedContentReveal") {
+      if (const auto path =
+              ResolveInstalledContentPath(emulator->content_root(), key)) {
+        LaunchFileExplorer(*path);
+      } else {
+        XELOGW("Blades: installed content not found to reveal ({}/{}/{}/{})",
+               key.xuid, key.title_id, key.content_type, key.file_name);
+      }
+      return Result::kNone;
+    }
+    std::string error;
+    if (DeleteInstalledContent(emulator->content_root(), key, &error)) {
+      XELOGI("Blades: deleted installed content {}/{}/{}/{}", key.xuid,
+             key.title_id, key.content_type, key.file_name);
+    } else {
+      XELOGW("Blades: could not delete installed content {}/{}/{}/{}: {}",
+             key.xuid, key.title_id, key.content_type, key.file_name, error);
+    }
+    InvalidateInstalledContent();
     return Result::kPush;
   }
 

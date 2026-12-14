@@ -892,6 +892,9 @@ bool EmulatorWindow::Initialize() {
     display_menu->AddChild(MenuItem::Create(
         MenuItem::Type::kString, "&Graphics settings...", "F6",
         [this]() { TogglePreferences("graphics"); }));
+    display_menu->AddChild(MenuItem::Create(
+        MenuItem::Type::kString, "Installed Content...", "",
+        [this]() { ShowPreferences("installed-content"); }));
   }
   display_menu->AddChild(MenuItem::Create(MenuItem::Type::kSeparator));
   {
@@ -1774,6 +1777,16 @@ bool EmulatorWindow::InstallContent() {
     for (auto& entry : *content_installation_status) {
       emulator_->InstallContentPackage(entry.path_, entry);
     }
+#if XE_PLATFORM_MAC
+    app_context_.CallInUIThread([this]() {
+      if (blades_model_) {
+        blades_model_->InvalidateInstalledContent();
+        if (blades_overlay_ && blades_overlay_->visible()) {
+          blades_overlay_->PushState(blades_model_->BuildStateJson());
+        }
+      }
+    });
+#endif
   });
   installationThread.detach();
 
@@ -2104,7 +2117,8 @@ void EmulatorWindow::ShowPreferences(const std::string& blade) {
   blades_visible_ = true;
   UpdateCursorVisibility();
   // The page asks for state when it first loads; after that it is refreshed
-  // on every open (a title may have started or a controller arrived since).
+  // on every open (a title may have started, DLC changed, or a controller arrived).
+  blades_model_->InvalidateInstalledContent();
   blades_overlay_->PushState(blades_model_->BuildStateJson());
 #endif
 }
