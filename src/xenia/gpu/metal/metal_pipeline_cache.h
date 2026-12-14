@@ -126,7 +126,7 @@ class MetalPipelineCache {
       const uint32_t* blend_controls, uint32_t color_write_mask,
       bool stand_in_allowed, bool may_defer, void** pipeline_out,
       MetalShader::MetalTranslation** pixel_out,
-      std::shared_ptr<void>* deferred_out);
+      std::shared_ptr<void>* deferred_out, double* waited_ms_out = nullptr);
   // A MetalEncodeStream::PipelineResolver: the retained state of a kDeferred
   // request, or null if creation failed. Any thread.
   static void* ResolveDeferredPipeline(void* request);
@@ -291,6 +291,7 @@ class MetalPipelineCache {
   struct AsyncPipelineResult {
     uint64_t key;  // 0: failed
     MetalShader::MetalTranslation* pixel_used;
+    void* pipeline = nullptr;  // non-owning pointer into render_pipeline_states_
   };
   // Content key of a request, valid before the shaders are translated.
   static uint64_t AsyncPipelineKey(MetalShader::MetalTranslation* vertex,

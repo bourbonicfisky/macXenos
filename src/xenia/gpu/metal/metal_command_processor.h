@@ -38,6 +38,7 @@
 #include "xenia/gpu/metal/metal_need_wait_classify.h"
 #include "xenia/gpu/metal/metal_resolve_shader_pipelines.h"
 #include "xenia/gpu/metal/metal_seam_timing.h"
+#include "xenia/gpu/metal/metal_upload_arena.h"
 #include "xenia/gpu/metal/metal_zero_copy_report.h"
 #include "xenia/gpu/metal/metal_zpd_query_admission.h"
 #include "xenia/gpu/metal/metal_zpd_visibility_pool.h"
@@ -218,6 +219,16 @@ class MetalCommandProcessor : public CommandProcessor {
 
   void IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                  uint32_t frontbuffer_height) override;
+  struct SwapPresentSelection;
+  void RunSwapStaleScanAndGpuTrace();
+  void LogSwapTelemetryAndCensuses(uint32_t count);
+  void SelectSwapPresentSource(void* queue_ptr, uint32_t frontbuffer_ptr,
+                               uint32_t frontbuffer_width,
+                               uint32_t frontbuffer_height,
+                               SwapPresentSelection* out);
+  void RunSwapPresentRefresher(void* queue_ptr, uint32_t count,
+                               uint32_t frontbuffer_ptr,
+                               const SwapPresentSelection& sel);
 
   Shader* LoadShader(xenos::ShaderType shader_type, uint32_t guest_address,
                      const uint32_t* host_address,
@@ -226,7 +237,32 @@ class MetalCommandProcessor : public CommandProcessor {
   bool IssueDraw(xenos::PrimitiveType prim_type, uint32_t index_count,
                  IndexBufferInfo* index_buffer_info,
                  bool major_mode_explicit) override;
+  struct DrawContext;
+  struct FetchRouteCacheEntry;
+  void SyncDrawFetchRouteEpoch();
+  const FetchRouteCacheEntry& ComputeDrawFetchRouteSlow(uint32_t fc,
+                                                        bool is_signed);
+  const FetchRouteCacheEntry& GetDrawFetchRoute(uint32_t fc, bool is_signed);
+  void DrawTraceMilestone(const char* where) const;
+  bool IssueDrawPrepareShadersAndPrimitive(DrawContext& d);
+  bool IssueDrawPrepareTargetsAndMemexport(DrawContext& d);
+  bool IssueDrawPrepareVertexAndIndexMemory(DrawContext& d);
+  bool IssueDrawPrepareRenderTargetsAndPipeline(DrawContext& d);
+  bool IssueDrawRouteTextures(DrawContext& d);
+  bool IssueDrawPreparePrimitivesAndEncoder(DrawContext& d);
+  bool IssueDrawMarshalConstants(DrawContext& d);
+  bool IssueDrawBindDescriptorsAndTessellate(DrawContext& d);
+  bool IssueDrawBindResourcesAndEmit(DrawContext& d);
   bool IssueCopy() override;
+  struct ColorResolveWritebackContext;
+  struct DepthResolveWritebackContext;
+  void IssueCopyColor(const draw_util::ResolveInfo& resolve_info);
+  void IssueCopyColorWriteback(const draw_util::ResolveInfo& resolve_info,
+                               const ColorResolveWritebackContext& ctx);
+  void IssueCopyDepth(const draw_util::ResolveInfo& resolve_info);
+  void IssueCopyDepthWriteback(const draw_util::ResolveInfo& resolve_info,
+                               const DepthResolveWritebackContext& ctx);
+  void IssueCopyClears(const draw_util::ResolveInfo& resolve_info);
 
   // Contract 1 gamma-ramp engagement census (temporary, default-off).
   // These overrides ONLY count raw writes; they deliberately do not classify,
@@ -270,6 +306,8 @@ class MetalCommandProcessor : public CommandProcessor {
   void InitializeTrace() override;
   std::string GetCaptureDeviceInfoJson() const override;
 
+  void OnGameConfigLoaded() override;
+
   // Opens the durable pipeline storage for the launched title (task group 3a).
   // The emulator already calls this on every launch; Metal simply never
   // overrode it before.
@@ -312,6 +350,20 @@ class MetalCommandProcessor : public CommandProcessor {
       metal::MemexportBoundaryEvidence boundary_evidence,
       uint32_t filter_base = 0, uint32_t filter_size = 0xFFFFFFFFu,
       uint64_t filter_authority_sequence = 0);
+  void DrainPendingMemexports(
+      metal::MemexportBoundaryEvidence boundary_evidence, uint32_t filter_base,
+      uint32_t filter_size, uint64_t filter_authority_sequence,
+      uint64_t completed,
+      std::vector<std::pair<uint32_t, uint32_t>>& published_ranges,
+      metal::ProducerDrainOutcome& outcome);
+  void DrainPendingResolveWritebacks(
+      metal::MemexportBoundaryEvidence boundary_evidence, uint32_t filter_base,
+      uint32_t filter_size, uint64_t filter_authority_sequence,
+      uint64_t completed,
+      std::vector<std::pair<uint32_t, uint32_t>>& published_ranges,
+      metal::ProducerDrainOutcome& outcome);
+  void ReassertPendingGpuCurrentRanges(
+      const std::vector<std::pair<uint32_t, uint32_t>>& published_ranges);
   metal::ProducerDrainOutcome DrainSelectedPendingProducers(
       const metal::ConsumerDecision& decision,
       metal::MemexportBoundaryEvidence boundary_evidence);
@@ -531,8 +583,6 @@ class MetalCommandProcessor : public CommandProcessor {
   std::unordered_map<uint64_t, uint32_t> sampler_slot_cache_;
   uint32_t next_sampler_slot_ = 1;     // 0 == null sampler.
   uint32_t sampler_heap_slots_ = 0;    // Set when the heap is created.
-  // XE_METAL_SAMPLER_CENSUS: unique guest sampler tuple -> binding count.
-  std::unordered_map<uint64_t, uint32_t> sampler_census_;
   std::vector<void*> sampler_states_;  // id<MTLSamplerState>, retained.
 
   // Cache of id<MTLDepthStencilState> keyed by RB_DEPTHCONTROL's depth+stencil
@@ -607,11 +657,15 @@ class MetalCommandProcessor : public CommandProcessor {
     uint32_t fetch_mask = 0;
     std::vector<uint32_t> indices[2];  // vertex, pixel descriptor indices
     std::vector<void*> active;         // the residency list they declared
+    MetalUploadAllocation alloc[2]{};  // command-buffer-scoped b4 arena slices
+    bool alloc_valid = false;
     uint64_t hits = 0, misses = 0, verified = 0, mismatches = 0;
   } bind_memo_;
   uint32_t bind_memo_fetch_written_ = 0;
   // marshal_desc_indices builds each stage's indices here (vertex, pixel).
   std::vector<uint32_t> bind_index_scratch_[2];
+  // Reusable scratch buffer for triangle-fan index expansion.
+  std::vector<uint32_t> fan_index_scratch_;
   // Hot-path render-encoder calls (direct, or recorded and replayed on the
   // encoder thread; XE_METAL_ENCODE_THREAD). Drained before the command
   // processor ends or otherwise touches frame_render_encoder_ directly.
@@ -653,8 +707,20 @@ class MetalCommandProcessor : public CommandProcessor {
   // The pixel-shader variant certification reads these in O(bindings) bit
   // tests instead of decoding every bound fetch constant per draw.
   uint32_t fetch_plain_mask_ = 0;
+  uint32_t fetch_static_unsigned_mask_ = 0;
   Shader::FetchStaticInfo fetch_static_info_[32] = {};
   uint32_t fetch_plain_known_mask_ = 0;
+  uint64_t fetch_static_generation_ = 1;
+  // 1-entry memo for pixel shader FindOrAddFetchPatternActive: consecutive
+  // draws with the same shader, fetch_mask, and unchanged fetch_static_info_
+  // skip hashing/scanning the pattern table completely.
+  const Shader* last_ps_fetch_pattern_shader_ = nullptr;
+  uint32_t last_ps_fetch_pattern_mask_ = 0;
+  uint64_t last_ps_fetch_pattern_gen_ = 0;
+  uint32_t last_ps_fetch_pattern_result_ = 0;
+  // Reusable per-draw memexport range scratch (avoids std::vector alloc/free
+  // inside DrawContext on every draw).
+  std::vector<draw_util::MemExportRange> draw_memexport_ranges_;
   // Per (fetch_constant, is_signed) routing & service classification cache
   // (XE_METAL_TEX_ROUTE_CACHE=0 rolls back). Invalidated per-slot in
   // WriteRegister / OnRegistersRestoredRaw and bulk-invalidated whenever
@@ -675,11 +741,39 @@ class MetalCommandProcessor : public CommandProcessor {
   FetchRouteCacheEntry fetch_route_cache_[64] = {};
   uint64_t fetch_route_valid_mask_ = 0;
   uint64_t fetch_route_epoch_ = ~uint64_t(0);
-  // Per pixel shader (ucode hash): the fetch constants its bindings sample.
-  std::unordered_map<uint64_t, uint32_t> pixel_shader_fetch_masks_;
   void WriteRegister(uint32_t index, uint32_t value) override;
   void OnRegistersRestoredRaw(uint32_t first_register,
                               uint32_t register_count) override;
+  void OnPlainConstantsWritten(uint32_t first_register,
+                               uint32_t register_count) override;
+  void MarkShaderConstantRangeDirty(uint32_t first_register,
+                                    uint32_t register_count);
+  void ResetConstantAllocCache();
+  // Command-buffer-scoped constant upload reuse (XE_METAL_CONST_ALLOC_CACHE=0
+  // rolls back): avoids re-allocating and copying unchanged b0/b1/b2/b3/AB
+  // slices into the write-combined upload arena on every draw.
+  uint64_t vs_float_dirty_bitmap_[4] = {~uint64_t(0), ~uint64_t(0),
+                                        ~uint64_t(0), ~uint64_t(0)};
+  uint64_t ps_float_dirty_bitmap_[4] = {~uint64_t(0), ~uint64_t(0),
+                                        ~uint64_t(0), ~uint64_t(0)};
+  bool bool_loop_constants_dirty_ = true;
+  bool fetch_constants_dirty_ = true;
+  bool last_system_alloc_valid_ = false;
+  bool last_vs_float_alloc_valid_ = false;
+  bool last_ps_float_alloc_valid_ = false;
+  bool last_bool_loop_alloc_valid_ = false;
+  bool last_fetch_alloc_valid_ = false;
+  bool last_ab_alloc_valid_ = false;
+  alignas(16) uint8_t last_system_constants_bytes_[768] = {};
+  uint64_t last_vs_float_bitmap_[4] = {};
+  uint64_t last_ps_float_bitmap_[4] = {};
+  uint64_t last_ab_slots_[32] = {};
+  MetalUploadAllocation last_system_alloc_{};
+  MetalUploadAllocation last_vs_float_alloc_{};
+  MetalUploadAllocation last_ps_float_alloc_{};
+  MetalUploadAllocation last_bool_loop_alloc_{};
+  MetalUploadAllocation last_fetch_alloc_{};
+  MetalUploadAllocation last_ab_alloc_{};
   void CommitSideCommandBuffer(uint64_t submission, uint64_t submit_epoch);
 
   // The attachment set (from MetalRenderTargetCache::current_attachment_key)
@@ -854,13 +948,6 @@ class MetalCommandProcessor : public CommandProcessor {
   uint64_t fb_ram_content_hash_ = 0;
   uint32_t fb_ram_width_ = 0;
   uint32_t fb_ram_height_ = 0;
-
-  // Bring-up diagnostic: pair the real guest vertex function with a hardcoded
-  // solid-color fragment function to isolate vertex-side (positions/constants)
-  // from pixel-side (guest PS / textures). debug_solid_fragment_ is the shared
-  // id<MTLFunction>; pipelines are cached by guest vertex-function pointer.
-  void* debug_solid_fragment_ = nullptr;
-  std::unordered_map<void*, void*> debug_solid_pipelines_;
 
   // Set when at least one draw rendered into the RT this frame, so IssueSwap
   // presents the RT rather than the bring-up test pattern. Reset each swap.
@@ -1108,7 +1195,6 @@ class MetalCommandProcessor : public CommandProcessor {
   std::unordered_set<uint64_t> faulted_submissions_;
   void PublishCompletedSubmission(uint64_t submission);
   void PumpCompletedActions();
-  void DumpBoundColorRtDiagnostic(const Shader* pixel_shader);
   void ServiceLazyCommitRequest();
   void OnIdlePoll() override {
     ServiceLazyCommitRequest();
@@ -1264,6 +1350,7 @@ class MetalCommandProcessor : public CommandProcessor {
   std::unordered_set<uint64_t> zpd_handles_spanning_clear_;
   uint32_t zpd_active_index_ = 0;
   uint32_t zpd_active_generation_ = 0;
+  size_t zpd_active_offset_ = 0;
   bool zpd_query_open_ = false;
   // Whether the currently open render encoder was built with the visibility
   // buffer attached. False for every encoder created before a guest first
@@ -1500,30 +1587,29 @@ class MetalCommandProcessor : public CommandProcessor {
     MetalFlatIndexMap index;
     std::vector<KeySpan> spans;
     std::vector<uint32_t> key_pool;
-    std::vector<uint32_t> key_scratch;
     bool Empty() const { return spans.empty(); }
     void Clear() {
       index.Clear();
       spans.clear();
       key_pool.clear();
     }
-    bool Contains(uint64_t hash, const std::vector<uint32_t>& key) {
+    bool Contains(uint64_t hash, const uint32_t* key, uint32_t key_len) {
       const uint32_t* i = index.Find(hash);
       if (!i) {
         return false;
       }
       const KeySpan& span = spans[*i];
-      return span.length == key.size() &&
-             std::equal(key.begin(), key.end(),
-                        key_pool.begin() + span.offset);
+      return span.length == key_len &&
+             std::memcmp(key, key_pool.data() + span.offset,
+                         size_t(key_len) * sizeof(uint32_t)) == 0;
     }
-    void Insert(uint64_t hash, const std::vector<uint32_t>& key) {
+    void Insert(uint64_t hash, const uint32_t* key, uint32_t key_len) {
       // Overwritten keys stay in the pool until the next clear; bound it.
-      if (key_pool.size() + key.size() > (size_t(1) << 20)) {
+      if (key_pool.size() + key_len > (size_t(1) << 20)) {
         Clear();
       }
-      spans.push_back({uint32_t(key_pool.size()), uint32_t(key.size())});
-      key_pool.insert(key_pool.end(), key.begin(), key.end());
+      spans.push_back({uint32_t(key_pool.size()), key_len});
+      key_pool.insert(key_pool.end(), key, key + key_len);
       index.Insert(hash, uint32_t(spans.size() - 1), true);
     }
     uint64_t hits = 0, misses = 0, inserts = 0, clears = 0;
@@ -1643,8 +1729,10 @@ class MetalCommandProcessor : public CommandProcessor {
     std::vector<std::pair<uint32_t, uint32_t>> seed_spans;
     uint64_t rebuilds = 0, queries = 0, fast_empty = 0, indexed_decisions = 0,
              verify_mismatches = 0;
-    // The last indexed decision and its inputs (XE_METAL_DECISION_MEMO): a
-    // draw run re-asks the same request against an unchanged index snapshot.
+    // Small ring of recent indexed decisions (XE_METAL_DECISION_MEMO): avoids
+    // thrashing when consecutive draws alternate between 2-4 texture sets
+    // against an unchanged index snapshot.
+    static constexpr uint32_t kDecisionMemoEntries = 4;
     struct DecisionMemo {
       bool valid = false;
       uint64_t rebuilds = 0;
@@ -1654,7 +1742,8 @@ class MetalCommandProcessor : public CommandProcessor {
       bool order_memexport_producers = false;
       std::vector<metal::GuestRange> resolve_ranges, memexport_ranges;
       metal::ConsumerDecision decision;
-    } memo;
+    } memo[kDecisionMemoEntries];
+    uint32_t memo_next = 0;
     uint64_t memo_hits = 0;
     // Work per indexed decision (logged with the counters above): page
     // entries visited by the seed walk and by the predecessor closure, and
@@ -1777,10 +1866,6 @@ class MetalCommandProcessor : public CommandProcessor {
   // iff the newest resolved content at the base produced that layout.
   std::unordered_map<uint32_t, uint32_t> resolve_snapshot_generation_;
 
-  // Gamma-parity diagnostic state (XE_METAL_GAMMA_PARITY=1).
-  std::unordered_map<uint32_t, bool> gamma_parity_resolves_;
-  std::unordered_set<uint32_t> gamma_parity_reported_;
-
   // Draws encoded into the current frame command buffer since its last
   // commit — gates the commit-before-resolve submission boundary.
   uint32_t draws_since_commit_ = 0;
@@ -1796,10 +1881,6 @@ class MetalCommandProcessor : public CommandProcessor {
     uint32_t buffer_offset;
   };
   std::vector<DrawVfetchRename> draw_vfetch_renames_;
-  // XE_METAL_DRAW_PHASE_TIMING: per-milestone nanoseconds inside IssueDraw.
-  std::map<std::string, uint64_t> draw_phase_ns_;
-  uint64_t NoteDrawPhase(const char* label, uint64_t last_ns);
-  std::string FormatDrawPhases(uint32_t frames);
   // Residency set (macOS 15+, XE_METAL_RESIDENCY_SET=0 rollback to the
   // per-encoder sweep): every slot-reachable texture is added once (hooked at
   // the bindless slot descriptor write) and removed when its retired object

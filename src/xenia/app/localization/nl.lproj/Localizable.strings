@@ -79,6 +79,9 @@
 /* native.menu.graphicsSettings */
 "Graphics settings..." = "Beeldinstellingen…";
 
+/* native.menu.installedContent */
+"Installed Content..." = "Geïnstalleerde content…";
+
 /* native.menu.fullscreen */
 "Fullscreen" = "Schermvullende weergave";
 

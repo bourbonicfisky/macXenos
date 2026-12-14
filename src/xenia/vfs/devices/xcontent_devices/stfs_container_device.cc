@@ -92,10 +92,21 @@ StfsContainerDevice::Result StfsContainerDevice::Read() {
         break;
       }
 
-      StfsContainerEntry* parent_entry =
-          dir_entry.directory_index == 0xFFFF
-              ? root_entry
-              : all_entries[dir_entry.directory_index];
+      StfsContainerEntry* parent_entry = nullptr;
+      if (dir_entry.directory_index == 0xFFFF) {
+        parent_entry = root_entry;
+      } else if (dir_entry.directory_index < all_entries.size()) {
+        parent_entry = all_entries[dir_entry.directory_index];
+      }
+      if (!parent_entry) {
+        XELOGE(
+            "STFS directory entry {} has out-of-range directory_index {} "
+            "(loaded {} entries); package file table is malformed or "
+            "misaligned",
+            m, static_cast<uint16_t>(dir_entry.directory_index),
+            all_entries.size());
+        return Result::kReadError;
+      }
 
       std::unique_ptr<StfsContainerEntry> entry =
           ReadEntry(parent_entry, &dir_entry);

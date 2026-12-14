@@ -114,6 +114,12 @@ static void ShowMacAboutPanel() {
 - (void)windowDidResignKey:(NSNotification*)notification {
   window_->HandleFocus(false);
 }
+- (void)windowDidEnterFullScreen:(NSNotification*)notification {
+  window_->HandleNativeFullscreenChange(true);
+}
+- (void)windowDidExitFullScreen:(NSNotification*)notification {
+  window_->HandleNativeFullscreenChange(false);
+}
 @end
 
 // Layer-hosting content view that accepts first-responder status so the window
@@ -959,6 +965,10 @@ void MacWindow::HandleResize() {
   UpdateSizeFromView();
 }
 
+void MacWindow::HandleNativeFullscreenChange(bool is_fullscreen) {
+  SetFullscreen(is_fullscreen);
+}
+
 void MacWindow::HandleKeyEvent(void* ns_event, bool is_down) {
   NSEvent* event = (__bridge NSEvent*)ns_event;
   if (!event) {
@@ -991,7 +1001,8 @@ void MacWindow::HandleKeyEvent(void* ns_event, bool is_down) {
 
   WindowDestructionReceiver destruction_receiver(this);
   KeyEvent e(this, virtual_key, [event isARepeat] ? 1 : 0, !is_down,
-             shift_pressed, ctrl_pressed, alt_pressed, capital_pressed);
+             shift_pressed, ctrl_pressed || super_pressed, alt_pressed,
+             capital_pressed);
 
   if (is_down) {
     OnKeyDown(e, destruction_receiver);

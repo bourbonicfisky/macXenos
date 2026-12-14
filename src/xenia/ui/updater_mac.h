@@ -35,6 +35,12 @@ void CheckForMacUpdatesInBackground();
 // scheduled checks, after a change.
 void ApplyMacUpdaterSettings();
 
+// Marks that portable storage lives inside the running .app bundle (legacy
+// Contents/MacOS/portable.txt). Because Sparkle replaces the whole .app bundle
+// on update, automatic checks are suppressed and manual checks warn the user
+// to move portable.txt and their config next to macXenos.app first.
+void SetMacUpdaterPortableInsideBundle(bool inside_bundle);
+
 }  // namespace ui
 }  // namespace xe
 

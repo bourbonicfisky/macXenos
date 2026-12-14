@@ -713,12 +713,13 @@ bool CommandProcessor::Initialize() {
 }
 
 void CommandProcessor::Shutdown() {
-  EndTracing();
-
   worker_running_ = false;
   write_ptr_index_event_->Set();
   worker_thread_->Wait(0, 0, 0, nullptr);
   worker_thread_.reset();
+
+  // The worker writes the trace until it exits.
+  EndTracing();
 }
 
 void CommandProcessor::InitializeShaderStorage(
@@ -1792,6 +1793,7 @@ void CommandProcessor::WriteRegistersFromMem(uint32_t start_index,
     for (uint32_t i = 0; i < num_registers; ++i) {
       values[i] = xe::load_and_swap<uint32_t>(base + i);
     }
+    OnPlainConstantsWritten(start_index, num_registers);
     return;
   }
   for (uint32_t i = 0; i < num_registers; ++i) {
@@ -1818,6 +1820,7 @@ void CommandProcessor::WriteRegisterRangeFromRing(xe::RingBuffer* ring,
       for (uint32_t i = 0; i < num_registers; ++i) {
         values[i] = ring->ReadAndSwap<uint32_t>();
       }
+      OnPlainConstantsWritten(base, num_registers);
       return;
     }
     uint32_t remaining = num_registers;
@@ -1835,6 +1838,7 @@ void CommandProcessor::WriteRegisterRangeFromRing(xe::RingBuffer* ring,
       values += run;
       remaining -= run;
     }
+    OnPlainConstantsWritten(base, num_registers);
     return;
   }
   for (uint32_t i = 0; i < num_registers; ++i) {

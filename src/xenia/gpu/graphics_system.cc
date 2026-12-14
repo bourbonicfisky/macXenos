@@ -266,7 +266,6 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
 
 void GraphicsSystem::Shutdown() {
   if (command_processor_) {
-    EndTracing();
     command_processor_->Shutdown();
     command_processor_.reset();
   }
@@ -541,6 +540,22 @@ void GraphicsSystem::ClearCaches() {
       [&]() { command_processor_->ClearCaches(); });
 }
 
+void GraphicsSystem::OnGameConfigLoaded() {
+  if (!command_processor_) {
+    return;
+  }
+  if (command_processor_->is_paused()) {
+    command_processor_->OnGameConfigLoaded();
+    return;
+  }
+  xe::threading::Fence fence;
+  command_processor_->CallInThread([this, &fence]() {
+    command_processor_->OnGameConfigLoaded();
+    fence.Signal();
+  });
+  fence.Wait();
+}
+
 void GraphicsSystem::InitializeShaderStorage(
     const std::filesystem::path& cache_root, uint32_t title_id, bool blocking,
     std::function<void()> completion_callback) {
@@ -584,8 +599,6 @@ void GraphicsSystem::RequestFrameTrace() {
 void GraphicsSystem::BeginTracing() {
   command_processor_->BeginTracing(cvars::trace_gpu_prefix);
 }
-
-void GraphicsSystem::EndTracing() { command_processor_->EndTracing(); }
 
 void GraphicsSystem::Pause() {
   paused_ = true;

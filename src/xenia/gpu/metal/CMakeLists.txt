@@ -37,13 +37,19 @@ add_library(xenia-gpu-metal-backend STATIC
   # xenia-gpu via xe_platform_sources' directory glob; do NOT add it here or the
   # symbol duplicates. The Metal backend gets it by linking xenia-gpu.
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_graphics_system.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal_edram_msl.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_command_processor.mm
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal_cp_draw.mm
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal_cp_resolve.mm
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal_cp_swap_writeback.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_encode_stream.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_pipeline_cache.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_dxil_store.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_pipeline_storage.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_primitive_processor.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_render_target_cache.mm
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal_rt_resolve.mm
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal_rt_vrs.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_shared_memory.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_shared_texture_cache.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_texture_cache.mm

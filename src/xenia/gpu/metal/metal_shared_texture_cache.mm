@@ -318,12 +318,10 @@ bool MetalSharedTextureCache::Initialize() {
   if (!direct_pipeline_) {
     return false;
   }
-  if (SharedTextureRouteFormatsWidened()) {
-    if (!family_pipelines_.Initialize(device_)) {
-      XELOGW(
-          "MetalSharedTextureCache: texture-load family pipelines failed to "
-          "build; only the RGBA8 direct class is routed");
-    }
+  if (!family_pipelines_.Initialize(device_)) {
+    XELOGW(
+        "MetalSharedTextureCache: texture-load family pipelines failed to "
+        "build; only the RGBA8 direct class is routed");
   }
   return true;
 }
@@ -424,49 +422,23 @@ std::unique_ptr<TextureCache::Texture> MetalSharedTextureCache::CreateTexture(
     return nullptr;
   }
   const bool cube = key.dimension == xenos::DataDimension::kCube &&
-                    SharedRouteCubeEnabled() &&
                     key.GetWidth() == key.GetHeight() &&
                     key.depth_or_array_size_minus_1 == 5;
-  // Volume textures (XE_METAL_TEX_ROUTE_3D): a 3D host texture loaded by the
-  // load shaders' 3D path (Tomb Raider's per-frame 32x32x32 colour LUT, whose
-  // draw was a RAM consumer of its 32 slice resolves: a GPU wait a frame).
   const bool volume = key.dimension == xenos::DataDimension::k3D &&
-                      SharedRouteVolumeEnabled() && key.tiled &&
+                      key.tiled &&
                       key.depth_or_array_size_minus_1 + 1 <= 2048;
-  // 1D (XE_METAL_TEX_ROUTE_1D): one linear row per level, created as a
-  // width x 1 2D texture and served through the same 2D-array view as 2D
-  // textures (the translator samples 1D fetches as 2D arrays). The row pitch
-  // addresses nothing for a single row, so a zero fetch pitch is accepted.
   const bool one_d = key.dimension == xenos::DataDimension::k1D &&
-                     SharedRoute1DEnabled() && !key.tiled &&
-                     !key.packed_mips;
+                     !key.tiled && !key.packed_mips;
   if ((key.dimension != xenos::DataDimension::k2DOrStacked && !cube &&
        !volume && !one_d) ||
-      (!key.tiled && !SharedRouteLinearEnabled()) ||
       key.signed_separate || key.scaled_resolve ||
-      (key.pitch == 0 && !one_d) ||
-      (key.depth_or_array_size_minus_1 != 0 && !SharedRouteStackedEnabled())) {
+      (key.pitch == 0 && !one_d)) {
     return nullptr;
   }
   const uint32_t array_size = key.depth_or_array_size_minus_1 + 1;
-  // The strict MIPPED sibling is served whenever the chain has its own guest
-  // pointer; the single-mip class stays exactly base-only. Each class refuses
-  // the other's mip_page shape, so they remain mutually exclusive.
-  //
-  // A mips-only key (base_page 0: the fetch's minimum level is above 0, so
-  // the base cache zeroes the base page and the guest layout has no base
-  // extent) is the D3D12/Vulkan contract for such fetches: levels 1..max load
-  // from the mip chain, level 0 of the host texture is never written and
-  // never sampled (the sampler's lodMinClamp is the fetch's minimum level,
-  // and base-map pins to it). Red Dead Redemption fetches mips 1 and 2 of
-  // its resolve-backed 4:4:4:4 pyramids alone (2026-10-04;
-  // XE_METAL_TEX_ROUTE_MINMIP=0 keeps such fetches off the route).
   bool mipped = key.mip_max_level != 0;
   if (mipped) {
     if (key.mip_page == 0) {
-      return nullptr;
-    }
-    if (key.base_page == 0 && !SharedRouteMinMipEnabled()) {
       return nullptr;
     }
   } else if (key.mip_page != 0 || key.base_page == 0) {
@@ -760,14 +732,6 @@ bool MetalSharedTextureCache::LoadTextureDataFromResidentMemoryImpl(
     }
   }
 
-  // XE_METAL_RGBA4_EXPAND_MIPS=0: the RGBA4 -> RGBA8 expansion serves level 0
-  // only and the legacy decode takes mipped keys, atomically (nothing is
-  // encoded yet).
-  if (entry->load_shader == SharedLoadFamily::k16bpbRgba4ToRgba8 &&
-      plan.size() > 1 && !SharedRgba4ExpandMipsEnabled()) {
-    NoteDecline("expanding-family-mips", key);
-    return false;
-  }
   // The direct pipeline writes single-slice level views; stacked textures
   // take the family loader of the same format (bit copy for RGBA8). So do
   // linear ones: the direct shader and its exact range scan are tiled-only.

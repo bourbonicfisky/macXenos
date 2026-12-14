@@ -3,6 +3,7 @@ import type { MenuItem } from "../ui/blade-menu";
 import { AppIcon } from "../ui/app-icon";
 import { openAllGames } from "../ui/all-games";
 import { openFolderEditor } from "../ui/folder-editor";
+import { openInstalledContent } from "../ui/installed-content";
 import { ScanProgress } from "../ui/scan-progress";
 import { send, useNative, type NativeState } from "../native";
 import { Aside, PaneAction } from "./parts";
@@ -219,6 +220,24 @@ export function home(state: NativeState): BladeDef {
       heading: t("home.install"),
       detail: <p>{t("home.install.detail")}</p>,
       onSelect: () => send({ op: "installContent" })
+    },
+    {
+      id: "installed-content",
+      label: t("home.installedContent"),
+      glyph: "disc",
+      value: state.installedContent.length ? <>{state.installedContent.length}</> : undefined,
+      heading: t("home.installedContent"),
+      detail: (
+        <>
+          <p>{t("home.installedContent.detail")}</p>
+          <Aside>
+            {state.installedContent.length
+              ? t("home.installedContent.count", { count: state.installedContent.length })
+              : t("home.installedContent.empty")}
+          </Aside>
+        </>
+      ),
+      onSelect: openInstalledContent
     },
   );
 

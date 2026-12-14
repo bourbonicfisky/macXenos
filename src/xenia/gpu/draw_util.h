@@ -261,6 +261,24 @@ inline int32_t GetD3D10IntegerPolygonOffset(
   return polygon_offset < 0 ? -polygon_offset_int : polygon_offset_int;
 }
 
+struct HostDepthPolygonOffset {
+  float front_scale = 0.0f;
+  float front_offset = 0.0f;
+  float back_scale = 0.0f;
+  float back_offset = 0.0f;
+};
+
+// Detects coplanar redraws (such as UE3 / Halo decals) that tend to Z-fight
+// when depth bias is applied via host fixed-function polygon offset on float32
+// depth attachments, or unorm24 draws whose constant offset unit differs from
+// float32 host depth. Computes host-space offsets so the pixel shader writes
+// the biased depth directly.
+bool GetHostDepthPolygonOffsetIfNeeded(
+    const RegisterFile& regs, bool primitive_polygonal,
+    reg::RB_DEPTHCONTROL normalized_depth_control,
+    uint32_t normalized_color_mask, bool host_constant_offset_inexact,
+    HostDepthPolygonOffset& polygon_offset_out);
+
 // For hosts not supporting separate front and back polygon offsets, returns the
 // polygon offset for the face which likely needs the offset the most (and that
 // will not be culled). The values returned will have the units of the original
@@ -810,12 +828,19 @@ struct ResolveInfo {
   // tracking changes to the shared semantics (the Metal backend carried such a
   // duplicate, so upstream resolve-semantics work would not have reached it).
   bool IsColorRawCopySafe() const {
+    const auto src_format =
+        xenos::ColorRenderTargetFormat(color_edram_info.format);
+    if (src_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
+      // Xenos hardware decodes k_8_8_8_8_GAMMA EDRAM sources from PWL gamma to
+      // linear during resolve (titles that want raw PWL-encoded bytes re-alias
+      // the surface as plain k_8_8_8_8 before resolving).
+      return false;
+    }
     return !copy_dest_info.copy_dest_exp_bias &&
            xenos::IsSingleCopySampleSelected(
                copy_dest_coordinate_info.copy_sample_select) &&
            xenos::IsColorResolveFormatBitwiseEquivalent(
-               xenos::ColorRenderTargetFormat(color_edram_info.format),
-               xenos::ColorFormat(copy_dest_info.copy_dest_format));
+               src_format, xenos::ColorFormat(copy_dest_info.copy_dest_format));
   }
 
   ResolveCopyShaderIndex GetCopyShader(

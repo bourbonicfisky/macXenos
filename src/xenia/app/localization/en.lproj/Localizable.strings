@@ -79,6 +79,9 @@
 /* native.menu.graphicsSettings */
 "Graphics settings..." = "Graphics settings...";
 
+/* native.menu.installedContent */
+"Installed Content..." = "Installed Content...";
+
 /* native.menu.fullscreen */
 "Fullscreen" = "Fullscreen";
 

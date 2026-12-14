@@ -90,12 +90,12 @@ export function mockState(): NativeState {
     },
     timeScalar: 1,
     recentTitles: [
-      { name: "Sonic Generations", path: "/Games/Sonic Generations (World).iso", lastPlayed: 1791530000, icon: "/macxenos-icon-dark.webp", achievements: { unlocked: 12, total: 50, score: 175, maxScore: 1000 } },
+      { name: "Sonic Generations", path: "/Games/Sonic Generations (World).iso", lastPlayed: 1791530000, icon: "/macxenos-icon-dark.webp", titleId: "53450848", dlcCount: 1, achievements: { unlocked: 12, total: 50, score: 175, maxScore: 1000 } },
       { name: "Just Cause 2", path: "/Games/Just Cause 2.iso", lastPlayed: 1791440000, icon: "", achievements: { unlocked: 3, total: 49, score: 45, maxScore: 1000 } },
       { name: "Viva Piñata", path: "/Games/Viva Pinata.iso", lastPlayed: 1790900000, icon: "" },
       { name: "Red Dead Redemption", path: "/Games/Red Dead Redemption.iso", lastPlayed: 1790500000, icon: "", achievements: { unlocked: 0, total: 50, score: 0, maxScore: 1000 } },
       { name: "Gears of War 3", path: "/Games/Gears of War 3.iso", lastPlayed: 1790100000, icon: "", achievements: { unlocked: 7, total: 50, score: 80, maxScore: 1000 } },
-      { name: "Halo 3", path: "/Games/Halo 3.iso", lastPlayed: 1789900000, icon: "", achievements: { unlocked: 1, total: 49, score: 5, maxScore: 1000 } },
+      { name: "Halo 3", path: "/Games/Halo 3.iso", lastPlayed: 1789900000, icon: "", titleId: "4D5307E6", dlcCount: 2, updateCount: 1, achievements: { unlocked: 1, total: 49, score: 5, maxScore: 1000 } },
       { name: "Assassin's Creed", path: "/Games/Assassins Creed.iso", lastPlayed: 1789000000, icon: "" },
       { name: "Ultra Street Fighter IV", path: "/Games/USF4.iso", lastPlayed: 1788000000, icon: "", achievements: { unlocked: 20, total: 50, score: 310, maxScore: 1000 } },
       { name: "LEGO Star Wars II", path: "/Games/LEGO Star Wars II.iso", lastPlayed: 1787000000, icon: "" }
@@ -146,6 +146,56 @@ export function mockState(): NativeState {
     appVersion: "1.0",
     appBuild: "202611140930 (codex/metal-foundation-integration@4774abdb6)",
     updater: { available: true, asked: true },
+    installedContent: [
+      {
+        xuid: "0000000000000000",
+        titleId: "4D5307E6",
+        titleName: "Halo 3",
+        icon: "",
+        kind: "dlc",
+        contentType: "00000002",
+        fileName: "4D5307E6_MYTHIC",
+        name: "Mythic Map Pack",
+        bytes: 492_000_000,
+        path: "/Users/player/Library/Application Support/macXenos/content/0000000000000000/4D5307E6/00000002/4D5307E6_MYTHIC"
+      },
+      {
+        xuid: "0000000000000000",
+        titleId: "4D5307E6",
+        titleName: "Halo 3",
+        icon: "",
+        kind: "dlc",
+        contentType: "00000002",
+        fileName: "4D5307E6_LEGENDARY",
+        name: "Legendary Map Pack",
+        bytes: 518_000_000,
+        path: "/Users/player/Library/Application Support/macXenos/content/0000000000000000/4D5307E6/00000002/4D5307E6_LEGENDARY"
+      },
+      {
+        xuid: "0000000000000000",
+        titleId: "4D5307E6",
+        titleName: "Halo 3",
+        icon: "",
+        kind: "update",
+        contentType: "000B0000",
+        fileName: "TU_14L81V0",
+        name: "Halo 3 Title Update 3",
+        bytes: 8_400_000,
+        path: "/Users/player/Library/Application Support/macXenos/content/0000000000000000/4D5307E6/000B0000/TU_14L81V0"
+      },
+      {
+        xuid: "0000000000000000",
+        titleId: "53450848",
+        titleName: "Sonic Generations",
+        icon: "/macxenos-icon-dark.webp",
+        kind: "dlc",
+        contentType: "00000002",
+        fileName: "53450848_CASINO",
+        name: "Casino Night Pinball",
+        bytes: 41_500_000,
+        path: "/Users/player/Library/Application Support/macXenos/content/0000000000000000/53450848/00000002/53450848_CASINO"
+      }
+    ],
     allGames: []
   };
   // The folder holds a few games not played yet, besides the played ones.
@@ -193,6 +243,34 @@ export function mockApply(state: NativeState, message: NativeMessage): NativeSta
         ...state,
         gameFolders: { ...state.gameFolders, folders: state.gameFolders.folders.filter((f) => f !== message.path) }
       };
+    case "installedContentDelete": {
+      const remaining = state.installedContent.filter(
+        (item) =>
+          !(
+            item.xuid === message.xuid &&
+            item.titleId === message.titleId &&
+            item.contentType === message.contentType &&
+            item.fileName === message.fileName
+          )
+      );
+      return {
+        ...state,
+        installedContent: remaining,
+        allGames: state.allGames.map((game) => {
+          if (!game.titleId || game.titleId !== message.titleId) return game;
+          const dlcCount = remaining.filter((i) => i.titleId === game.titleId && i.kind === "dlc").length;
+          const updateCount = remaining.filter((i) => i.titleId === game.titleId && i.kind === "update").length;
+          return {
+            ...game,
+            dlcCount: dlcCount || undefined,
+            updateCount: updateCount || undefined
+          };
+        })
+      };
+    }
+    case "installedContentReveal":
+    case "installedContentRefresh":
+      return state;
     case "updateOffer":
       return {
         ...state,

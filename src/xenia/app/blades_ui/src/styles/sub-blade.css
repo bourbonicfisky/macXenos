@@ -525,4 +525,58 @@
   line-height: 1;
 }
 
+/* Installed DLC / Title Update badges in All Games and Installed Content. */
+.game-content-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14em 0.5em;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--b-rim) 42%, transparent);
+  background: color-mix(in srgb, var(--b-lo) 42%, rgba(0, 0, 0, 0.28));
+  color: var(--b-ink);
+  font-size: 0.66em;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.game-card > .game-content-badge {
+  position: absolute;
+  top: 0.35em;
+  right: 0.35em;
+  padding: 0.12em 0.42em;
+  font-size: 0.56em;
+  background: rgba(16, 20, 24, 0.82);
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #fff;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.5);
+}
+
+.content-kind-tag {
+  padding: 0.14em 0.52em;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.12);
+  border: 1px solid rgba(0, 0, 0, 0.16);
+  color: var(--b-ink);
+  font-size: 0.68em;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.content-kind-tag[data-kind="update"] {
+  background: color-mix(in srgb, var(--metal-glow) 22%, rgba(255, 255, 255, 0.3));
+  border-color: color-mix(in srgb, var(--metal-glow) 55%, rgba(0, 0, 0, 0.2));
+}
+
+.installed-content-icon {
+  width: 2em;
+  height: 2em;
+  flex-shrink: 0;
+  border-radius: 4px;
+  object-fit: cover;
+  background: #111;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+
 } /* @layer components */

@@ -569,6 +569,72 @@ TEST_CASE("Metal scissor end arithmetic does not wrap",
   CHECK_FALSE(rect.empty());
 }
 
+TEST_CASE("Host-RT shader polygon offset routes UE3 decals and kD24S8 constant bias",
+          "[l0][metal][depth_bias]") {
+  RegisterFile regs;
+  std::memset(regs.values, 0, sizeof(regs.values));
+
+  reg::PA_SU_SC_MODE_CNTL sc_mode = {};
+  sc_mode.poly_offset_front_enable = 1;
+  regs.values[XE_GPU_REG_PA_SU_SC_MODE_CNTL] = sc_mode.value;
+
+  auto set_float = [&](uint32_t reg_idx, float v) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    regs.values[reg_idx] = bits;
+  };
+  set_float(XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_SCALE, 16.0f);
+  set_float(XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_OFFSET, 0.0002f);
+
+  reg::RB_DEPTHCONTROL depth_ctrl = {};
+  depth_ctrl.z_enable = 1;
+  depth_ctrl.zfunc = xenos::CompareFunction::kGreaterEqual;
+
+  // UE3 / Gears of War kD24FS8 decal draw -> routed to shader depth with
+  // host-space 0.5x offset scaling and 1/16 subpixel slope scaling.
+  reg::RB_DEPTH_INFO depth_info = {};
+  depth_info.depth_format = xenos::DepthRenderTargetFormat::kD24FS8;
+  regs.values[XE_GPU_REG_RB_DEPTH_INFO] = depth_info.value;
+
+  draw_util::HostDepthPolygonOffset out{};
+  CHECK(draw_util::GetHostDepthPolygonOffsetIfNeeded(
+      regs, /*primitive_polygonal=*/true, depth_ctrl,
+      /*normalized_color_mask=*/0xFu, /*host_constant_offset_inexact=*/false,
+      out));
+  CHECK(out.front_scale == Approx(1.0f));
+  CHECK(out.front_offset == Approx(0.0001f));
+
+  // Stencil-masked or depth-only kD24FS8 draws stay on fixed-function bias.
+  CHECK_FALSE(draw_util::GetHostDepthPolygonOffsetIfNeeded(
+      regs, /*primitive_polygonal=*/true, depth_ctrl,
+      /*normalized_color_mask=*/0u, /*host_constant_offset_inexact=*/false,
+      out));
+  reg::RB_DEPTHCONTROL stencil_ctrl = depth_ctrl;
+  stencil_ctrl.stencil_enable = 1;
+  CHECK_FALSE(draw_util::GetHostDepthPolygonOffsetIfNeeded(
+      regs, /*primitive_polygonal=*/true, stencil_ctrl,
+      /*normalized_color_mask=*/0xFu, /*host_constant_offset_inexact=*/false,
+      out));
+
+  // kD24S8 on float32 host depth (host_constant_offset_inexact=true): any
+  // non-zero constant offset routes to shader depth without 0.5x scaling,
+  // while slope-only stays in fixed function.
+  depth_info.depth_format = xenos::DepthRenderTargetFormat::kD24S8;
+  regs.values[XE_GPU_REG_RB_DEPTH_INFO] = depth_info.value;
+  CHECK(draw_util::GetHostDepthPolygonOffsetIfNeeded(
+      regs, /*primitive_polygonal=*/true, stencil_ctrl,
+      /*normalized_color_mask=*/0xFu, /*host_constant_offset_inexact=*/true,
+      out));
+  CHECK(out.front_scale == Approx(1.0f));
+  CHECK(out.front_offset == Approx(0.0002f));
+
+  set_float(XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_OFFSET, 0.0f);
+  CHECK_FALSE(draw_util::GetHostDepthPolygonOffsetIfNeeded(
+      regs, /*primitive_polygonal=*/true, depth_ctrl,
+      /*normalized_color_mask=*/0xFu, /*host_constant_offset_inexact=*/true,
+      out));
+}
+
 }  // namespace
 }  // namespace metal
 }  // namespace gpu

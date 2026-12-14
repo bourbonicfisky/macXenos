@@ -464,7 +464,7 @@
 "type": "bool",
 "value": true,
 "defaultValue": true,
-"description": "Apply offsets from texture fetch instructions taking resolution scale into account for render-to-texture, for more correct shadow filtering, bloom, etc., in some cases.",
+"description": "Conformance stub; see render_target_cache.cc.",
 "changed": false
 },
 "gamma_render_target_as_unorm16": {
@@ -1430,13 +1430,22 @@
 "description": "Renders every tile of a predicated tiling frame at the same position as the depth prepass by applying the window offset in EDRAM rather than the viewport.\nFixes depth artifacts in the bottom tile of the screen. Disable this if tiles start shifting or banding.\nWorks on every render target path. ROV and FSI apply it to every tile since their pixel shaders directly address EDRAM and can offset sideways or past the end of EDRAM, RTV and FBO keep sideways offsets, and tiles that would run past the target, in the viewport.",
 "changed": false
 },
+"depth_bias_shader_offset": {
+"name": "depth_bias_shader_offset",
+"category": "GPU",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Route coplanar decal host render target draws with polygon offset through shader depth. Avoids Z-fighting in UE3 / Halo titles (e.g., Gears of War blood pools and bullet decals) whose tiny depth bias values shrink below a float32 host depth ULP on fixed-function depth bias.",
+"changed": false
+},
 "use_fuzzy_alpha_epsilon": {
 "name": "use_fuzzy_alpha_epsilon",
 "category": "GPU",
 "type": "bool",
 "value": false,
 "defaultValue": false,
-"description": "Use approximate compare for alpha values to prevent flickering on NVIDIA graphics cards",
+"description": "Conformance stub; see dxbc_shader_translator_om.cc.",
 "changed": false
 },
 "dxbc_assume_unsigned_fetches": {
@@ -1445,7 +1454,7 @@
 "type": "bool",
 "value": false,
 "defaultValue": false,
-"description": "Attribution only (never for play): translate texture fetches as if every component were plain unsigned -- no biased / gamma decode switch per component. Measures what the per-fetch decode epilogue costs in the converted shaders (Far Cry 3 2026-10-16: 66 fetches a pixel at ~10% occupancy on Apple GPUs).",
+"description": "Conformance stub; see dxbc_shader_translator.cc.",
 "changed": false
 },
 "dxbc_diag_max_fetches": {
@@ -1472,7 +1481,7 @@
 "type": "bool",
 "value": true,
 "defaultValue": true,
-"description": "Use switch rather than if for flow control. Turning this off or on may improve stability, though this heavily depends on the driver - on AMD, it's recommended to have this set to true, as some titles appear to crash when if is used for flow control (possibly the shader compiler tries to flatten them). On Intel HD Graphics, this is ignored because of a crash with the switch instruction.",
+"description": "Conformance stub; see dxbc_shader_translator.cc.",
 "changed": false
 },
 "dxbc_source_map": {
@@ -2084,7 +2093,7 @@
 "type": "path",
 "value": "",
 "defaultValue": "",
-"description": "Root path for persistent internal data storage (config, etc.), or empty to use the path preferred for the OS, such as the documents folder, or the emulator executable directory if portable.txt is present in it.",
+"description": "Root path for persistent internal data storage (config, etc.), or empty to use the path preferred for the OS, such as Application Support on macOS, or the folder next to macXenos.app (or executable directory) if portable.txt is present in it.",
 "changed": false
 },
 "content_root": {
@@ -2103,6 +2112,15 @@
 "value": "",
 "defaultValue": "",
 "description": "Root path for files used to speed up certain parts of the emulator or the game. These files may be persistent, but they can be deleted without major side effects such as progress loss. If empty, the cache folder under the storage root, or, if available, the cache directory preferred for the OS, will be used.",
+"changed": false
+},
+"cache_version_reset": {
+"name": "cache_version_reset",
+"category": "Storage",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Delete the compiled shader caches (host cache metal/ and shaders/local/) when a different macXenos build wrote them, so an upgrade never runs shaders compiled by older code. They rebuild as games run. Turn off only when switching between builds on purpose (development).",
 "changed": false
 },
 "install_root": {
@@ -2787,6 +2805,15 @@
 "value": true,
 "defaultValue": true,
 "description": "With xma_frame_trim, hand the title as many output blocks per sound as the console does (whole frames): the blocks the trims leave out come back as silence after the sound's last frame, which is not trimmed. Trims also skip contexts whose output ring can't hold two decode passes and ignore a trim field FFmpeg carries over a context clear. Titles count the blocks: Crash: Mind over Mutant held its logos for 100 s waiting for 4 more, The Darkness stayed on a white screen. False trims as 1.1 did.",
+"changed": false
+},
+"xma_frame_trim_sample_accurate": {
+"name": "xma_frame_trim_sample_accurate",
+"category": "APU",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "With xma_frame_trim, trim to the exact sample count reported in the XMA frame header by carrying sub-subframe remainders (<128 samples) across consecutive frames. Rounding trim_end to whole 128-sample subframes chops up to 64 samples of live audio on looping sounds whose trim_end falls mid-subframe (e.g. OutRun Online Arcade accelerator engine loops with trim_end=64, GitHub issue 25). False restores whole-subframe rounding.",
 "changed": false
 },
 "mute": {
@@ -3516,6 +3543,15 @@
 "value": 2.22222233,
 "defaultValue": 2.22222233,
 "description": "Display gamma to use with kernel_display_gamma_type 3.",
+"changed": false
+},
+"kernel_vd_global_device_preset": {
+"name": "kernel_vd_global_device_preset",
+"category": "Kernel",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Start VdGlobalDevice pointing at a zeroed block instead of null, as macXenos did before 1.2. A per-title setting: with null (the console's value) Forza Motorsport 4 adds a full-screen resolve every frame that costs about a third of its frame rate here.",
 "changed": false
 },
 "cl": {

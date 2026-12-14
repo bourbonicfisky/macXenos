@@ -399,10 +399,7 @@ void EmulatorWindow::OnEmulatorInitialized() {
   UpdateLifecycleMenuState();
   // When the user can see that the emulator isn't initializing anymore (the
   // menu isn't disabled), enter fullscreen if requested.
-  // Metal-backend bring-up: auto-fullscreen-on-launch is disabled because the
-  // config persists fullscreen=true on exit, making it impossible to escape while
-  // iterating. Toggle fullscreen manually instead. TODO: revert before upstream.
-  if (false && cvars::fullscreen) {
+  if (cvars::fullscreen) {
     SetFullscreen(true);
   }
 
@@ -895,6 +892,9 @@ bool EmulatorWindow::Initialize() {
     display_menu->AddChild(MenuItem::Create(
         MenuItem::Type::kString, "&Graphics settings...", "F6",
         [this]() { TogglePreferences("graphics"); }));
+    display_menu->AddChild(MenuItem::Create(
+        MenuItem::Type::kString, "Installed Content...", "",
+        [this]() { ShowPreferences("installed-content"); }));
   }
   display_menu->AddChild(MenuItem::Create(MenuItem::Type::kSeparator));
   {
@@ -951,6 +951,17 @@ bool EmulatorWindow::Initialize() {
   }
   debug_menu->AddChild(MenuItem::Create(MenuItem::Type::kSeparator));
   {
+#if XE_PLATFORM_MAC
+    debug_menu->AddChild(MenuItem::Create(
+        MenuItem::Type::kString, "&Reset Time Scalar", "⌘0 / ⌃0",
+        std::bind(&EmulatorWindow::CpuTimeScalarReset, this)));
+    debug_menu->AddChild(MenuItem::Create(
+        MenuItem::Type::kString, "Time Scalar /= 2", "⌘- / ⌃-",
+        std::bind(&EmulatorWindow::CpuTimeScalarSetHalf, this)));
+    debug_menu->AddChild(MenuItem::Create(
+        MenuItem::Type::kString, "Time Scalar *= 2", "⌘= / ⌃=",
+        std::bind(&EmulatorWindow::CpuTimeScalarSetDouble, this)));
+#else
     debug_menu->AddChild(MenuItem::Create(
         MenuItem::Type::kString, "&Reset Time Scalar", "Ctrl+0 / Numpad *",
         std::bind(&EmulatorWindow::CpuTimeScalarReset, this)));
@@ -960,6 +971,7 @@ bool EmulatorWindow::Initialize() {
     debug_menu->AddChild(MenuItem::Create(
         MenuItem::Type::kString, "Time Scalar *= 2", "Ctrl+= / Numpad +",
         std::bind(&EmulatorWindow::CpuTimeScalarSetDouble, this)));
+#endif
   }
 #if XE_OPTION_PROFILING
   debug_menu->AddChild(MenuItem::Create(MenuItem::Type::kSeparator));
@@ -1765,6 +1777,16 @@ bool EmulatorWindow::InstallContent() {
     for (auto& entry : *content_installation_status) {
       emulator_->InstallContentPackage(entry.path_, entry);
     }
+#if XE_PLATFORM_MAC
+    app_context_.CallInUIThread([this]() {
+      if (blades_model_) {
+        blades_model_->InvalidateInstalledContent();
+        if (blades_overlay_ && blades_overlay_->visible()) {
+          blades_overlay_->PushState(blades_model_->BuildStateJson());
+        }
+      }
+    });
+#endif
   });
   installationThread.detach();
 
@@ -2016,8 +2038,6 @@ void EmulatorWindow::SetFullscreen(bool fullscreen_) {
     return;
   }
 
-  OVERRIDE_bool(fullscreen, fullscreen_);
-
   window_->SetFullscreen(fullscreen_);
   UpdateCursorVisibility();
 }
@@ -2097,7 +2117,8 @@ void EmulatorWindow::ShowPreferences(const std::string& blade) {
   blades_visible_ = true;
   UpdateCursorVisibility();
   // The page asks for state when it first loads; after that it is refreshed
-  // on every open (a title may have started or a controller arrived since).
+  // on every open (a title may have started, DLC changed, or a controller arrived).
+  blades_model_->InvalidateInstalledContent();
   blades_overlay_->PushState(blades_model_->BuildStateJson());
 #endif
 }

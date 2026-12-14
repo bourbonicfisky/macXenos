@@ -276,14 +276,28 @@ inline bool PackMetalFloatConstants(const RegisterFile& regs,
   }
   for (uint32_t bitmap_index = 0; bitmap_index < 4; ++bitmap_index) {
     uint64_t bitmap = map.float_bitmap[bitmap_index];
-    uint32_t constant_index;
-    while (xe::bit_scan_forward(bitmap, &constant_index)) {
-      bitmap = xe::clear_lowest_bit(bitmap);
-      std::memcpy(
-          destination_bytes,
-          &regs[register_base + (bitmap_index << 8) + (constant_index << 2)],
-          4 * sizeof(float));
-      destination_bytes += 4 * sizeof(float);
+    if (!bitmap) {
+      continue;
+    }
+    const uint32_t bank_base = register_base + (bitmap_index << 8);
+    if (bitmap == ~uint64_t(0)) {
+      std::memcpy(destination_bytes, &regs[bank_base], 64 * 4 * sizeof(float));
+      destination_bytes += 64 * 4 * sizeof(float);
+      continue;
+    }
+    while (bitmap) {
+      const uint32_t start = uint32_t(__builtin_ctzll(bitmap));
+      const uint64_t shifted = bitmap >> start;
+      const uint32_t run = shifted == ~uint64_t(0)
+                               ? (64u - start)
+                               : uint32_t(__builtin_ctzll(~shifted));
+      const size_t bytes = size_t(run) * 4 * sizeof(float);
+      std::memcpy(destination_bytes, &regs[bank_base + (start << 2)], bytes);
+      destination_bytes += bytes;
+      if (start + run >= 64u) {
+        break;
+      }
+      bitmap &= ~(((uint64_t(1) << run) - 1u) << start);
     }
   }
   return true;

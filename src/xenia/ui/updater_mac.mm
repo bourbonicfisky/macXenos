@@ -53,7 +53,13 @@ namespace ui {
 namespace {
 id<XeSparkleUpdaterController> updater_controller = nil;
 bool start_attempted = false;
+bool portable_inside_bundle = false;
 }  // namespace
+
+void SetMacUpdaterPortableInsideBundle(bool inside_bundle) {
+  portable_inside_bundle = inside_bundle;
+  ApplyMacUpdaterSettings();
+}
 
 bool StartMacUpdater() {
   if (start_attempted) {
@@ -94,8 +100,10 @@ bool StartMacUpdater() {
   ApplyMacUpdaterSettings();
   [updater_controller startUpdater];
   // "launch" is not a Sparkle schedule: a quiet check now, which shows
-  // nothing unless an update is found.
-  if (cvars::check_for_updates_asked && cvars::check_for_updates == "launch") {
+  // nothing unless an update is found. Suppressed when portable storage lives
+  // inside the .app bundle so Sparkle does not wipe it on install.
+  if (!portable_inside_bundle && cvars::check_for_updates_asked &&
+      cvars::check_for_updates == "launch") {
     [updater_controller.updater checkForUpdatesInBackground];
   }
   XELOGI("Updater: Sparkle {} started, feed {}, checks {}",
@@ -110,6 +118,21 @@ bool StartMacUpdater() {
 bool IsMacUpdaterAvailable() { return updater_controller != nil; }
 
 void CheckForMacUpdates() {
+  if (portable_inside_bundle) {
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleWarning;
+    alert.messageText = @"Move portable files outside macXenos.app first";
+    alert.informativeText =
+        @"macXenos found portable.txt inside macXenos.app/Contents/MacOS/. "
+        @"Installing an automatic update replaces the entire macXenos.app "
+        @"bundle and would delete any config or data stored inside it.\n\n"
+        @"Move portable.txt, macXenos.config.toml, and your portable folders "
+        @"next to macXenos.app (in the same folder as the app), relaunch, and "
+        @"then check for updates again.";
+    [alert addButtonWithTitle:@"OK"];
+    [alert runModal];
+    return;
+  }
   if (!StartMacUpdater()) {
     return;
   }
@@ -117,13 +140,17 @@ void CheckForMacUpdates() {
 }
 
 void CheckForMacUpdatesInBackground() {
-  if (updater_controller) {
+  if (updater_controller && !portable_inside_bundle) {
     [updater_controller.updater checkForUpdatesInBackground];
   }
 }
 
 void ApplyMacUpdaterSettings() {
   if (!updater_controller) {
+    return;
+  }
+  if (portable_inside_bundle) {
+    updater_controller.updater.automaticallyChecksForUpdates = NO;
     return;
   }
   // weekly / monthly are Sparkle's own schedule; launch and never turn it off

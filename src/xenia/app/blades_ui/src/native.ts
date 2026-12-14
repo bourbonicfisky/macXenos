@@ -65,6 +65,27 @@ export type RecentTitle = {
   achievements?: { unlocked: number; total: number; score: number; maxScore: number };
   /** Which disc of a multi-disc game this is; 0 (or absent) for one disc. */
   disc?: number;
+  /** 8-hex-digit title ID when known. */
+  titleId?: string;
+  /** Count of installed DLC packages (00000002) for this title. */
+  dlcCount?: number;
+  /** Count of installed Title Updates (000B0000) for this title. */
+  updateCount?: number;
+};
+
+export type InstalledContentKind = "dlc" | "update";
+
+export type InstalledContentItem = {
+  xuid: string;
+  titleId: string;
+  titleName: string;
+  icon: string;
+  kind: InstalledContentKind;
+  contentType: string;
+  fileName: string;
+  name: string;
+  bytes: number;
+  path: string;
 };
 
 /** The folders the app looks in for games (game_library.h). */
@@ -193,6 +214,8 @@ export type NativeState = {
   /** Every game in the game folders and every game played here, once each,
       in no particular order (All Games sorts them). Never played: 0. */
   allGames: RecentTitle[];
+  /** Installed DLC (00000002) and Title Updates (000B0000) under content_root. */
+  installedContent: InstalledContentItem[];
   gameFolders: GameFolders;
   musicPlayer: MusicPlayer;
   audioOutputs: AudioOutput[];
@@ -239,6 +262,9 @@ export type NativeMessage =
   | { op: "launch"; path: string }
   | { op: "openGame" }
   | { op: "installContent" }
+  | { op: "installedContentReveal"; xuid: string; titleId: string; contentType: string; fileName: string }
+  | { op: "installedContentDelete"; xuid: string; titleId: string; contentType: string; fileName: string }
+  | { op: "installedContentRefresh" }
   | { op: "stopGame" }
   | { op: "music"; id: "pause" | "resume" | "next" | "previous" | "volume"; value?: number }
   | { op: "profileCreate"; gamertag: string }
@@ -380,6 +406,7 @@ function emptyState(): NativeState {
     timeScalar: 1,
     recentTitles: [],
     allGames: [],
+    installedContent: [],
     gameFolders: { folders: [], scanning: false, found: 0, checked: 0, total: 0 },
     musicPlayer: { available: false, state: "idle", volume: 1 },
     audioOutputs: [],

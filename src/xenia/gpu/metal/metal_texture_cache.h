@@ -301,12 +301,6 @@ class MetalTextureCache {
   // views into the same pools this drains.
   void ClearCache();
 
-  // Diagnostic (XE_METAL_TEX_STALE_VERIFY=<swaps>): hashes each cached
-  // entry's guest pages and reports any page that changed since the previous
-  // scan while the same texture stayed cached -- a CPU write the watch never
-  // reported. Called at a swap on the GPU thread.
-  void VerifyCachedAgainstGuest(uint64_t swap);
-
   // Cache-clear step: release the resolve-snapshot bridges that are DERIVED,
   // and report (destination base, snapshot texture) for each so the
   // render-target cache can release exactly the texture THIS bridge named.
@@ -654,13 +648,6 @@ class MetalTextureCache {
                          uint32_t mip_bytes) const;
   void ParkEvictedEntry(uint64_t key, const Entry& entry);
   void DropParked(uint64_t key);
-  // VerifyCachedAgainstGuest: per-host-page hashes from the previous scan.
-  struct StaleVerifyRecord {
-    void* texture;
-    std::vector<uint64_t> page_hashes;
-  };
-  std::unordered_map<uint64_t, StaleVerifyRecord> stale_verify_;
-  uint64_t stale_verify_hits_ = 0;
   // Census (XE_METAL_UNTILE_TIMING=1): revalidation outcomes since the last
   // report and the watch ranges that evicted entries
   // (base<<32|len -> calls, evicted).
@@ -875,6 +862,13 @@ class MetalTextureCache {
   // cannot serve without applying the fetch constant's swizzle.
   uint32_t GetTextureSlotUnswizzledNull(
       const xenos::xe_gpu_texture_fetch_t& fetch, bool is_signed);
+  struct TextureUploadParams;
+  void LogNullTextureFetch(const xenos::xe_gpu_texture_fetch_t& fetch,
+                           const char* reason);
+  bool TryServeResolvedBridge(const xenos::xe_gpu_texture_fetch_t& fetch,
+                              bool is_signed, uint32_t* slot_out);
+  uint32_t TryLookupCachedTexture(const TextureUploadParams& params);
+  uint32_t UntileAndUploadTexture(const TextureUploadParams& params);
   // Views of the null texture with the fetch swizzle's constant-one channels
   // applied, keyed by the normalized swizzle (constant channels only). They
   // hold no guest content, so they live as long as the cache.

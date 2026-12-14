@@ -473,184 +473,58 @@ inline std::atomic<bool>& SharedTextureBcSupported() {
   return supported;
 }
 
-// Mipped 4:4:4:4 keys take the RGBA4 -> RGBA8 expansion (non-Apple GPUs):
-// on three Red Dead traces it is pixel-identical to the ABGR4 route, while the
-// legacy CPU decode (base level only) differs by up to 139. An earlier
-// level-1 mismatch against guest memory was a bad oracle, not the shader.
-// XE_METAL_RGBA4_EXPAND_MIPS=0 returns mipped keys to the legacy decode.
-inline bool SharedRgba4ExpandMipsEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_RGBA4_EXPAND_MIPS");
-    return !(v && v[0] == '0');
-  }();
-  return s_enabled;
-}
-
 inline std::atomic<bool>& SharedTexturePacked16Supported() {
   static std::atomic<bool> supported{true};
   return supported;
-}
-
-// XE_METAL_TEX_ROUTE_FORMATS=0 restricts the table to the originally promoted
-// RGBA8 class (exact rollback of the stage-1 widening).
-inline bool SharedTextureRouteFormatsWidened() {
-  static const bool s_widened = [] {
-    const char* v = std::getenv("XE_METAL_TEX_ROUTE_FORMATS");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_widened;
 }
 
 inline const SharedTextureFormatEntry* FindSharedTextureFormatUncached(
     xenos::TextureFormat format) {
   // The texture KEY carries the base format (TextureCache::GetBaseFormat:
   // k_11_11_10_AS_16_16_16_16 -> k_11_11_10) while the fetch constant carries
-  // the AS variant; both must resolve to the same entry, or the fetch is
-  // route-eligible but the key never gets a texture (Tomb Raider's HDR
-  // pyramid: UNSERVED why=no-texture, 10 RAM drains a frame).
+  // the AS variant; both must resolve to the same entry.
   if (format == xenos::TextureFormat::k_11_11_10_AS_16_16_16_16) {
     format = xenos::TextureFormat::k_11_11_10;
   } else if (format == xenos::TextureFormat::k_10_11_11_AS_16_16_16_16) {
     format = xenos::TextureFormat::k_10_11_11;
   } else if (format == xenos::TextureFormat::k_8_A ||
              format == xenos::TextureFormat::k_8_B) {
-    // The same base-format mapping as the shared TextureCache::GetBaseFormat
-    // (the key carries k_8; D3D12 serves these through the k_8 host format).
     format = xenos::TextureFormat::k_8;
   } else if (format == xenos::TextureFormat::k_8_8_8_8_A) {
     format = xenos::TextureFormat::k_8_8_8_8;
   }
+  const bool packed16 =
+      SharedTexturePacked16Supported().load(std::memory_order_relaxed);
+  const bool bc_supported =
+      SharedTextureBcSupported().load(std::memory_order_relaxed);
   size_t count = 0;
   const SharedTextureFormatEntry* table = SharedTextureFormatTable(&count);
   for (size_t i = 0; i < count; ++i) {
     if (table[i].format != format) {
       continue;
     }
-    if (!table[i].direct && !SharedTextureRouteFormatsWidened()) {
-      return nullptr;
-    }
-    if (table[i].format == xenos::TextureFormat::k_11_11_10 ||
-        table[i].format == xenos::TextureFormat::k_10_11_11) {
-      static const bool s_1110 = [] {
-        const char* v = std::getenv("XE_METAL_TEX_ROUTE_1110");
-        return !(v && v[0] == '0' && !v[1]);
-      }();
-      if (!s_1110) {
-        return nullptr;
-      }
-    }
     if (table[i].format == xenos::TextureFormat::k_4_4_4_4) {
-      static const bool s_4444 = [] {
-        const char* v = std::getenv("XE_METAL_TEX_ROUTE_4444");
-        return !(v && v[0] == '0' && !v[1]);
-      }();
-      if (!s_4444) {
-        return nullptr;
-      }
       // ABGR4Unorm with packed16, the RGBA8 expansion entry without.
-      const bool packed16 =
-          SharedTexturePacked16Supported().load(std::memory_order_relaxed);
       const bool expands =
           table[i].load_shader == SharedLoadFamily::k16bpbRgba4ToRgba8;
       if (packed16 == expands) {
         continue;
       }
-    }
-    if (table[i].format == xenos::TextureFormat::k_1_5_5_5) {
-      if (!GetMetalEnvFlags().tex_1555) {
-        return nullptr;
-      }
-      // BGR5A1Unorm with packed16, the RGBA8 expansion entry without.
-      const bool packed16 =
-          SharedTexturePacked16Supported().load(std::memory_order_relaxed);
+    } else if (table[i].format == xenos::TextureFormat::k_1_5_5_5 ||
+               table[i].format == xenos::TextureFormat::k_5_6_5) {
+      // Native packed16 entry when supported, RGBA8 expansion otherwise.
       const bool native = table[i].load_shader == SharedLoadFamily::k16bpb;
       if (packed16 != native) {
         continue;
       }
-    }
-    if (table[i].format == xenos::TextureFormat::k_6_5_5) {
-      static const bool s_655 = [] {
-        const char* v = std::getenv("XE_METAL_TEX_655");
-        return !(v && v[0] == '0' && !v[1]);
-      }();
-      if (!s_655 ||
-          !SharedTexturePacked16Supported().load(std::memory_order_relaxed)) {
+    } else if (table[i].format == xenos::TextureFormat::k_6_5_5 ||
+               table[i].format == xenos::TextureFormat::k_DXT3A_AS_1_1_1_1) {
+      if (!packed16) {
         return nullptr;
       }
     }
-    if (table[i].format == xenos::TextureFormat::k_DXT3A_AS_1_1_1_1) {
-      static const bool s_dxt3a1111 = [] {
-        const char* v = std::getenv("XE_METAL_TEX_DXT3A1111");
-        return !(v && v[0] == '0' && !v[1]);
-      }();
-      if (!s_dxt3a1111 ||
-          !SharedTexturePacked16Supported().load(std::memory_order_relaxed)) {
-        return nullptr;
-      }
-    }
-    if (IsSharedTexture422Format(table[i].format)) {
-      static const bool s_422 = [] {
-        const char* v = std::getenv("XE_METAL_TEX_422");
-        return !(v && v[0] == '0' && !v[1]);
-      }();
-      if (!s_422) {
-        return nullptr;
-      }
-    }
-    if (table[i].format == xenos::TextureFormat::k_CTX1) {
-      static const bool s_ctx1 = [] {
-        const char* v = std::getenv("XE_METAL_TEX_ROUTE_CTX1");
-        return !(v && v[0] == '0' && !v[1]);
-      }();
-      if (!s_ctx1) {
-        return nullptr;
-      }
-    }
-    if (table[i].format == xenos::TextureFormat::k_DXT3A) {
-      static const bool s_dxt3a = [] {
-        const char* v = std::getenv("XE_METAL_TEX_ROUTE_DXT3A");
-        return !(v && v[0] == '0' && !v[1]);
-      }();
-      if (!s_dxt3a) {
-        return nullptr;
-      }
-    }
-    if (table[i].format == xenos::TextureFormat::k_5_6_5) {
-      static const bool s_565 = [] {
-        const char* v = std::getenv("XE_METAL_TEX_ROUTE_565");
-        return !(v && v[0] == '0' && !v[1]);
-      }();
-      if (!s_565) {
-        return nullptr;
-      }
-      // Two 5:6:5 entries: the native B5G6R5 one with packed16, the RGBA8
-      // expansion without.
-      const bool packed16 =
-          SharedTexturePacked16Supported().load(std::memory_order_relaxed);
-      const bool native = table[i].load_shader == SharedLoadFamily::k16bpb;
-      if (packed16 != native) {
-        continue;
-      }
-    }
-    if (table[i].load_shader == SharedLoadFamily::kDepthUnormToR32 ||
-        table[i].load_shader == SharedLoadFamily::kDepthFloatToR32) {
-      static const bool s_depth = [] {
-        const char* v = std::getenv("XE_METAL_TEX_ROUTE_DEPTH");
-        return !(v && v[0] == '0' && !v[1]);
-      }();
-      if (!s_depth) {
-        return nullptr;
-      }
-    }
-    if (SharedTextureHostIsBc(table[i])) {
-      static const bool s_bc = [] {
-        const char* v = std::getenv("XE_METAL_TEX_ROUTE_BC");
-        return !(v && v[0] == '0' && !v[1]);
-      }();
-      if (!s_bc ||
-          !SharedTextureBcSupported().load(std::memory_order_relaxed)) {
-        return nullptr;
-      }
+    if (SharedTextureHostIsBc(table[i]) && !bc_supported) {
+      return nullptr;
     }
     return &table[i];
   }

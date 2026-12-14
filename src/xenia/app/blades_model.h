@@ -15,6 +15,9 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <vector>
+
+#include "xenia/app/installed_content.h"
 
 namespace xe {
 namespace app {
@@ -62,6 +65,10 @@ class BladesModel {
   // so launching a title needs a process re-exec to pick it up.
   bool HasRestartRequiredSettingChanges() const;
 
+  // Drops the cached scan of content_root so the next BuildStateJson rescans
+  // installed DLC and title updates.
+  void InvalidateInstalledContent() { installed_content_loaded_ = false; }
+
  private:
   // The games the signed-in profiles have played: their title IDs by
   // lower-case name (for history recorded before IDs were kept) and the first
@@ -108,11 +115,15 @@ class BladesModel {
   void SetProfilePicture(uint64_t xuid, const std::string& picture);
   void LoadProfileStats();
   void SaveProfileStats();
+  const std::vector<InstalledContentItem>& EnsureInstalledContent();
+
   std::map<uint64_t, ProfileStats> profile_stats_;
   // The gamer-picture download's progress last sent to the page, in tenths
   // of a percent, so Poll pushes as it moves.
   int gamer_pictures_progress_sent_ = -1;
   bool profile_stats_loaded_ = false;
+  bool installed_content_loaded_ = false;
+  std::vector<InstalledContentItem> installed_content_;
 
   EmulatorWindow& window_;
   // Each setting's saved form when Preferences first opened, so the page can

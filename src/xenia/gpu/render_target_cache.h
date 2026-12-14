@@ -48,8 +48,14 @@ class RenderTargetCache {
  public:
   // See draw_extent_y_scale_ (MSAA fast-clear fold in the Metal backend).
   void SetDrawExtentYScale(uint32_t scale) {
-    draw_extent_y_scale_ = scale ? scale : 1;
+    const uint32_t next = scale ? scale : 1;
+    if (draw_extent_y_scale_ != next) {
+      draw_extent_y_scale_ = next;
+      ++state_generation_;
+    }
   }
+  uint32_t draw_extent_y_scale() const { return draw_extent_y_scale_; }
+  uint64_t state_generation() const { return state_generation_; }
   // High-level emulation logic implementation path.
   enum class Path {
     // Approximate method using conventional host render targets and copying
@@ -612,6 +618,7 @@ class RenderTargetCache {
 
   void ResetAccumulatedRenderTargets() {
     are_accumulated_render_targets_valid_ = false;
+    ++state_generation_;
   }
   RenderTarget* const* last_update_accumulated_render_targets() const {
     assert_true(GetPath() == Path::kHostRenderTargets);
@@ -946,6 +953,7 @@ class RenderTargetCache {
   // last_update_accumulated_render_targets_ - it's not beneficial or even
   // incorrect to keep the previously bound render targets.
   bool are_accumulated_render_targets_valid_ = false;
+  uint64_t state_generation_ = 1;
   // After an update (for simplicity, even an unsuccessful update invalidates
   // this), contains needed ownership transfer sources for each of the current
   // render targets. They are reordered so for one source, all transfers are

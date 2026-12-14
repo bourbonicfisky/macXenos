@@ -113,6 +113,7 @@ if(APPLE)
     # texture_info_formats.cc. Both are lean (pure math + the format table).
     ${PROJECT_SOURCE_DIR}/src/xenia/gpu/texture_util.cc
     ${PROJECT_SOURCE_DIR}/src/xenia/gpu/texture_info_formats.cc
+    ${PROJECT_SOURCE_DIR}/src/xenia/gpu/metal/metal_edram_msl.cc
     ${PROJECT_SOURCE_DIR}/src/xenia/gpu/metal/metal_pipeline_storage.mm
     # DXIL artifact store (task 2.2). Device-free, but it lives in a .mm
     # because it shares the pipeline storage's atomic-publish helper; its test

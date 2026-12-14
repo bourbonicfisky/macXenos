@@ -59,6 +59,7 @@ class MacWindow : public Window {
   void HandleResize();
   void HandleNativeClose();
   void HandleFocus(bool has_focus);
+  void HandleNativeFullscreenChange(bool is_fullscreen);
 
   // Called by the content NSView on keyDown:/keyUp:. ns_event is an opaque
   // NSEvent* (this header is included from plain C++ too). Translates the native

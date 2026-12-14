@@ -268,6 +268,51 @@ TEST_CASE("Saves: a destination that cannot be written fails and keeps them",
           "save");
 }
 
+TEST_CASE("Portable mode: .app bundle prefers portable.txt next to bundle",
+          "[storage_migration][portable]") {
+  Scratch s;
+  const fs::path bundle_dir = s.root / "PortableFolder";
+  const fs::path macos_dir =
+      bundle_dir / "macXenos.app" / "Contents" / "MacOS";
+  fs::create_directories(macos_dir);
+
+  REQUIRE(GetMacAppBundleParent(macos_dir) == bundle_dir);
+  REQUIRE(GetMacAppBundleParent(s.root / "bare_bin").empty());
+
+  // Neither portable.txt nor --portable -> not portable.
+  auto r = ResolveMacPortableStorageRoot(macos_dir, false);
+  REQUIRE_FALSE(r.is_portable);
+
+  // --portable inside .app bundle resolves to parent next to .app, not MacOS/.
+  r = ResolveMacPortableStorageRoot(macos_dir, true);
+  REQUIRE(r.is_portable);
+  REQUIRE_FALSE(r.inside_app_bundle);
+  REQUIRE(r.storage_root == bundle_dir);
+
+  // Legacy portable.txt inside Contents/MacOS/ is still honored and flagged.
+  Write(macos_dir / "portable.txt", "");
+  r = ResolveMacPortableStorageRoot(macos_dir, false);
+  REQUIRE(r.is_portable);
+  REQUIRE(r.inside_app_bundle);
+  REQUIRE(r.storage_root == macos_dir);
+
+  // portable.txt next to macXenos.app takes precedence over legacy inside one.
+  Write(bundle_dir / "portable.txt", "");
+  r = ResolveMacPortableStorageRoot(macos_dir, false);
+  REQUIRE(r.is_portable);
+  REQUIRE_FALSE(r.inside_app_bundle);
+  REQUIRE(r.storage_root == bundle_dir);
+
+  // Bare executable keeps portable.txt in its own directory.
+  const fs::path bare_dir = s.root / "dev_bin";
+  fs::create_directories(bare_dir);
+  Write(bare_dir / "portable.txt", "");
+  r = ResolveMacPortableStorageRoot(bare_dir, false);
+  REQUIRE(r.is_portable);
+  REQUIRE_FALSE(r.inside_app_bundle);
+  REQUIRE(r.storage_root == bare_dir);
+}
+
 }  // namespace test
 }  // namespace app
 }  // namespace xe

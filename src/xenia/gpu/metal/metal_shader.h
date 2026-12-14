@@ -91,22 +91,78 @@ class MetalShader : public DxbcShader {
              std::memcmp(info, other.info, sizeof(info)) == 0;
     }
   };
-  // Returns the 1-based index of `pattern`, adding it while the table has
-  // room (15), else 0 (fully dynamic translation). Patterns are stable per
-  // material, so a shader sees few.
-  uint32_t FindOrAddFetchPattern(const FetchPattern& pattern) {
-    for (size_t i = 0; i < fetch_patterns_.size(); ++i) {
-      if (fetch_patterns_[i] == pattern) {
+  static uint64_t HashFetchPatternActive(uint32_t fetch_mask,
+                                         const FetchStaticInfo* info) {
+    uint64_t h = (0xcbf29ce484222325ull ^ uint64_t(fetch_mask)) *
+                 0x100000001b3ull;
+    uint32_t bits = fetch_mask;
+    uint32_t slot;
+    while (xe::bit_scan_forward(bits, &slot)) {
+      bits = xe::clear_lowest_bit(bits);
+      const FetchStaticInfo& s = info[slot];
+      const uint64_t packed =
+          (uint64_t(s.integer_scale_bits) << 16) |
+          (uint64_t(uint8_t(s.exp_adjust)) << 8) |
+          uint64_t(s.swizzled_signs);
+      h = (h ^ packed) * 0x100000001b3ull;
+    }
+    return h;
+  }
+  static bool FetchPatternActiveEquals(const FetchPattern& stored,
+                                       uint32_t fetch_mask,
+                                       const FetchStaticInfo* info) {
+    if (stored.fetch_mask != fetch_mask) {
+      return false;
+    }
+    uint32_t bits = fetch_mask;
+    uint32_t slot;
+    while (xe::bit_scan_forward(bits, &slot)) {
+      bits = xe::clear_lowest_bit(bits);
+      const FetchStaticInfo& a = stored.info[slot];
+      const FetchStaticInfo& b = info[slot];
+      if (a.swizzled_signs != b.swizzled_signs ||
+          a.exp_adjust != b.exp_adjust ||
+          a.integer_scale_bits != b.integer_scale_bits) {
+        return false;
+      }
+    }
+    return true;
+  }
+  // Fast draw-path lookup: hashes and compares only the bits in `fetch_mask`
+  // directly from `info[32]`, avoiding a 256-byte zero-fill and up to 15 full
+  // memcmps per draw (especially when the 15-entry table is full).
+  uint32_t FindOrAddFetchPatternActive(uint32_t fetch_mask,
+                                       const FetchStaticInfo* info) {
+    const uint64_t h = HashFetchPatternActive(fetch_mask, info);
+    const size_t n = fetch_patterns_.size();
+    for (size_t i = 0; i < n; ++i) {
+      if (fetch_pattern_hashes_[i] == h &&
+          FetchPatternActiveEquals(fetch_patterns_[i], fetch_mask, info)) {
         return uint32_t(i + 1);
       }
     }
-    if (fetch_patterns_.size() >= 15) {
+    if (n >= 15) {
       return 0;
     }
     // Never reallocates: translations read entries from other threads.
     fetch_patterns_.reserve(15);
-    fetch_patterns_.push_back(pattern);
+    FetchPattern fp = {};
+    fp.fetch_mask = fetch_mask;
+    uint32_t bits = fetch_mask;
+    uint32_t slot;
+    while (xe::bit_scan_forward(bits, &slot)) {
+      bits = xe::clear_lowest_bit(bits);
+      fp.info[slot] = info[slot];
+    }
+    fetch_pattern_hashes_[n] = h;
+    fetch_patterns_.push_back(fp);
     return uint32_t(fetch_patterns_.size());
+  }
+  // Returns the 1-based index of `pattern`, adding it while the table has
+  // room (15), else 0 (fully dynamic translation). Patterns are stable per
+  // material, so a shader sees few.
+  uint32_t FindOrAddFetchPattern(const FetchPattern& pattern) {
+    return FindOrAddFetchPatternActive(pattern.fetch_mask, pattern.info);
   }
   // The pattern behind a 1-based index, or null.
   const FetchPattern* GetFetchPattern(uint32_t pattern_index) const {
@@ -178,6 +234,36 @@ class MetalShader : public DxbcShader {
     *out = p.info[tfetch_index];
     return true;
   }
+  uint32_t GetTextureBindingsFetchMask() {
+    if (cached_ucode_fetch_mask_valid_) {
+      return cached_ucode_fetch_mask_;
+    }
+    uint32_t mask = 0;
+    for (const auto& binding : texture_bindings()) {
+      if (binding.fetch_constant < 32) {
+        mask |= 1u << binding.fetch_constant;
+      }
+    }
+    cached_ucode_fetch_mask_ = mask;
+    cached_ucode_fetch_mask_valid_ = true;
+    return mask;
+  }
+  uint32_t GetPostTranslationTextureFetchMask() {
+    const auto& bindings = GetTextureBindingsAfterTranslation();
+    const size_t n = bindings.size();
+    if (cached_post_xlat_fetch_mask_count_ == n) {
+      return cached_post_xlat_fetch_mask_;
+    }
+    uint32_t mask = 0;
+    for (const auto& binding : bindings) {
+      if (binding.fetch_constant < 32) {
+        mask |= 1u << binding.fetch_constant;
+      }
+    }
+    cached_post_xlat_fetch_mask_ = mask;
+    cached_post_xlat_fetch_mask_count_ = n;
+    return mask;
+  }
 
  protected:
   Translation* CreateTranslationInstance(uint64_t modification) override;
@@ -185,6 +271,11 @@ class MetalShader : public DxbcShader {
  private:
   std::mutex translate_mutex_;
   std::vector<FetchPattern> fetch_patterns_;
+  uint64_t fetch_pattern_hashes_[15] = {};
+  uint32_t cached_ucode_fetch_mask_ = 0;
+  bool cached_ucode_fetch_mask_valid_ = false;
+  uint32_t cached_post_xlat_fetch_mask_ = 0;
+  size_t cached_post_xlat_fetch_mask_count_ = ~size_t(0);
 };
 
 }  // namespace metal

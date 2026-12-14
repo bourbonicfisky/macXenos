@@ -558,6 +558,7 @@ void MetalPipelineCache::Shutdown() {
     }
   }
   render_pipeline_states_.clear();
+  async_results_.clear();
   async_memo_ = {};
   // Release geometry-emulation pipelines + stage libraries (all retained void*).
   for (auto& pair : geometry_pipelines_) {
@@ -1518,20 +1519,18 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
     const uint32_t* blend_controls, uint32_t color_write_mask,
     bool stand_in_allowed, bool may_defer, void** pipeline_out,
     MetalShader::MetalTranslation** pixel_out,
-    std::shared_ptr<void>* deferred_out) {
+    std::shared_ptr<void>* deferred_out, double* waited_ms_out) {
   *pipeline_out = nullptr;
   *pixel_out = nullptr;
   deferred_out->reset();
+  if (waited_ms_out) {
+    *waited_ms_out = 0.0;
+  }
   DrainAsyncPipelines();
-  // Default on Intel/AMD only until it is measured on Apple GPUs;
-  // XE_METAL_PIPELINE_MEMO=0/1 forces it either way.
-  static const bool s_memo_enabled = [this] {
+  // Default on all GPUs; XE_METAL_PIPELINE_MEMO=0 disables.
+  static const bool s_memo_enabled = [] {
     const char* v = std::getenv("XE_METAL_PIPELINE_MEMO");
-    if (v && v[0]) {
-      return v[0] != '0';
-    }
-    id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
-    return !(device && [device supportsFamily:MTLGPUFamilyApple7]);
+    return !(v && v[0] == '0' && !v[1]);
   }();
   AsyncPipelineMemo& memo = async_memo_;
   const uint32_t sample_count = raster_key.raster_sample_count;
@@ -1574,10 +1573,21 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
       if (!it->second.key) {
         return AsyncPipelineStatus::kFailed;
       }
+      if (it->second.pipeline) {
+        *pipeline_out = it->second.pipeline;
+        *pixel_out = it->second.pixel_used;
+        if (s_memo_enabled) {
+          remember();
+        }
+        return AsyncPipelineStatus::kReady;
+      }
       AsyncPipelineStatus status =
           from_key(it->second.key, it->second.pixel_used);
-      if (s_memo_enabled && status == AsyncPipelineStatus::kReady) {
-        remember();
+      if (status == AsyncPipelineStatus::kReady) {
+        it->second.pipeline = *pipeline_out;
+        if (s_memo_enabled) {
+          remember();
+        }
       }
       return status;
     }
@@ -1586,10 +1596,19 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
   // synchronous builds) is recorded like a finished async build, so later
   // draws take the lookup above instead of hashing the key again and probing
   // three maps (GTA IV on the Mac Pro: ~0.3 ms/frame of the CP thread).
-  auto ready = [&](uint64_t key, MetalShader::MetalTranslation* pixel_used) {
-    AsyncPipelineStatus status = from_key(key, pixel_used);
+  auto ready = [&](uint64_t key, MetalShader::MetalTranslation* pixel_used,
+                   void* state = nullptr) {
+    AsyncPipelineStatus status;
+    if (state) {
+      *pipeline_out = state;
+      *pixel_out = pixel_used;
+      status = AsyncPipelineStatus::kReady;
+    } else {
+      status = from_key(key, pixel_used);
+    }
     if (s_memo_enabled && status == AsyncPipelineStatus::kReady) {
-      async_results_.emplace(async_key, AsyncPipelineResult{key, pixel_used});
+      async_results_.emplace(async_key,
+                             AsyncPipelineResult{key, pixel_used, *pipeline_out});
       remember();
     }
     return status;
@@ -1631,16 +1650,29 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
       return defer(pending->second);
     }
     // A draw that may not use a stand-in waits for the queued build.
+    const auto wait_start = waited_ms_out ? std::chrono::steady_clock::now()
+                                          : std::chrono::steady_clock::time_point();
     std::shared_ptr<AsyncPipelineJob> job = pending->second;
     {
       std::unique_lock<std::mutex> lock(async_mutex_);
       async_done_cv_.wait(lock, [&]() { return job->done; });
     }
     DrainAsyncPipelines();
+    if (waited_ms_out) {
+      *waited_ms_out = std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - wait_start)
+                           .count();
+    }
     auto it = async_results_.find(async_key);
-    return it != async_results_.end() && it->second.key
-               ? from_key(it->second.key, it->second.pixel_used)
-               : AsyncPipelineStatus::kFailed;
+    if (it != async_results_.end() && it->second.key) {
+      if (it->second.pipeline) {
+        *pipeline_out = it->second.pipeline;
+        *pixel_out = it->second.pixel_used;
+        return AsyncPipelineStatus::kReady;
+      }
+      return from_key(it->second.key, it->second.pixel_used);
+    }
+    return AsyncPipelineStatus::kFailed;
   }
   // Finished translations only: is_translated() is already true while a
   // background worker is still converting DXIL and metallib.
@@ -1657,8 +1689,9 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
           RenderPipelineKey(vertex, pixel_used, color_pixel_formats,
                             depth_pixel_format, raster_key, blend_controls,
                             color_write_mask);
-      if (render_pipeline_states_.count(key)) {
-        return ready(key, pixel_used);
+      auto state_it = render_pipeline_states_.find(key);
+      if (state_it != render_pipeline_states_.end()) {
+        return ready(key, pixel_used, state_it->second);
       }
     }
     if (stand_in_allowed) {
@@ -1675,6 +1708,8 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
   }
   // Synchronous, as GetOrCreateRenderPipelineState's callers did, or with
   // only the translation synchronous when the state may be deferred.
+  const auto sync_start = waited_ms_out ? std::chrono::steady_clock::now()
+                                        : std::chrono::steady_clock::time_point();
   if (!TranslateShader(*vertex)) {
     return AsyncPipelineStatus::kFailed;
   }
@@ -1685,8 +1720,14 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
         RenderPipelineKey(vertex, pixel_used, color_pixel_formats,
                           depth_pixel_format, raster_key, blend_controls,
                           color_write_mask);
-    if (render_pipeline_states_.count(key)) {
-      return ready(key, pixel_used);
+    auto state_it = render_pipeline_states_.find(key);
+    if (state_it != render_pipeline_states_.end()) {
+      if (waited_ms_out) {
+        *waited_ms_out = std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - sync_start)
+                             .count();
+      }
+      return ready(key, pixel_used, state_it->second);
     }
     std::shared_ptr<AsyncPipelineJob> job = new_job();
     job->deferred = true;
@@ -1700,11 +1741,21 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
       async_queue_.push_front(job);
     }
     async_queue_cv_.notify_one();
+    if (waited_ms_out) {
+      *waited_ms_out = std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - sync_start)
+                           .count();
+    }
     return defer(job);
   }
   void* state = GetOrCreateRenderPipelineState(
       vertex, pixel_used, color_pixel_formats, depth_pixel_format, raster_key,
       blend_controls, color_write_mask);
+  if (waited_ms_out) {
+    *waited_ms_out = std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - sync_start)
+                         .count();
+  }
   if (!state) {
     return AsyncPipelineStatus::kFailed;
   }
@@ -1717,7 +1768,8 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
                           color_write_mask);
     auto it = render_pipeline_states_.find(key);
     if (it != render_pipeline_states_.end() && it->second == state) {
-      async_results_.emplace(async_key, AsyncPipelineResult{key, pixel_used});
+      async_results_.emplace(async_key,
+                             AsyncPipelineResult{key, pixel_used, state});
       remember();
     }
   }
@@ -1777,23 +1829,31 @@ void MetalPipelineCache::DrainAsyncPipelines() {
       (void)list;
       job->lookup_list = nullptr;
     }
-    AsyncPipelineResult result = {0, nullptr};
+    AsyncPipelineResult result = {0, nullptr, nullptr};
     if (job->vertex_ok && desc) {
-      if (render_pipeline_states_.count(job->key)) {
+      auto existing = render_pipeline_states_.find(job->key);
+      if (existing != render_pipeline_states_.end()) {
         // Built synchronously meanwhile.
         if (job->state) {
           id<MTLRenderPipelineState> state =
               (__bridge_transfer id<MTLRenderPipelineState>)job->state;
           (void)state;
         }
-      } else if (AddRenderPipelineState(job->key, (__bridge void*)desc,
-                                        job->state)) {
-        StorePipeline(job->vertex, job->pixel_used, job->color_formats,
-                      job->depth_format, job->raster_key.raster_sample_count,
-                      job->blend_controls, job->color_write_mask);
+        job->state = nullptr;
+        result = {job->key, job->pixel_used, existing->second};
+      } else {
+        if (AddRenderPipelineState(job->key, (__bridge void*)desc,
+                                   job->state)) {
+          StorePipeline(job->vertex, job->pixel_used, job->color_formats,
+                        job->depth_format, job->raster_key.raster_sample_count,
+                        job->blend_controls, job->color_write_mask);
+        }
+        job->state = nullptr;
+        auto added = render_pipeline_states_.find(job->key);
+        result = {job->key, job->pixel_used,
+                  added != render_pipeline_states_.end() ? added->second
+                                                         : nullptr};
       }
-      job->state = nullptr;
-      result = {job->key, job->pixel_used};
     }
     async_results_[job->async_key] = result;
     async_pending_.erase(job->async_key);

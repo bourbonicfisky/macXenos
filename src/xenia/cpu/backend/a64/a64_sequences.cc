@@ -2868,7 +2868,9 @@ static inline XReg PrepareLocalBase(A64Emitter& e, uint32_t offset,
     return e.sp;
   }
   e.mov(e.x17, static_cast<uint64_t>(offset));
-  e.add(e.x17, e.sp, e.x17);
+  // ADD (extended register) is required when Rn is SP; shifted-register ADD
+  // forbids SP and throws Xbyak_aarch64::ERR_ILLEGAL_REG_IDX.
+  e.add(e.x17, e.sp, e.x17, UXTX);
   return e.x17;
 }
 static inline uint32_t PrepareLocalImm(uint32_t offset, uint32_t scale) {
