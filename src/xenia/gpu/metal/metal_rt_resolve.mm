@@ -531,21 +531,35 @@ bool MetalRenderTargetCache::ResolveColorToSnapshot(
 }
 
 bool MetalRenderTargetCache::TrySwapDirectColorResolveSnapshot(
-    uint32_t dest_base, uint32_t format, uint32_t source_x, uint32_t source_y,
-    uint32_t sample_select, bool dest_swap, bool raw_copy,
-    uint64_t dest_pixel_format, uint32_t width, uint32_t height,
-    float exp_bias_scale, uint32_t dest_int_bits, void** snap_in_out) {
+    const void* command_buffer, uint32_t dest_base, uint32_t format,
+    uint32_t source_x, uint32_t source_y, uint32_t sample_select,
+    bool dest_swap, bool raw_copy, uint64_t dest_pixel_format, uint32_t width,
+    uint32_t height, float exp_bias_scale, uint32_t dest_int_bits,
+    bool fill_half_pixel_offset, void** snap_in_out) {
   static const int s_swap_override = [] {
     const char* v = std::getenv("XE_METAL_RESOLVE_SWAP_ZERO_COPY");
     if (!v || !v[0]) return -1;
     return (v[0] == '0' && !v[1]) ? 0 : 1;
   }();
+  static const bool s_swap_swizzle = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_RESOLVE_SWAP_SWIZZLE"), true);
+  static const bool s_direct_resolve_blit_float = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_DIRECT_RESOLVE_BLIT_FLOAT"), true);
+  static const bool s_direct_resolve_blit_hpo = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_DIRECT_RESOLVE_BLIT_HPO"), true);
   const uint32_t sx = draw_resolution_scale_x();
   const uint32_t sy = draw_resolution_scale_y();
   const bool enabled =
       s_swap_override >= 0 ? (s_swap_override != 0) : (sx > 1 || sy > 1);
+  // Note: raw_copy == ResolveInfo::IsColorRawCopySafe() is TRUE when the
+  // destination is bitwise identical to EDRAM (the ideal case for zero-copy
+  // swap); it only alters shader behavior on R32Float + dest_swap (red-only).
+  const bool dest_red_only_raw =
+      raw_copy && dest_swap &&
+      dest_pixel_format == uint64_t(MTLPixelFormatR32Float);
   if (!enabled || !snap_in_out || !*snap_in_out || !direct_color_source_ ||
-      direct_color_ms_ || raw_copy || dest_swap || exp_bias_scale != 1.0f ||
+      direct_color_ms_ || dest_red_only_raw ||
+      (dest_swap && !s_swap_swizzle) || exp_bias_scale != 1.0f ||
       dest_int_bits != 0u || source_x != 0u || source_y != 0u) {
     return false;
   }
@@ -555,15 +569,35 @@ bool MetalRenderTargetCache::TrySwapDirectColorResolveSnapshot(
     // k_8_8_8_8_GAMMA resolves decode PWL gamma -> linear and cannot raw-swap.
     return false;
   }
-  if (direct_color_rt_format_ != uint32_t(storage_format) ||
-      (storage_format != xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
-       storage_format != xenos::ColorRenderTargetFormat::k_2_10_10_10 &&
-       storage_format != xenos::ColorRenderTargetFormat::k_32_FLOAT &&
-       storage_format != xenos::ColorRenderTargetFormat::k_32_32_FLOAT)) {
+  if (dest_swap &&
+      (storage_format != xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
+       dest_pixel_format != uint64_t(MTLPixelFormatRGBA8Unorm))) {
+    return false;
+  }
+  const bool swap_fmt_ok =
+      storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
+      storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
+      storage_format == xenos::ColorRenderTargetFormat::k_32_FLOAT ||
+      storage_format == xenos::ColorRenderTargetFormat::k_32_32_FLOAT ||
+      (s_direct_resolve_blit_float &&
+       (storage_format == xenos::ColorRenderTargetFormat::k_16_16_FLOAT ||
+        storage_format ==
+            xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT));
+  if (direct_color_rt_format_ != uint32_t(storage_format) || !swap_fmt_ok) {
     return false;
   }
   auto* target = static_cast<MetalRenderTarget*>(direct_color_source_);
-  if (PackFillHpoEnabled() && target->half_pixel_offset_fill_axes() != 0) {
+  uint32_t fill_hpo = 0u;
+  if (ResolveFillHpoEnabled() && (sx > 1 || sy > 1)) {
+    if (fill_half_pixel_offset) {
+      fill_hpo |= 3u;
+    }
+    if (PackFillHpoEnabled()) {
+      fill_hpo |= target->half_pixel_offset_fill_axes();
+    }
+  }
+  if ((fill_hpo & ~3u) != 0u ||
+      (fill_hpo != 0u && (!s_direct_resolve_blit_hpo || !command_buffer))) {
     return false;
   }
   const uint32_t effective_sample_select =
@@ -618,17 +652,89 @@ bool MetalRenderTargetCache::TrySwapDirectColorResolveSnapshot(
   }
   if (snapshot_retire_callback_) {
     snapshot_retire_callback_(sit->second.texture);
+    if (sit->second.bgra_view) {
+      snapshot_retire_callback_(sit->second.bgra_view);
+    }
   }
+  if (sit->second.bgra_view) {
+    deferred_texture_releases_.emplace_back(
+        MetalCommandProcessor::S7TagsOff()
+            ? 0
+            : command_processor_.CurrentEncodingSubmission(),
+        sit->second.bgra_view);
+    sit->second.bgra_view = nullptr;
+  }
+  void* old_snap_tex = sit->second.texture;
   void* old_target_tex = target->texture();
   target->SwapTexturePair(sit->second.view_2d, sit->second.texture);
+  if (old_snap_tex != sit->second.texture) {
+    snapshot_key_by_texture_.erase(old_snap_tex);
+    snapshot_key_by_texture_[sit->second.texture] = snap_key;
+  }
   if (presentable_color_rt_ == target ||
       presentable_color_target_ == old_target_tex) {
     presentable_color_target_ = target->texture();
   }
-  // Keep direct_color_texture_ pointing at old_target_tex (now retained in
-  // sit->second.view_2d) so any immediate guest-memory writeback or column
-  // assembly in this resolve still reads the rendered pixels.
-  *snap_in_out = sit->second.texture;
+  if (fill_hpo != 0u) {
+    const NSUInteger skip_x = (fill_hpo & 1u) != 0u ? (sx >> 1u) : 0u;
+    const NSUInteger skip_y = (fill_hpo & 2u) != 0u ? (sy >> 1u) : 0u;
+    if ((skip_x > 0u || skip_y > 0u) && skip_x < w_px && skip_y < h_px) {
+      // Fill origin subpixels [0, scale>>1) from (skip_x, skip_y) using
+      // strictly disjoint read and write rects in one blit encoder.
+      id<MTLTexture> swapped_tex = (__bridge id<MTLTexture>)sit->second.texture;
+      id<MTLCommandBuffer> cmd = (__bridge id<MTLCommandBuffer>)command_buffer;
+      id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+      blit.label = @"rtcache:direct-color-swap-hpo-edge-blit";
+      for (NSUInteger c = 0; c < skip_x; ++c) {
+        [blit copyFromTexture:swapped_tex
+                  sourceSlice:0
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(skip_x, skip_y, 0)
+                   sourceSize:MTLSizeMake(1, h_px - skip_y, 1)
+                    toTexture:swapped_tex
+             destinationSlice:0
+             destinationLevel:0
+            destinationOrigin:MTLOriginMake(c, skip_y, 0)];
+      }
+      for (NSUInteger r = 0; r < skip_y; ++r) {
+        [blit copyFromTexture:swapped_tex
+                  sourceSlice:0
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(skip_x, skip_y, 0)
+                   sourceSize:MTLSizeMake(w_px - skip_x, 1, 1)
+                    toTexture:swapped_tex
+             destinationSlice:0
+             destinationLevel:0
+            destinationOrigin:MTLOriginMake(skip_x, r, 0)];
+      }
+      for (NSUInteger r = 0; r < skip_y; ++r) {
+        for (NSUInteger c = 0; c < skip_x; ++c) {
+          [blit copyFromTexture:swapped_tex
+                    sourceSlice:0
+                    sourceLevel:0
+                   sourceOrigin:MTLOriginMake(skip_x, skip_y, 0)
+                     sourceSize:MTLSizeMake(1, 1, 1)
+                      toTexture:swapped_tex
+               destinationSlice:0
+               destinationLevel:0
+              destinationOrigin:MTLOriginMake(c, r, 0)];
+        }
+      }
+      [blit endEncoding];
+    }
+  }
+  sit->second.active_bgra_swizzle = dest_swap;
+  if (dest_swap) {
+    void* bgra = EnsureSnapshotBgraView(sit->second);
+    if (!bgra) {
+      sit->second.active_bgra_swizzle = false;
+      *snap_in_out = sit->second.texture;
+      return false;
+    }
+    *snap_in_out = bgra;
+  } else {
+    *snap_in_out = sit->second.texture;
+  }
   static uint64_t s_swap_hits = 0;
   ++s_swap_hits;
   if (s_swap_hits <= 8 || (s_swap_hits & 1023) == 0) {
@@ -802,7 +908,7 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
            (src_tex.pixelFormat == MTLPixelFormatRGBA8Unorm &&
             destination.pixelFormat == MTLPixelFormatBGRA8Unorm));
       const bool vrs_common_ok =
-          !direct_color_ms_ && !raw_copy && !dest_swap &&
+          !direct_color_ms_ && !dest_swap && fill_hpo == 0u &&
           exp_bias_scale == 1.0f && dest_int_bits == 0u &&
           effective_sample_select == 0u && params.dest_format == 0u &&
           storage_format != xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
@@ -903,12 +1009,32 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
     }
   }
   // 1:1 DMA blit fast path for non-MSAA same-format direct color resolves with
-  // no swizzle/bias/integer-scale: bypasses compute ALU & pack/unpack entirely.
-  // XE_METAL_DIRECT_RESOLVE_BLIT=0 rolls back.
+  // no bias/integer-scale/HPO-fill: bypasses fragment/compute ALU entirely.
+  // Supports dest_swap on RGBA8Unorm via a hardware BGRA swizzle view
+  // (XE_METAL_RESOLVE_SWAP_SWIZZLE=0 rolls back). XE_METAL_DIRECT_RESOLVE_BLIT=0
+  // rolls back the blit path.
   static const bool s_direct_resolve_blit = ParseMetalEnvironmentFlag(
       std::getenv("XE_METAL_DIRECT_RESOLVE_BLIT"), true);
   static const bool s_direct_resolve_blit_float = ParseMetalEnvironmentFlag(
       std::getenv("XE_METAL_DIRECT_RESOLVE_BLIT_FLOAT"), true);
+  static const bool s_direct_resolve_blit_hpo = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_DIRECT_RESOLVE_BLIT_HPO"), true);
+  static const bool s_swap_swizzle = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_RESOLVE_SWAP_SWIZZLE"), true);
+  Snapshot* snap_entry = nullptr;
+  {
+    auto kit = snapshot_key_by_texture_.find(dest_snapshot);
+    if (kit != snapshot_key_by_texture_.end()) {
+      auto sit = resolve_snapshots_.find(kit->second);
+      if (sit != resolve_snapshots_.end() &&
+          sit->second.texture == dest_snapshot) {
+        snap_entry = &sit->second;
+      }
+    }
+  }
+  const bool full_snapshot_cover =
+      dest_x_offset == 0u && dest_y_offset == 0u &&
+      clipped_width == guest_dest_width && clipped_height == guest_dest_height;
   const bool blit_fmt_ok =
       storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
       storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
@@ -918,9 +1044,24 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
        (storage_format == xenos::ColorRenderTargetFormat::k_16_16_FLOAT ||
         storage_format ==
             xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT));
+  const bool blit_swizzle_ok =
+      !dest_swap
+          ? (!snap_entry || full_snapshot_cover ||
+             !snap_entry->active_bgra_swizzle)
+          : (s_swap_swizzle && snap_entry != nullptr &&
+             storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
+             dest_pixel_format == uint64_t(MTLPixelFormatRGBA8Unorm) &&
+             (full_snapshot_cover || snap_entry->active_bgra_swizzle));
+  const bool blit_hpo_ok =
+      fill_hpo == 0u || (s_direct_resolve_blit_hpo && (fill_hpo & ~3u) == 0u);
+  const bool blit_dest_fmt_ok =
+      params.dest_format == 0u ||
+      (params.dest_format == uint32_t(xenos::ColorFormat::k_2_10_10_10) &&
+       storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10);
   if (s_direct_resolve_blit && !is_depth && direct_color_source_ &&
-      !direct_color_ms_ && !raw_copy && !dest_swap && exp_bias_scale == 1.0f &&
-      dest_int_bits == 0u && effective_sample_select == 0u &&
+      !direct_color_ms_ && blit_swizzle_ok && blit_hpo_ok &&
+      exp_bias_scale == 1.0f && dest_int_bits == 0u &&
+      effective_sample_select == 0u && blit_dest_fmt_ok &&
       direct_color_rt_format_ == uint32_t(storage_format) && blit_fmt_ok) {
     // Use the RT's original storage texture (not the raw-uint sync view) so
     // float formats (16F/32F) match destination.pixelFormat for hardware DMA.
@@ -932,25 +1073,85 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
     const NSUInteger dst_y_px = NSUInteger(dest_y_offset) * sy;
     const NSUInteger w_px = NSUInteger(clipped_width) * sx;
     const NSUInteger h_px = NSUInteger(clipped_height) * sy;
+    const NSUInteger hpo_x = NSUInteger(sx >> 1u);
+    const NSUInteger hpo_y = NSUInteger(sy >> 1u);
+    const NSUInteger skip_x =
+        ((fill_hpo & 1u) != 0u && src_x_px < hpo_x) ? (hpo_x - src_x_px) : 0u;
+    const NSUInteger skip_y = ((fill_hpo & 2u) != 0u) ? hpo_y : 0u;
     if (src_tex && src_tex.pixelFormat == destination.pixelFormat &&
         src_tex.sampleCount == 1 && destination.sampleCount == 1 &&
+        skip_x < w_px && skip_y < h_px &&
         src_x_px + w_px <= src_tex.width &&
         src_y_px + h_px <= src_tex.height &&
         dst_x_px + w_px <= destination.width &&
-        dst_y_px + h_px <= destination.height) {
+        dst_y_px + h_px <= destination.height &&
+        (!dest_swap || EnsureSnapshotBgraView(*snap_entry) != nullptr)) {
+      if (snap_entry && full_snapshot_cover) {
+        snap_entry->active_bgra_swizzle = dest_swap;
+      }
       id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
       blit.label = @"rtcache:direct-color-resolve-blit";
       [blit copyFromTexture:src_tex
                 sourceSlice:0
                 sourceLevel:0
-               sourceOrigin:MTLOriginMake(src_x_px, src_y_px, 0)
-                 sourceSize:MTLSizeMake(w_px, h_px, 1)
+               sourceOrigin:MTLOriginMake(src_x_px + skip_x, src_y_px + skip_y,
+                                          0)
+                 sourceSize:MTLSizeMake(w_px - skip_x, h_px - skip_y, 1)
                   toTexture:destination
            destinationSlice:0
            destinationLevel:0
-          destinationOrigin:MTLOriginMake(dst_x_px, dst_y_px, 0)];
+          destinationOrigin:MTLOriginMake(dst_x_px + skip_x, dst_y_px + skip_y,
+                                          0)];
+      for (NSUInteger c = 0; c < skip_x; ++c) {
+        [blit copyFromTexture:src_tex
+                  sourceSlice:0
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(hpo_x, src_y_px + skip_y, 0)
+                   sourceSize:MTLSizeMake(1, h_px - skip_y, 1)
+                    toTexture:destination
+             destinationSlice:0
+             destinationLevel:0
+            destinationOrigin:MTLOriginMake(dst_x_px + c, dst_y_px + skip_y,
+                                            0)];
+      }
+      for (NSUInteger r = 0; r < skip_y; ++r) {
+        [blit copyFromTexture:src_tex
+                  sourceSlice:0
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(src_x_px + skip_x,
+                                            src_y_px + hpo_y, 0)
+                   sourceSize:MTLSizeMake(w_px - skip_x, 1, 1)
+                    toTexture:destination
+             destinationSlice:0
+             destinationLevel:0
+            destinationOrigin:MTLOriginMake(dst_x_px + skip_x, dst_y_px + r,
+                                            0)];
+      }
+      for (NSUInteger r = 0; r < skip_y; ++r) {
+        for (NSUInteger c = 0; c < skip_x; ++c) {
+          [blit copyFromTexture:src_tex
+                    sourceSlice:0
+                    sourceLevel:0
+                   sourceOrigin:MTLOriginMake(hpo_x, src_y_px + hpo_y, 0)
+                     sourceSize:MTLSizeMake(1, 1, 1)
+                      toTexture:destination
+               destinationSlice:0
+               destinationLevel:0
+              destinationOrigin:MTLOriginMake(dst_x_px + c, dst_y_px + r, 0)];
+        }
+      }
       [blit endEncoding];
       return true;
+    }
+  }
+  // Shader fallback (compute or fragment): reconcile active_bgra_swizzle so
+  // partial updates onto a swizzled backing texture stay channel-consistent.
+  if (snap_entry) {
+    if (full_snapshot_cover) {
+      snap_entry->active_bgra_swizzle = false;
+    } else if (snap_entry->active_bgra_swizzle && !is_depth &&
+               !params.dest_red_only) {
+      params.dest_swap = params.dest_swap ? 0u : 1u;
     }
   }
   if (destination.usage & MTLTextureUsageShaderWrite) {
@@ -1024,19 +1225,37 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
       return true;
     }
   }
-  const bool full_snapshot_cover =
-      dest_x_offset == 0u && dest_y_offset == 0u &&
-      clipped_width == guest_dest_width && clipped_height == guest_dest_height;
+  static const bool s_resolve_fast_fs = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_RESOLVE_FAST_FS"), true);
   const bool direct_color = !is_depth && direct_color_source_;
   const bool direct_depth = is_depth && direct_depth_source_;
   if (direct_color || direct_depth) {
     id<MTLRenderPipelineState> direct_fs_pipeline = nil;
+    uint32_t fs_variant = direct_color_variant_;
+    bool using_fast_fs = false;
     if (direct_color) {
+      if (s_resolve_fast_fs && (fill_hpo & ~3u) == 0u &&
+          exp_bias_scale == 1.0f && dest_int_bits == 0u &&
+          params.dest_format == 0u && !params.dest_red_only &&
+          direct_color_rt_format_ == uint32_t(storage_format)) {
+        if (direct_color_variant_ == 0u && effective_sample_select == 0u &&
+            (storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
+             storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10)) {
+          fs_variant = 8u;
+          using_fast_fs = true;
+        } else if (direct_color_variant_ == 1u &&
+                   msaa_samples == uint32_t(xenos::MsaaSamples::k4X) &&
+                   effective_sample_select == 6u &&
+                   storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8) {
+          fs_variant = 9u;
+          using_fast_fs = true;
+        }
+      }
       const uint64_t fs_key =
-          (uint64_t(direct_color_variant_) << 32u) | dest_pixel_format;
+          (uint64_t(fs_variant) << 32u) | dest_pixel_format;
       auto fit = direct_color_fs_pipelines_.find(fs_key);
       if (fit == direct_color_fs_pipelines_.end()) {
-        static constexpr const char* kDirectFsNames[8] = {
+        static constexpr const char* kDirectFsNames[10] = {
             "resolve_direct_color_fs_1x",
             "resolve_direct_color_fs_ms",
             "resolve_direct_color_fs_64_1x",
@@ -1045,6 +1264,8 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
             "resolve_direct_color_fs_raw_ms",
             "resolve_direct_color_fs_64_raw_1x",
             "resolve_direct_color_fs_64_raw_ms",
+            "resolve_direct_color_fast_1x_fs",
+            "resolve_direct_color_fast_4x_8888_fs",
         };
         id<MTLLibrary> library =
             (__bridge id<MTLLibrary>)canonical_materialize_library_;
@@ -1054,7 +1275,7 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
         desc.fragmentFunction = [library
             newFunctionWithName:[NSString
                                     stringWithUTF8String:
-                                        kDirectFsNames[direct_color_variant_]]];
+                                        kDirectFsNames[fs_variant]]];
         desc.colorAttachments[0].pixelFormat =
             (MTLPixelFormat)dest_pixel_format;
         NSError* error = nil;
@@ -1063,7 +1284,7 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
         if (!pso) {
           XELOGE("MetalRenderTargetCache: direct color FS pipeline {} failed: "
                  "{}",
-                 kDirectFsNames[direct_color_variant_],
+                 kDirectFsNames[fs_variant],
                  error ? error.localizedDescription.UTF8String : "?");
           return false;
         }
@@ -1073,12 +1294,22 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
       }
       direct_fs_pipeline = (__bridge id<MTLRenderPipelineState>)fit->second;
     } else {
+      static const bool s_resolve_fast_depth = ParseMetalEnvironmentFlag(
+          std::getenv("XE_METAL_RESOLVE_FAST_DEPTH"), true);
+      const uint32_t depth_variant =
+          direct_depth_ms_
+              ? 1u
+              : ((s_resolve_fast_depth && (fill_hpo & ~3u) == 0u) ? 2u : 0u);
       const uint64_t fs_key =
-          (uint64_t(direct_depth_ms_ ? 1u : 0u) << 32u) | dest_pixel_format;
+          (uint64_t(depth_variant) << 32u) | dest_pixel_format;
       auto fit = direct_depth_fs_pipelines_.find(fs_key);
       if (fit == direct_depth_fs_pipelines_.end()) {
-        const char* fn = direct_depth_ms_ ? "resolve_direct_depth_fs_ms"
-                                          : "resolve_direct_depth_fs_1x";
+        static constexpr const char* kDepthFsNames[3] = {
+            "resolve_direct_depth_fs_1x",
+            "resolve_direct_depth_fs_ms",
+            "resolve_direct_depth_fast_1x_fs",
+        };
+        const char* fn = kDepthFsNames[depth_variant];
         id<MTLLibrary> library =
             (__bridge id<MTLLibrary>)canonical_materialize_library_;
         MTLRenderPipelineDescriptor* desc =
@@ -1115,6 +1346,12 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
     encoder.label = direct_color ? @"rtcache:direct-color-resolve-fs"
                                  : @"rtcache:direct-depth-resolve-fs";
     [encoder setRenderPipelineState:direct_fs_pipeline];
+    if (s_resolve_fast_fs) {
+      [encoder setViewport:MTLViewport{double(dest_x_offset * sx),
+                                       double(dest_y_offset * sy),
+                                       double(clipped_width * sx),
+                                       double(clipped_height * sy), 0.0, 1.0}];
+    }
     [encoder setScissorRect:MTLScissorRect{dest_x_offset * sx,
                                            dest_y_offset * sy,
                                            clipped_width * sx,
@@ -1122,9 +1359,11 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
     if (direct_color) {
       [encoder setFragmentTexture:(__bridge id<MTLTexture>)direct_color_texture_
                           atIndex:1];
-      [encoder setFragmentBytes:&direct_color_rt_format_
-                         length:sizeof(direct_color_rt_format_)
-                        atIndex:3];
+      if (!using_fast_fs) {
+        [encoder setFragmentBytes:&direct_color_rt_format_
+                           length:sizeof(direct_color_rt_format_)
+                          atIndex:3];
+      }
     } else {
       [encoder setFragmentTexture:(__bridge id<MTLTexture>)direct_depth_texture_
                           atIndex:1];
@@ -1148,6 +1387,12 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
                            : @"rtcache:canonical-color-resolve";
   [encoder setRenderPipelineState:
                (__bridge id<MTLRenderPipelineState>)found->second];
+  if (s_resolve_fast_fs) {
+    [encoder setViewport:MTLViewport{double(dest_x_offset * sx),
+                                     double(dest_y_offset * sy),
+                                     double(clipped_width * sx),
+                                     double(clipped_height * sy), 0.0, 1.0}];
+  }
   [encoder setScissorRect:MTLScissorRect{dest_x_offset * sx, dest_y_offset * sy,
                                          clipped_width * sx,
                                          clipped_height * sy}];
@@ -1541,7 +1786,10 @@ bool MetalRenderTargetCache::ResolveCanonicalColorToBuffer(
            source_x,
            source_y,
            0u,
-           sample_select,
+           (direct_color_source_ && !direct_color_ms_ &&
+            msaa_samples >= uint32_t(xenos::MsaaSamples::k4X))
+               ? 0u
+               : sample_select,
            uint32_t(storage_format),
            uint32_t(dest_swap),
            uint32_t(dest_bpp_log2 == 0u),
@@ -4312,7 +4560,60 @@ void MetalRenderTargetCache::TrimColdSnapshotSpares(uint64_t protected_key) {
               : command_processor_.CurrentEncodingSubmission(),
           evicted.view_2d);
     }
+    if (evicted.bgra_view) {
+      if (snapshot_retire_callback_) {
+        snapshot_retire_callback_(evicted.bgra_view);
+      }
+      deferred_texture_releases_.emplace_back(
+          MetalCommandProcessor::S7TagsOff()
+              ? 0
+              : command_processor_.CurrentEncodingSubmission(),
+          evicted.bgra_view);
+    }
   }
+}
+
+void* MetalRenderTargetCache::EnsureSnapshotBgraView(Snapshot& slot) {
+  if (slot.bgra_view) {
+    return slot.bgra_view;
+  }
+  if (!slot.texture) {
+    return nullptr;
+  }
+  id<MTLTexture> base = (__bridge id<MTLTexture>)slot.texture;
+  id<MTLTexture> view = [base
+      newTextureViewWithPixelFormat:base.pixelFormat
+                        textureType:base.textureType
+                             levels:NSMakeRange(0, base.mipmapLevelCount)
+                             slices:NSMakeRange(0, base.arrayLength)
+                            swizzle:MTLTextureSwizzleChannelsMake(
+                                        MTLTextureSwizzleBlue,
+                                        MTLTextureSwizzleGreen,
+                                        MTLTextureSwizzleRed,
+                                        MTLTextureSwizzleAlpha)];
+  if (!view) {
+    return nullptr;
+  }
+  slot.bgra_view = (__bridge_retained void*)view;
+  return slot.bgra_view;
+}
+
+void* MetalRenderTargetCache::GetActiveSnapshotConsumerView(
+    void* backing_snapshot) const {
+  if (!backing_snapshot) {
+    return nullptr;
+  }
+  auto kit = snapshot_key_by_texture_.find(backing_snapshot);
+  if (kit == snapshot_key_by_texture_.end()) {
+    return backing_snapshot;
+  }
+  auto sit = resolve_snapshots_.find(kit->second);
+  if (sit != resolve_snapshots_.end() &&
+      sit->second.texture == backing_snapshot &&
+      sit->second.active_bgra_swizzle && sit->second.bgra_view) {
+    return sit->second.bgra_view;
+  }
+  return backing_snapshot;
 }
 
 void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
@@ -4344,7 +4645,9 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
           spares[i].width == width && spares[i].height == height) {
         SnapshotVariant hit = spares[i];
         if (it->second.texture) {
+          snapshot_key_by_texture_.erase(it->second.texture);
           spares[i] = SnapshotVariant{it->second.texture, it->second.view_2d,
+                                      it->second.bgra_view,
                                       it->second.width, it->second.height,
                                       it->second.pixel_format,
                                       ++snapshot_spare_use_seq_};
@@ -4353,9 +4656,12 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
         }
         it->second.texture = hit.texture;
         it->second.view_2d = hit.view_2d;
+        it->second.bgra_view = hit.bgra_view;
+        it->second.active_bgra_swizzle = false;
         it->second.width = hit.width;
         it->second.height = hit.height;
         it->second.pixel_format = hit.pixel_format;
+        snapshot_key_by_texture_[hit.texture] = snap_key;
         return it->second.texture;
       }
     }
@@ -4364,13 +4670,16 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
   if (it != resolve_snapshots_.end()) {
     preserved_spares = std::move(it->second.spares);
     if (it->second.texture) {
+      snapshot_key_by_texture_.erase(it->second.texture);
       if (s_reuse_pool) {
         preserved_spares.push_back(SnapshotVariant{
-            it->second.texture, it->second.view_2d, it->second.width,
-            it->second.height, it->second.pixel_format,
+            it->second.texture, it->second.view_2d, it->second.bgra_view,
+            it->second.width, it->second.height, it->second.pixel_format,
             ++snapshot_spare_use_seq_});
         it->second.texture = nullptr;
         it->second.view_2d = nullptr;
+        it->second.bgra_view = nullptr;
+        it->second.active_bgra_swizzle = false;
         const uint64_t host_pixels =
             uint64_t(width) * draw_resolution_scale_x() *
             uint64_t(height) * draw_resolution_scale_y();
@@ -4395,10 +4704,23 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
                     : command_processor_.CurrentEncodingSubmission(),
                 evicted.view_2d);
           }
+          if (evicted.bgra_view) {
+            if (snapshot_retire_callback_) {
+              snapshot_retire_callback_(evicted.bgra_view);
+            }
+            deferred_texture_releases_.emplace_back(
+                MetalCommandProcessor::S7TagsOff()
+                    ? 0
+                    : command_processor_.CurrentEncodingSubmission(),
+                evicted.bgra_view);
+          }
         }
       } else {
         if (snapshot_retire_callback_) {
           snapshot_retire_callback_(it->second.texture);
+          if (it->second.bgra_view) {
+            snapshot_retire_callback_(it->second.bgra_view);
+          }
         }
         deferred_texture_releases_.emplace_back(
             MetalCommandProcessor::S7TagsOff()
@@ -4413,7 +4735,16 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
               it->second.view_2d);
           it->second.view_2d = nullptr;
         }
+        if (it->second.bgra_view) {
+          deferred_texture_releases_.emplace_back(
+              MetalCommandProcessor::S7TagsOff()
+                  ? 0
+                  : command_processor_.CurrentEncodingSubmission(),
+              it->second.bgra_view);
+          it->second.bgra_view = nullptr;
+        }
         it->second.texture = nullptr;
+        it->second.active_bgra_swizzle = false;
       }
     }
   }
@@ -4455,10 +4786,13 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
   Snapshot& slot = resolve_snapshots_[snap_key];
   slot.texture = (__bridge_retained void*)texture;
   slot.view_2d = nullptr;
+  slot.bgra_view = nullptr;
+  slot.active_bgra_swizzle = false;
   slot.width = width;
   slot.height = height;
   slot.pixel_format = pixel_format;
   slot.spares = std::move(preserved_spares);
+  snapshot_key_by_texture_[slot.texture] = snap_key;
   if (s_reuse_pool && !slot.spares.empty()) {
     TrimColdSnapshotSpares(snap_key);
   }
@@ -4520,7 +4854,8 @@ uint32_t MetalRenderTargetCache::ReleaseResolveSnapshotsForBases(
     // the bridge was registered (EnsureResolveSnapshot creates a new texture
     // when a resolve needs a bigger one). Releasing then would destroy a newer
     // object the bridge never named and other consumers may still hold.
-    if (!expected_texture || it->second.texture != expected_texture) {
+    if (!expected_texture || (it->second.texture != expected_texture &&
+                              it->second.bgra_view != expected_texture)) {
       static uint32_t s_mismatch_logs = 0;
       if (s_mismatch_logs++ < 8) {
         XELOGW("MetalRenderTargetCache: cache clear skipped resolve snapshot "
@@ -4532,6 +4867,7 @@ uint32_t MetalRenderTargetCache::ReleaseResolveSnapshotsForBases(
       continue;  // NOT reported as released: the newer generation stays whole.
     }
     if (it->second.texture) {
+      snapshot_key_by_texture_.erase(it->second.texture);
       // Immediate release: the caller runs only at the quiesced clear
       // boundary, where no submission can still be reading this texture.
       id<MTLTexture> snapshot = (__bridge_transfer id<MTLTexture>)it->second.texture;
@@ -4540,6 +4876,10 @@ uint32_t MetalRenderTargetCache::ReleaseResolveSnapshotsForBases(
     if (it->second.view_2d) {
       id<MTLTexture> v2d = (__bridge_transfer id<MTLTexture>)it->second.view_2d;
       (void)v2d;
+    }
+    if (it->second.bgra_view) {
+      id<MTLTexture> bv = (__bridge_transfer id<MTLTexture>)it->second.bgra_view;
+      (void)bv;
     }
     for (auto& spare : it->second.spares) {
       if (spare.texture) {
@@ -4550,6 +4890,10 @@ uint32_t MetalRenderTargetCache::ReleaseResolveSnapshotsForBases(
       if (spare.view_2d) {
         id<MTLTexture> v2d = (__bridge_transfer id<MTLTexture>)spare.view_2d;
         (void)v2d;
+      }
+      if (spare.bgra_view) {
+        id<MTLTexture> bv = (__bridge_transfer id<MTLTexture>)spare.bgra_view;
+        (void)bv;
       }
     }
     resolve_snapshots_.erase(it);
@@ -4658,6 +5002,13 @@ uint32_t MetalRenderTargetCache::ReleaseAllResolveSnapshots() {
       (void)v2d;
       pair.second.view_2d = nullptr;
     }
+    if (pair.second.bgra_view) {
+      id<MTLTexture> bv =
+          (__bridge_transfer id<MTLTexture>)pair.second.bgra_view;
+      (void)bv;
+      pair.second.bgra_view = nullptr;
+    }
+    pair.second.active_bgra_swizzle = false;
     for (auto& spare : pair.second.spares) {
       if (spare.texture) {
         id<MTLTexture> released_spare =
@@ -4668,10 +5019,15 @@ uint32_t MetalRenderTargetCache::ReleaseAllResolveSnapshots() {
         id<MTLTexture> v2d = (__bridge_transfer id<MTLTexture>)spare.view_2d;
         (void)v2d;
       }
+      if (spare.bgra_view) {
+        id<MTLTexture> bv = (__bridge_transfer id<MTLTexture>)spare.bgra_view;
+        (void)bv;
+      }
     }
     pair.second.spares.clear();
   }
   resolve_snapshots_.clear();
+  snapshot_key_by_texture_.clear();
   return released;
 }
 
@@ -4701,7 +5057,9 @@ void* MetalRenderTargetCache::GetResolveSnapshot(uint32_t dest_base) const {
   // there is.
   auto it = resolve_snapshots_.find(uint64_t(dest_base) << 1);
   if (it != resolve_snapshots_.end() && it->second.texture) {
-    return it->second.texture;
+    return (it->second.active_bgra_swizzle && it->second.bgra_view)
+               ? it->second.bgra_view
+               : it->second.texture;
   }
   it = resolve_snapshots_.find((uint64_t(dest_base) << 1) | 1);
   return it != resolve_snapshots_.end() ? it->second.texture : nullptr;

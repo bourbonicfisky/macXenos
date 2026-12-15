@@ -2298,8 +2298,16 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
         id<MTLTexture> dst_tex = (__bridge id<MTLTexture>)dst;
         const uint32_t prefilter_mode =
             metal::MetalScaledSnapshotFitPrefilterMode();
-        if (prefilter && prefilter_mode > 0u &&
-            (draw_resolution_scale_x_ > 1u || draw_resolution_scale_y_ > 1u) &&
+        const bool src_has_swizzle =
+            src_tex.swizzle.red != MTLTextureSwizzleRed ||
+            src_tex.swizzle.green != MTLTextureSwizzleGreen ||
+            src_tex.swizzle.blue != MTLTextureSwizzleBlue ||
+            src_tex.swizzle.alpha != MTLTextureSwizzleAlpha;
+        const bool use_prefilter_shader =
+            (prefilter && prefilter_mode > 0u &&
+             (draw_resolution_scale_x_ > 1u || draw_resolution_scale_y_ > 1u)) ||
+            src_has_swizzle;
+        if (use_prefilter_shader &&
             src_tex.textureType == MTLTextureType2DArray &&
             dst_tex.textureType == MTLTextureType2DArray &&
             (dst_tex.usage & MTLTextureUsageShaderWrite)) {
@@ -2326,13 +2334,21 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
             }
           }
           if (snapshot_fit_prefilter_pso_) {
+            const bool apply_prefilter =
+                prefilter && prefilter_mode > 0u &&
+                (draw_resolution_scale_x_ > 1u ||
+                 draw_resolution_scale_y_ > 1u);
             const metal::MetalScaledSnapshotFitPrefilterParams params{
                 width,
                 height,
-                metal::MetalScaledSnapshotFitPrefilterOffset(
-                    draw_resolution_scale_x_, prefilter_mode),
-                metal::MetalScaledSnapshotFitPrefilterOffset(
-                    draw_resolution_scale_y_, prefilter_mode),
+                apply_prefilter
+                    ? metal::MetalScaledSnapshotFitPrefilterOffset(
+                          draw_resolution_scale_x_, prefilter_mode)
+                    : 0.0f,
+                apply_prefilter
+                    ? metal::MetalScaledSnapshotFitPrefilterOffset(
+                          draw_resolution_scale_y_, prefilter_mode)
+                    : 0.0f,
             };
             id<MTLComputePipelineState> pso =
                 (__bridge id<MTLComputePipelineState>)

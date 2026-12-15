@@ -1321,17 +1321,40 @@ uint32_t MetalTextureCache::GetSwizzledSnapshotSlot(
     return sv_it->second.slot;
   }
   id<MTLTexture> src = (__bridge id<MTLTexture>)source;
+  const MTLTextureSwizzleChannels src_swz = src.swizzle;
+  auto compose_swz = [&](MTLTextureSwizzle outer) -> MTLTextureSwizzle {
+    switch (outer) {
+      case MTLTextureSwizzleRed:
+        return src_swz.red;
+      case MTLTextureSwizzleGreen:
+        return src_swz.green;
+      case MTLTextureSwizzleBlue:
+        return src_swz.blue;
+      case MTLTextureSwizzleAlpha:
+        return src_swz.alpha;
+      default:
+        return outer;
+    }
+  };
   MTLTextureSwizzleChannels channels = MTLTextureSwizzleChannelsMake(
-      GuestSwizzleComponentToMetal((guest_swizzle >> 0) & 0b111),
-      GuestSwizzleComponentToMetal((guest_swizzle >> 3) & 0b111),
-      GuestSwizzleComponentToMetal((guest_swizzle >> 6) & 0b111),
-      GuestSwizzleComponentToMetal((guest_swizzle >> 9) & 0b111));
+      compose_swz(GuestSwizzleComponentToMetal((guest_swizzle >> 0) & 0b111)),
+      compose_swz(GuestSwizzleComponentToMetal((guest_swizzle >> 3) & 0b111)),
+      compose_swz(GuestSwizzleComponentToMetal((guest_swizzle >> 6) & 0b111)),
+      compose_swz(GuestSwizzleComponentToMetal((guest_swizzle >> 9) & 0b111)));
+  // Always derive from the root backing texture when `src` is itself a swizzled
+  // view (e.g. a hardware BGRA snapshot view) so `channels` is unambiguously
+  // composed once against the root storage format.
+  id<MTLTexture> root = src.parentTexture ? src.parentTexture : src;
+  const NSUInteger base_level = src.parentTexture ? src.parentRelativeLevel : 0;
+  const NSUInteger base_slice = src.parentTexture ? src.parentRelativeSlice : 0;
   id<MTLTexture> view =
-      [src newTextureViewWithPixelFormat:src.pixelFormat
-                            textureType:src.textureType
-                                 levels:NSMakeRange(0, src.mipmapLevelCount)
-                                 slices:NSMakeRange(0, src.arrayLength)
-                                swizzle:channels];
+      [root newTextureViewWithPixelFormat:src.pixelFormat
+                              textureType:src.textureType
+                                   levels:NSMakeRange(base_level,
+                                                      src.mipmapLevelCount)
+                                   slices:NSMakeRange(base_slice,
+                                                      src.arrayLength)
+                                  swizzle:channels];
   if (!view) {
     binding_allocation_failed_ = true;
     return 0;
@@ -2123,10 +2146,18 @@ uint32_t MetalTextureCache::TryLookupCachedTexture(
       // Copy: AllocateSlot may evict entries and invalidate the iterator.
       const Entry twin = twin_it->second;
       id<MTLTexture> twin_tex = (__bridge id<MTLTexture>)twin.texture;
-      id<MTLTexture> alias = twin_tex.pixelFormat == plan.host_format
-                                 ? twin_tex
-                                 : [twin_tex newTextureViewWithPixelFormat:
-                                                 plan.host_format];
+      id<MTLTexture> alias =
+          twin_tex.pixelFormat == plan.host_format
+              ? twin_tex
+              : [twin_tex
+                    newTextureViewWithPixelFormat:plan.host_format
+                                      textureType:twin_tex.textureType
+                                           levels:NSMakeRange(
+                                                      0,
+                                                      twin_tex.mipmapLevelCount)
+                                           slices:NSMakeRange(
+                                                      0, twin_tex.arrayLength)
+                                          swizzle:twin_tex.swizzle];
       if (alias) {
         uint32_t slot = AllocateSlot();
         if (slot) {

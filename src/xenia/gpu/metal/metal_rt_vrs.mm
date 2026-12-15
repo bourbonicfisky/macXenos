@@ -471,10 +471,13 @@ void MetalRenderTargetCache::PrepareRenderPassVrs(
     if (!pm.valid) continue;
     has_inpass_mat = true;
     if (pm.is_direct) {
-      RenderTarget* src_rt = FindCanonicalAttachment(pm.src_attachment);
-      if (src_rt && static_cast<MetalRenderTarget*>(src_rt)->active_vrs_map()) {
-        ensure_drained();
-        ExpandVrsRenderTarget(command_buffer, src_rt);
+      for (const auto& span : pm.direct_sources) {
+        RenderTarget* src_rt = FindCanonicalAttachment(span.src_attachment);
+        if (src_rt &&
+            static_cast<MetalRenderTarget*>(src_rt)->active_vrs_map()) {
+          ensure_drained();
+          ExpandVrsRenderTarget(command_buffer, src_rt);
+        }
       }
     }
   }

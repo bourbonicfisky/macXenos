@@ -346,10 +346,11 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // Swaps backing MTLTexture views in O(1) with zero GPU work or copy bandwidth.
   // Updates *snap_in_out to the new snapshot texture on success.
   bool TrySwapDirectColorResolveSnapshot(
-      uint32_t dest_base, uint32_t format, uint32_t source_x, uint32_t source_y,
-      uint32_t sample_select, bool dest_swap, bool raw_copy,
-      uint64_t dest_pixel_format, uint32_t width, uint32_t height,
-      float exp_bias_scale, uint32_t dest_int_bits, void** snap_in_out);
+      const void* command_buffer, uint32_t dest_base, uint32_t format,
+      uint32_t source_x, uint32_t source_y, uint32_t sample_select,
+      bool dest_swap, bool raw_copy, uint64_t dest_pixel_format, uint32_t width,
+      uint32_t height, float exp_bias_scale, uint32_t dest_int_bits,
+      bool fill_half_pixel_offset, void** snap_in_out);
   struct CanonicalScatterDest;
   // Direct colour resolve (reduce-edram-pass-traffic Lever 4, default on;
   // XE_METAL_DIRECT_COLOR_RESOLVE=0 rolls back): between Begin
@@ -549,6 +550,10 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // R32Float depth snapshots by kRawDepthSnapshotKeyFlag.
   void* EnsureRawDepthSnapshot(uint32_t base, uint32_t width, uint32_t height);
   void* GetResolveSnapshot(uint32_t dest_base) const;
+  // Returns the consumer-facing texture view for a snapshot backing texture
+  // (its hardware BGRA swizzle view when populated via a dest_swap DMA blit or
+  // zero-copy swap; otherwise `backing_snapshot` itself).
+  void* GetActiveSnapshotConsumerView(void* backing_snapshot) const;
   // The snapshot of `pixel_format` that holds `dest_base` a whole number of
   // rows below its own base: the parent a later vertical strip joins. A
   // buffer's address says nothing about what it holds: Grand Theft Auto V
@@ -1387,14 +1392,21 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   bool FlushPendingClearLoad(uint32_t slot, const void* command_buffer);
 
   // Wave 2: Pending in-pass fragment materializes (both W2.1 direct host-to-host
-  // cross-MSAA/same-format transfers and W2.2 canonical fragment materializes).
+  // transfers — single or multi-source, same or cross-domain/format — and W2.2
+  // canonical fragment materializes).
+  struct DirectSourceSpan {
+    uint64_t src_attachment = 0;
+    uint32_t start_tiles = 0;
+    uint32_t end_tiles = 0;
+    uint32_t row_start = 0;
+    uint32_t work_height = 0;
+  };
   struct PendingInPassMaterialize {
     bool valid = false;
     bool is_direct = false;
     bool is_depth = false;
     bool full_cover = false;
     uint64_t dst_attachment = 0;
-    uint64_t src_attachment = 0;
     uint32_t start_tiles = 0;
     uint32_t end_tiles = 0;
     uint32_t row_start = 0;
@@ -1402,6 +1414,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint32_t tex_width = 0;
     uint32_t tex_height = 0;
     uint32_t hl_mode = 0;
+    std::vector<DirectSourceSpan> direct_sources;
     std::vector<MetalEdramAuthorityTracker::SyncOperation> fallback_operations;
   };
   std::array<PendingInPassMaterialize, xenos::kMaxColorRenderTargets + 1>
@@ -1671,16 +1684,19 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   std::unordered_map<uint64_t, void*> resolve_copy_pipelines_;
 
   struct SnapshotVariant {
-    void* texture = nullptr;  // id<MTLTexture> (2DArray), retained.
-    void* view_2d = nullptr;  // optional id<MTLTexture> (2D view), retained.
+    void* texture = nullptr;    // id<MTLTexture> (2DArray), retained.
+    void* view_2d = nullptr;    // optional id<MTLTexture> (2D view), retained.
+    void* bgra_view = nullptr;  // optional id<MTLTexture> (BGRA swizzle view).
     uint32_t width = 0;
     uint32_t height = 0;
     uint64_t pixel_format = 0;
     uint64_t last_use_seq = 0;
   };
   struct Snapshot {
-    void* texture = nullptr;  // id<MTLTexture> (2DArray), retained.
-    void* view_2d = nullptr;  // optional id<MTLTexture> (2D view), retained.
+    void* texture = nullptr;    // id<MTLTexture> (2DArray), retained.
+    void* view_2d = nullptr;    // optional id<MTLTexture> (2D view), retained.
+    void* bgra_view = nullptr;  // optional id<MTLTexture> (BGRA swizzle view).
+    bool active_bgra_swizzle = false;
     uint32_t width = 0;
     uint32_t height = 0;
     uint64_t pixel_format = 0;
@@ -1693,6 +1709,10 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // same guest base coexist (JC2 resolves both to one base). Assembly
   // snapshots (draw resolution scaling) also carry kAssemblySnapshotKeyFlag.
   std::unordered_map<uint64_t, Snapshot> resolve_snapshots_;
+  // Reverse lookup from active Snapshot::texture (backing) -> snap_key for O(1)
+  // swizzle-state updates inside ResolveCanonicalToSnapshot.
+  std::unordered_map<void*, uint64_t> snapshot_key_by_texture_;
+  void* EnsureSnapshotBgraView(Snapshot& slot);
   // NoteSnapshotStripContinuation: snapshot key -> {width, full height}.
   std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>>
       snapshot_strip_heights_;
