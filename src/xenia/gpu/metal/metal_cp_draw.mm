@@ -128,7 +128,9 @@ inline bool RouteServiceOk(ResolvedFetchService service,
 inline uint32_t fetch_width_serve(const xenos::xe_gpu_texture_fetch_t& f) {
   switch (f.dimension) {
     case xenos::DataDimension::k1D:
-      return f.size_1d.width + 1;
+      return f.size_1d.width >= xenos::kTexture2DCubeMaxWidthHeight
+                 ? xenos::kTexture2DCubeMaxWidthHeight
+                 : (f.size_1d.width + 1);
     case xenos::DataDimension::k3D:
       return f.size_3d.width + 1;
     default:
@@ -138,6 +140,12 @@ inline uint32_t fetch_width_serve(const xenos::xe_gpu_texture_fetch_t& f) {
 inline uint32_t fetch_height_serve(const xenos::xe_gpu_texture_fetch_t& f) {
   switch (f.dimension) {
     case xenos::DataDimension::k1D:
+      if (f.size_1d.width >= xenos::kTexture2DCubeMaxWidthHeight) {
+        uint32_t total = f.size_1d.width + 1;
+        uint32_t rows = (total + xenos::kTexture2DCubeMaxWidthHeight - 1) /
+                        xenos::kTexture2DCubeMaxWidthHeight;
+        return std::min(rows, xenos::kTexture1DWideMaxRows);
+      }
       return 1;
     case xenos::DataDimension::k3D:
       return f.size_3d.height + 1;
@@ -146,6 +154,10 @@ inline uint32_t fetch_height_serve(const xenos::xe_gpu_texture_fetch_t& f) {
   }
 }
 inline uint32_t fetch_pitch_serve(const xenos::xe_gpu_texture_fetch_t& f) {
+  if (f.dimension == xenos::DataDimension::k1D &&
+      f.size_1d.width >= xenos::kTexture2DCubeMaxWidthHeight) {
+    return xenos::kTexture2DCubeMaxWidthHeight;
+  }
   uint32_t w = fetch_width_serve(f);
   return f.pitch ? (uint32_t(f.pitch) << 5) : ((w + 31u) & ~31u);
 }

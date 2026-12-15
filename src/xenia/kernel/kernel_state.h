@@ -51,6 +51,16 @@ class Processor;
 namespace xe {
 namespace kernel {
 
+class NUIController;
+namespace nui {
+class KinectMotor;
+class NuiDataStore;
+class NuiHud;
+class NuiIdentity;
+class NuiMicrophones;
+class PsCamDevice;
+}  // namespace nui
+
 constexpr fourcc_t kKernelSaveSignature = make_fourcc("KRNL");
 
 static constexpr const uint16_t kBaseKernelBuildVersion = 1888;
@@ -206,6 +216,14 @@ class KernelState {
   MicManager* mic_manager() const { return mic_manager_.get(); }
 
   XConfig* xconfig() const { return xconfig_.get(); }
+
+  NUIController* nui() const { return nui_.get(); }
+  nui::PsCamDevice* pscam_device();
+  nui::NuiDataStore* nui_data_store();
+  nui::KinectMotor* kinect_motor();
+  nui::NuiHud* nui_hud() const { return nui_hud_.get(); }
+  nui::NuiIdentity* nui_identity() const { return nui_identity_.get(); }
+  nui::NuiMicrophones* nui_microphones();
 
   std::bitset<4> GetConnectedUsers() const;
 
@@ -407,6 +425,15 @@ class KernelState {
   std::unique_ptr<XmpVolumePatch> xmp_volume_patch_;
   std::unique_ptr<XConfig> xconfig_;
   std::unique_ptr<MicManager> mic_manager_;
+  std::unique_ptr<NUIController> nui_;
+  std::mutex pscam_device_mutex_;
+  std::unique_ptr<nui::PsCamDevice> pscam_device_;
+  std::unique_ptr<nui::NuiDataStore> nui_data_store_;
+  std::unique_ptr<nui::NuiHud> nui_hud_;
+  std::unique_ptr<nui::NuiIdentity> nui_identity_;
+  std::unique_ptr<nui::NuiMicrophones> nui_microphones_;
+  bool kinect_motor_opened_ = false;
+  std::unique_ptr<nui::KinectMotor> kinect_motor_;
 
   KernelVersion kernel_version_;
 

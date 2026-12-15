@@ -14,10 +14,13 @@
 #include "xenia/base/filesystem.h"
 
 #include "xenia/base/byte_order.h"
+#include "xenia/base/cvar.h"
 #include "xenia/base/string_util.h"
 #include "xenia/xbox.h"
 
 #include <ranges>
+
+DECLARE_bool(allow_nui_initialization);
 
 namespace xe {
 namespace kernel {
@@ -54,6 +57,13 @@ void XConfig::ReadSetting(const X_CONFIG_CATEGORY category,
   std::lock_guard<xe_mutex> lock(lock_);
   std::memcpy(buffer, CategoryBase(category) + setting->block_offset,
               setting->size);
+  if (category == X_CONFIG_CATEGORY::XCONFIG_USER_CATEGORY &&
+      setting_id == XCONFIG_USER_RETAIL_FLAGS &&
+      setting->size == sizeof(uint32_t) && cvars::allow_nui_initialization) {
+    uint32_t flags = xe::load_and_swap<uint32_t>(buffer);
+    flags |= X_RETAIL_FLAGS::KinectInitialized;
+    xe::store_and_swap<uint32_t>(buffer, flags);
+  }
 }
 
 void XConfig::WriteSetting(const X_CONFIG_CATEGORY category,

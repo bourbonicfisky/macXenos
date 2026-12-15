@@ -357,6 +357,14 @@ class Emulator {
     on_launch_new_title_ = std::move(callback);
   }
 
+  using ShowGuideUICallback = std::function<bool()>;
+  const ShowGuideUICallback& on_show_guide_ui() const {
+    return on_show_guide_ui_;
+  }
+  void set_on_show_guide_ui(ShowGuideUICallback callback) {
+    on_show_guide_ui_ = std::move(callback);
+  }
+
   // A title asked to show the Achievements UI (XamShowAchievementsUI).
   // Returns true when the host UI handled it (e.g. macOS Blades dashboard).
   using ShowAchievementsUICallback = std::function<bool(uint32_t title_id)>;
@@ -451,6 +459,7 @@ class Emulator {
   threading::Fence restore_fence_;  // Fired on restore finish.
 
   LaunchNewTitleCallback on_launch_new_title_;
+  ShowGuideUICallback on_show_guide_ui_;
   ShowAchievementsUICallback on_show_achievements_ui_;
 
   std::string game_mount_path_;

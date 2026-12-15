@@ -3248,6 +3248,15 @@
 "description": "Log kernel calls with the kHighFrequency tag.",
 "changed": false
 },
+"allow_nui_initialization": {
+"name": "allow_nui_initialization",
+"category": "Kernel",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Enable Xbox 360 Kinect (NUI) camera, tilt, and identity support over USB.",
+"changed": false
+},
 "apply_title_update": {
 "name": "apply_title_update",
 "category": "Kernel",
@@ -3455,6 +3464,123 @@
 "description": "Console Type Identifier: 0 - Development Kit, 1 - Test Kit",
 "changed": false
 },
+"kinect_mirror": {
+"name": "kinect_mirror",
+"category": "Kernel",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Flip the Kinect's depth and color left to right. Titles' trackers take the sensor's own orientation: flipped, a left arm reads as a right one.",
+"changed": false
+},
+"kinect_timing_log": {
+"name": "kinect_timing_log",
+"category": "Kernel",
+"type": "path",
+"value": "",
+"defaultValue": "",
+"description": "For measuring the Kinect's delay: write when each frame passes each stage on its way to a title to this CSV file.",
+"changed": false
+},
+"kinect_playback_path": {
+"name": "kinect_playback_path",
+"category": "Kernel",
+"type": "path",
+"value": "",
+"defaultValue": "",
+"description": "Play a recording made with kinect_record_path to Kinect titles, over and over, instead of streaming from a Kinect.",
+"changed": false
+},
+"kinect_preview": {
+"name": "kinect_preview",
+"category": "Kernel",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Show a live Kinect camera and depth preview overlay.",
+"changed": false
+},
+"kinect_guide_gesture": {
+"name": "kinect_guide_gesture",
+"category": "Kernel",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Open the dashboard by holding the left arm diagonally down and the right arm at the side.",
+"changed": false
+},
+"kinect_skeleton_log": {
+"name": "kinect_skeleton_log",
+"category": "Kernel",
+"type": "path",
+"value": "",
+"defaultValue": "",
+"description": "Write the skeletons a Kinect title tracks, every frame it hands them to the system, to this CSV file: each tracked player's joints with their tracking states.",
+"changed": false
+},
+"kinect_packed_depth": {
+"name": "kinect_packed_depth",
+"category": "Kernel",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Force 11-bit packed depth delivery even when a title provides a 16-bit depth buffer. Off, format is chosen from the request's buffer size (16-bit unpacked or 11-bit packed).",
+"changed": false
+},
+"kinect_record_path": {
+"name": "kinect_record_path",
+"category": "Kernel",
+"type": "path",
+"value": "",
+"defaultValue": "",
+"description": "Record what the Kinect streams to Kinect titles to this file, for kinect_playback_path. About 22 MB a second.",
+"changed": false
+},
+"kinect_synthetic_depth": {
+"name": "kinect_synthetic_depth",
+"category": "Kernel",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Without a Kinect, stream empty depth frames to Kinect titles, for testing.",
+"changed": false
+},
+"kinect_microphone": {
+"name": "kinect_microphone",
+"category": "Kernel",
+"type": "string",
+"value": "auto",
+"defaultValue": "auto",
+"description": "What Kinect titles hear through the Kinect's microphone array: \"auto\" for the Kinect's own microphones, or the host's recording device if they can't be used; \"kinect\" or \"host\" for only one of them; \"off\" for none.",
+"changed": false
+},
+"kinect_host_microphone": {
+"name": "kinect_host_microphone",
+"category": "Kernel",
+"type": "string",
+"value": "",
+"defaultValue": "",
+"description": "The host recording device that stands in for the Kinect's microphones, by part of its name. Empty for the default one.",
+"changed": false
+},
+"kinect_audio_firmware_path": {
+"name": "kinect_audio_firmware_path",
+"category": "Kernel",
+"type": "path",
+"value": "",
+"defaultValue": "",
+"description": "The Kinect's audio firmware, which its microphones need: audios.bin, or the system package FFFE07DF00000001 it's in, from the $SystemUpdate folder of an Xbox 360 system update. Without it, that package installed with File > Install Content is used.",
+"changed": false
+},
+"kinect_microphone_gain": {
+"name": "kinect_microphone_gain",
+"category": "Kernel",
+"type": "int",
+"value": 8,
+"defaultValue": 8,
+"description": "Multiply the Kinect's microphone samples by this: they come off USB quieter than titles expect. A host recording device is used as it is.",
+"changed": false
+},
 "ignore_offset_for_ranged_allocations": {
 "name": "ignore_offset_for_ranged_allocations",
 "category": "Memory",
@@ -3590,6 +3716,15 @@
 "description": "Enable PIX.",
 "changed": false
 },
+"log_kinect": {
+"name": "log_kinect",
+"category": "Kernel",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Log the Kinect camera requests titles make, with their parameters.",
+"changed": false
+},
 "xam_privilege_require_live": {
 "name": "xam_privilege_require_live",
 "category": "XAM",
@@ -3680,6 +3815,15 @@
 "description": "Show storage device selection dialog when the game requests it.",
 "changed": false
 },
+"kinect_dialog_auto_buttons": {
+"name": "kinect_dialog_auto_buttons",
+"category": "Kernel",
+"type": "string",
+"value": "",
+"defaultValue": "",
+"description": "For testing with a Kinect recording: the button to press (0 the first) in each Kinect dialog in turn, two seconds after it opens, comma-separated. Empty leaves them to the player.",
+"changed": false
+},
 "device_selector_complete_immediately": {
 "name": "device_selector_complete_immediately",
 "category": "UI",
@@ -3714,6 +3858,15 @@
 "value": true,
 "defaultValue": true,
 "description": "Each System Link datagram carries a small macXenos tag with the game's title ID (System Link networking v2), and a copy hands a game only datagrams from the same game, as a console's per-title encryption does: different games sharing a port (Halo 3 and Halo Wars both use 1001) no longer hear each other. false: datagrams go untagged, exactly as networking v1, and every game on the network hears every other on shared ports.",
+"changed": false
+},
+"kinect_tilt": {
+"name": "kinect_tilt",
+"category": "Kernel",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Let Kinect titles tilt the sensor with its motor, as they do to find the floor and frame their players.",
 "changed": false
 },
 "xnet_resolve_own_address": {

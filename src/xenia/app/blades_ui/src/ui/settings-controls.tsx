@@ -76,6 +76,10 @@ export const NEXT_LAUNCH = new Set([
   "keyboard_mode",
   "keyboard_user_index",
   "controller_hotkeys",
+  "allow_nui_initialization",
+  "kinect_mirror",
+  "kinect_microphone",
+  "kinect_host_microphone",
   "discord"
 ]);
 

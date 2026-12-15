@@ -11,12 +11,14 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <thread>
 
 #include "xenia/apu/apu_flags.h"
 #include "xenia/apu/audio_driver.h"
 #include "xenia/apu/xma_decoder.h"
 #include "xenia/base/assert.h"
+#include "xenia/base/byte_order.h"
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
@@ -296,6 +298,10 @@ void AudioSystem::Shutdown() {
         clients_[i].callback_arg = 0;
         clients_[i].wrapped_callback_arg = 0;
         clients_[i].in_use = false;
+        {
+          std::lock_guard<std::mutex> frame_lock(last_frame_mutex_);
+          has_last_frame_[i] = false;
+        }
       }
     }
   }
@@ -334,6 +340,10 @@ X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg,
     clients_[index].callback_arg = callback_arg;
     clients_[index].wrapped_callback_arg = ptr;
     clients_[index].in_use = true;
+    {
+      std::lock_guard<std::mutex> frame_lock(last_frame_mutex_);
+      has_last_frame_[index] = false;
+    }
   }
   XELOGI("AudioSystem::RegisterClient: client {} registered successfully",
          index);
@@ -367,7 +377,32 @@ void AudioSystem::SubmitFrame(size_t index, float* samples) {
     }
     return;
   }
+  {
+    std::lock_guard<std::mutex> frame_lock(last_frame_mutex_);
+    std::memcpy(last_frames_[index].data(), samples, last_frames_[index].size());
+    has_last_frame_[index] = true;
+  }
   (clients_[index].driver)->SubmitFrame(samples);
+}
+
+void AudioSystem::CaptureLastFrame(uint8_t* out) {
+  static_assert(sizeof(last_frames_[0]) == AudioDriver::kFrameSizeMax);
+  std::array<float, AudioDriver::kFrameSamplesMax> mix = {};
+  {
+    std::lock_guard<std::mutex> frame_lock(last_frame_mutex_);
+    for (size_t c = 0; c < kMaximumClientCount; ++c) {
+      if (!has_last_frame_[c]) {
+        continue;
+      }
+      for (uint32_t i = 0; i < AudioDriver::kFrameSamplesMax; ++i) {
+        mix[i] += xe::load_and_swap<float>(last_frames_[c].data() +
+                                           i * sizeof(float));
+      }
+    }
+  }
+  for (uint32_t i = 0; i < AudioDriver::kFrameSamplesMax; ++i) {
+    xe::store_and_swap<float>(out + i * sizeof(float), mix[i]);
+  }
 }
 
 void AudioSystem::UnregisterClient(size_t index) {
@@ -388,6 +423,10 @@ void AudioSystem::UnregisterClient(size_t index) {
     clients_[index].driver = nullptr;
     clients_[index].callback = 0;
     clients_[index].callback_arg = 0;
+    {
+      std::lock_guard<std::mutex> frame_lock(last_frame_mutex_);
+      has_last_frame_[index] = false;
+    }
     clients_[index].wrapped_callback_arg = 0;
     clients_[index].in_use = false;
   }

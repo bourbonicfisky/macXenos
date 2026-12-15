@@ -185,8 +185,8 @@ TEST_CASE("The production fetch ABI revision is the current one",
   //      identical ucode now emits 2D fetch coordinates instead of scalar 1D.
   // 13 = PixelShaderModification::depth_stencil_mode widened to 3 bits for
   //      host-RT shader polygon offset (Canary cde5d85ec + 7247cf881, #48).
-  // Each boundary is pinned by its own transition case below.
-  CHECK(MetalTranslatorConfig::kFetchAbiRevision == 13);
+  // 14 = wide 1D textures used by Kinect NUI.
+  CHECK(MetalTranslatorConfig::kFetchAbiRevision == 14);
 }
 
 TEST_CASE("The revision-3 to revision-4 boundary discards, not filters",

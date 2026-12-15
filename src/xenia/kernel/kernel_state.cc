@@ -32,6 +32,13 @@
 #include <pthread.h>
 #endif
 #include "xenia/hid/input_system.h"
+#include "xenia/kernel/nui.h"
+#include "xenia/kernel/nui/kinect_camera.h"
+#include "xenia/kernel/nui/nui_data_store.h"
+#include "xenia/kernel/nui/nui_hud.h"
+#include "xenia/kernel/nui/nui_identity.h"
+#include "xenia/kernel/nui/nui_microphones.h"
+#include "xenia/kernel/nui/pscam_device.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
@@ -98,6 +105,9 @@ KernelState::KernelState(Emulator* emulator)
   xconfig_ =
       std::make_unique<XConfig>(emulator->storage_root() / "xconfig.settings");
   mic_manager_ = std::make_unique<MicManager>(this);
+  nui_ = std::make_unique<NUIController>();
+  nui_hud_ = std::make_unique<nui::NuiHud>();
+  nui_identity_ = std::make_unique<nui::NuiIdentity>(this);
 
   InitializeKernelGuestGlobals();
   kernel_version_ = KernelVersion(cvars::kernel_build_version);
@@ -131,6 +141,25 @@ KernelState::~KernelState() {
     mic_manager_->Reset();
   }
 
+  {
+    std::unique_ptr<nui::PsCamDevice> pscam;
+    std::unique_ptr<nui::NuiMicrophones> mics;
+    {
+      std::lock_guard<std::mutex> lock(pscam_device_mutex_);
+      pscam = std::move(pscam_device_);
+      mics = std::move(nui_microphones_);
+    }
+    if (pscam) {
+      pscam->Shutdown();
+    }
+    if (mics) {
+      mics->Shutdown();
+    }
+    std::lock_guard<std::mutex> lock(pscam_device_mutex_);
+    kinect_motor_.reset();
+    kinect_motor_opened_ = false;
+  }
+
   if (dispatch_thread_running_) {
     dispatch_thread_running_ = false;
     dispatch_cond_.notify_all();
@@ -152,6 +181,43 @@ KernelState::~KernelState() {
 }
 
 KernelState* KernelState::shared() { return shared_kernel_state_; }
+
+nui::PsCamDevice* KernelState::pscam_device() {
+  std::lock_guard<std::mutex> lock(pscam_device_mutex_);
+  if (!pscam_device_) {
+    pscam_device_ = std::make_unique<nui::PsCamDevice>(this);
+  }
+  return pscam_device_.get();
+}
+
+nui::NuiDataStore* KernelState::nui_data_store() {
+  std::lock_guard<std::mutex> lock(pscam_device_mutex_);
+  if (!nui_data_store_) {
+    nui_data_store_ =
+        std::make_unique<nui::NuiDataStore>(emulator_->content_root() / "nui");
+  }
+  return nui_data_store_.get();
+}
+
+nui::NuiMicrophones* KernelState::nui_microphones() {
+  std::lock_guard<std::mutex> lock(pscam_device_mutex_);
+  if (!nui_microphones_) {
+    nui_microphones_ = std::make_unique<nui::NuiMicrophones>(this);
+  }
+  return nui_microphones_.get();
+}
+
+nui::KinectMotor* KernelState::kinect_motor() {
+  std::lock_guard<std::mutex> lock(pscam_device_mutex_);
+  if (!kinect_motor_opened_) {
+    kinect_motor_opened_ = true;
+    const std::filesystem::path content_root =
+        emulator_ ? emulator_->content_root() : std::filesystem::path();
+    kinect_motor_ = nui::KinectMotor::Open(nui_ && nui_->NuiInitialized(),
+                                           content_root);
+  }
+  return kinect_motor_.get();
+}
 
 uint32_t KernelState::title_id() const {
   if (!executable_module_) {
@@ -1000,6 +1066,33 @@ void KernelState::TerminateTitle() {
   xmp_volume_patch_.reset();
   if (mic_manager_) {
     mic_manager_->Reset();
+  }
+  {
+    std::unique_ptr<nui::PsCamDevice> pscam;
+    std::unique_ptr<nui::NuiMicrophones> mics;
+    {
+      std::lock_guard<std::mutex> lock(pscam_device_mutex_);
+      pscam = std::move(pscam_device_);
+      mics = std::move(nui_microphones_);
+    }
+    if (pscam) {
+      pscam->Shutdown();
+    }
+    if (mics) {
+      mics->Shutdown();
+    }
+    std::lock_guard<std::mutex> lock(pscam_device_mutex_);
+    kinect_motor_.reset();
+    kinect_motor_opened_ = false;
+  }
+  if (nui_identity_) {
+    nui_identity_->SetHandler(0);
+  }
+  if (nui_) {
+    nui_->SetInitFlags(0);
+    nui_->SetNUIVersion(0, 0);
+    nui_->SetNUIVersion(0, 1);
+    nui_->SetEngagedTrackingId(0);
   }
   auto global_lock = global_critical_region_.Acquire();
 
@@ -1884,7 +1977,9 @@ bool KernelState::Restore(ByteStream* stream) {
   }
 
   // Restore the object table
-  object_table_.Restore(stream);
+  if (!object_table_.Restore(stream)) {
+    return false;
+  }
 
   // TLS bitmap is now stored per-process in X_KPROCESS structures (in guest
   // memory) Skip reading old global TLS bitmap if present in old save files

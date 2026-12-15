@@ -1,5 +1,6 @@
+import { useEffect, useState } from "react";
 import type { BladeDef } from "../ui/blade";
-import { send, setCvar, useNative, type NativeState } from "../native";
+import { inApp, send, setCvar, useNative, type NativeState } from "../native";
 import {
   NextLaunchNote,
   Options,
@@ -44,6 +45,13 @@ const INPUT_SYSTEMS: Option[] = [
   { value: "sdl", get label() { return t("controller.gameControllersSDL"); }, short: "SDL" },
   { value: "keyboard", get label() { return t("controller.keyboardOnly"); }, get short() { return t("controller.keyboard"); } },
   { value: "nop", get label() { return t("home.gameFolders.none"); }, get short() { return t("home.gameFolders.none"); } }
+];
+
+const KINECT_MICROPHONES: Option[] = [
+  { value: "auto", get label() { return t("controller.automatic"); }, get short() { return t("controller.automatic"); }, recommended: true },
+  { value: "kinect", get label() { return t("controller.kinect.micKinect"); }, get short() { return t("controller.kinect.micKinect"); } },
+  { value: "host", get label() { return t("controller.kinect.micHost"); }, get short() { return t("controller.kinect.micHost"); } },
+  { value: "off", get label() { return t("common.off"); }, get short() { return t("common.off"); } }
 ];
 
 const percent = (value: number) => formatPercent(value);
@@ -259,6 +267,133 @@ function ConnectedValue() {
   return <>{count === 0 ? t("home.gameFolders.none") : t("controller.connected", { count })}</>;
 }
 
+function KinectRowValue() {
+  const state = useNative();
+  const enabled = state.cvars.allow_nui_initialization?.value === true;
+  if (!enabled) return <>{t("common.off")}</>;
+  if (state.kinect.connected && state.kinect.model) {
+    return <>{t("controller.kinect.model", { model: state.kinect.model })}</>;
+  }
+  return <>{t("common.on")}</>;
+}
+
+function KinectPreviewBox({ connected, titleOpen }: { connected: boolean; titleOpen: boolean }) {
+  const [tick, setTick] = useState(0);
+  const [hasFrame, setHasFrame] = useState(false);
+
+  useEffect(() => {
+    if (!inApp() || !connected) return;
+    if (!titleOpen) {
+      send({ op: "action", id: "kinectPreviewStart" });
+    }
+    const timer = window.setInterval(() => setTick((n) => n + 1), 120);
+    return () => {
+      window.clearInterval(timer);
+      if (!titleOpen) {
+        send({ op: "action", id: "kinectPreviewStop" });
+      }
+    };
+  }, [connected, titleOpen]);
+
+  if (!inApp() || !connected) return null;
+
+  return (
+    <div className="mt-[0.5em] overflow-hidden rounded-[6px] border border-white/15 bg-black/50">
+      <img
+        src={`/kinect-preview.bmp?t=${tick}`}
+        alt={t("controller.kinect.previewAlt")}
+        className="block w-full aspect-[8/3] object-contain"
+        style={{ opacity: hasFrame ? 1 : 0.25 }}
+        onLoad={() => setHasFrame(true)}
+        onError={() => setHasFrame(false)}
+      />
+    </div>
+  );
+}
+
+function KinectPane() {
+  const state = useNative();
+  const enabled = state.cvars.allow_nui_initialization?.value === true;
+  const preview = state.cvars.kinect_preview?.value === true;
+  const micRaw = String(state.cvars.kinect_microphone?.value ?? "auto").toLowerCase();
+  const micCurrent =
+    micRaw === "kinect" || micRaw === "host" || micRaw === "off" ? micRaw : "auto";
+  const hostMicCurrent = String(state.cvars.kinect_host_microphone?.value ?? "");
+  const hostMicOptions: Option[] = [
+    { value: "", label: t("audio.microphone.default"), short: t("audio.microphone.default"), recommended: true },
+    ...state.audioInputs.map((d) => ({ value: d.name, label: d.name, short: d.name }))
+  ];
+  if (
+    hostMicCurrent !== "" &&
+    !state.audioInputs.some((d) => d.name === hostMicCurrent)
+  ) {
+    hostMicOptions.push({ value: hostMicCurrent, label: hostMicCurrent, short: hostMicCurrent });
+  }
+  const statusText = state.kinect.connected
+    ? state.kinect.model
+      ? t("controller.kinect.detected", { model: state.kinect.model })
+      : t("controller.kinect.detectedGeneric")
+    : t("controller.kinect.notDetected");
+
+  return (
+    <>
+      <p>{t("controller.kinect.detail")}</p>
+      <Aside>{statusText}</Aside>
+      <Toggle name="allow_nui_initialization" title={t("controller.kinect.enable")} />
+      {enabled ? (
+        <>
+          <p className="pref-group">{t("controller.kinect.preview")}</p>
+          <Toggle name="kinect_preview" title={t("controller.kinect.preview")} />
+          {preview ? (
+            <KinectPreviewBox connected={state.kinect.connected} titleOpen={state.titleOpen} />
+          ) : null}
+          <p className="pref-group">{t("controller.kinect.tilt")}</p>
+          <Toggle name="kinect_tilt" title={t("controller.kinect.tilt")} />
+          <PaneAction
+            quiet
+            disabled={!state.kinect.motorPresent || state.cvars.kinect_tilt?.value === false}
+            onSelect={() => send({ op: "action", id: "testKinectTilt" })}
+          >
+            {t("controller.kinect.testTilt")}
+          </PaneAction>
+          {state.kinect.connected && !state.kinect.motorPresent ? (
+            <Aside>{t("controller.kinect.tiltSimulatedNote")}</Aside>
+          ) : null}
+          <p className="pref-group">{t("controller.kinect.mirror")}</p>
+          <Toggle name="kinect_mirror" title={t("controller.kinect.mirror")} />
+          <p className="pref-group">{t("controller.kinect.microphone")}</p>
+          <Options
+            name="kinect_microphone"
+            title={t("controller.kinect.microphone")}
+            options={KINECT_MICROPHONES}
+            current={micCurrent}
+          />
+          {micCurrent === "auto" || micCurrent === "host" ? (
+            <>
+              <p className="pref-group">{t("controller.kinect.micHost")}</p>
+              <Options
+                name="kinect_host_microphone"
+                title={t("controller.kinect.micHost")}
+                options={hostMicOptions}
+                current={hostMicCurrent}
+                dropdown={hostMicOptions.length > 4}
+              />
+            </>
+          ) : null}
+        </>
+      ) : null}
+      <NextLaunchNote
+        names={[
+          "allow_nui_initialization",
+          "kinect_mirror",
+          "kinect_microphone",
+          "kinect_host_microphone"
+        ]}
+      />
+    </>
+  );
+}
+
 /** The Vibration pane: the switch, a test pulse, and a note for a connected
     controller that reports no motors (the switch does nothing for it). */
 function Vibration() {
@@ -446,6 +581,14 @@ export function controller(_state: NativeState): BladeDef {
             <NextLaunchNote names={["keyboard_mode", "keyboard_user_index"]} />
           </>
         )
+      },
+      {
+        id: "kinect",
+        label: t("controller.kinect"),
+        glyph: "eye",
+        value: <KinectRowValue />,
+        heading: t("controller.kinect"),
+        detail: <KinectPane />
       },
       {
         id: "input-system",

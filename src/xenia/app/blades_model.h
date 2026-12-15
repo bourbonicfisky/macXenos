@@ -10,6 +10,7 @@
 #ifndef XENIA_APP_BLADES_MODEL_H_
 #define XENIA_APP_BLADES_MODEL_H_
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -93,12 +94,14 @@ class BladesModel {
   void WriteMusicPlayer(StateWriter& w);
   void WriteAudioOutputs(StateWriter& w);
   void WriteAudioInputs(StateWriter& w);
+  void WriteKinect(StateWriter& w);
   void WriteProfiles(StateWriter& w);
   void WriteApp(StateWriter& w);
 
   std::string ControllersFingerprint();
   std::string AudioOutputsFingerprint();
   std::string AudioInputsFingerprint();
+  std::string KinectFingerprint();
 
   // A profile's games, gamerscore and achievements, as its gamercard shows
   // them. Read from the profile while it is signed in, and remembered
@@ -137,6 +140,8 @@ class BladesModel {
   std::string last_controllers_;
   std::string last_audio_outputs_;
   std::string last_audio_inputs_;
+  std::string last_kinect_;
+  std::chrono::steady_clock::time_point last_kinect_probe_{};
   std::function<void()> deferred_;
 };
 

@@ -450,6 +450,14 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       void* destination_buffer, uint32_t width, uint32_t height,
       const CanonicalScatterDest& scatter, uint32_t dest_number = 0,
       ResolveForward* forward = nullptr, bool fill_half_pixel_offset = false);
+  bool ResolveCanonicalDxt3a1111(
+      const void* command_buffer, uint32_t base_tiles, uint32_t pitch_tiles,
+      uint32_t msaa_samples, uint32_t source_x, uint32_t source_y,
+      uint32_t sample_select, uint32_t width, uint32_t height,
+      void* destination_buffer, uint32_t dest_base, uint32_t dest_pitch_blocks,
+      uint32_t dest_offset_bx, uint32_t dest_offset_by,
+      uint32_t dest_extent_bytes, uint32_t dest_endian, uint32_t copy_func,
+      uint32_t copy_ref, uint32_t copy_mask);
   bool ResolveCanonicalDepthFused(
       const void* command_buffer, uint32_t base_tiles, uint32_t pitch_tiles,
       uint32_t msaa_samples, uint32_t format, uint32_t source_x,
@@ -1539,6 +1547,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   void* direct_color_fused_pipelines_[8] = {};
   void* direct_color_fused_fwd_pipelines_[8] = {};
   void* canonical_color_fused_pipeline_ = nullptr;
+  void* canonical_dxt3a_1111_pipeline_ = nullptr;
   void* canonical_color_fused_fwd_pipeline_ = nullptr;
   void* canonical_depth_fused_pipeline_ = nullptr;
   void* canonical_depth_fused_fwd_pipeline_ = nullptr;

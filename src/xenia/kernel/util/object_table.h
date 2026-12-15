@@ -36,6 +36,10 @@ class ObjectTable {
 
   X_STATUS AddHandle(XObject* object, X_HANDLE* out_handle);
   X_STATUS DuplicateHandle(X_HANDLE orig, X_HANDLE* out_handle);
+  // Guest opens are distinct from internal references to the same dispatcher.
+  X_STATUS OpenGuestHandle(X_HANDLE handle, XObject* object);
+  using CloseProcedure = void (*)(XObject* object, uint32_t open_count);
+  X_STATUS CloseHandle(X_HANDLE handle, CloseProcedure close);
   X_STATUS RetainHandle(X_HANDLE handle);
   X_STATUS ReleaseHandle(X_HANDLE handle);
   X_STATUS ReleaseHandleInLock(X_HANDLE handle);
@@ -89,6 +93,8 @@ class ObjectTable {
  private:
   struct ObjectTableEntry {
     int handle_ref_count = 0;
+    int32_t guest_opens = -1;  // Negative for ordinary reference-based handles.
+    uint64_t generation = 0;
     XObject* object = nullptr;
   };
   ObjectTableEntry* LookupTableInLock(X_HANDLE handle);
@@ -133,6 +139,7 @@ class ObjectTable {
   bool Resize(uint32_t new_capacity, bool host);
 
   xe::global_critical_region global_critical_region_;
+  uint64_t next_generation_ = 0;
   uint32_t table_capacity_ = 0;
   uint32_t host_table_capacity_ = 0;
   ObjectTableEntry* table_ = nullptr;

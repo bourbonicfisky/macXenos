@@ -785,3 +785,33 @@ if(APPLE AND XENIA_GPU_METAL)
       INTERFACE_LINK_OPTIONS "SHELL:-Wl,-rpath,${_xe_dxilconv_build_dir}/lib")
   endif()
 endif()
+
+# ==============================================================================
+# libusb (static macOS IOKit backend for USB Kinect v1 camera/motor/audio)
+# ==============================================================================
+if(APPLE)
+  add_library(libusb STATIC
+    libusb/libusb/core.c
+    libusb/libusb/descriptor.c
+    libusb/libusb/hotplug.c
+    libusb/libusb/io.c
+    libusb/libusb/strerror.c
+    libusb/libusb/sync.c
+    libusb/libusb/os/darwin_usb.c
+    libusb/libusb/os/events_posix.c
+    libusb/libusb/os/threads_posix.c
+  )
+  target_include_directories(libusb
+    PUBLIC
+      ${CMAKE_CURRENT_SOURCE_DIR}/libusb/libusb
+    PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/libusb/Xcode
+      ${CMAKE_CURRENT_SOURCE_DIR}/libusb/libusb/os
+  )
+  target_compile_options(libusb PRIVATE -w)
+  target_link_libraries(libusb INTERFACE
+    "-framework CoreFoundation"
+    "-framework IOKit"
+    "-framework Security"
+  )
+endif()

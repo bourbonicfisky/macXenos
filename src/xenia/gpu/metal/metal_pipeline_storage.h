@@ -145,7 +145,8 @@ struct MetalTranslatorConfig {
   //  13 - PixelShaderModification::depth_stencil_mode widens from 2 to 3 bits
   //       to carry host-RT shader polygon offset modes (Canary cde5d85ec +
   //       7247cf881, fixes #48 Gears of War decal Z-fighting on float32 depth).
-  static constexpr uint32_t kFetchAbiRevision = 13;
+  //  14 - Wide 1D textures used by Kinect NUI.
+  static constexpr uint32_t kFetchAbiRevision = 14;
 
   // Generation of the DXBC->DXIL conversion WRAPPER — how conversions are
   // produced, as distinct from which libdxilconv is loaded (that is

@@ -58,6 +58,9 @@
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/nui/kinect_camera.h"
+#include "xenia/kernel/nui/kinect_microphones.h"
+#include "xenia/kernel/nui/kinect_view.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/ui/file_picker.h"
 #include "xenia/ui/presenter.h"
@@ -1272,6 +1275,42 @@ void BladesModel::WriteAudioInputs(StateWriter& w) {
   w.EndArray();
 }
 
+namespace {
+
+std::string FormatKinectFingerprint(
+    const kernel::nui::KinectHardwareStatus& status, bool motor_available) {
+  return fmt::format("{}{}{}{}|{}", status.camera_present ? 'C' : 'c',
+                     status.audio_present ? 'A' : 'a',
+                     motor_available ? 'M' : 'm',
+                     status.audio_firmware_loaded ? 'F' : 'f', status.model);
+}
+
+}  // namespace
+
+void BladesModel::WriteKinect(StateWriter& w) {
+  Emulator* emulator = window_.emulator();
+  const std::filesystem::path content_root =
+      emulator ? emulator->content_root() : std::filesystem::path();
+  const kernel::nui::KinectHardwareStatus status =
+      kernel::nui::ProbeKinectHardware();
+  const bool motor_available =
+      status.has_physical_motor() ||
+      (status.audio_present && kernel::nui::HasKinectAudioFirmware(content_root));
+  last_kinect_ = FormatKinectFingerprint(status, motor_available);
+  last_kinect_probe_ = std::chrono::steady_clock::now();
+  w.Key("kinect");
+  w.StartObject();
+  w.Key("connected");
+  w.Bool(status.connected());
+  w.Key("audioPresent");
+  w.Bool(status.audio_present);
+  w.Key("motorPresent");
+  w.Bool(motor_available);
+  w.Key("model");
+  w.String(status.model.c_str());
+  w.EndObject();
+}
+
 void BladesModel::WriteProfiles(StateWriter& w) {
   Emulator* emulator = window_.emulator();
   kernel::KernelState* kernel = emulator ? emulator->kernel_state() : nullptr;
@@ -1577,6 +1616,7 @@ std::string BladesModel::BuildStateJson() {
   WriteMusicPlayer(w);
   WriteAudioOutputs(w);
   WriteAudioInputs(w);
+  WriteKinect(w);
   WriteProfiles(w);
   WriteApp(w);
   w.EndObject();
@@ -1641,6 +1681,12 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
     }
     if (name == "show_fps") {
       window_.UpdateFpsOverlay();
+    }
+    if (name == "kinect_preview") {
+      window_.UpdateKinectPreviewOverlay();
+      if (var->config_value() == "false") {
+        kernel::nui::KinectView::Get().StopStandalonePreview();
+      }
     }
     if (name == "hide_cursor_on_idle") {
       window_.UpdateCursorVisibility();
@@ -2129,6 +2175,43 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
       }
       return Result::kNone;
     }
+    if (id == "kinectPreviewStart") {
+      if (emulator && !emulator->is_title_open()) {
+        const std::filesystem::path storage_root = emulator->storage_root();
+        std::thread([storage_root]() {
+          kernel::nui::KinectView::Get().StartStandalonePreview(storage_root);
+        }).detach();
+      }
+      return Result::kNone;
+    }
+    if (id == "kinectPreviewStop") {
+      std::thread([]() {
+        kernel::nui::KinectView::Get().StopStandalonePreview();
+      }).detach();
+      return Result::kNone;
+    }
+    if (id == "testKinectTilt") {
+      const std::filesystem::path content_root =
+          emulator ? emulator->content_root() : std::filesystem::path();
+      std::thread([content_root]() {
+        auto motor = kernel::nui::KinectMotor::Open(false, content_root);
+        if (!motor) {
+          XELOGI(
+              "Blades: test Kinect tilt reached no physical motor (none "
+              "connected, or Model 1473 audio firmware not installed)");
+          return;
+        }
+        XELOGI("Blades: testing Kinect tilt motor (+15 -> -15 -> 0)");
+        motor->SetLed(kernel::nui::KinectMotor::Led::kGreen);
+        motor->SetTilt(15);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1400));
+        motor->SetTilt(-15);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1800));
+        motor->SetTilt(0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1400));
+      }).detach();
+      return Result::kNone;
+    }
 #if XE_PLATFORM_MAC
     if (id == "checkForUpdates") {
       // Sparkle's window opens once Preferences has closed, not under it.
@@ -2187,6 +2270,19 @@ std::string BladesModel::AudioInputsFingerprint() {
   return out;
 }
 
+std::string BladesModel::KinectFingerprint() {
+  last_kinect_probe_ = std::chrono::steady_clock::now();
+  Emulator* emulator = window_.emulator();
+  const std::filesystem::path content_root =
+      emulator ? emulator->content_root() : std::filesystem::path();
+  const kernel::nui::KinectHardwareStatus status =
+      kernel::nui::ProbeKinectHardware();
+  const bool motor_available =
+      status.has_physical_motor() ||
+      (status.audio_present && kernel::nui::HasKinectAudioFirmware(content_root));
+  return FormatKinectFingerprint(status, motor_available);
+}
+
 bool BladesModel::Poll() {
   Emulator* emulator = window_.emulator();
   hid::InputSystem* input = emulator ? emulator->input_system() : nullptr;
@@ -2210,6 +2306,12 @@ bool BladesModel::Poll() {
   }
   if (AudioInputsFingerprint() != last_audio_inputs_) {
     push = true;
+  }
+  if (std::chrono::steady_clock::now() - last_kinect_probe_ >=
+      std::chrono::seconds(2)) {
+    if (KinectFingerprint() != last_kinect_) {
+      push = true;
+    }
   }
 #if XE_PLATFORM_MAC
   // A gamer-picture download moving on (or turning to installing).

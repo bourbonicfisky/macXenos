@@ -206,7 +206,7 @@ inline bool IsSharedRouteShapeEligible(
       fetch.dimension == xenos::DataDimension::k3D && fetch.tiled;
   const bool one_d = fetch.dimension == xenos::DataDimension::k1D &&
                      !fetch.tiled && !fetch.packed_mips &&
-                     width < xenos::kTexture2DCubeMaxWidthHeight;
+                     width <= xenos::kTexture2DCubeMaxWidthHeight;
   if (fetch.dimension != xenos::DataDimension::k2DOrStacked && !cube &&
       !volume && !one_d) {
     return false;

@@ -588,6 +588,7 @@ void MetalRenderTargetCache::Shutdown() {
   release_compute_pipeline(canonical_depth_raw_fwd_pipeline_);
   release_compute_pipeline(canonical_color_packed_fwd_pipeline_);
   release_compute_pipeline(canonical_color_fused_pipeline_);
+  release_compute_pipeline(canonical_dxt3a_1111_pipeline_);
   release_compute_pipeline(canonical_color_fused_fwd_pipeline_);
   release_compute_pipeline(canonical_depth_fused_pipeline_);
   release_compute_pipeline(canonical_depth_fused_fwd_pipeline_);

@@ -1072,11 +1072,16 @@ bool VulkanRenderTargetCache::Resolve(const Memory& memory,
 
   bool draw_resolution_scaled = IsDrawResolutionScaled();
 
+  Shader* active_vs = command_processor_.active_vertex_shader();
+  if (active_vs && !active_vs->is_ucode_analyzed()) {
+    StringBuffer ucode_disasm;
+    active_vs->AnalyzeUcode(ucode_disasm);
+  }
   draw_util::ResolveInfo resolve_info;
   if (!draw_util::GetResolveInfo(
           register_file(), memory, trace_writer_, draw_resolution_scale_x(),
           draw_resolution_scale_y(), IsFixedRG16TruncatedToMinus1To1(),
-          IsFixedRGBA16TruncatedToMinus1To1(), resolve_info)) {
+          IsFixedRGBA16TruncatedToMinus1To1(), resolve_info, active_vs)) {
     return false;
   }
 

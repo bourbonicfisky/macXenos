@@ -1,0 +1,5 @@
+# Kinect Adventures! (4D5308ED)
+# River Rush uses avatar initialization for player movement. Without it the
+# raft can jump but follows the same route for opposite side steps.
+[Kernel]
+allow_avatar_initialization = true

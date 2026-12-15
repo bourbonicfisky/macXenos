@@ -205,12 +205,57 @@ dword_result_t ObOpenObjectByName_entry(lpunknown_t obj_attributes_ptr,
   return result;
 }
 DECLARE_XBOXKRNL_EXPORT1(ObOpenObjectByName, kNone, kImplemented);
-// chrispy: investigate this, pretty certain it does not properly emulate the
-// original
+namespace {
+
+// Adapted from Canary 291f0c9be. Only Object Manager opens may opt in.
+// An inline dispatcher has no guaranteed Object Manager header, and the
+// emulator's own object types already have host lifetime management.
+bool ReadableGuestRange(uint32_t address, uint32_t size) {
+  auto* heap = kernel_memory()->LookupHeap(address);
+  return address && !(address & 3) && heap &&
+         heap->QueryRangeAccess(address, address + size - 1) !=
+             memory::PageAccess::kNoAccess;
+}
+
+uint32_t GuestCloseProcedure(const XObject& object) {
+  const uint32_t type = object.guest_object_type();
+  const uint32_t globals = kernel_state()->GetKernelGuestGlobals();
+  if (!type ||
+      (type >= globals + offsetof(KernelGuestGlobals, ExThreadObjectType) &&
+       type < globals + offsetof(KernelGuestGlobals, ObSymbolicLinkObjectType) +
+                  sizeof(X_OBJECT_TYPE)) ||
+      !ReadableGuestRange(type, sizeof(X_OBJECT_TYPE))) {
+    return 0;
+  }
+  const auto* factory =
+      kernel_memory()->TranslateVirtual<const X_OBJECT_TYPE*>(type);
+  return factory->allocate_proc ? factory->close_proc.get() : 0;
+}
+
+void InvokeGuestClose(XObject* object, uint32_t count) {
+  const uint32_t proc = GuestCloseProcedure(*object);
+  if (!proc || !XThread::IsInThread() || !ReadableGuestRange(proc, 4) ||
+      !kernel_state()->processor()->LookupModule(proc)) {
+    return;
+  }
+  auto* thread = XThread::GetCurrentThread();
+  thread->EnterCriticalRegion();
+  struct LeaveRegion {
+    XThread* thread;
+    ~LeaveRegion() { thread->LeaveCriticalRegion(); }
+  } leave{thread};
+  uint64_t args[] = {object->guest_object(), count};
+  kernel_state()->processor()->Execute(thread->thread_state(), proc, args, 2);
+}
+
+}  // namespace
+
 dword_result_t ObOpenObjectByPointer_entry(lpvoid_t object_ptr,
                                            lpdword_t out_handle_ptr) {
   *out_handle_ptr = 0;
-  auto object = XObject::GetNativeObject<XObject>(kernel_state(), object_ptr);
+  auto lock = global_critical_region::AcquireDirect();
+  auto object =
+      XObject::GetNativeObject<XObject>(kernel_state(), object_ptr, -1, true);
   if (!object) {
     return X_STATUS_UNSUCCESSFUL;
   }
@@ -218,8 +263,14 @@ dword_result_t ObOpenObjectByPointer_entry(lpvoid_t object_ptr,
   // Keep the guest type for ObReferenceObjectByHandle.
   object->SetNativeType();
 
-  // Retain the handle. Will be released in NtClose.
-  object->RetainHandle();
+  auto* table = kernel_state()->object_table();
+  const X_STATUS result =
+      GuestCloseProcedure(*object)
+          ? table->OpenGuestHandle(object->handle(), object.get())
+          : table->RetainHandle(object->handle());
+  if (XFAILED(result)) {
+    return result;
+  }
   *out_handle_ptr = object->handle();
   return X_STATUS_SUCCESS;
 }
@@ -423,9 +474,8 @@ dword_result_t NtDuplicateObject_entry(dword_t handle, lpdword_t new_handle_ptr,
     *new_handle_ptr = new_handle;
   }
 
-  if (options == 1 /* DUPLICATE_CLOSE_SOURCE */) {
-    // Always close the source object.
-    kernel_state()->object_table()->RemoveHandle(handle);
+  if (XSUCCEEDED(result) && (options & 1 /* DUPLICATE_CLOSE_SOURCE */)) {
+    NtClose(handle);
   }
 
   return result;
@@ -433,7 +483,7 @@ dword_result_t NtDuplicateObject_entry(dword_t handle, lpdword_t new_handle_ptr,
 DECLARE_XBOXKRNL_EXPORT1(NtDuplicateObject, kNone, kImplemented);
 
 uint32_t NtClose(uint32_t handle) {
-  return kernel_state()->object_table()->ReleaseHandle(handle);
+  return kernel_state()->object_table()->CloseHandle(handle, InvokeGuestClose);
 }
 
 dword_result_t NtClose_entry(dword_t handle) { return NtClose(handle); }

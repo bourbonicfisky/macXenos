@@ -2848,6 +2848,71 @@ kernel void resolve_canonical_color_fused_fwd(
   xe_resolve_store_words(destination, p.dest_base + off, words, p);
   xe_resolve_forward_store(forward, f, texel, words);
 }
+// Resolution-scaled kConvertTo1111 (k_8_8_8_8 -> k_DXT3A_AS_1_1_1_1) resolve.
+// Reads the representative host pixel (xe_resolve_host_pixel) for each guest
+// pixel in a 4x4 block from canonical_edram_ so 2x/3x draw resolution scaling
+// produces the exact 1x tiled DXT3A_AS_1_1_1_1 bitmask expected by guest
+// shaders and CPU readbacks (e.g., Kinect NUI player masks).
+struct Dxt3a1111ResolveParams {
+  SurfaceParams surface;
+  uint source_x, source_y, sample_select;
+  uint blocks_w, blocks_h;
+  uint dest_base, dest_pitch_blocks;
+  uint dest_offset_bx, dest_offset_by, dest_extent_bytes, dest_endian;
+  uint copy_func, copy_ref, copy_mask, pad0;
+};
+inline uint xe_resolve_1111_pixel(uint pixel, uint func, uint ref, uint mask) {
+  uint bits = 0u;
+  for (uint c = 0u; c < 4u; ++c) {
+    uint shift = c << 3u;
+    uint cmask = (mask >> shift) & 0xFFu;
+    uint val = (pixel >> shift) & cmask;
+    uint rval = (ref >> shift) & cmask;
+    uint rel = val < rval ? 4u : (val == rval ? 2u : 1u);
+    if (((func >> (c << 2u)) & rel) != 0u) {
+      bits |= (1u << c);
+    }
+  }
+  return bits;
+}
+kernel void resolve_canonical_dxt3a_1111(
+    device const uint* canonical [[buffer(0)]],
+    constant Dxt3a1111ResolveParams& p [[buffer(1)]],
+    device uchar* destination [[buffer(2)]],
+    uint2 gid [[thread_position_in_grid]]) {
+  if (gid.x >= p.blocks_w || gid.y >= p.blocks_h) {
+    return;
+  }
+  uint sample = min(p.sample_select, 3u);
+  uint rows[4];
+  for (uint py = 0u; py < 4u; ++py) {
+    uint row = 0u;
+    for (uint px = 0u; px < 4u; ++px) {
+      uint2 guest_px =
+          uint2(p.source_x + (gid.x << 2u) + px,
+                p.source_y + (gid.y << 2u) + py);
+      uint2 host_px = xe_resolve_host_pixel(guest_px);
+      uint idx = xe_edram_offset_bytes(
+                     host_px.x, host_px.y, p.surface.base, p.surface.pitch,
+                     p.surface.msaa, 0u, 0u, sample) >>
+                 2u;
+      idx %= p.surface.words;
+      uint pixel = canonical[idx];
+      row |= xe_resolve_1111_pixel(pixel, p.copy_func, p.copy_ref, p.copy_mask)
+             << (px << 2u);
+    }
+    rows[py] = row;
+  }
+  uint2 block = uint2(rows[0] | (rows[1] << 16u), rows[2] | (rows[3] << 16u));
+  block = xe_resolve_endian64(block, p.dest_endian);
+  uint off = xe_tiled2d_offset(p.dest_offset_bx + gid.x,
+                               p.dest_offset_by + gid.y,
+                               p.dest_pitch_blocks, 3u);
+  if (p.dest_extent_bytes != 0u && off + 8u > p.dest_extent_bytes) {
+    return;
+  }
+  *reinterpret_cast<device uint2*>(destination + p.dest_base + off) = block;
+}
 // Fused canonical depth resolve (R32F snapshot + guest-tiled raw D24S8 scatter
 // [+ forward]) in a single compute dispatch.
 kernel void resolve_canonical_depth_fused(

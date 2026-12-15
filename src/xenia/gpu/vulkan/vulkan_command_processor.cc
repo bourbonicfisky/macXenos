@@ -3313,7 +3313,7 @@ bool VulkanCommandProcessor::IssueCopy() {
                     render_target_cache_->draw_resolution_scale_y(),
                     render_target_cache_->IsFixedRG16TruncatedToMinus1To1(),
                     render_target_cache_->IsFixedRGBA16TruncatedToMinus1To1(),
-                    wb_resolve_info)) {
+                    wb_resolve_info, active_vertex_shader())) {
               // Mirror the Metal record: address = dest base, extent measured
               // from the base (written_address is copy_dest_extent_start, so
               // extent = offset-to-first-written-byte + written_length).
