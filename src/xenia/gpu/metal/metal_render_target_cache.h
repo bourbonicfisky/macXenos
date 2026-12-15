@@ -1384,14 +1384,21 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   bool FlushPendingClearLoad(uint32_t slot, const void* command_buffer);
 
   // Wave 2: Pending in-pass fragment materializes (both W2.1 direct host-to-host
-  // cross-MSAA/same-format transfers and W2.2 canonical fragment materializes).
+  // transfers — single or multi-source, same or cross-domain/format — and W2.2
+  // canonical fragment materializes).
+  struct DirectSourceSpan {
+    uint64_t src_attachment = 0;
+    uint32_t start_tiles = 0;
+    uint32_t end_tiles = 0;
+    uint32_t row_start = 0;
+    uint32_t work_height = 0;
+  };
   struct PendingInPassMaterialize {
     bool valid = false;
     bool is_direct = false;
     bool is_depth = false;
     bool full_cover = false;
     uint64_t dst_attachment = 0;
-    uint64_t src_attachment = 0;
     uint32_t start_tiles = 0;
     uint32_t end_tiles = 0;
     uint32_t row_start = 0;
@@ -1399,6 +1406,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint32_t tex_width = 0;
     uint32_t tex_height = 0;
     uint32_t hl_mode = 0;
+    std::vector<DirectSourceSpan> direct_sources;
     std::vector<MetalEdramAuthorityTracker::SyncOperation> fallback_operations;
   };
   std::array<PendingInPassMaterialize, xenos::kMaxColorRenderTargets + 1>
