@@ -2931,19 +2931,23 @@ kernel void resolve_canonical_depth_fused_fwd(
 inline float xe_direct_depth_sample_1x(depth2d<float, access::read> dtex,
                                        constant CanonicalResolveParams& p,
                                        int2 pixel, uint sample) {
-  uint guest_sample;
-  uint2 px = xe_direct_slot(p, uint2(pixel), sample, guest_sample);
-  uint d24 = xe_host_to_depth_d24(dtex.read(px), p.surface.is_depth);
-  return xe_depth_word_to_guest(d24 << 8u, p.surface.is_depth);
+  (void)sample;
+  float d = dtex.read(uint2(pixel));
+  if (p.surface.is_depth == 2u) {
+    return xe_f20e4_to_f32(xe_f32_to_f20e4(d * 2.0));
+  }
+  return round(saturate(d) * 16777215.0) * (1.0 / 16777215.0);
 }
 inline float xe_direct_depth_sample_ms(depth2d_ms<float, access::read> dtex,
                                        constant CanonicalResolveParams& p,
                                        int2 pixel, uint sample) {
-  uint guest_sample;
-  uint2 px = xe_direct_slot(p, uint2(pixel), sample, guest_sample);
-  uint ms = xe_metal_sample_to_guest(p.surface.msaa, guest_sample);
-  uint d24 = xe_host_to_depth_d24(dtex.read(px, ms), p.surface.is_depth);
-  return xe_depth_word_to_guest(d24 << 8u, p.surface.is_depth);
+  uint mask = p.surface.msaa >= 2u ? 3u : (p.surface.msaa == 1u ? 1u : 0u);
+  uint ms = xe_metal_sample_to_guest(p.surface.msaa, sample & mask);
+  float d = dtex.read(uint2(pixel), ms);
+  if (p.surface.is_depth == 2u) {
+    return xe_f20e4_to_f32(xe_f32_to_f20e4(d * 2.0));
+  }
+  return round(saturate(d) * 16777215.0) * (1.0 / 16777215.0);
 }
 inline uint xe_direct_depth_word_1x(depth2d<float, access::read> dtex,
                                     texture2d<uint, access::read> stex,
@@ -3011,19 +3015,23 @@ inline uint xe_direct_depth_word_ms(depth2d_ms<float, access::read> dtex,
       return xe_direct_depth_sample_##SUFFIX(dtex, p, lo_pixel,                \
                                              lo_is_k ? k : k ^ 1u);            \
     }                                                                          \
-    float between = mix(                                                       \
-        xe_direct_depth_sample_##SUFFIX(dtex, p, lo_pixel,                     \
-                                        lo_is_k ? k : k ^ 1u),                 \
-        xe_direct_depth_sample_##SUFFIX(dtex, p, hi_pixel,                     \
-                                        hi_is_k ? k : k ^ 1u),                 \
-        (u - lo) / (hi - lo));                                                 \
     if (p.depth_pass_direction == 0u) {                                        \
-      return between;                                                          \
+      return mix(                                                              \
+          xe_direct_depth_sample_##SUFFIX(dtex, p, lo_pixel,                   \
+                                          lo_is_k ? k : k ^ 1u),               \
+          xe_direct_depth_sample_##SUFFIX(dtex, p, hi_pixel,                   \
+                                          hi_is_k ? k : k ^ 1u),               \
+          (u - lo) / (hi - lo));                                               \
     }                                                                          \
-    float from_lo =                                                            \
-        xe_direct_depth_pair_at_##SUFFIX(dtex, p, lo_pixel, lo_m, a, u);       \
-    float from_hi =                                                            \
-        xe_direct_depth_pair_at_##SUFFIX(dtex, p, hi_pixel, hi_m, a, u);       \
+    float lo_k = xe_direct_depth_sample_##SUFFIX(dtex, p, lo_pixel, k);        \
+    float lo_op = xe_direct_depth_sample_##SUFFIX(dtex, p, lo_pixel, k ^ 1u);  \
+    float hi_k = xe_direct_depth_sample_##SUFFIX(dtex, p, hi_pixel, k);        \
+    float hi_op = xe_direct_depth_sample_##SUFFIX(dtex, p, hi_pixel, k ^ 1u);  \
+    float between = mix(lo_is_k ? lo_k : lo_op, hi_is_k ? hi_k : hi_op,        \
+                        (u - lo) / (hi - lo));                                 \
+    float inv_2a = 1.0 / (2.0 * a);                                            \
+    float from_lo = lo_k + (u - (lo_m + a)) * (lo_k - lo_op) * inv_2a;         \
+    float from_hi = hi_k + (u - (hi_m + a)) * (hi_k - hi_op) * inv_2a;         \
     return max(p.depth_pass_direction == 1u                                    \
                    ? min(between, min(from_lo, from_hi))                       \
                    : max(between, max(from_lo, from_hi)),                      \
@@ -3437,24 +3445,52 @@ fragment float4 resolve_direct_color_fast_4x_8888_fs(
     }
   }
   uint2 src = uint2(sx_px, p.source_y * scale.y + local_y);
-  float4 c0 = source_texture.read(src, 0u);
-  float4 c1 = source_texture.read(src, 1u);
-  float4 c2 = source_texture.read(src, 2u);
-  float4 c3 = source_texture.read(src, 3u);
+  half4 c0 = half4(source_texture.read(src, 0u));
+  half4 c1 = half4(source_texture.read(src, 1u));
+  half4 c2 = half4(source_texture.read(src, 2u));
+  half4 c3 = half4(source_texture.read(src, 3u));
   float4 v;
 #if XE_RESOLVE_AVERAGE_FLOAT != 0
-  v = (c0 + c1 + c2 + c3) * 0.25;
+  v = float4((c0 + c1 + c2 + c3) * half(0.25));
 #else
-  float4 b0 = round(saturate(c0) * 255.0);
-  float4 b1 = round(saturate(c1) * 255.0);
-  float4 b2 = round(saturate(c2) * 255.0);
-  float4 b3 = round(saturate(c3) * 255.0);
-  float4 sum = (b0 + b1 + b2 + b3) * 4.0 +
-               floor(b0 * (1.0 / 64.0)) + floor(b1 * (1.0 / 64.0)) +
-               floor(b2 * (1.0 / 64.0)) + floor(b3 * (1.0 / 64.0));
-  v = floor(floor(sum * 0.25) * 0.25) * (1.0 / 255.0);
+  half4 b0 = round(saturate(c0) * half(255.0));
+  half4 b1 = round(saturate(c1) * half(255.0));
+  half4 b2 = round(saturate(c2) * half(255.0));
+  half4 b3 = round(saturate(c3) * half(255.0));
+  half4 q = floor(b0 * half(1.0 / 64.0)) + floor(b1 * half(1.0 / 64.0)) +
+            floor(b2 * half(1.0 / 64.0)) + floor(b3 * half(1.0 / 64.0));
+  half4 sum_q4 = (b0 + b1 + b2 + b3) + floor(q * half(0.25));
+  v = float4(floor(sum_q4 * half(0.25))) * (1.0 / 255.0);
 #endif
   return p.dest_swap != 0u ? v.bgra : v;
+}
+// Specialized low-register 1x direct depth resolve fragment shader
+// (XE_METAL_RESOLVE_FAST_DEPTH=0 rolls back to resolve_direct_depth_fs_1x).
+fragment float4 resolve_direct_depth_fast_1x_fs(
+    ColorVOut in [[stage_in]],
+    depth2d<float, access::read> depth_tex [[texture(1)]],
+    constant CanonicalResolveParams& p [[buffer(1)]]) {
+  uint2 host_dest = uint2(in.pos.xy);
+  uint2 scale = xe_resolution_scale();
+  uint sx_px = p.source_x * scale.x + host_dest.x;
+  uint local_y = host_dest.y - p.dest_y * scale.y;
+  if (p.fill_half_pixel_offset != 0u) {
+    if ((p.fill_half_pixel_offset & 1u) != 0u) {
+      sx_px = max(sx_px, scale.x >> 1u);
+    }
+    if ((p.fill_half_pixel_offset & 2u) != 0u) {
+      local_y = max(local_y, scale.y >> 1u);
+    }
+  }
+  uint2 src = uint2(sx_px, p.source_y * scale.y + local_y);
+  float d = depth_tex.read(src);
+  float out_d;
+  if (p.surface.is_depth == 2u) {
+    out_d = xe_f20e4_to_f32(xe_f32_to_f20e4(d * 2.0));
+  } else {
+    out_d = round(saturate(d) * 16777215.0) * (1.0 / 16777215.0);
+  }
+  return float4(out_d, 0.0, 0.0, 0.0);
 }
 
 // ============================================================================

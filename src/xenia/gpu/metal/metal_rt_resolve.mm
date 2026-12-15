@@ -1294,12 +1294,22 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
       }
       direct_fs_pipeline = (__bridge id<MTLRenderPipelineState>)fit->second;
     } else {
+      static const bool s_resolve_fast_depth = ParseMetalEnvironmentFlag(
+          std::getenv("XE_METAL_RESOLVE_FAST_DEPTH"), true);
+      const uint32_t depth_variant =
+          direct_depth_ms_
+              ? 1u
+              : ((s_resolve_fast_depth && (fill_hpo & ~3u) == 0u) ? 2u : 0u);
       const uint64_t fs_key =
-          (uint64_t(direct_depth_ms_ ? 1u : 0u) << 32u) | dest_pixel_format;
+          (uint64_t(depth_variant) << 32u) | dest_pixel_format;
       auto fit = direct_depth_fs_pipelines_.find(fs_key);
       if (fit == direct_depth_fs_pipelines_.end()) {
-        const char* fn = direct_depth_ms_ ? "resolve_direct_depth_fs_ms"
-                                          : "resolve_direct_depth_fs_1x";
+        static constexpr const char* kDepthFsNames[3] = {
+            "resolve_direct_depth_fs_1x",
+            "resolve_direct_depth_fs_ms",
+            "resolve_direct_depth_fast_1x_fs",
+        };
+        const char* fn = kDepthFsNames[depth_variant];
         id<MTLLibrary> library =
             (__bridge id<MTLLibrary>)canonical_materialize_library_;
         MTLRenderPipelineDescriptor* desc =
@@ -1776,7 +1786,10 @@ bool MetalRenderTargetCache::ResolveCanonicalColorToBuffer(
            source_x,
            source_y,
            0u,
-           sample_select,
+           (direct_color_source_ && !direct_color_ms_ &&
+            msaa_samples >= uint32_t(xenos::MsaaSamples::k4X))
+               ? 0u
+               : sample_select,
            uint32_t(storage_format),
            uint32_t(dest_swap),
            uint32_t(dest_bpp_log2 == 0u),

@@ -5554,6 +5554,15 @@ bool MetalCommandProcessor::IssueDrawPreparePrimitivesAndEncoder(
                                               pixel_shader,
                                               normalized_color_mask,
                                               norm_depth, overwrite_rect);
+    static const bool s_overwrite_fold_scale = ParseMetalEnvironmentFlag(
+        std::getenv("XE_METAL_OVERWRITE_FOLD_SCALE"), true);
+    if (s_overwrite_fold_scale && overwrite_slots &&
+        (d.msaa_fold_scale_x > 1u || d.msaa_fold_scale_y > 1u)) {
+      overwrite_rect[0] *= float(d.msaa_fold_scale_x);
+      overwrite_rect[1] *= float(d.msaa_fold_scale_y);
+      overwrite_rect[2] *= float(d.msaa_fold_scale_x);
+      overwrite_rect[3] *= float(d.msaa_fold_scale_y);
+    }
     render_target_cache_->SetDrawOverwrite(overwrite_slots, overwrite_rect);
     pass_first_draw_overwrite_slots_ = overwrite_slots;
     for (uint32_t i = 0; i < 4; ++i) {
