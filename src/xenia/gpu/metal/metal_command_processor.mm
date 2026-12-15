@@ -4899,10 +4899,16 @@ bool MetalCommandProcessor::DispatchSharedResolveCopy(
   uint32_t group_count_x = 0;
   uint32_t group_count_y = 0;
   // ONE selector, shared with D3D12/Vulkan: it decides the shader, fills the
-  // constants and returns the dispatch shape, at the draw resolution scale.
+  // constants and returns the dispatch shape. Metal's canonical EDRAM and
+  // shared resolve pipelines are 1x unscaled; kConvertTo1111 (DXT3A_AS_1_1_1_1)
+  // always runs unscaled against canonical EDRAM even at higher draw scales.
+  const bool unscaled_copy =
+      resolve_info.rb_copy_control.copy_command ==
+      xenos::CopyCommand::kConvertTo1111;
   draw_util::ResolveCopyShaderIndex shader_index = resolve_info.GetCopyShader(
-      draw_resolution_scale_x_, draw_resolution_scale_y_, constants,
-      group_count_x, group_count_y);
+      unscaled_copy ? 1u : draw_resolution_scale_x_,
+      unscaled_copy ? 1u : draw_resolution_scale_y_, constants, group_count_x,
+      group_count_y);
   if (shader_index == draw_util::ResolveCopyShaderIndex::kUnknown) {
     return decline("shader-index-unknown");
   }
@@ -4944,6 +4950,36 @@ bool MetalCommandProcessor::DispatchSharedResolveCopy(
   if (!dest_buffer || !edram_buffer) {
     return decline("null-dest-or-edram-buffer");
   }
+  // At draw_resolution_scale > 1, canonical_edram_ is scaled (sx * sy), so the
+  // unscaled shared resolve_dxt3aas1111_cs would read wrong EDRAM offsets.
+  // Dispatch the scale-aware canonical DXT3A_AS_1_1_1_1 kernel instead, which
+  // samples xe_resolve_host_pixel for each guest pixel in every 4x4 block.
+  if (unscaled_copy &&
+      (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1)) {
+    const auto& dc = resolve_info.copy_dest_coordinate_info;
+    const uint32_t rw = uint32_t(resolve_info.coordinate_info.width_div_8) << 3;
+    const uint32_t rh = uint32_t(resolve_info.height_div_8) << 3;
+    const uint32_t dest_extent_bytes =
+        resolve_info.copy_dest_extent_start - resolve_info.copy_dest_base +
+        resolve_info.copy_dest_extent_length;
+    if (!render_target_cache_->ResolveCanonicalDxt3a1111(
+            frame_command_buffer_, resolve_info.color_edram_info.base_tiles,
+            resolve_info.color_edram_info.pitch_tiles,
+            uint32_t(resolve_info.color_edram_info.msaa_samples),
+            uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8) << 3,
+            uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8) << 3,
+            uint32_t(dc.copy_sample_select), rw, rh,
+            (__bridge void*)dest_buffer, resolve_info.copy_dest_base,
+            uint32_t(dc.pitch_aligned_div_32) << 5,
+            (uint32_t(dc.offset_x_div_8) << 3) >> 2,
+            (uint32_t(dc.offset_y_div_8) << 3) >> 2, dest_extent_bytes,
+            uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
+            constants.copy_func, constants.copy_ref, constants.copy_mask)) {
+      return decline("scaled-dxt3a-1111-failed");
+    }
+    ++shared_resolve_dispatches_;
+    return true;
+  }
   id<MTLCommandBuffer> command_buffer =
       (__bridge id<MTLCommandBuffer>)frame_command_buffer_;
   id<MTLComputeCommandEncoder> encoder = [command_buffer computeCommandEncoder];
@@ -4969,17 +5005,15 @@ bool MetalCommandProcessor::DispatchSharedResolveCopy(
              atIndex:MetalResolveShaderPipelines::kBufferIndexEdram];
   // THREADGROUP SIZE IS NOT THE GROUP'S PIXEL FOOTPRINT.
   // `resolve_copy_shader_info[].group_size_{x,y}_log2` is the number of PIXELS
-  // a group covers (64x8 for the fast 32bpp shader), and the shared host
-  // contract already used it to derive `group_count_{x,y}`. The MSL
-  // threadgroup is the shader's own LOCAL_SIZE, which is 8x8 for EVERY
-  // resolve copy shader in the family. Passing the pixel footprint here
-  // dispatched 512 threads per group against a shader indexing by
-  // `thread_position_in_grid`, so every thread resolved a correctly-addressed
-  // but WRONG pixel -- dense content where the incumbent reads an empty
-  // surface.
-  static constexpr uint32_t kResolveLocalSizeX = 8;
-  static constexpr uint32_t kResolveLocalSizeY = 8;
-  MTLSize threads = MTLSizeMake(kResolveLocalSizeX, kResolveLocalSizeY, 1);
+  // a group covers (64x8 for the fast 32bpp shader, 256x8 for DXT3A_AS_1_1_1_1),
+  // and the shared host contract already used it to derive `group_count_{x,y}`.
+  // The MSL threadgroup is the shader's own LOCAL_SIZE: 32x2 for
+  // resolve_dxt3aas1111.xesli, and 8x8 for all other resolve copy shaders.
+  const bool is_dxt3a_1111 =
+      shader_index == draw_util::ResolveCopyShaderIndex::kDXT3AAs1111;
+  const uint32_t local_size_x = is_dxt3a_1111 ? 32u : 8u;
+  const uint32_t local_size_y = is_dxt3a_1111 ? 2u : 8u;
+  MTLSize threads = MTLSizeMake(local_size_x, local_size_y, 1);
   [encoder dispatchThreadgroups:MTLSizeMake(group_count_x, group_count_y, 1)
           threadsPerThreadgroup:threads];
   [encoder endEncoding];

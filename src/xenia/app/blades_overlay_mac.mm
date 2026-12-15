@@ -17,6 +17,7 @@
 
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
+#include "xenia/kernel/nui/kinect_view.h"
 
 namespace {
 
@@ -34,6 +35,7 @@ NSString* MimeTypeFor(NSString* extension) {
     @"m4a" : @"audio/mp4",
     @"webp" : @"image/webp",
     @"png" : @"image/png",
+    @"bmp" : @"image/bmp",
     @"svg" : @"image/svg+xml",
   };
   return types[extension.lowercaseString] ?: @"application/octet-stream";
@@ -71,6 +73,31 @@ NSString* MimeTypeFor(NSString* extension) {
 - (void)webView:(WKWebView*)webView
     startURLSchemeTask:(id<WKURLSchemeTask>)task {
   NSString* path = task.request.URL.path;
+  if ([path isEqualToString:@"/kinect-preview.bmp"]) {
+    std::vector<uint8_t> bmp;
+    const bool ready =
+        xe::kernel::nui::KinectView::Get().EncodePreviewBmp(bmp);
+    NSData* data =
+        ready ? [NSData dataWithBytes:bmp.data() length:bmp.size()] : nil;
+    NSInteger status = data ? 200 : 204;
+    NSDictionary* headers = @{
+      @"Content-Type" : @"image/bmp",
+      @"Content-Length" :
+          [NSString stringWithFormat:@"%lu", (unsigned long)data.length],
+      @"Cache-Control" : @"no-store",
+    };
+    NSHTTPURLResponse* response =
+        [[NSHTTPURLResponse alloc] initWithURL:task.request.URL
+                                    statusCode:status
+                                   HTTPVersion:@"HTTP/1.1"
+                                  headerFields:headers];
+    [task didReceiveResponse:response];
+    if (data) {
+      [task didReceiveData:data];
+    }
+    [task didFinish];
+    return;
+  }
   if (path.length == 0 || [path isEqualToString:@"/"]) {
     path = @"/index.html";
   }

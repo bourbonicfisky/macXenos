@@ -937,7 +937,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
     if (!instr.attributes.unnormalized_coordinates) {
       switch (coordinate_dimension) {
         case xenos::FetchOpDimension::k1D:
-          size_needed_components |= used_result_nonzero_components & 0b0001;
+          // Always need size for 1D textures to support wide 1D textures.
+          size_needed_components |= 0b0001;
           break;
         case xenos::FetchOpDimension::k2D:
         case xenos::FetchOpDimension::kCube:
@@ -957,9 +958,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
         offsets_not_zero | (point_snap ? 0b0011 : 0);
     switch (coordinate_dimension) {
       case xenos::FetchOpDimension::k1D:
-        if (instr.attributes.unnormalized_coordinates) {
-          size_needed_components |= 0b0001;
-        }
+        // Always need size for 1D textures to handle wide 1D textures
+        // (> 8192 wide) which are mapped to 2D grids.
+        size_needed_components |= 0b0001;
         break;
       case xenos::FetchOpDimension::k2D:
         if (instr.attributes.unnormalized_coordinates) {
@@ -995,12 +996,19 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
   }
   uint32_t size_and_is_3d_temp =
       size_needed_components ? PushSystemTemp() : UINT32_MAX;
+  // For 1D textures, save the uint width_minus_1 before it gets converted to
+  // float, as we need it for the wide 1D texture check (> 8192 wide).
+  uint32_t size_1d_width_minus_1_temp = UINT32_MAX;
   if (size_needed_components) {
     switch (coordinate_dimension) {
       case xenos::FetchOpDimension::k1D:
         a_.OpUBFE(dxbc::Dest::R(size_and_is_3d_temp, 0b0001), dxbc::Src::LU(24),
                   dxbc::Src::LU(0),
                   RequestTextureFetchConstantWord(tfetch_index, 2));
+        // Save the uint width_minus_1 for wide 1D texture detection later.
+        size_1d_width_minus_1_temp = PushSystemTemp();
+        a_.OpMov(dxbc::Dest::R(size_1d_width_minus_1_temp, 0b0001),
+                 dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kXXXX));
         break;
       case xenos::FetchOpDimension::k2D:
       case xenos::FetchOpDimension::kCube:
@@ -1047,8 +1055,13 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
           dxbc::Src::R(size_and_is_3d_temp));
     }
   }
+  // Unnormalized texture fetch coordinates are in guest texels, so their
+  // instruction offsets (e.g. +0.5 texel-center or integer stride offsets like
+  // -3.5/+4.5 in Kinect NUI block reductions) must remain in guest texels
+  // rather than being divided by draw_resolution_scale.
   uint32_t revert_resolution_scale_axes =
-      cvars::draw_resolution_scaled_texture_offsets
+      (cvars::draw_resolution_scaled_texture_offsets &&
+       !instr.attributes.unnormalized_coordinates)
           ? uint32_t(draw_resolution_scale_x_ > 1) |
                 (uint32_t(draw_resolution_scale_y_ > 1) << 1)
           : 0;
@@ -1363,11 +1376,99 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
       }
     }
     switch (coordinate_dimension) {
-      case xenos::FetchOpDimension::k1D:
-        // Pad to 2D array coordinates.
-        a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0110),
-                 dxbc::Src::LF(0.0f));
-        break;
+      case xenos::FetchOpDimension::k1D: {
+        // Check if the fetch constant's actual dimension is k1D (word 5, bits
+        // 9-10). If not, skip wide 1D handling as size bits differ per
+        // dimension.
+        a_.OpUBFE(dxbc::Dest::R(coord_and_sampler_temp, 0b1000),
+                  dxbc::Src::LU(2), dxbc::Src::LU(9),
+                  RequestTextureFetchConstantWord(tfetch_index, 5));
+        a_.OpIEq(dxbc::Dest::R(coord_and_sampler_temp, 0b1000),
+                 dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW),
+                 dxbc::Src::LU(uint32_t(xenos::DataDimension::k1D)));
+        a_.OpIf(true, dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW));
+        // Texture is 1D - check if wide (> 8192).
+        a_.OpUGE(dxbc::Dest::R(coord_and_sampler_temp, 0b1000),
+                 dxbc::Src::R(size_1d_width_minus_1_temp, dxbc::Src::kXXXX),
+                 dxbc::Src::LU(xenos::kTexture2DCubeMaxWidthHeight));
+        a_.OpIf(true, dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW));
+        {
+          // Wide 1D texture - remap to 2D coordinates.
+          // Compute linear_x directly (avoiding divide-then-multiply float32
+          // precision loss for large unnormalized indices like 307200/786432)
+          // and apply kTextureCoordEpsilon only after reducing col into
+          // [0, 8192) where float32 ULP <= 1/2048 so exact integer indices
+          // never land on a texel boundary.
+          if (instr.attributes.unnormalized_coordinates) {
+            if (instr.attributes.offset_x != 0.0f) {
+              a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp, 0b0010),
+                       coord_operand.SelectFromSwizzled(0),
+                       dxbc::Src::LF(instr.attributes.offset_x));
+            } else {
+              a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0010),
+                       coord_operand.SelectFromSwizzled(0));
+            }
+          } else {
+            // Normalized: linear_x = coord_operand.x * original_width + offset_x
+            a_.OpMAd(dxbc::Dest::R(coord_and_sampler_temp, 0b0010),
+                     coord_operand.SelectFromSwizzled(0),
+                     dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kXXXX),
+                     dxbc::Src::LF(instr.attributes.offset_x));
+          }
+          // scaled = linear_x / 8192.0f (exact exponent shift, zero mantissa loss)
+          a_.OpDiv(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
+                   dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kYYYY),
+                   dxbc::Src::LF(float(xenos::kTexture2DCubeMaxWidthHeight)));
+          // row_index = floor(scaled) (stored in coord.w temporarily)
+          a_.OpRoundNI(dxbc::Dest::R(coord_and_sampler_temp, 0b1000),
+                       dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
+          // col = linear_x - row_index * 8192.0f (exact in [0, 8192))
+          a_.OpMAd(dxbc::Dest::R(coord_and_sampler_temp, 0b0001),
+                   dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW),
+                   dxbc::Src::LF(-float(xenos::kTexture2DCubeMaxWidthHeight)),
+                   dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kYYYY));
+          // coord.x = (col + kTextureCoordEpsilon) / 8192.0f
+          a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp, 0b0001),
+                   dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kXXXX),
+                   dxbc::Src::LF(kTextureCoordEpsilon));
+          a_.OpDiv(dxbc::Dest::R(coord_and_sampler_temp, 0b0001),
+                   dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kXXXX),
+                   dxbc::Src::LF(float(xenos::kTexture2DCubeMaxWidthHeight)));
+          // num_rows = min(ceil(original_width / 8192.0f), kTexture1DWideMaxRows)
+          a_.OpDiv(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
+                   dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kXXXX),
+                   dxbc::Src::LF(float(xenos::kTexture2DCubeMaxWidthHeight)));
+          a_.OpRoundPI(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
+                       dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
+          a_.OpMin(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
+                   dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ),
+                   dxbc::Src::LF(float(xenos::kTexture1DWideMaxRows)));
+          // coord.y = (row_index + 0.5) / num_rows (sample row center)
+          a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp, 0b1000),
+                   dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW),
+                   dxbc::Src::LF(0.5f));
+          a_.OpDiv(dxbc::Dest::R(coord_and_sampler_temp, 0b0010),
+                   dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW),
+                   dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
+          // coord.z = 0 (array layer)
+          a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
+                   dxbc::Src::LF(0.0f));
+        }
+        a_.OpElse();
+        {
+          // Normal 1D texture - pad to 2D array coordinates.
+          a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0110),
+                   dxbc::Src::LF(0.0f));
+        }
+        a_.OpEndIf();
+        a_.OpElse();
+        {
+          // Non-1D texture bound to 1D fetch - just pad coordinates.
+          a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0110),
+                   dxbc::Src::LF(0.0f));
+        }
+        a_.OpEndIf();
+      } break;
       case xenos::FetchOpDimension::k2D:
         if (scaled_coord_shift_axes) {
           // Using coord_and_sampler_temp.zw as temporaries - padding and the
@@ -1740,7 +1841,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
           }
           switch (coordinate_dimension) {
             case xenos::FetchOpDimension::k1D:
-              grad_component_count = 1;
+              // Use 2 components for 1D to handle wide 1D textures mapped to
+              // 2D. For normal 1D, Y gradient will be 0 (constant coord.y).
+              grad_component_count = 2;
               break;
             case xenos::FetchOpDimension::k2D:
               grad_component_count = 2;
@@ -1775,7 +1878,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
           a_.OpMul(lod_dest, lod_src,
                    dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kXXXX));
           // Obtain the gradients and apply biases to them.
-          if (instr.attributes.use_register_gradients) {
+          // For 1D textures, always use automatic gradients because wide 1D
+          // coordinates are remapped to 2D.
+          if (instr.attributes.use_register_gradients &&
+              coordinate_dimension != xenos::FetchOpDimension::k1D) {
             // Register gradients are already in the cube space for cube maps.
             a_.OpMul(dxbc::Dest::R(grad_h_lod_temp, grad_mask),
                      dxbc::Src::R(system_temp_grad_h_lod_), lod_src);
@@ -1823,14 +1929,6 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
           }
           // Release grad_v_scale_temp.
           PopSystemTemp();
-          if (coordinate_dimension == xenos::FetchOpDimension::k1D) {
-            // Pad the gradients to 2D because 1D textures are fetched as 2D
-            // arrays.
-            a_.OpMov(dxbc::Dest::R(grad_h_lod_temp, 0b0010),
-                     dxbc::Src::LF(0.0f));
-            a_.OpMov(dxbc::Dest::R(grad_v_temp, 0b0010), dxbc::Src::LF(0.0f));
-            grad_component_count = 2;
-          }
           if (implicit_lod_snap) {
             a_.OpEndIf();
           }
@@ -2570,6 +2668,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
     if (signs_temp != UINT32_MAX) {
       PopSystemTemp();
     }
+  }
+
+  if (size_1d_width_minus_1_temp != UINT32_MAX) {
+    PopSystemTemp();
   }
 
   if (size_and_is_3d_temp != UINT32_MAX) {

@@ -10,6 +10,8 @@
 #ifndef XENIA_KERNEL_XAM_XAM_UI_H_
 #define XENIA_KERNEL_XAM_XAM_UI_H_
 
+#include <chrono>
+
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/ui/imgui_dialog.h"
 #include "xenia/ui/imgui_drawer.h"
@@ -17,6 +19,8 @@
 namespace xe {
 namespace kernel {
 namespace xam {
+
+bool RequestNuiGuide(KernelState* state);
 
 class XamDialog : public xe::ui::ImGuiDialog {
  public:
@@ -40,6 +44,33 @@ class XamDialog : public xe::ui::ImGuiDialog {
   std::function<void()> close_callback_ = nullptr;
 };
 
+// A Kinect player's hand moving a cursor over a dialog's buttons, a hand held
+// over one for a moment choosing it, as on a console.
+class KinectCursor {
+ public:
+  void Enable(uint32_t tracking_id) {
+    enabled_ = true;
+    tracking_id_ = tracking_id;
+  }
+  bool enabled() const { return enabled_; }
+
+  void BeginFrame();
+  void TrackItem(int32_t id);
+  int32_t EndFrame();
+
+ private:
+  bool enabled_ = false;
+  uint32_t tracking_id_ = 0;
+  bool active_ = false;
+  float pos_x_ = 0.0f;
+  float pos_y_ = 0.0f;
+  int32_t hovered_ = -1;
+  int32_t held_ = -1;
+  std::chrono::steady_clock::time_point hold_start_;
+  std::chrono::steady_clock::time_point auto_start_;
+  int32_t auto_button_ = -1;
+};
+
 class MessageBoxDialog : public XamDialog {
  public:
   MessageBoxDialog(xe::ui::ImGuiDrawer* imgui_drawer, std::string& title,
@@ -58,11 +89,18 @@ class MessageBoxDialog : public XamDialog {
 
   uint32_t chosen_button() const { return chosen_button_; }
 
+  void EnableKinectCursor(uint32_t tracking_id) {
+    kinect_cursor_.Enable(tracking_id);
+  }
+
   void OnDraw(ImGuiIO& io) override;
   virtual ~MessageBoxDialog() {}
 
  private:
+  void Choose(uint32_t button);
+
   bool has_opened_ = false;
+  KinectCursor kinect_cursor_;
   std::string title_;
   std::string description_;
   std::vector<std::string> buttons_;

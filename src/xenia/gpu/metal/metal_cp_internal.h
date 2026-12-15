@@ -326,9 +326,21 @@ inline metal::FetchGuestRanges ComputeFetchGuestRanges(
 inline metal::FetchGuestRanges ComputeFetchGuestRangesUncached(const xenos::xe_gpu_texture_fetch_t& f) {
   metal::FetchGuestRanges r;
   uint32_t w = 1, h = 1, d = 1;
+  uint32_t pitch = f.pitch;
+  uint32_t mip_max_level = f.mip_max_level;
   switch (f.dimension) {
     case xenos::DataDimension::k1D:
-      w = f.size_1d.width + 1;
+      if (f.size_1d.width >= xenos::kTexture2DCubeMaxWidthHeight) {
+        uint32_t total = f.size_1d.width + 1;
+        uint32_t rows = (total + xenos::kTexture2DCubeMaxWidthHeight - 1) /
+                        xenos::kTexture2DCubeMaxWidthHeight;
+        w = xenos::kTexture2DCubeMaxWidthHeight;
+        h = std::min(rows, xenos::kTexture1DWideMaxRows);
+        pitch = xenos::kTexture2DCubeMaxWidthHeight >> 5;
+        mip_max_level = 0;
+      } else {
+        w = f.size_1d.width + 1;
+      }
       break;
     case xenos::DataDimension::k2DOrStacked:
       w = f.size_2d.width + 1;
@@ -351,8 +363,8 @@ inline metal::FetchGuestRanges ComputeFetchGuestRangesUncached(const xenos::xe_g
     return e > 0xFFFFFFFFull ? 0xFFFFFFFFu : uint32_t(e);
   };
   texture_util::TextureGuestLayout lay = texture_util::GetGuestTextureLayout(
-      f.dimension, f.pitch, w, h, d, f.tiled != 0, f.format,
-      f.packed_mips != 0, /*has_base=*/true, f.mip_max_level);
+      f.dimension, pitch, w, h, d, f.tiled != 0, f.format,
+      f.packed_mips != 0, /*has_base=*/true, mip_max_level);
   uint32_t base_addr = f.base_address << 12;
   r.base_begin = base_addr;
   r.base_end = clamp_end(base_addr, lay.base.level_data_extent_bytes);

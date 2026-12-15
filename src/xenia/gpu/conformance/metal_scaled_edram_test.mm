@@ -158,6 +158,61 @@ const uint32_t kScales[][2] = {{2, 2}, {3, 3}, {2, 1}};
 
 }  // namespace
 
+TEST_CASE("Kinect mask resolve packs only representative subpixels",
+          "[l1][metal][kinect][draw_resolution_scale]") {
+  // A 4x4 block of sixteen different channel masks should pack into the
+  // consecutive nibbles 0..F. Leave the other host samples all zero.
+  for (uint32_t scale : {1u, 2u, 3u}) {
+    CAPTURE(scale);
+    ScaledMsl msl;
+    if (!msl.Init(scale, scale)) {
+      WARN("No Metal device; skipping");
+      return;
+    }
+    const uint32_t words = 80 * 16 * scale * scale;
+    std::vector<uint32_t> edram(words);
+    for (uint32_t i = 0; i < 16; ++i) {
+      uint32_t x = (8 + i % 4) * scale + scale / 2;
+      uint32_t y = (8 + i / 4) * scale + scale / 2;
+      uint32_t offset = ScaledEdramOffsetBytes(x, y, 0, 1, 0, false, 0,
+                                               0, scale, scale);
+      for (uint32_t c = 0; c < 4; ++c) {
+        // The comparison is strictly greater than 0x80, including ties.
+        edram.at(offset / 4) |= (0x80u + ((i >> c) & 1u)) << (8 * c);
+      }
+    }
+    const uint32_t params[] = {
+        0, 1, 0, 0, 0, words,  // SurfaceParams.
+        8, 8, 0, 1, 1,         // Source, sample, one block.
+        8, 32, 0, 0, 8, 0,     // Destination base, pitch, origin, extent, endian.
+        0x1111, 0x80808080, 0xFFFFFFFF, 0};
+    auto input = [msl.device newBufferWithBytes:edram.data()
+                                        length:words * sizeof(uint32_t)
+                                       options:MTLResourceStorageModeShared];
+    auto output = [msl.device newBufferWithLength:24
+                                         options:MTLResourceStorageModeShared];
+    REQUIRE(input != nil);
+    REQUIRE(output != nil);
+    std::memset(output.contents, 0xA5, 24);
+    auto cb = [msl.queue commandBuffer];
+    auto enc = [cb computeCommandEncoder];
+    [enc setComputePipelineState:msl.Pipeline("resolve_canonical_dxt3a_1111")];
+    [enc setBuffer:input offset:0 atIndex:0];
+    [enc setBytes:params length:sizeof(params) atIndex:1];
+    [enc setBuffer:output offset:0 atIndex:2];
+    [enc dispatchThreads:MTLSizeMake(2, 2, 1)
+        threadsPerThreadgroup:MTLSizeMake(2, 2, 1)];
+    [enc endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    REQUIRE(cb.status == MTLCommandBufferStatusCompleted);
+    const auto* blocks = static_cast<const uint64_t*>(output.contents);
+    CHECK(blocks[0] == 0xA5A5A5A5A5A5A5A5ull);
+    CHECK(blocks[1] == 0xFEDCBA9876543210ull);
+    CHECK(blocks[2] == 0xA5A5A5A5A5A5A5A5ull);
+  }
+}
+
 TEST_CASE("Scaled EDRAM addresser matches edram.xesli at the scale",
           "[l1][metal][draw_resolution_scale]") {
   for (const auto& scale : kScales) {

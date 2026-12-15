@@ -146,6 +146,17 @@ export type AudioInput = {
   isUsbMic: boolean;
 };
 
+export type KinectStatus = {
+  /** Whether the Xbox 360 Kinect camera (045e:02ae) is present over USB. */
+  connected: boolean;
+  /** Whether the Kinect USB audio array (045e:02ad) is present. */
+  audioPresent: boolean;
+  /** Whether a standalone Model 1414 USB tilt motor (045e:02b0) is present. */
+  motorPresent: boolean;
+  /** "1414", "1473", or "" when no Kinect hardware is detected. */
+  model: string;
+};
+
 export type Profile = {
   /** 16 hex digits; too wide for a JavaScript number. */
   xuid: string;
@@ -250,6 +261,7 @@ export type NativeState = {
   musicPlayer: MusicPlayer;
   audioOutputs: AudioOutput[];
   audioInputs: AudioInput[];
+  kinect: KinectStatus;
   profiles: Profile[];
   dashSounds: DashSounds;
   gamerPictures: GamerPictures;
@@ -443,6 +455,7 @@ function emptyState(): NativeState {
     musicPlayer: { available: false, state: "idle", volume: 1 },
     audioOutputs: [],
     audioInputs: [],
+    kinect: { connected: false, audioPresent: false, motorPresent: false, model: "" },
     profiles: [],
     dashSounds: { status: "unavailable", error: "", asked: true },
     gamerPictures: { status: "unavailable", error: "", pictures: 0, titles: 0, bytes: 0, received: 0, total: 0 },

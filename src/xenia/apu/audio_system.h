@@ -10,6 +10,7 @@
 #ifndef XENIA_APU_AUDIO_SYSTEM_H_
 #define XENIA_APU_AUDIO_SYSTEM_H_
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -55,6 +56,10 @@ class AudioSystem {
                           size_t* out_index);
   void UnregisterClient(size_t index);
   void SubmitFrame(size_t index, float* samples);
+
+  // Sums the last frames submitted by active render clients as big-endian
+  // guest floats (6 channels x 256 samples) for XAudioCaptureRenderDriverFrame.
+  void CaptureLastFrame(uint8_t* out);
 
   // Creates an independent, non-registered driver instance.
   virtual AudioDriver* CreateDriver(xe::threading::Semaphore* semaphore,
@@ -110,6 +115,9 @@ class AudioSystem {
   // aggregates that get zero-initialized and copied, which would corrupt a
   // mutex living in them.
   std::recursive_mutex client_locks_[kMaximumClientCount];
+  std::mutex last_frame_mutex_;
+  std::array<uint8_t, sizeof(float) * 6 * 256> last_frames_[kMaximumClientCount] = {};
+  bool has_last_frame_[kMaximumClientCount] = {};
 
   int FindFreeClient();
 

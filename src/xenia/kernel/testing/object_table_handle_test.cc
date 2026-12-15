@@ -10,6 +10,7 @@
 #include "xenia/kernel/util/object_table.h"
 
 #include "third_party/catch/include/catch.hpp"
+#include "xenia/base/byte_stream.h"
 #include "xenia/base/cvar.h"
 
 DECLARE_bool(strict_handle_lookup);
@@ -190,6 +191,102 @@ TEST_CASE("Canonical handle values", "[kernel][object_table]") {
                                                 T::Event));
   STATIC_REQUIRE_FALSE(ObjectTable::IsCanonicalHandle(0xC0000008, 2, false,
                                                       T::Event));
+}
+
+TEST_CASE("Title close counts opens across duplicates, not kernel references",
+          "[kernel][object_table][kinect]") {
+  ObjectTable table;
+  auto object = make_object<XObject>(XObject::Type::Event);
+  X_HANDLE handle, duplicate;
+  REQUIRE(table.AddHandle(object.get(), &handle) == X_STATUS_SUCCESS);
+  REQUIRE(table.OpenGuestHandle(handle, object.get()) == X_STATUS_SUCCESS);
+  REQUIRE(table.OpenGuestHandle(handle, object.get()) == X_STATUS_SUCCESS);
+  REQUIRE(table.RetainHandle(handle) == X_STATUS_SUCCESS);
+  REQUIRE(table.DuplicateHandle(handle, &duplicate) == X_STATUS_SUCCESS);
+
+  static std::vector<uint32_t> counts;
+  counts.clear();
+  auto record = [](XObject*, uint32_t count) { counts.push_back(count); };
+  CHECK(table.CloseHandle(handle, record) == X_STATUS_SUCCESS);
+  CHECK(table.CloseHandle(duplicate | 3, record) == X_STATUS_SUCCESS);
+  CHECK(table.CloseHandle(handle, record) == X_STATUS_SUCCESS);
+  CHECK(table.CloseHandle(handle, record) == X_STATUS_INVALID_HANDLE);
+  CHECK(table.DuplicateHandle(handle, &duplicate) == X_STATUS_INVALID_HANDLE);
+  CHECK(table.LookupObject<XObject>(handle).get() == object.get());
+  REQUIRE(table.OpenGuestHandle(handle, object.get()) == X_STATUS_SUCCESS);
+  CHECK(table.CloseHandle(handle, record) == X_STATUS_SUCCESS);
+  CHECK(counts == std::vector<uint32_t>{3, 2, 1, 1});
+  CHECK(table.ReleaseHandle(handle) == X_STATUS_SUCCESS);
+  CHECK(table.ReleaseHandle(handle) == X_STATUS_SUCCESS);
+  CHECK(object->handles().empty());
+}
+
+TEST_CASE("Guest close can reenter and reuse its slot",
+          "[kernel][object_table]") {
+  ObjectTable table;
+  auto object = make_object<XObject>(XObject::Type::Event);
+  // The allocator reuses the last slot when it becomes free.
+  X_HANDLE handle;
+  REQUIRE(table.AddHandle(object.get(), &handle) == X_STATUS_SUCCESS);
+  X_HANDLE target;
+  REQUIRE(table.AddHandle(object.get(), &target) == X_STATUS_SUCCESS);
+  REQUIRE(table.OpenGuestHandle(target, object.get()) == X_STATUS_SUCCESS);
+  static ObjectTable* active;
+  active = &table;
+  static X_HANDLE slot;
+  slot = target;
+  auto callback = [](XObject* body, uint32_t count) {
+    CHECK(count == 1);
+    CHECK(active->CloseHandle(slot, [](XObject*, uint32_t) { FAIL(); }) ==
+          X_STATUS_INVALID_HANDLE);
+    REQUIRE(active->ReleaseHandle(slot) == X_STATUS_SUCCESS);
+    REQUIRE(active->ReleaseHandle(slot) == X_STATUS_SUCCESS);
+    X_HANDLE replacement;
+    REQUIRE(active->AddHandle(body, &replacement) == X_STATUS_SUCCESS);
+    CHECK(replacement == slot);
+  };
+  REQUIRE(table.CloseHandle(target, callback) == X_STATUS_SUCCESS);
+  CHECK(table.LookupObject<XObject>(target).get() == object.get());
+  CHECK(table.CloseHandle(target, [](XObject*, uint32_t) { FAIL(); }) ==
+        X_STATUS_SUCCESS);
+  CHECK(table.ReleaseHandle(handle) == X_STATUS_SUCCESS);
+}
+
+TEST_CASE("Restored guest opens retain their close counts",
+          "[kernel][object_table]") {
+  for (bool tracked : {false, true}) {
+    CAPTURE(tracked);
+    std::vector<uint8_t> bytes(256 * 1024);
+    ByteStream stream(bytes.data(), bytes.size());
+    X_HANDLE handle;
+    {
+      ObjectTable table;
+      auto event = make_object<XObject>(XObject::Type::Event);
+      REQUIRE(table.AddHandle(event.get(), &handle) == X_STATUS_SUCCESS);
+      if (tracked) {
+        REQUIRE(table.OpenGuestHandle(handle, event.get()) == X_STATUS_SUCCESS);
+      }
+      REQUIRE(table.Save(&stream));
+    }
+    const auto length = stream.offset();
+    stream.set_offset(0);
+    ObjectTable restored;
+    REQUIRE(restored.Restore(&stream));
+    REQUIRE(stream.offset() == length);
+    auto event = make_object<XObject>(XObject::Type::Event);
+    event->handles().push_back(handle);
+    REQUIRE(restored.RestoreHandle(handle, event.get()) == X_STATUS_SUCCESS);
+    static uint32_t observed;
+    observed = 0;
+    REQUIRE(restored.CloseHandle(handle, [](XObject*, uint32_t count) {
+      observed = count;
+    }) == X_STATUS_SUCCESS);
+    CHECK(observed == (tracked ? 1u : 0u));
+    if (tracked) {
+      REQUIRE(restored.ReleaseHandle(handle) == X_STATUS_SUCCESS);
+    }
+    CHECK(event->handles().empty());
+  }
 }
 
 }  // namespace test

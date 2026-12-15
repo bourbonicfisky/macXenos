@@ -222,6 +222,11 @@ DECLARE_XAM_EXPORT1(XamAvatarGetMetadataRandom, kAvatars, kStub);
 
 dword_result_t XamAvatarGetMetadataSignedOutProfileCount_entry(
     lpdword_t profile_count_ptr, pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  // No signed-out avatar metadata is available. Publish the count before
+  // signaling completion so callers never consume stale guest memory.
+  if (profile_count_ptr) {
+    *profile_count_ptr = 0;
+  }
   if (overlapped_ptr) {
     kernel_state()->CompleteOverlappedImmediate(overlapped_ptr,
                                                 X_ERROR_SUCCESS);

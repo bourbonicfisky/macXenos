@@ -926,6 +926,12 @@ static uint64_t MakeTextureKey(const xenos::xe_gpu_texture_fetch_t& fetch,
   texture_util::GetSubresourcesFromFetchConstant(
       fetch, nullptr, nullptr, nullptr, nullptr, nullptr, &mip_min_level,
       &mip_max_level);
+  if (fetch.dimension == xenos::DataDimension::k1D && height > 1) {
+    // Wide 1D textures mapped to a 2D grid disable mipmaps so the shader's
+    // 1D->2D coordinate remapping matches base-level row count.
+    mip_min_level = 0;
+    mip_max_level = 0;
+  }
   if (normalized_mip_min_out) *normalized_mip_min_out = mip_min_level;
   if (normalized_mip_max_out) *normalized_mip_max_out = mip_max_level;
   MetalTextureKeyInputs inputs;
@@ -2856,8 +2862,9 @@ uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
     }
   }
   const bool is_1d = fetch.dimension == xenos::DataDimension::k1D &&
-                     !fetch.tiled &&
-                     fetch.size_1d.width < xenos::kTexture2DCubeMaxWidthHeight;
+                     !fetch.tiled && !fetch.packed_mips;
+  const bool is_wide_1d =
+      is_1d && fetch.size_1d.width >= xenos::kTexture2DCubeMaxWidthHeight;
   if (fetch.dimension != xenos::DataDimension::k2DOrStacked && !is_3d &&
       !is_cube && !is_1d) {
     LogNullTextureFetch(fetch, "dim");
@@ -2883,14 +2890,24 @@ uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
     return 0;
   }
 
-  uint32_t width = (is_3d   ? fetch.size_3d.width
-                    : is_1d ? fetch.size_1d.width
-                            : fetch.size_2d.width) +
-                   1;
+  uint32_t width = is_wide_1d
+                       ? xenos::kTexture2DCubeMaxWidthHeight
+                       : ((is_3d   ? fetch.size_3d.width
+                           : is_1d ? fetch.size_1d.width
+                                   : fetch.size_2d.width) +
+                          1);
   uint32_t height =
-      is_1d ? 1u : (is_3d ? fetch.size_3d.height : fetch.size_2d.height) + 1;
+      is_wide_1d
+          ? std::min<uint32_t>(
+                (uint32_t(fetch.size_1d.width) +
+                 xenos::kTexture2DCubeMaxWidthHeight) /
+                    xenos::kTexture2DCubeMaxWidthHeight,
+                xenos::kTexture1DWideMaxRows)
+          : (is_1d ? 1u
+                   : (is_3d ? fetch.size_3d.height : fetch.size_2d.height) + 1);
   uint32_t base = fetch.base_address << 12;
-  uint32_t pitch_texels = fetch.pitch << 5;  // guest pitch is texels/32.
+  uint32_t pitch_texels =
+      is_wide_1d ? xenos::kTexture2DCubeMaxWidthHeight : (fetch.pitch << 5);
   if (!base || !width || !height || width > 8192 || height > 8192 ||
       base >= kPhysicalSize) {
     LogNullTextureFetch(fetch, "bounds");

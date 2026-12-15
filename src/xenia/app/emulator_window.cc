@@ -58,6 +58,7 @@
 #include "xenia/gpu/metal/metal_graphics_system.h"
 #endif  // XE_GPU_METAL
 #include "xenia/hid/input_system.h"
+#include "xenia/kernel/nui/kinect_view.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_state.h"
@@ -125,6 +126,7 @@ DEFINE_bool(dashboard_freezes_game, true,
 DEFINE_bool(show_fps, false,
             "Show the frame rate in a corner of the window while a game runs.",
             "Display");
+DECLARE_bool(kinect_preview);
 DEFINE_bool(
     hide_cursor_on_idle, true,
     "Automatically hide the mouse cursor after a few seconds of stillness "
@@ -384,6 +386,7 @@ void EmulatorWindow::OnEmulatorInitialized() {
   emulator_initialized_ = true;
   window_->SetMainMenuEnabled(true);
   UpdateFpsOverlay();
+  UpdateKinectPreviewOverlay();
 #if XE_PLATFORM_MAC
   if (!preferences_button_listener_) {
     preferences_button_listener_ = threading::Thread::Create(
@@ -669,6 +672,66 @@ void EmulatorWindow::UpdateFpsOverlay() {
   }
 }
 
+void EmulatorWindow::KinectPreviewOverlay::OnDraw(ImGuiIO& io) {
+  Emulator* emulator = emulator_window_.emulator_;
+  if (!cvars::kinect_preview || !emulator || !emulator->is_title_open()) {
+    return;
+  }
+  ui::ImmediateDrawer* drawer = emulator_window_.immediate_drawer_.get();
+  if (!drawer) {
+    return;
+  }
+  auto& view = kernel::nui::KinectView::Get();
+  const double now = ImGui::GetTime();
+  if (now - last_upload_time_ >= (1.0 / 15.0)) {
+    uint64_t version = 0;
+    int tracked = 0;
+    if (view.CopyCompositeRgba(rgba_, version, tracked) &&
+        version != last_version_) {
+      const size_t next_slot = (current_slot_ + 1) % kTextureRing;
+      textures_[next_slot] = drawer->CreateTexture(
+          kernel::nui::KinectView::kCompositeWidth,
+          kernel::nui::KinectView::kCompositeHeight,
+          ui::ImmediateTextureFilter::kLinear, false, rgba_.data());
+      if (textures_[next_slot]) {
+        current_slot_ = next_slot;
+        last_version_ = version;
+        tracked_count_ = tracked;
+        last_upload_time_ = now;
+      }
+    }
+  }
+  ui::ImmediateTexture* tex = textures_[current_slot_].get();
+  ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_Always,
+                          ImVec2(0.0f, 0.0f));
+  ImGui::SetNextWindowBgAlpha(0.65f);
+  if (ImGui::Begin("##kinect_preview", nullptr,
+                   ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                       ImGuiWindowFlags_AlwaysAutoResize |
+                       ImGuiWindowFlags_NoSavedSettings |
+                       ImGuiWindowFlags_NoFocusOnAppearing |
+                       ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove)) {
+    if (tex) {
+      ImGui::Image(reinterpret_cast<ImTextureID>(tex), ImVec2(400.0f, 150.0f));
+      ImGui::Text("Kinect: Color | Depth   Skeletons tracked: %d",
+                  tracked_count_);
+    } else {
+      ImGui::Text("Kinect preview: waiting for frames...");
+    }
+  }
+  ImGui::End();
+}
+
+void EmulatorWindow::UpdateKinectPreviewOverlay() {
+  kernel::nui::KinectView::Get().SetEnabled(cvars::kinect_preview);
+  if (cvars::kinect_preview && !kinect_preview_overlay_) {
+    kinect_preview_overlay_ =
+        std::make_unique<KinectPreviewOverlay>(imgui_drawer_.get(), *this);
+  } else if (!cvars::kinect_preview && kinect_preview_overlay_) {
+    kinect_preview_overlay_.reset();
+  }
+}
+
 void EmulatorWindow::ShowStartScreen() {
 #if XE_PLATFORM_MAC
   auto* profiles = emulator_->kernel_state()
@@ -750,6 +813,22 @@ bool EmulatorWindow::Initialize() {
   // Games overlay, while the dashboard is set to use it.
   SetControllerHomeButtonHandler([this]() { TogglePreferences(""); });
   SetControllerHomeButtonClaimed(cvars::preferences_button == "guide");
+
+  // Kinect and controller Guide requests share the dashboard and its
+  // system UI notifications. Opening is idempotent, never a toggle.
+  emulator_->set_on_show_guide_ui([this]() {
+    return app_context().CallInUIThread([this]() {
+      if (blades_visible_.load() || !emulator_->is_title_open() ||
+          !emulator_->kernel_state() ||
+          emulator_->kernel_state()->xam_state()->IsUIActive()) {
+        return;
+      }
+      ShowPreferences("");
+      if (blades_visible_.load()) {
+        XELOGI("Kinect: Guide dashboard opened");
+      }
+    });
+  });
 
   // A title asking for the Achievements UI (XamShowAchievementsUI) opens the
   // Blades Achievements sub-blade focused on that title.
@@ -2177,6 +2256,7 @@ void EmulatorWindow::HidePreferences() {
   }
   blades_model_->CancelCapture();
   blades_overlay_->Hide();
+  kernel::nui::KinectView::Get().StopStandalonePreview();
   blades_visible_ = false;
   UpdateCursorVisibility();
   dashboard_frozen_ = false;
@@ -3467,7 +3547,9 @@ void EmulatorWindow::ClearDialogs() {
   emulator_->kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
   // The frame rate counter is a dialog too; put it back if it is on.
   fps_overlay_.reset();
+  kinect_preview_overlay_.reset();
   UpdateFpsOverlay();
+  UpdateKinectPreviewOverlay();
 }
 
 }  // namespace app

@@ -1192,6 +1192,11 @@ constexpr uint32_t kTextureSubresourceAlignmentBytes =
 // Texture fetch constant size field widths.
 constexpr uint32_t kTexture1DMaxWidthLog2 = 24;
 constexpr uint32_t kTexture1DMaxWidth = 1 << kTexture1DMaxWidthLog2;
+// Emulation cap on rows materialized for wide (> 8192) 1D textures mapped to
+// 2D. Games may declare huge index-space widths with only a little real data
+// behind them; Kinect NUI runtimes use up to 96 rows (786432 texels). Must
+// match between texture caches and shader translators.
+constexpr uint32_t kTexture1DWideMaxRows = 128;
 constexpr uint32_t kTexture2DCubeMaxWidthHeightLog2 = 13;
 constexpr uint32_t kTexture2DCubeMaxWidthHeight =
     1 << kTexture2DCubeMaxWidthHeightLog2;

@@ -109,6 +109,13 @@
       "files": [{ "path": "third_party/mspack/COPYING.LIB" }]
     },
     {
+      "name": "libusb",
+      "license": "LGPL-2.1-or-later",
+      "url": "https://libusb.info",
+      "libs": ["liblibusb.a"],
+      "files": [{ "path": "third_party/libusb/COPYING" }]
+    },
+    {
       "name": "pugixml",
       "license": "MIT",
       "url": "https://pugixml.org",

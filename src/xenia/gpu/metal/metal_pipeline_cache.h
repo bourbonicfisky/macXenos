@@ -251,7 +251,7 @@ class MetalPipelineCache {
     uint32_t blend_controls[xenos::kMaxColorRenderTargets];
     uint32_t color_write_mask;
     MetalShader::FetchPattern pixel_fetch_pattern;  // fetch_mask 0: none
-    static constexpr uint32_t kVersion = 0x20261027;
+    static constexpr uint32_t kVersion = 0x20261208;
   });
   XEPACKEDSTRUCT(PipelineStoredDescription, {
     uint64_t description_hash;

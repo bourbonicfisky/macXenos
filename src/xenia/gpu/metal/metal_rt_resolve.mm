@@ -3913,6 +3913,80 @@ bool MetalRenderTargetCache::ResolveCanonicalColorFused(
   return true;
 }
 
+bool MetalRenderTargetCache::ResolveCanonicalDxt3a1111(
+    const void* command_buffer, uint32_t base_tiles, uint32_t pitch_tiles,
+    uint32_t msaa_samples, uint32_t source_x, uint32_t source_y,
+    uint32_t sample_select, uint32_t width, uint32_t height,
+    void* destination_buffer, uint32_t dest_base, uint32_t dest_pitch_blocks,
+    uint32_t dest_offset_bx, uint32_t dest_offset_by,
+    uint32_t dest_extent_bytes, uint32_t dest_endian, uint32_t copy_func,
+    uint32_t copy_ref, uint32_t copy_mask) {
+  if (!sample_edram_raster_enabled_ || !canonical_edram_ || !command_buffer ||
+      !destination_buffer || !width || !height ||
+      !EnsureCanonicalMaterializePipeline()) {
+    return false;
+  }
+  if (!EnsureResolveForwardPipeline(canonical_dxt3a_1111_pipeline_,
+                                    "resolve_canonical_dxt3a_1111")) {
+    return false;
+  }
+  const uint32_t blocks_w = (width + 3u) >> 2u;
+  const uint32_t blocks_h = (height + 3u) >> 2u;
+  if (!blocks_w || !blocks_h) {
+    return false;
+  }
+  EdramSurfaceParams surface{
+      base_tiles, pitch_tiles, msaa_samples, 0u, 0u,
+      canonical_edram_size() / uint32_t(sizeof(uint32_t))};
+  struct Dxt3a1111Params {
+    EdramSurfaceParams surface;
+    uint32_t source_x, source_y, sample_select;
+    uint32_t blocks_w, blocks_h;
+    uint32_t dest_base, dest_pitch_blocks;
+    uint32_t dest_offset_bx, dest_offset_by, dest_extent_bytes, dest_endian;
+    uint32_t copy_func, copy_ref, copy_mask, pad0;
+  } params{surface,
+           source_x,
+           source_y,
+           sample_select,
+           blocks_w,
+           blocks_h,
+           dest_base,
+           dest_pitch_blocks,
+           dest_offset_bx,
+           dest_offset_by,
+           dest_extent_bytes,
+           dest_endian,
+           copy_func,
+           copy_ref,
+           copy_mask,
+           0u};
+  id<MTLCommandBuffer> command =
+      (__bridge id<MTLCommandBuffer>)command_buffer;
+  id<MTLComputePipelineState> cs =
+      (__bridge id<MTLComputePipelineState>)canonical_dxt3a_1111_pipeline_;
+  id<MTLComputeCommandEncoder> compute = [command computeCommandEncoder];
+  compute.label = @"rtcache:canonical-dxt3a-1111";
+  [compute setComputePipelineState:cs];
+  [compute setBuffer:(__bridge id<MTLBuffer>)canonical_edram_
+              offset:0
+             atIndex:0];
+  [compute setBytes:&params length:sizeof(params) atIndex:1];
+  [compute setBuffer:(__bridge id<MTLBuffer>)destination_buffer
+              offset:0
+             atIndex:2];
+  MTLSize threads = MTLSizeMake(blocks_w, blocks_h, 1);
+  NSUInteger tw = std::min<NSUInteger>(blocks_w, cs.threadExecutionWidth);
+  NSUInteger th = std::min<NSUInteger>(
+      blocks_h, std::max<NSUInteger>(1, cs.maxTotalThreadsPerThreadgroup /
+                                            std::max<NSUInteger>(1, tw)));
+  [compute dispatchThreads:threads
+      threadsPerThreadgroup:MTLSizeMake(std::max<NSUInteger>(1, tw),
+                                        std::max<NSUInteger>(1, th), 1)];
+  [compute endEncoding];
+  return true;
+}
+
 bool MetalRenderTargetCache::ResolveCanonicalDepthFused(
     const void* command_buffer, uint32_t base_tiles, uint32_t pitch_tiles,
     uint32_t msaa_samples, uint32_t format, uint32_t source_x,

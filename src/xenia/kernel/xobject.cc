@@ -193,9 +193,16 @@ void XObject::SetNativeType() {
     return;
   }
 
-  auto header = memory()->TranslateVirtual<X_OBJECT_HEADER*>(
-      guest_object_ptr_ - sizeof(X_OBJECT_HEADER));
-
+  if (guest_object_ptr_ <= sizeof(X_OBJECT_HEADER)) {
+    return;
+  }
+  uint32_t address = guest_object_ptr_ - sizeof(X_OBJECT_HEADER);
+  auto* heap = memory()->LookupHeap(address);
+  if (!heap || heap->QueryRangeAccess(address, guest_object_ptr_ - 1) ==
+                   memory::PageAccess::kNoAccess) {
+    return;
+  }
+  auto header = memory()->TranslateVirtual<X_OBJECT_HEADER*>(address);
   guest_object_type_ptr_.store(header->object_type_ptr);
 }
 

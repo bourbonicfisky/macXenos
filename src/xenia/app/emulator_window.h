@@ -127,6 +127,9 @@ class EmulatorWindow {
                            std::span<const uint8_t> png) const;
   // Creates or removes the frame rate counter to match show_fps.
   void UpdateFpsOverlay();
+  // Creates or removes the live Kinect camera/depth preview to match
+  // kinect_preview.
+  void UpdateKinectPreviewOverlay();
   // Updates cursor auto-hide state to match hide_cursor_on_idle, running title,
   // and dashboard overlay visibility.
   void UpdateCursorVisibility();
@@ -285,6 +288,29 @@ class EmulatorWindow {
     double fps_ = 0.0;
   };
 
+  // Live Kinect color + depth + skeleton preview overlay (kinect_preview).
+  class KinectPreviewOverlay final : public ui::ImGuiDialog {
+   public:
+    KinectPreviewOverlay(ui::ImGuiDrawer* imgui_drawer,
+                         EmulatorWindow& emulator_window)
+        : ui::ImGuiDialog(imgui_drawer), emulator_window_(emulator_window) {}
+
+   protected:
+    void OnDraw(ImGuiIO& io) override;
+
+   private:
+    EmulatorWindow& emulator_window_;
+    // Ring of textures so older ones stay alive until Metal/Vulkan finishes
+    // reading them on previous frames.
+    static constexpr size_t kTextureRing = 4;
+    std::unique_ptr<ui::ImmediateTexture> textures_[kTextureRing];
+    size_t current_slot_ = 0;
+    uint64_t last_version_ = 0;
+    double last_upload_time_ = 0.0;
+    int tracked_count_ = 0;
+    std::vector<uint8_t> rgba_;
+  };
+
   explicit EmulatorWindow(Emulator* emulator,
                           ui::WindowedAppContext& app_context, uint32_t width,
                           uint32_t height);
@@ -411,6 +437,7 @@ class EmulatorWindow {
   std::unique_ptr<ProfileConfigDialog> profile_config_dialog_;
 
   std::unique_ptr<FpsOverlay> fps_overlay_;
+  std::unique_ptr<KinectPreviewOverlay> kinect_preview_overlay_;
   // The controller button that opens Preferences (preferences_button), polled
   // on its own thread so it works whether or not hotkeys are on.
   std::unique_ptr<xe::threading::Thread> preferences_button_listener_;

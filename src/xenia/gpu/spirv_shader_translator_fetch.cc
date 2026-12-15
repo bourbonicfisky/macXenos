@@ -911,7 +911,8 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
       if (!instr.attributes.unnormalized_coordinates) {
         switch (coordinate_dimension) {
           case xenos::FetchOpDimension::k1D:
-            size_needed_components |= used_result_nonzero_components & 0b0001;
+            // Always need size for 1D textures to support wide 1D textures.
+            size_needed_components |= 0b0001;
             break;
           case xenos::FetchOpDimension::k2D:
           case xenos::FetchOpDimension::kCube:
@@ -934,9 +935,9 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
       }
       switch (coordinate_dimension) {
         case xenos::FetchOpDimension::k1D:
-          if (instr.attributes.unnormalized_coordinates) {
-            size_needed_components |= 0b0001;
-          }
+          // Always need size for 1D textures to handle wide 1D textures
+          // (> 8192 wide) which are mapped to 2D grids.
+          size_needed_components |= 0b0001;
           break;
         case xenos::FetchOpDimension::k2D:
           if (instr.attributes.unnormalized_coordinates) {
@@ -994,6 +995,9 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
               static_cast<unsigned int>(xenos::DataDimension::k3D)));
     }
     spv::Id size[3] = {};
+    // For 1D textures, save the original uint size before float conversion to
+    // detect wide (> 8192) 1D textures mapped to 2D grids.
+    spv::Id size_1d_width_minus_1_uint = spv::NoResult;
     if (size_needed_components) {
       // Get the size from the fetch constant word 2.
       id_vector_temp_.clear();
@@ -1014,6 +1018,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
                 spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
                 const_uint_0_,
                 builder_->makeUintConstant(xenos::kTexture1DMaxWidthLog2));
+            size_1d_width_minus_1_uint = size[0];
           }
           assert_zero(size_needed_components & 0b110);
         } break;
@@ -1299,6 +1304,11 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
         }
       }
 
+      // Save the raw X coordinate before 1D normalization so wide 1D textures
+      // (> 8192) can compute linear_x directly without divide-then-multiply
+      // float32 precision loss.
+      spv::Id coord_x_raw_for_wide_1d = coordinates[0];
+
       // Normalize the XY coordinates, and apply the offset.
       // When a texture is from a resolution-scaled resolve, offsets are in
       // guest texels but the size is in host texels. We need to scale offsets
@@ -1374,6 +1384,98 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
                 component_offset_normalized);
           }
         }
+      }
+      // Handle wide 1D textures (> 8192 wide) mapped to 2D grids.
+      if (coordinate_dimension == xenos::FetchOpDimension::k1D &&
+          size_1d_width_minus_1_uint != spv::NoResult) {
+        id_vector_temp_.clear();
+        id_vector_temp_.push_back(const_int_0_);
+        id_vector_temp_.push_back(builder_->makeIntConstant(
+            int((fetch_constant_word_0_index + 5) >> 2)));
+        id_vector_temp_.push_back(builder_->makeIntConstant(
+            int((fetch_constant_word_0_index + 5) & 3)));
+        spv::Id fetch_constant_word_5_for_1d =
+            builder_->createLoad(builder_->createAccessChain(
+                                     spv::StorageClassUniform,
+                                     uniform_fetch_constants_, id_vector_temp_),
+                                 spv::NoPrecision);
+        spv::Id data_dimension_1d = builder_->createTriOp(
+            spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_5_for_1d,
+            builder_->makeUintConstant(9), builder_->makeUintConstant(2));
+        spv::Id is_actually_1d = builder_->createBinOp(
+            spv::OpIEqual, type_bool_, data_dimension_1d,
+            builder_->makeUintConstant(
+                static_cast<unsigned int>(xenos::DataDimension::k1D)));
+        spv::Id max_width_minus_1 =
+            builder_->makeUintConstant(xenos::kTexture2DCubeMaxWidthHeight - 1);
+        spv::Id is_wide = builder_->createBinOp(spv::OpUGreaterThan, type_bool_,
+                                                size_1d_width_minus_1_uint,
+                                                max_width_minus_1);
+        spv::Id is_wide_1d = builder_->createBinOp(
+            spv::OpLogicalAnd, type_bool_, is_actually_1d, is_wide);
+
+        SpirvBuilder::IfBuilder if_wide_1d(
+            is_wide_1d, spv::SelectionControlDontFlattenMask, *builder_);
+        spv::Id coord_x_wide, coord_y_wide;
+        {
+          spv::Id original_width_float = builder_->createUnaryOp(
+              spv::OpConvertUToF, type_float_,
+              builder_->createBinOp(spv::OpIAdd, type_uint_,
+                                    size_1d_width_minus_1_uint,
+                                    builder_->makeUintConstant(1)));
+          spv::Id row_width_float = builder_->makeFloatConstant(
+              float(xenos::kTexture2DCubeMaxWidthHeight));
+          spv::Id num_rows = builder_->createBinBuiltinCall(
+              type_float_, ext_inst_glsl_std_450_, GLSLstd450NMin,
+              builder_->createUnaryBuiltinCall(
+                  type_float_, ext_inst_glsl_std_450_, GLSLstd450Ceil,
+                  builder_->createNoContractionBinOp(spv::OpFDiv, type_float_,
+                                                     original_width_float,
+                                                     row_width_float)),
+              builder_->makeFloatConstant(float(xenos::kTexture1DWideMaxRows)));
+          spv::Id linear_x;
+          if (instr.attributes.unnormalized_coordinates) {
+            linear_x = coord_x_raw_for_wide_1d;
+            if (instr.attributes.offset_x != 0.0f) {
+              linear_x = builder_->createNoContractionBinOp(
+                  spv::OpFAdd, type_float_, linear_x,
+                  builder_->makeFloatConstant(instr.attributes.offset_x));
+            }
+          } else {
+            linear_x = builder_->createNoContractionBinOp(
+                spv::OpFMul, type_float_, coord_x_raw_for_wide_1d,
+                original_width_float);
+            if (instr.attributes.offset_x != 0.0f) {
+              linear_x = builder_->createNoContractionBinOp(
+                  spv::OpFAdd, type_float_, linear_x,
+                  builder_->makeFloatConstant(instr.attributes.offset_x));
+            }
+          }
+          spv::Id row_index = builder_->createUnaryBuiltinCall(
+              type_float_, ext_inst_glsl_std_450_, GLSLstd450Floor,
+              builder_->createNoContractionBinOp(spv::OpFDiv, type_float_,
+                                                 linear_x, row_width_float));
+          spv::Id x_in_row = builder_->createNoContractionBinOp(
+              spv::OpFSub, type_float_, linear_x,
+              builder_->createNoContractionBinOp(spv::OpFMul, type_float_,
+                                                 row_index, row_width_float));
+          x_in_row = builder_->createNoContractionBinOp(
+              spv::OpFAdd, type_float_, x_in_row,
+              builder_->makeFloatConstant(kTextureCoordEpsilon));
+          coord_x_wide = builder_->createNoContractionBinOp(
+              spv::OpFDiv, type_float_, x_in_row, row_width_float);
+          coord_y_wide = builder_->createNoContractionBinOp(
+              spv::OpFDiv, type_float_,
+              builder_->createNoContractionBinOp(
+                  spv::OpFAdd, type_float_, row_index,
+                  builder_->makeFloatConstant(0.5f)),
+              num_rows);
+        }
+        if_wide_1d.makeEndIf();
+        coordinates[0] =
+            if_wide_1d.createMergePhi(coord_x_wide, coordinates[0]);
+        coordinates[1] =
+            if_wide_1d.createMergePhi(coord_y_wide, coordinates[1]);
       }
       if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
         spv::Id& z_coordinate_ref = coordinates[2];
@@ -2836,48 +2938,33 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
                                                  grad_exp_adjust_v));
           switch (coordinate_dimension) {
             case xenos::FetchOpDimension::k1D: {
-              spv::Id gradient_h_1d, gradient_v_1d;
-              if (instr.attributes.use_register_gradients) {
-                id_vector_temp_.clear();
-                // First component.
-                id_vector_temp_.push_back(const_int_0_);
-                gradient_h_1d = builder_->createLoad(
-                    builder_->createAccessChain(spv::StorageClassFunction,
-                                                var_main_tfetch_gradients_h_,
-                                                id_vector_temp_),
-                    spv::NoPrecision);
-                gradient_v_1d = builder_->createLoad(
-                    builder_->createAccessChain(spv::StorageClassFunction,
-                                                var_main_tfetch_gradients_v_,
-                                                id_vector_temp_),
-                    spv::NoPrecision);
-                if (instr.attributes.unnormalized_coordinates) {
-                  // Normalize the gradients.
-                  assert_true(size[0] != spv::NoResult);
-                  gradient_h_1d = builder_->createNoContractionBinOp(
-                      spv::OpFDiv, type_float_, gradient_h_1d, size[0]);
-                  gradient_v_1d = builder_->createNoContractionBinOp(
-                      spv::OpFDiv, type_float_, gradient_v_1d, size[0]);
-                }
-              } else {
-                builder_->addCapability(spv::CapabilityDerivativeControl);
-                gradient_h_1d = builder_->createUnaryOp(
-                    spv::OpDPdxCoarse, type_float_, coordinates[0]);
-                gradient_v_1d = builder_->createUnaryOp(
-                    spv::OpDPdyCoarse, type_float_, coordinates[0]);
-              }
-              gradient_h_1d = builder_->createNoContractionBinOp(
-                  spv::OpFMul, type_float_, gradient_h_1d, lod_gradient_scale_h);
-              gradient_v_1d = builder_->createNoContractionBinOp(
-                  spv::OpFMul, type_float_, gradient_v_1d, lod_gradient_scale_v);
-              // 1D textures are sampled as 2D arrays - need 2-component
-              // gradients.
+              // Always use automatic gradient computation for 1D textures
+              // because wide 1D textures remap coordinates to 2D.
+              builder_->addCapability(spv::CapabilityDerivativeControl);
+              spv::Id gradient_h_x = builder_->createUnaryOp(
+                  spv::OpDPdxCoarse, type_float_, coordinates[0]);
+              spv::Id gradient_v_x = builder_->createUnaryOp(
+                  spv::OpDPdyCoarse, type_float_, coordinates[0]);
+              spv::Id gradient_h_y = builder_->createUnaryOp(
+                  spv::OpDPdxCoarse, type_float_, coordinates[1]);
+              spv::Id gradient_v_y = builder_->createUnaryOp(
+                  spv::OpDPdyCoarse, type_float_, coordinates[1]);
+              gradient_h_x = builder_->createNoContractionBinOp(
+                  spv::OpFMul, type_float_, gradient_h_x, lod_gradient_scale_h);
+              gradient_v_x = builder_->createNoContractionBinOp(
+                  spv::OpFMul, type_float_, gradient_v_x, lod_gradient_scale_v);
+              gradient_h_y = builder_->createNoContractionBinOp(
+                  spv::OpFMul, type_float_, gradient_h_y, lod_gradient_scale_h);
+              gradient_v_y = builder_->createNoContractionBinOp(
+                  spv::OpFMul, type_float_, gradient_v_y, lod_gradient_scale_v);
               id_vector_temp_.clear();
-              id_vector_temp_.push_back(gradient_h_1d);
-              id_vector_temp_.push_back(const_float_0_);
+              id_vector_temp_.push_back(gradient_h_x);
+              id_vector_temp_.push_back(gradient_h_y);
               gradients_h = builder_->createCompositeConstruct(type_float2_,
                                                                id_vector_temp_);
-              id_vector_temp_[0] = gradient_v_1d;
+              id_vector_temp_.clear();
+              id_vector_temp_.push_back(gradient_v_x);
+              id_vector_temp_.push_back(gradient_v_y);
               gradients_v = builder_->createCompositeConstruct(type_float2_,
                                                                id_vector_temp_);
             } break;

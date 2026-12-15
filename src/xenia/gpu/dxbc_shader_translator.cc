@@ -849,23 +849,38 @@ void DxbcShaderTranslator::StartPixelShader() {
       // pixel center: (floor(host) + 0.5 - shift) / scale - 0.5, which is the
       // guest pixel's integer position for the representative host pixel
       // (scale >> 1) and fractional for the others, so tfetch still samples
-      // at host resolution. Clamped at 0 since the sign bit carries faceness
-      // (only host pixels left of / above guest pixel 0's sample point go
-      // negative).
+      // at host resolution. Split floor(host) into integer quotient q and
+      // remainder r so the representative pixel (r == scale >> 1) evaluates
+      // float(q) + 0 * (1/scale) == float(q) bit-exactly even for non-power-
+      // of-2 scales like 3x under fast-math (where (3q+1)*(1/3) - 1/3 drifts
+      // by 1-2 ULPs and breaks frac/eq checks on vPos, e.g. Kinect NUI).
+      // Clamped at 0 since the sign bit carries faceness (only host pixels
+      // left of / above guest pixel 0's sample point go negative).
       float scale_x = float(draw_resolution_scale_x_);
       float scale_y = float(draw_resolution_scale_y_);
-      a_.OpMAd(
+      uint32_t rep_x = draw_resolution_scale_x_ >> 1;
+      uint32_t rep_y = draw_resolution_scale_y_ >> 1;
+      uint32_t rem_temp = PushSystemTemp();
+      a_.OpFToU(dxbc::Dest::R(param_gen_temp, resolution_scaled_axes),
+                dxbc::Src::R(param_gen_temp));
+      a_.OpUDiv(
           dxbc::Dest::R(param_gen_temp, resolution_scaled_axes),
+          dxbc::Dest::R(rem_temp, resolution_scaled_axes),
           dxbc::Src::R(param_gen_temp),
-          dxbc::Src::LF(1.0f / scale_x, 1.0f / scale_y, 1.0f, 1.0f),
-          dxbc::Src::LF(
-              (0.5f - ScaledPixelShiftHostPixels(draw_resolution_scale_x_)) /
-                      scale_x -
-                  0.5f,
-              (0.5f - ScaledPixelShiftHostPixels(draw_resolution_scale_y_)) /
-                      scale_y -
-                  0.5f,
-              0.0f, 0.0f));
+          dxbc::Src::LU(draw_resolution_scale_x_, draw_resolution_scale_y_, 1,
+                        1));
+      a_.OpIAdd(dxbc::Dest::R(rem_temp, resolution_scaled_axes),
+                dxbc::Src::R(rem_temp),
+                dxbc::Src::LI(-int32_t(rep_x), -int32_t(rep_y), 0, 0));
+      a_.OpUToF(dxbc::Dest::R(param_gen_temp, resolution_scaled_axes),
+                dxbc::Src::R(param_gen_temp));
+      a_.OpIToF(dxbc::Dest::R(rem_temp, resolution_scaled_axes),
+                dxbc::Src::R(rem_temp));
+      a_.OpMAd(dxbc::Dest::R(param_gen_temp, resolution_scaled_axes),
+               dxbc::Src::R(rem_temp),
+               dxbc::Src::LF(1.0f / scale_x, 1.0f / scale_y, 1.0f, 1.0f),
+               dxbc::Src::R(param_gen_temp));
+      PopSystemTemp();
       a_.OpMax(dxbc::Dest::R(param_gen_temp, resolution_scaled_axes),
                dxbc::Src::R(param_gen_temp), dxbc::Src::LF(0.0f));
     } else if (resolution_scaled_axes) {

@@ -152,8 +152,13 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
       uint32_t(resolve_info.copy_dest_info.copy_dest_format);
   const FormatInfo& wb_format_info =
       *FormatInfo::Get(xenos::TextureFormat(dest_format));
-  const uint32_t wb_bpp = wb_format_info.bits_per_pixel >> 3u;
-  const uint32_t wb_bpp_log2 = xe::log2_floor(wb_bpp);
+  const bool convert_to_1111 =
+      resolve_info.rb_copy_control.copy_command ==
+      xenos::CopyCommand::kConvertTo1111;
+  const uint32_t wb_bpp = convert_to_1111
+                              ? wb_format_info.bytes_per_block()
+                              : (wb_format_info.bits_per_pixel >> 3u);
+  const uint32_t wb_bpp_log2 = wb_bpp ? xe::log2_floor(wb_bpp) : 0u;
   const bool canonical_packed = canonical_resolve && canonical_prepared;
   const bool legacy_blit_format =
       dest_pixel_format == MetalRenderTargetCache::kColorFormat ||
@@ -323,8 +328,10 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
         (!resolve_info.copy_dest_info.copy_dest_array &&
          !resolve_info.copy_dest_info.copy_dest_slice);
     // The shared route already wrote the destination; the bespoke
-    // scatter must not also run for the same resolve.
-    if (!shared_resolve_dispatched && GpuResolveScatterEnabled() &&
+    // scatter must not also run for the same resolve (nor for
+    // kConvertTo1111, which only has a shared compute shader).
+    if (!shared_resolve_dispatched && !convert_to_1111 &&
+        GpuResolveScatterEnabled() &&
         canonical_packed && shared_memory_ &&
         scatter_extent_bytes && allow_3d_scatter) {
       shared_scatter_buffer =
@@ -453,7 +460,7 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
     const bool gpu_resident_resolve =
         shared_resolve_dispatched || scatter_eligible;
     id<MTLBuffer> staging =
-        gpu_resident_resolve
+        (gpu_resident_resolve || convert_to_1111 || !wb_bpp)
             ? nil
             : [wb_device newBufferWithLength:size_t(rw) * rh * wb_bpp
                                      options:MTLResourceStorageModeShared];
@@ -644,11 +651,19 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
             scatter_eligible ? 1 : 0);
       }
       if (writeback_encoded) {
+        const uint32_t wb_w = convert_to_1111 ? ((rw + 3u) >> 2) : rw;
+        const uint32_t wb_h = convert_to_1111 ? ((rh + 3u) >> 2) : rh;
+        const uint32_t wb_ox = convert_to_1111
+                                   ? ((uint32_t(dc.offset_x_div_8) << 3) >> 2)
+                                   : (uint32_t(dc.offset_x_div_8) << 3);
+        const uint32_t wb_oy = convert_to_1111
+                                   ? ((uint32_t(dc.offset_y_div_8) << 3) >> 2)
+                                   : (uint32_t(dc.offset_y_div_8) << 3);
         pending_writebacks_.push_back(PendingWriteback{
             (__bridge_retained void*)staging,
             resolve_info.copy_dest_base,
-            rw,
-            rh,
+            wb_w,
+            wb_h,
             wb_bpp,
             canonical_packed
                 ? 0u
@@ -656,8 +671,8 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
                       resolve_info.copy_dest_info.copy_dest_endian),
             uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
             uint32_t(dc.pitch_aligned_div_32) << 5,
-            uint32_t(dc.offset_x_div_8) << 3,
-            uint32_t(dc.offset_y_div_8) << 3,
+            wb_ox,
+            wb_oy,
             extent_bytes,
             uint32_t(dc.height_aligned_div_32) << 5,
             uint32_t(resolve_info.copy_dest_info.copy_dest_slice),
@@ -1041,16 +1056,25 @@ void MetalCommandProcessor::IssueCopyColor(
           recent_frontbuffers_[0] = s_seed_frontbuffer;
         }
       }
+      const bool convert_to_1111 =
+          resolve_info.rb_copy_control.copy_command ==
+          xenos::CopyCommand::kConvertTo1111;
+      if (convert_to_1111) {
+        parent_snap = nullptr;
+        strip_y_offset = 0;
+        snap = nullptr;
+      }
       const bool skip_snapshot =
-          !snap && last_frontbuffer_bytes_ && !ResolveSnapshotsForAllEnabled() &&
-          canonical_resolve &&
-          s_snapshot_writeback && draw_resolution_scale_x_ == 1 &&
-          draw_resolution_scale_y_ == 1 &&
-          !ResolveOverlapsRecentFrontbuffer(
-              resolve_info.copy_dest_extent_start,
-              resolve_info.copy_dest_extent_length) &&
-          !render_target_cache_->GetResolveSnapshot(
-              resolve_info.copy_dest_base);
+          convert_to_1111 ||
+          (!snap && last_frontbuffer_bytes_ && !ResolveSnapshotsForAllEnabled() &&
+           canonical_resolve &&
+           s_snapshot_writeback && draw_resolution_scale_x_ == 1 &&
+           draw_resolution_scale_y_ == 1 &&
+           !ResolveOverlapsRecentFrontbuffer(
+               resolve_info.copy_dest_extent_start,
+               resolve_info.copy_dest_extent_length) &&
+           !render_target_cache_->GetResolveSnapshot(
+               resolve_info.copy_dest_base));
       if (skip_snapshot) {
         static uint64_t s_snapshots_skipped = 0;
         ++s_snapshots_skipped;
@@ -1148,9 +1172,10 @@ void MetalCommandProcessor::IssueCopyColor(
       const bool resolve_scaled =
           draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1;
       const bool shared_resolve_route =
-          (!resolve_scaled || s_shared_resolve_scaled) &&
-          (SharedResolveShadersEnabled() ||
-           (array_dest && SharedResolveArraysEnabled()));
+          convert_to_1111 ||
+          ((!resolve_scaled || s_shared_resolve_scaled) &&
+           (SharedResolveShadersEnabled() ||
+            (array_dest && SharedResolveArraysEnabled())));
       const auto& dc_lazy = resolve_info.copy_dest_coordinate_info;
       const uint32_t lazy_extent_bytes =
           resolve_info.copy_dest_extent_start -
@@ -2554,13 +2579,18 @@ bool MetalCommandProcessor::IssueCopy() {
     }
   }
 
+  Shader* active_vs = active_vertex_shader();
+  if (active_vs && !active_vs->is_ucode_analyzed()) {
+    StringBuffer ucode_disasm;
+    active_vs->AnalyzeUcode(ucode_disasm);
+  }
   draw_util::ResolveInfo resolve_info;
   if (!draw_util::GetResolveInfo(*register_file_, *memory_, trace_writer_,
                                  draw_resolution_scale_x_,
                                  draw_resolution_scale_y_,
                                  /*fixed_rg16_truncated_to_minus_1_to_1=*/false,
                                  /*fixed_rgba16_truncated_to_minus_1_to_1=*/false,
-                                 resolve_info)) {
+                                 resolve_info, active_vs)) {
     return true;
   }
   // A depth target written under an aliased color owner (Dark's G-buffer)
@@ -2568,12 +2598,13 @@ bool MetalCommandProcessor::IssueCopy() {
   if (render_target_cache_) {
     render_target_cache_->FlushAliasedDepthMerge();
   }
-  // Copy command 2 (compare to k_DXT3A_AS_1_1_1_1) exists only as the shared
-  // resolve shader, and the Metal copy routes below do not know it: they would
-  // copy the color as-is. Skip the copy but still perform the clears, as
-  // Canary does when it can't run that shader (resolution scaling).
+  // Copy command 2 (compare to k_DXT3A_AS_1_1_1_1) is dispatched through the
+  // shared resolve compute shader (resolve_dxt3aas1111_cs) against canonical
+  // EDRAM below; if shared pipelines are unavailable, skip the copy but still
+  // perform any clears.
   if (resolve_info.rb_copy_control.copy_command ==
-      xenos::CopyCommand::kConvertTo1111) {
+          xenos::CopyCommand::kConvertTo1111 &&
+      !resolve_shader_pipelines_.initialized()) {
     static uint32_t s_convert_1111_logs = 0;
     if (s_convert_1111_logs++ < 4) {
       XELOGW("Metal: resolve copy command 2 (DXT3A as 1_1_1_1) copy skipped");
