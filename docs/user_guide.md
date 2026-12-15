@@ -110,6 +110,18 @@ Under **Controller** you can:
 - choose how to open the dashboard (**Dashboard shortcut**: tap Guide, or
   hold Back + Start).
 
+### Kinect preview
+
+Open **Controller > Kinect**, enable Kinect and turn on **Camera preview**.
+Choose **Camera and depth** for the original side-by-side view, **Camera
+only** for color video or **Depth map only** for a color-coded distance map.
+The same choice applies in the dashboard and in the corner of the game.
+
+**Skeleton overlay** draws joints when the game reports a tracked player.
+In the combined view the joints appear on the depth map. In a single view
+they appear on the selected image. Alignment on color video is approximate.
+Turning the overlay off leaves tracking active.
+
 ### Playing on the keyboard
 
 The keyboard is off by default. To use it, go to **Controller > Keyboard**

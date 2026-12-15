@@ -3497,7 +3497,25 @@
 "type": "bool",
 "value": false,
 "defaultValue": false,
-"description": "Show a live Kinect camera and depth preview overlay.",
+"description": "Show the live Kinect preview overlay.",
+"changed": false
+},
+"kinect_preview_mode": {
+"name": "kinect_preview_mode",
+"category": "Kernel",
+"type": "string",
+"value": "both",
+"defaultValue": "both",
+"description": "Kinect preview panels (both, camera, depth).",
+"changed": false
+},
+"kinect_preview_skeleton": {
+"name": "kinect_preview_skeleton",
+"category": "Kernel",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Draw tracked skeletons on the Kinect preview.",
 "changed": false
 },
 "kinect_guide_gesture": {

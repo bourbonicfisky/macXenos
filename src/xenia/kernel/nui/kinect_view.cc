@@ -17,7 +17,11 @@
 #include "xenia/kernel/nui/kinect_camera.h"
 
 DEFINE_bool(kinect_preview, false,
-            "Show a live Kinect camera and depth preview overlay.", "Kernel");
+            "Show the live Kinect preview overlay.", "Kernel");
+DEFINE_string(kinect_preview_mode, "both",
+              "Kinect preview panels (both, camera, depth).", "Kernel");
+DEFINE_bool(kinect_preview_skeleton, true,
+            "Draw tracked skeletons on the Kinect preview.", "Kernel");
 
 namespace xe {
 namespace kernel {
@@ -144,6 +148,16 @@ KinectView& KinectView::Get() {
   return view;
 }
 
+void KinectView::Configure(bool enabled, std::string_view mode,
+                           bool show_skeleton) {
+  std::lock_guard<std::mutex> lock(frame_mutex_);
+  mode_ = mode == "camera" ? Mode::kCamera
+                          : mode == "depth" ? Mode::kDepth : Mode::kBoth;
+  show_skeleton_ = show_skeleton;
+  enabled_.store(enabled);
+  ++version_;
+}
+
 void KinectView::PublishPackedDepth(const uint8_t* packed_11bit, size_t size) {
   if (!enabled_.load() || size < KinectCamera::kDepthFrameBytes) {
     return;
@@ -249,27 +263,24 @@ bool KinectView::IsStandaloneActive() const {
   return standalone_camera_ != nullptr;
 }
 
-void KinectView::RenderDepthWithSkeletons(uint8_t* dst_rgba, int dst_stride_px,
-                                          int& tracked_count_out) {
-  for (uint32_t y = 0; y < kPanelHeight; ++y) {
-    std::memcpy(dst_rgba + size_t(y) * dst_stride_px * 4,
-                depth_rgba_.data() + size_t(y) * kPanelWidth * 4,
-                size_t(kPanelWidth) * 4);
-  }
-  tracked_count_out = 0;
+int KinectView::DrawSkeletons(uint8_t* dst_rgba, int dst_stride_px) {
+  int tracked_count = 0;
   const bool recent =
       skeleton_time_.time_since_epoch().count() != 0 &&
       std::chrono::steady_clock::now() - skeleton_time_ <
           std::chrono::milliseconds(500);
   if (!recent) {
-    return;
+    return 0;
   }
   for (int i = 0; i < kSkeletonCount; ++i) {
     const Skeleton& s = skeletons_[i];
     if (s.state != 2) {
       continue;
     }
-    ++tracked_count_out;
+    ++tracked_count;
+    if (!show_skeleton_) {
+      continue;
+    }
     for (const auto& bone : kBones) {
       int x0, y0, x1, y1;
       if (ProjectJoint(s.joints[bone[0]], x0, y0) &&
@@ -289,37 +300,48 @@ void KinectView::RenderDepthWithSkeletons(uint8_t* dst_rgba, int dst_stride_px,
               tracked ? 255 : 40);
     }
   }
+  return tracked_count;
 }
 
-bool KinectView::CopyCompositeRgba(std::vector<uint8_t>& rgba_out,
-                                   uint64_t& version_out,
-                                   int& tracked_count_out) {
+bool KinectView::CopyPreviewRgba(std::vector<uint8_t>& rgba_out,
+                                 uint32_t& width_out, uint64_t& version_out,
+                                 int& tracked_count_out) {
   std::lock_guard<std::mutex> lock(frame_mutex_);
-  if (!has_depth_ && !has_color_) {
+  const bool camera = mode_ != Mode::kDepth;
+  const bool depth = mode_ != Mode::kCamera;
+  if (!(camera && has_color_) && !(depth && has_depth_)) {
     return false;
   }
   version_out = version_;
-  rgba_out.resize(size_t(kCompositeWidth) * kCompositeHeight * 4);
-  for (uint32_t y = 0; y < kCompositeHeight; ++y) {
-    uint8_t* row = rgba_out.data() + size_t(y) * kCompositeWidth * 4;
-    std::memcpy(row, color_rgba_.data() + size_t(y) * kPanelWidth * 4,
-                size_t(kPanelWidth) * 4);
+  width_out = mode_ == Mode::kBoth ? kPanelWidth * 2 : kPanelWidth;
+  rgba_out.resize(size_t(width_out) * kPanelHeight * 4);
+  constexpr size_t panel_bytes = kPanelWidth * 4;
+  for (uint32_t y = 0; y < kPanelHeight; ++y) {
+    uint8_t* row = rgba_out.data() + size_t(y) * width_out * 4;
+    if (camera) {
+      std::memcpy(row, color_rgba_.data() + y * panel_bytes, panel_bytes);
+      row += panel_bytes;
+    }
+    if (depth) {
+      std::memcpy(row, depth_rgba_.data() + y * panel_bytes, panel_bytes);
+    }
   }
-  RenderDepthWithSkeletons(rgba_out.data() + kPanelWidth * 4,
-                           int(kCompositeWidth), tracked_count_out);
+  // Keep the color panel clean in the original side-by-side layout.
+  tracked_count_out = DrawSkeletons(
+      rgba_out.data() + (width_out - kPanelWidth) * 4, int(width_out));
   return true;
 }
 
 bool KinectView::EncodePreviewBmp(std::vector<uint8_t>& bmp_out) {
   std::vector<uint8_t> rgba;
+  uint32_t w = 0;
   uint64_t version = 0;
   int tracked = 0;
-  if (!CopyCompositeRgba(rgba, version, tracked)) {
+  if (!CopyPreviewRgba(rgba, w, version, tracked)) {
     return false;
   }
-  const uint32_t w = kCompositeWidth;
-  const uint32_t h = kCompositeHeight;
-  const uint32_t row_bytes = w * 3;  // 640 * 3 = 1920, already 4-byte aligned.
+  const uint32_t h = kPanelHeight;
+  const uint32_t row_bytes = w * 3;  // Both widths are 4-byte aligned.
   const uint32_t pixel_bytes = row_bytes * h;
   const uint32_t file_size = 54 + pixel_bytes;
   bmp_out.resize(file_size);

@@ -277,7 +277,7 @@ function KinectRowValue() {
   return <>{t("common.on")}</>;
 }
 
-function KinectPreviewBox({ connected, titleOpen }: { connected: boolean; titleOpen: boolean }) {
+function KinectPreviewBox({ connected, titleOpen, alt }: { connected: boolean; titleOpen: boolean; alt: string }) {
   const [tick, setTick] = useState(0);
   const [hasFrame, setHasFrame] = useState(false);
 
@@ -301,8 +301,8 @@ function KinectPreviewBox({ connected, titleOpen }: { connected: boolean; titleO
     <div className="mt-[0.5em] overflow-hidden rounded-[6px] border border-white/15 bg-black/50">
       <img
         src={`/kinect-preview.bmp?t=${tick}`}
-        alt={t("controller.kinect.previewAlt")}
-        className="block w-full aspect-[8/3] object-contain"
+        alt={alt}
+        className="block w-full max-h-[18em] object-contain"
         style={{ opacity: hasFrame ? 1 : 0.25 }}
         onLoad={() => setHasFrame(true)}
         onError={() => setHasFrame(false)}
@@ -315,6 +315,13 @@ function KinectPane() {
   const state = useNative();
   const enabled = state.cvars.allow_nui_initialization?.value === true;
   const preview = state.cvars.kinect_preview?.value === true;
+  const mode = state.cvars.kinect_preview_mode?.value;
+  const previewMode = mode === "camera" || mode === "depth" ? mode : "both";
+  const views = {
+    both: t("controller.kinect.both"),
+    camera: t("controller.kinect.cameraOnly"),
+    depth: t("controller.kinect.depthOnly")
+  };
   const micRaw = String(state.cvars.kinect_microphone?.value ?? "auto").toLowerCase();
   const micCurrent =
     micRaw === "kinect" || micRaw === "host" || micRaw === "off" ? micRaw : "auto";
@@ -345,7 +352,21 @@ function KinectPane() {
           <p className="pref-group">{t("controller.kinect.preview")}</p>
           <Toggle name="kinect_preview" title={t("controller.kinect.preview")} />
           {preview ? (
-            <KinectPreviewBox connected={state.kinect.connected} titleOpen={state.titleOpen} />
+            <>
+              <Options
+                name="kinect_preview_mode"
+                title={t("native.menu.view")}
+                options={Object.entries(views).map(([value, label]) => ({ value, label, short: label }))}
+                current={previewMode}
+              />
+              <p className="pref-group">{t("controller.kinect.skeleton")}</p>
+              <Toggle name="kinect_preview_skeleton" title={t("controller.kinect.skeleton")} />
+              <KinectPreviewBox
+                connected={state.kinect.connected}
+                titleOpen={state.titleOpen}
+                alt={previewMode === "both" ? t("controller.kinect.previewAlt") : views[previewMode]}
+              />
+            </>
           ) : null}
           <p className="pref-group">{t("controller.kinect.tilt")}</p>
           <Toggle name="kinect_tilt" title={t("controller.kinect.tilt")} />

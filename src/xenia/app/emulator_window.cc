@@ -127,6 +127,8 @@ DEFINE_bool(show_fps, false,
             "Show the frame rate in a corner of the window while a game runs.",
             "Display");
 DECLARE_bool(kinect_preview);
+DECLARE_string(kinect_preview_mode);
+DECLARE_bool(kinect_preview_skeleton);
 DEFINE_bool(
     hide_cursor_on_idle, true,
     "Automatically hide the mouse cursor after a few seconds of stillness "
@@ -686,12 +688,13 @@ void EmulatorWindow::KinectPreviewOverlay::OnDraw(ImGuiIO& io) {
   if (now - last_upload_time_ >= (1.0 / 15.0)) {
     uint64_t version = 0;
     int tracked = 0;
-    if (view.CopyCompositeRgba(rgba_, version, tracked) &&
-        version != last_version_) {
+    uint32_t width = 0;
+    if (!view.CopyPreviewRgba(rgba_, width, version, tracked)) {
+      last_version_ = 0;
+    } else if (version != last_version_) {
       const size_t next_slot = (current_slot_ + 1) % kTextureRing;
       textures_[next_slot] = drawer->CreateTexture(
-          kernel::nui::KinectView::kCompositeWidth,
-          kernel::nui::KinectView::kCompositeHeight,
+          width, kernel::nui::KinectView::kPanelHeight,
           ui::ImmediateTextureFilter::kLinear, false, rgba_.data());
       if (textures_[next_slot]) {
         current_slot_ = next_slot;
@@ -711,10 +714,10 @@ void EmulatorWindow::KinectPreviewOverlay::OnDraw(ImGuiIO& io) {
                        ImGuiWindowFlags_NoSavedSettings |
                        ImGuiWindowFlags_NoFocusOnAppearing |
                        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove)) {
-    if (tex) {
-      ImGui::Image(reinterpret_cast<ImTextureID>(tex), ImVec2(400.0f, 150.0f));
-      ImGui::Text("Kinect: Color | Depth   Skeletons tracked: %d",
-                  tracked_count_);
+    if (tex && last_version_) {
+      const float width = 150.0f * float(tex->width) / float(tex->height);
+      ImGui::Image(reinterpret_cast<ImTextureID>(tex), ImVec2(width, 150.0f));
+      ImGui::Text("Skeletons tracked: %d", tracked_count_);
     } else {
       ImGui::Text("Kinect preview: waiting for frames...");
     }
@@ -723,7 +726,9 @@ void EmulatorWindow::KinectPreviewOverlay::OnDraw(ImGuiIO& io) {
 }
 
 void EmulatorWindow::UpdateKinectPreviewOverlay() {
-  kernel::nui::KinectView::Get().SetEnabled(cvars::kinect_preview);
+  kernel::nui::KinectView::Get().Configure(cvars::kinect_preview,
+                                           cvars::kinect_preview_mode,
+                                           cvars::kinect_preview_skeleton);
   if (cvars::kinect_preview && !kinect_preview_overlay_) {
     kinect_preview_overlay_ =
         std::make_unique<KinectPreviewOverlay>(imgui_drawer_.get(), *this);

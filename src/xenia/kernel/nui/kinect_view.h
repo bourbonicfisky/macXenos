@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <vector>
 
 namespace xe {
@@ -32,8 +33,6 @@ class KinectView {
  public:
   static constexpr uint32_t kPanelWidth = 320;
   static constexpr uint32_t kPanelHeight = 240;
-  static constexpr uint32_t kCompositeWidth = kPanelWidth * 2;
-  static constexpr uint32_t kCompositeHeight = kPanelHeight;
   static constexpr int kSkeletonCount = 6;
   static constexpr int kJointCount = 20;
 
@@ -50,7 +49,7 @@ class KinectView {
 
   static KinectView& Get();
 
-  void SetEnabled(bool enabled) { enabled_.store(enabled); }
+  void Configure(bool enabled, std::string_view mode, bool show_skeleton);
   bool IsEnabled() const { return enabled_.load(); }
 
   // Publishes live frames from PsCamDevice (or standalone preview). Cheap
@@ -66,23 +65,23 @@ class KinectView {
   void StopStandalonePreview();
   bool IsStandaloneActive() const;
 
-  // Copies the latest 640x240 RGBA side-by-side composite (color | depth +
-  // skeletons). Returns false if no frame has arrived yet.
-  bool CopyCompositeRgba(std::vector<uint8_t>& rgba_out, uint64_t& version_out,
-                         int& tracked_count_out);
+  // The panel selection and pixels are captured under the same lock.
+  bool CopyPreviewRgba(std::vector<uint8_t>& rgba_out, uint32_t& width_out,
+                       uint64_t& version_out, int& tracked_count_out);
 
-  // Encodes the latest 640x240 composite as an uncompressed 24-bit BMP for
-  // WebKit (xenia-blades:///kinect-preview.bmp).
+  // Uncompressed 24-bit BMP for WebKit.
   bool EncodePreviewBmp(std::vector<uint8_t>& bmp_out);
 
  private:
   KinectView();
-  void RenderDepthWithSkeletons(uint8_t* dst_rgba, int dst_stride_px,
-                                int& tracked_count_out);
+  int DrawSkeletons(uint8_t* dst_rgba, int dst_stride_px);
 
   std::atomic<bool> enabled_{false};
 
+  enum class Mode { kBoth, kCamera, kDepth };
   std::mutex frame_mutex_;
+  Mode mode_ = Mode::kBoth;
+  bool show_skeleton_ = true;
   std::vector<uint8_t> color_rgba_;  // 320x240x4
   std::vector<uint8_t> depth_rgba_;  // 320x240x4
   bool has_color_ = false;

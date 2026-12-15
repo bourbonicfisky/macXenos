@@ -25,6 +25,25 @@ async function downTo(page, label, limit = 30) {
 }
 
 const tests = {
+  async "Kinect preview switches panels independently of skeleton visibility"(page, base) {
+    await page.open(base, "#controller/kinect");
+    const pane = "document.querySelector('.blade[data-state=open] .menu-detail:not([hidden])')";
+    const choose = async (group, label) => {
+      const button = `[...${pane}.querySelectorAll('[aria-label="${group}"] [role=radio]')].find(b => b.textContent === '${label}')`;
+      await page.eval(`${button}.click()`);
+      await page.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
+      expect(await page.eval(`${button}.getAttribute('aria-checked') === 'true'`), `${group} did not select ${label}`);
+    };
+    await choose("Enable Kinect", "On");
+    await choose("Camera preview", "On");
+    await choose("View", "Camera only");
+    await choose("Skeleton overlay", "Off");
+    await choose("View", "Depth map only");
+    expect(await page.eval(`${pane}.querySelector('[aria-label="Skeleton overlay"] [aria-checked=true]').textContent === 'Off'`),
+      "changing panels reset skeleton visibility");
+    await choose("Skeleton overlay", "On");
+    await choose("View", "Camera and depth");
+  },
   async "Translated controller bindings stay readable while capturing"(page, base) {
     await page.call("Emulation.setFocusEmulationEnabled", { enabled: true });
     await page.open(base, "#controller");

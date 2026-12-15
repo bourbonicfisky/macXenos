@@ -1682,9 +1682,10 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
     if (name == "show_fps") {
       window_.UpdateFpsOverlay();
     }
-    if (name == "kinect_preview") {
+    if (name == "kinect_preview" || name == "kinect_preview_mode" ||
+        name == "kinect_preview_skeleton") {
       window_.UpdateKinectPreviewOverlay();
-      if (var->config_value() == "false") {
+      if (name == "kinect_preview" && var->config_value() == "false") {
         kernel::nui::KinectView::Get().StopStandalonePreview();
       }
     }

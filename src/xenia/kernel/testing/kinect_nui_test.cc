@@ -21,12 +21,61 @@
 #include "xenia/base/memory.h"
 #include "xenia/kernel/nui/kinect_camera.h"
 #include "xenia/kernel/nui/kinect_microphones.h"
+#include "xenia/kernel/nui/kinect_view.h"
 #include "xenia/kernel/nui/nui_data_store.h"
 #include "xenia/kernel/nui/nui_hud.h"
 
 DECLARE_path(kinect_playback_path);
 
 namespace xe::kernel::nui {
+
+TEST_CASE("Kinect preview selects panels and overlays tracked joints",
+          "[kernel][kinect]") {
+  auto& view = KinectView::Get();
+  struct ResetPreview {
+    ~ResetPreview() { KinectView::Get().Configure(false, "both", true); }
+  } reset;
+  view.Configure(true, "both", true);
+  std::vector<uint8_t> color(KinectCamera::kColorFrameBytes, 75);
+  std::vector<uint8_t> depth(KinectCamera::kDepthFrameBytes, 0xFF);
+  view.PublishBayerColor(color.data(), color.size());
+  view.PublishPackedDepth(depth.data(), depth.size());
+  KinectView::Skeleton players[KinectView::kSkeletonCount] = {};
+  players[0].state = 2;
+  players[0].joints[0] = {0, 0, 2, 2};
+  view.PublishSkeletons(players);
+
+  std::vector<uint8_t> rgba, bmp;
+  uint32_t width = 0;
+  uint64_t version = 0;
+  int tracked = 0;
+  auto check = [&](const char* mode, bool skeleton, uint32_t expected_width,
+                   int first_pixel, int center_pixel) {
+    const uint64_t previous = version;
+    view.Configure(true, mode, skeleton);
+    REQUIRE(view.CopyPreviewRgba(rgba, width, version, tracked));
+    CHECK(version != previous);
+    CHECK(tracked == 1);
+    REQUIRE(width == expected_width);
+    REQUIRE(rgba.size() == width * 240 * 4);
+    CHECK(rgba[0] == first_pixel);
+    CHECK(rgba[(120 * width + 160) * 4] == center_pixel);
+    if (width == 640) {
+      CHECK(rgba[320 * 4] == 18);
+      CHECK(rgba[(120 * width + 480) * 4] == (skeleton ? 255 : 18));
+    }
+    REQUIRE(view.EncodePreviewBmp(bmp));
+    REQUIRE(bmp.size() == 54 + width * 240 * 3);
+    CHECK((bmp[18] | (bmp[19] << 8)) == int(width));
+    CHECK(bmp[56] == first_pixel);
+  };
+  check("both", true, 640, 75, 75);
+  check("camera", true, 320, 75, 255);
+  check("camera", false, 320, 75, 75);
+  check("depth", true, 320, 18, 255);
+  check("depth", false, 320, 18, 18);
+  check("unknown", false, 640, 75, 75);
+}
 
 TEST_CASE("Kinect raw depth and millimeter conversion", "[kernel][kinect]") {
   REQUIRE(KinectRawDepthToMillimeters(2047) == 0);
