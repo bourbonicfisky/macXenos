@@ -498,6 +498,8 @@ MetalTextureCache::~MetalTextureCache() {
     (void)released;
   }
   parked_.clear();
+  parked_lru_.clear();
+  parked_bytes_ = 0;
   for (auto& sv : null_swizzle_views_) {
     if (sv.second.view) {
       id<MTLTexture> released = (__bridge_transfer id<MTLTexture>)sv.second.view;
@@ -680,6 +682,8 @@ void MetalTextureCache::ClearCache() {
     (void)released;
   }
   parked_.clear();
+  parked_lru_.clear();
+  parked_bytes_ = 0;
   active_textures_.clear();
   // The retire lists exist to hold objects until the submissions that may read
   // them complete. At the clear boundary every submission HAS completed, so
@@ -2101,6 +2105,10 @@ uint32_t MetalTextureCache::TryLookupCachedTexture(
   }
   if (auto pk = parked_.find(key); pk != parked_.end()) {
     ParkedTexture parked = pk->second;
+    parked_lru_.erase(pk->second.lru_it);
+    parked_bytes_ = parked_bytes_ > parked.allocated_bytes
+                        ? (parked_bytes_ - parked.allocated_bytes)
+                        : 0;
     parked_.erase(pk);
     // The write that parked it unwatched its region. Watch again BEFORE
     // hashing: a store landing between the hash and the re-arm would match
@@ -4057,23 +4065,85 @@ uint64_t MetalTextureCache::HashGuestMips(uint64_t base_hash,
   return hash ? hash : 1;
 }
 
+uint64_t MetalTextureCache::ParkedBudgetBytes() const {
+  // Byte cap on parked (revalidation) textures, scaled by unified working set
+  // so 8 GB Macs (base M1 / MacBook Neo) don't accumulate hundreds of MiB of
+  // parked textures and swap. XE_METAL_PARKED_BUDGET_MB=0 disables the byte
+  // cap (count-only 4,096 rollback); positive values set an explicit MiB cap.
+  static const int64_t s_override_mb = []() -> int64_t {
+    const char* v = std::getenv("XE_METAL_PARKED_BUDGET_MB");
+    if (!v || !v[0]) return -1;
+    return std::strtoll(v, nullptr, 10);
+  }();
+  if (s_override_mb == 0) {
+    return 0;
+  }
+  if (s_override_mb > 0) {
+    return uint64_t(s_override_mb) * 1024ull * 1024ull;
+  }
+  id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+  const uint64_t working_set =
+      device ? uint64_t(device.recommendedMaxWorkingSetSize) : 0ull;
+  constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
+  constexpr uint64_t kMiB = 1024ull * 1024ull;
+  if (working_set > 0 && working_set <= 6ull * kGiB) {
+    return 64ull * kMiB;   // 8 GB unified-memory Macs (M1 / MacBook Neo)
+  }
+  if (working_set > 0 && working_set <= 12ull * kGiB) {
+    return 192ull * kMiB;  // 16 GB Macs (base M4)
+  }
+  return 384ull * kMiB;    // 24+ GB Macs
+}
+
+void MetalTextureCache::EvictOldestParked() {
+  if (parked_lru_.empty()) {
+    return;
+  }
+  const uint64_t oldest_key = parked_lru_.front();
+  parked_lru_.pop_front();
+  auto it = parked_.find(oldest_key);
+  if (it == parked_.end()) {
+    return;
+  }
+  const uint64_t bytes = it->second.allocated_bytes;
+  parked_bytes_ = parked_bytes_ > bytes ? (parked_bytes_ - bytes) : 0;
+  retired_textures_.emplace_back(RetireSubmission(), it->second.texture);
+  parked_.erase(it);
+}
+
+uint64_t MetalTextureCache::TrimParkedTextures(uint64_t target_bytes) {
+  const uint64_t before = parked_bytes_;
+  while (parked_bytes_ > target_bytes && !parked_lru_.empty()) {
+    EvictOldestParked();
+  }
+  return before > parked_bytes_ ? (before - parked_bytes_) : 0;
+}
+
 void MetalTextureCache::ParkEvictedEntry(uint64_t key, const Entry& entry) {
   DropParked(key);
-  if (parked_.size() >= kMaxParkedTextures) {
-    // Drop the oldest parked texture.
-    auto oldest = parked_.begin();
-    for (auto it = parked_.begin(); it != parked_.end(); ++it) {
-      if (it->second.stamp < oldest->second.stamp) {
-        oldest = it;
-      }
-    }
-    retired_textures_.emplace_back(RetireSubmission(), oldest->second.texture);
-    parked_.erase(oldest);
+  const uint64_t alloc_bytes =
+      entry.texture
+          ? uint64_t([(__bridge id<MTLTexture>)entry.texture allocatedSize])
+          : 0ull;
+  const uint64_t budget = ParkedBudgetBytes();
+  // Don't flush the entire parked pool to hold a single texture larger than
+  // the whole budget — retire it directly.
+  if (budget > 0 && alloc_bytes > budget) {
+    retired_textures_.emplace_back(RetireSubmission(), entry.texture);
+    return;
   }
+  while (parked_.size() >= kMaxParkedTextures ||
+         (budget > 0 && parked_bytes_ + alloc_bytes > budget &&
+          !parked_lru_.empty())) {
+    EvictOldestParked();
+  }
+  parked_lru_.push_back(key);
+  auto lru_it = std::prev(parked_lru_.end());
   parked_.emplace(key, ParkedTexture{entry.texture, entry.guest_hash,
                                      entry.guest_base, entry.guest_bytes,
                                      entry.mip_base, entry.mip_bytes,
-                                     ++parked_stamp_});
+                                     alloc_bytes, lru_it});
+  parked_bytes_ += alloc_bytes;
 }
 
 void MetalTextureCache::DropParked(uint64_t key) {
@@ -4081,6 +4151,9 @@ void MetalTextureCache::DropParked(uint64_t key) {
   if (it == parked_.end()) {
     return;
   }
+  parked_lru_.erase(it->second.lru_it);
+  const uint64_t bytes = it->second.allocated_bytes;
+  parked_bytes_ = parked_bytes_ > bytes ? (parked_bytes_ - bytes) : 0;
   retired_textures_.emplace_back(RetireSubmission(), it->second.texture);
   parked_.erase(it);
 }

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <list>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -358,6 +359,12 @@ class MetalTextureCache {
     return uint32_t(retired_textures_.size());
   }
   uint32_t parked_texture_count() const { return uint32_t(parked_.size()); }
+  uint64_t parked_texture_bytes() const { return parked_bytes_; }
+  uint64_t ParkedBudgetBytes() const;
+  // Memory-pressure trim: evicts oldest parked textures in O(1) per entry until
+  // parked_bytes_ <= target_bytes (0 flushes the entire parked pool). Returns
+  // the number of allocated bytes queued for deferred retirement.
+  uint64_t TrimParkedTextures(uint64_t target_bytes);
   uint32_t resolved_bridge_count() const {
     return uint32_t(resolved_targets_.size());
   }
@@ -632,11 +639,14 @@ class MetalTextureCache {
     uint32_t guest_bytes;
     uint32_t mip_base;
     uint32_t mip_bytes;
-    uint64_t stamp;
+    uint64_t allocated_bytes;
+    std::list<uint64_t>::iterator lru_it;
   };
   static constexpr size_t kMaxParkedTextures = 4096;
   std::unordered_map<uint64_t, ParkedTexture> parked_;
-  uint64_t parked_stamp_ = 0;
+  // Front = oldest, back = most recently parked (O(1) eviction).
+  std::list<uint64_t> parked_lru_;
+  uint64_t parked_bytes_ = 0;
   uint64_t pending_guest_hash_ = 0;
   uint64_t HashGuestRegions(uint32_t base, uint32_t bytes, uint32_t mip_base,
                             uint32_t mip_bytes) const;
@@ -646,6 +656,7 @@ class MetalTextureCache {
   uint64_t HashGuestBase(uint32_t base, uint32_t bytes, bool* ok) const;
   uint64_t HashGuestMips(uint64_t base_hash, uint32_t mip_base,
                          uint32_t mip_bytes) const;
+  void EvictOldestParked();
   void ParkEvictedEntry(uint64_t key, const Entry& entry);
   void DropParked(uint64_t key);
   // Census (XE_METAL_UNTILE_TIMING=1): revalidation outcomes since the last

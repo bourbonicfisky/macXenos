@@ -2084,16 +2084,26 @@ void MetalPipelineCache::InitializeShaderStorage(
   // thread, before and after each parallel part.
   shader_storage_replaying_ = true;
   // XE_METAL_SHADER_STORAGE_THREADS=<n>: threads, this one included (1 = this
-  // thread alone). Default 3/4 of the logical processors, as Vulkan does.
-  static const uint32_t s_thread_count = [] {
+  // thread alone). Default 3/4 of the logical processors, capped at 3 on 8 GB
+  // unified-memory Macs (recommendedMaxWorkingSetSize <= 6 GiB) to limit peak
+  // compiler/LLVM memory during shader storage replay.
+  const uint32_t thread_count = [&]() -> uint32_t {
     if (const char* value = std::getenv("XE_METAL_SHADER_STORAGE_THREADS")) {
       const long count = std::strtol(value, nullptr, 10);
       if (count > 0) {
         return uint32_t(count);
       }
     }
-    return std::max(xe::threading::logical_processor_count() * 3 / 4,
-                    uint32_t(1));
+    uint32_t count = std::max(xe::threading::logical_processor_count() * 3 / 4,
+                              uint32_t(1));
+    id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+    constexpr uint64_t kSixGiB = 6ull * 1024ull * 1024ull * 1024ull;
+    if (device && device.hasUnifiedMemory &&
+        device.recommendedMaxWorkingSetSize > 0 &&
+        device.recommendedMaxWorkingSetSize <= kSixGiB) {
+      count = std::min<uint32_t>(count, 3u);
+    }
+    return count;
   }();
   StringBuffer ucode_disasm;
   auto find_shader = [&](uint64_t hash) -> MetalShader* {
@@ -2169,7 +2179,7 @@ void MetalPipelineCache::InitializeShaderStorage(
     std::unique_ptr<MetalShaderConverter> metal_converter;
   };
   std::vector<TranslationWorker> translation_workers(
-      std::min(size_t(s_thread_count), translations.size()));
+      std::min(size_t(thread_count), translations.size()));
   for (size_t i = 1; i < translation_workers.size(); ++i) {
     TranslationWorker& worker = translation_workers[i];
     worker.translator = CreateShaderTranslator();
@@ -2193,6 +2203,13 @@ void MetalPipelineCache::InitializeShaderStorage(
           }
         }
       });
+
+  // Release per-worker DXBC translators and Metal Shader Converter (LLVM/IR)
+  // instances before Metal compiles MTLRenderPipelineState objects so peak
+  // loading RAM doesn't hold both translation and pipeline-compile working sets
+  // simultaneously.
+  translation_workers.clear();
+  translation_workers.shrink_to_fit();
 
   // Pipeline states, for the pipelines whose shaders translated and that are
   // not cached already (two descriptions can make one pipeline).
@@ -2219,7 +2236,7 @@ void MetalPipelineCache::InitializeShaderStorage(
     }
   }
   RunShaderStorageWorkers(
-      creations.size(), s_thread_count, [&](uint32_t, size_t item) {
+      creations.size(), thread_count, [&](uint32_t, size_t item) {
         @autoreleasepool {
           ReplayPipeline& pipeline = pipelines[creations[item]];
           const StoredPipelineDescription& description = *pipeline.description;
@@ -2262,7 +2279,7 @@ void MetalPipelineCache::InitializeShaderStorage(
           std::chrono::steady_clock::now() - start)
           .count(),
       missing_shader, failed, translations.size(), creations.size(),
-      s_thread_count);
+      thread_count);
 }
 
 void MetalPipelineCache::RunShaderStorageWorkers(

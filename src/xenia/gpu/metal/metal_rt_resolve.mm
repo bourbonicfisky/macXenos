@@ -4495,11 +4495,8 @@ uint64_t MetalRenderTargetCache::SnapshotSpareBudgetBytes() const {
   return 384ull * kMiB;    // 24+ GB Macs
 }
 
-void MetalRenderTargetCache::TrimColdSnapshotSpares(uint64_t protected_key) {
-  const uint64_t budget = SnapshotSpareBudgetBytes();
-  if (budget == 0) {
-    return;
-  }
+uint64_t MetalRenderTargetCache::TrimColdSnapshotSparesToBudget(
+    uint64_t protected_key, uint64_t budget) {
   const uint64_t sx = draw_resolution_scale_x();
   const uint64_t sy = draw_resolution_scale_y();
   auto spare_bytes = [&](const SnapshotVariant& v) -> uint64_t {
@@ -4514,6 +4511,7 @@ void MetalRenderTargetCache::TrimColdSnapshotSpares(uint64_t protected_key) {
       }
     }
   }
+  const uint64_t initial_bytes = total_bytes;
   while (total_bytes > budget) {
     uint64_t victim_key = 0;
     size_t victim_idx = SIZE_MAX;
@@ -4571,6 +4569,22 @@ void MetalRenderTargetCache::TrimColdSnapshotSpares(uint64_t protected_key) {
           evicted.bgra_view);
     }
   }
+  return initial_bytes > total_bytes ? (initial_bytes - total_bytes) : 0;
+}
+
+void MetalRenderTargetCache::TrimColdSnapshotSpares(uint64_t protected_key) {
+  const uint64_t budget = SnapshotSpareBudgetBytes();
+  if (budget == 0) {
+    return;
+  }
+  TrimColdSnapshotSparesToBudget(protected_key, budget);
+}
+
+uint64_t MetalRenderTargetCache::TrimColdSnapshotSparesForMemoryPressure(
+    bool critical) {
+  const uint64_t budget = SnapshotSpareBudgetBytes();
+  const uint64_t target = critical ? 0ull : (budget > 0 ? budget / 4 : 0ull);
+  return TrimColdSnapshotSparesToBudget(UINT64_MAX, target);
 }
 
 void* MetalRenderTargetCache::EnsureSnapshotBgraView(Snapshot& slot) {

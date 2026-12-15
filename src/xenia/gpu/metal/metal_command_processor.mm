@@ -8,6 +8,8 @@
  */
 
 
+#include <dispatch/dispatch.h>
+
 #include "xenia/gpu/metal/metal_cp_internal.h"
 
 DEFINE_bool(
@@ -298,12 +300,24 @@ constexpr uint32_t kSamplerBindlessHeapSlots = 2048;
 // dropped ~700k draws a session (sysconst-alloc), since ArenaAllocate can only
 // wait for committed submissions.
 constexpr uint32_t kUploadArenaSize = 128u * 1024 * 1024;
+constexpr uint32_t kUploadArenaSizeLowMemory = 64u * 1024 * 1024;
 // XE_METAL_ARENA_SIZE=<bytes>: ring-stress override — a small ring forces
 // constant wrapping/reclaim pressure in trace replay, turning any ring
 // lifetime bug into a deterministic headless corruption vs the baselines.
-inline uint32_t UploadArenaSize() {
-  const char* v = std::getenv("XE_METAL_ARENA_SIZE");
-  return v ? uint32_t(strtoul(v, nullptr, 10)) : kUploadArenaSize;
+// On 8 GB unified-memory Macs (recommendedMaxWorkingSetSize <= 6 GiB), default
+// to 64 MiB to save 64 MiB of pinned write-combined unified RAM.
+inline uint32_t UploadArenaSize(void* device_ptr) {
+  if (const char* v = std::getenv("XE_METAL_ARENA_SIZE"); v && v[0]) {
+    return uint32_t(strtoul(v, nullptr, 10));
+  }
+  id<MTLDevice> device = (__bridge id<MTLDevice>)device_ptr;
+  constexpr uint64_t kSixGiB = 6ull * 1024ull * 1024ull * 1024ull;
+  if (device && device.hasUnifiedMemory &&
+      device.recommendedMaxWorkingSetSize > 0 &&
+      device.recommendedMaxWorkingSetSize <= kSixGiB) {
+    return kUploadArenaSizeLowMemory;
+  }
+  return kUploadArenaSize;
 }
 
 
@@ -1760,13 +1774,20 @@ bool MetalCommandProcessor::SetupContext() {
   encode_stream_->Start(MetalEncodeStream::ModeFromEnvironment());
   // Effective submission/lifetime mode banner: config sessions were getting
   // misidentified from fps profiles alone — the log states the truth.
+  void* banner_device =
+      (graphics_system_ && graphics_system_->provider())
+          ? static_cast<xe::ui::metal::MetalProvider*>(
+                graphics_system_->provider())
+                ->device()
+          : nullptr;
   XELOGI(
       "MetalCommandProcessor: MODE submission={} arena={} ({} MB) retire-tags={}",
       (metal::GetMetalEnvFlags().sync_wait || !AsyncSubmissionEnabled())
           ? "SYNC-WAIT"
           : "async",
       S7ArenaResetOff() ? "reset-per-buffer" : "ring",
-      UploadArenaSize() / (1024 * 1024), S7TagsOff() ? "OFF" : "on");
+      UploadArenaSize(banner_device) / (1024 * 1024),
+      S7TagsOff() ? "OFF" : "on");
   if (!CommandProcessor::SetupContext()) {
     return false;
   }
@@ -2139,10 +2160,14 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
   }
 
 
-  upload_arena_ = std::make_unique<MetalUploadArena>(device_ptr, UploadArenaSize());
+  const uint32_t upload_arena_bytes = UploadArenaSize(device_ptr);
+  upload_arena_ =
+      std::make_unique<MetalUploadArena>(device_ptr, upload_arena_bytes);
   if (!upload_arena_->Initialize()) {
     return false;
   }
+  XELOGI("MetalUploadArena: {} MiB", upload_arena_bytes >> 20);
+  InitializeMemoryPressureMonitor();
 
   // Small buffer standing in for inactive CBV slots so MSC never dereferences a
   // null gpuAddress.
@@ -2820,6 +2845,7 @@ void MetalCommandProcessor::ReportZeroCopyRuntimeCost(
 }
 
 void MetalCommandProcessor::ShutdownContext() {
+  ShutdownMemoryPressureMonitor();
   if (encode_stream_) {
     // Replays what is recorded and stops the encoder thread; later shutdown
     // paths that end an encoder then run direct.
@@ -6962,6 +6988,86 @@ void MetalCommandProcessor::ServiceLazyRearm() {
     }
     RearmLazyPublications();
   }
+}
+
+void MetalCommandProcessor::InitializeMemoryPressureMonitor() {
+  static const bool s_enabled = metal::ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_MEMORY_PRESSURE"), true);
+  if (!s_enabled || memory_pressure_source_) {
+    return;
+  }
+  pending_memory_pressure_ = std::make_shared<std::atomic<uint32_t>>(0);
+  dispatch_source_t source = dispatch_source_create(
+      DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+      DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+      dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+  if (!source) {
+    return;
+  }
+  // Capture shared_ptr by value so an in-flight GCD callback during shutdown
+  // can never dereference a destroyed MetalCommandProcessor.
+  std::shared_ptr<std::atomic<uint32_t>> pending = pending_memory_pressure_;
+  dispatch_source_set_event_handler(source, ^{
+    unsigned long flags = dispatch_source_get_data(source);
+    uint32_t level =
+        (flags & DISPATCH_MEMORYPRESSURE_CRITICAL) ? 2u : 1u;
+    uint32_t cur = pending->load(std::memory_order_relaxed);
+    while (level > cur &&
+           !pending->compare_exchange_weak(cur, level,
+                                           std::memory_order_release,
+                                           std::memory_order_relaxed)) {
+    }
+  });
+  dispatch_resume(source);
+  memory_pressure_source_ = (__bridge_retained void*)source;
+}
+
+void MetalCommandProcessor::ShutdownMemoryPressureMonitor() {
+  if (memory_pressure_source_) {
+    dispatch_source_t source =
+        (__bridge_transfer dispatch_source_t)memory_pressure_source_;
+    memory_pressure_source_ = nullptr;
+    dispatch_source_cancel(source);
+  }
+  if (memory_pressure_warning_count_ || memory_pressure_critical_count_) {
+    XELOGI("MetalMemoryPressure final: {} warning, {} critical events handled",
+           memory_pressure_warning_count_, memory_pressure_critical_count_);
+  }
+  pending_memory_pressure_.reset();
+}
+
+void MetalCommandProcessor::HandlePendingMemoryPressure() {
+  if (!pending_memory_pressure_) {
+    return;
+  }
+  const uint32_t level =
+      pending_memory_pressure_->exchange(0, std::memory_order_acq_rel);
+  if (!level) {
+    return;
+  }
+  const bool critical = level >= 2u;
+  if (critical) {
+    ++memory_pressure_critical_count_;
+  } else {
+    ++memory_pressure_warning_count_;
+  }
+  uint64_t parked_freed = 0;
+  uint64_t spares_freed = 0;
+  if (texture_cache_) {
+    const uint64_t budget = texture_cache_->ParkedBudgetBytes();
+    const uint64_t target = critical ? 0ull : (budget > 0 ? budget / 4 : 0ull);
+    parked_freed = texture_cache_->TrimParkedTextures(target);
+  }
+  if (render_target_cache_) {
+    spares_freed =
+        render_target_cache_->TrimColdSnapshotSparesForMemoryPressure(critical);
+  }
+  XELOGI(
+      "MetalMemoryPressure: {} (trimmed {:.1f} MiB parked textures, "
+      "{:.1f} MiB cold snapshot spares)",
+      critical ? "CRITICAL" : "WARNING",
+      double(parked_freed) / (1024.0 * 1024.0),
+      double(spares_freed) / (1024.0 * 1024.0));
 }
 
 

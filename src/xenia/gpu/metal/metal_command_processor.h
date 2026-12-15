@@ -1936,6 +1936,19 @@ class MetalCommandProcessor : public CommandProcessor {
   // seen at that guest address (hold-last-value), which lets exposure ride the
   // gap and recover. Keyed by guest_addr; stores the final guest-endian words.
   std::unordered_map<uint32_t, std::vector<uint32_t>> held_writeback_content_;
+
+  // macOS memory-pressure monitor (DISPATCH_SOURCE_TYPE_MEMORYPRESSURE,
+  // XE_METAL_MEMORY_PRESSURE=0 rolls back): GCD callback writes 1 (warning) or
+  // 2 (critical) into pending_memory_pressure_ (shared_ptr for UAF-safe
+  // shutdown); GPU thread drains it cleanly on swap via
+  // HandlePendingMemoryPressure().
+  void InitializeMemoryPressureMonitor();
+  void ShutdownMemoryPressureMonitor();
+  void HandlePendingMemoryPressure();
+  void* memory_pressure_source_ = nullptr;
+  std::shared_ptr<std::atomic<uint32_t>> pending_memory_pressure_;
+  uint64_t memory_pressure_warning_count_ = 0;
+  uint64_t memory_pressure_critical_count_ = 0;
 };
 
 }  // namespace metal

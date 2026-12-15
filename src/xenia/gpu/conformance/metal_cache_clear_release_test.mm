@@ -569,6 +569,72 @@ TEST_CASE("Repeated clears neither leak nor grow the slot allocator", "[cachecle
   }
 }
 
+TEST_CASE("Parked textures track bytes, evict oldest first in O(1), and preserve revalidation",
+          "[cacheclear]") {
+  REQUIRE_DEVICE();
+  auto& h = H();
+
+  constexpr uint32_t kBaseA = 0x0D400000;
+  constexpr uint32_t kBaseB = 0x0D410000;
+  constexpr uint32_t kBaseC = 0x0D420000;
+  FillMemory(*h.memory, kBaseA, kExtent, 0x11);
+  FillMemory(*h.memory, kBaseB, kExtent, 0x22);
+  FillMemory(*h.memory, kBaseC, kExtent, 0x33);
+
+  id<MTLBuffer> heap = [h.device newBufferWithLength:16 * 1024
+                                             options:MTLResourceStorageModeShared];
+  REQUIRE(heap != nil);
+  id<MTLTexture> null_texture = MakeNullTexture(h.device);
+  REQUIRE(null_texture != nil);
+  MetalTextureCache cache((__bridge void*)h.device, h.memory, nullptr,
+                          (__bridge void*)heap, 64);
+  cache.SetNullTexture((__bridge void*)null_texture);
+  cache.SetSubmissionProvider([]() { return uint64_t(1); });
+
+  REQUIRE(cache.GetTextureSlot(MakeFetch(kBaseA), false) != 0u);
+  REQUIRE(cache.GetTextureSlot(MakeFetch(kBaseB), false) != 0u);
+  REQUIRE(cache.GetTextureSlot(MakeFetch(kBaseC), false) != 0u);
+  (void)cache.ConsumeUploadCount();
+
+  // Park A, then B, then C (LRU order: A oldest, C newest).
+  REQUIRE(cache.InvalidateRange(
+              kBaseA, kExtent,
+              MetalTextureCache::InvalidationScope::kAllRepresentations) == 1u);
+  const uint64_t one_tex_bytes = cache.parked_texture_bytes();
+  REQUIRE(one_tex_bytes > 0u);
+  REQUIRE(cache.InvalidateRange(
+              kBaseB, kExtent,
+              MetalTextureCache::InvalidationScope::kAllRepresentations) == 1u);
+  REQUIRE(cache.InvalidateRange(
+              kBaseC, kExtent,
+              MetalTextureCache::InvalidationScope::kAllRepresentations) == 1u);
+  REQUIRE(cache.parked_texture_count() == 3u);
+  REQUIRE(cache.parked_texture_bytes() == cache.CensusBytes().parked_bytes);
+  REQUIRE(cache.parked_texture_bytes() >= one_tex_bytes * 3u);
+
+  // Trim to fit only 1 texture: oldest two (A, B) must retire, newest (C)
+  // must survive and hash-revalidate with zero re-uploads.
+  const uint64_t trimmed = cache.TrimParkedTextures(one_tex_bytes);
+  REQUIRE(trimmed >= one_tex_bytes * 2u);
+  REQUIRE(cache.parked_texture_count() == 1u);
+  REQUIRE(cache.parked_texture_bytes() == one_tex_bytes);
+  REQUIRE(cache.retired_texture_count() == 2u);
+
+  REQUIRE(cache.GetTextureSlot(MakeFetch(kBaseC), false) != 0u);
+  CHECK(cache.ConsumeUploadCount() == 0u);  // C revalidated without upload!
+  CHECK(cache.parked_texture_count() == 0u);
+  CHECK(cache.parked_texture_bytes() == 0u);
+
+  // Re-park C and verify TrimParkedTextures(0) flushes completely.
+  REQUIRE(cache.InvalidateRange(
+              kBaseC, kExtent,
+              MetalTextureCache::InvalidationScope::kAllRepresentations) == 1u);
+  REQUIRE(cache.parked_texture_count() == 1u);
+  REQUIRE(cache.TrimParkedTextures(0) == one_tex_bytes);
+  CHECK(cache.parked_texture_count() == 0u);
+  CHECK(cache.parked_texture_bytes() == 0u);
+}
+
 }  // namespace
 }  // namespace metal
 }  // namespace gpu

@@ -4487,6 +4487,7 @@ void MetalCommandProcessor::LogSwapTelemetryAndCensuses(uint32_t count) {
     pipeline_cache_->MaybeSaveBinaryArchiveOnSwap();
     pipeline_cache_->FlushShaderStorage();
   }
+  HandlePendingMemoryPressure();
   // Frame-cost telemetry: commits per frame is the frame-split count (each is
   // a full commit + waitUntilCompleted stall — hazard flushes, captures,
   // writeback waits). Logged every 128 swaps with the wall-clock frame rate.

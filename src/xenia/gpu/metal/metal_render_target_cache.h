@@ -371,6 +371,9 @@ class MetalRenderTargetCache final : public RenderTargetCache {
                                uint32_t height, uint32_t sample_select,
                                const void* snapshot);
   void EndDirectColorResolve();
+  // Memory-pressure trim: shrinks cold resolve snapshot spares down to 25% of
+  // budget on warning or 0 on critical, returning bytes queued for release.
+  uint64_t TrimColdSnapshotSparesForMemoryPressure(bool critical);
   // Direct depth resolve (default on; XE_METAL_DIRECT_DEPTH_RESOLVE=0 rolls
   // back): between Begin returning true and End, depth resolves read the
   // authoritative Depth32Float_Stencil8 attachment directly instead of packing
@@ -1722,6 +1725,8 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // in-flight-safe retirement) at the draw resolution scale.
   bool CompressSnapshotsEnabled() const;
   uint64_t SnapshotSpareBudgetBytes() const;
+  uint64_t TrimColdSnapshotSparesToBudget(uint64_t protected_key,
+                                          uint64_t budget);
   void TrimColdSnapshotSpares(uint64_t protected_key);
   uint64_t snapshot_spare_use_seq_ = 0;
   void* EnsureSnapshotTexture(uint64_t snap_key, uint32_t width,
