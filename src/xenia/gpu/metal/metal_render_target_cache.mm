@@ -408,6 +408,11 @@ void MetalRenderTargetCache::Shutdown() {
           (__bridge_transfer id<MTLTexture>)pair.second.view_2d;
       (void)released;
     }
+    if (pair.second.bgra_view) {
+      id<MTLTexture> released =
+          (__bridge_transfer id<MTLTexture>)pair.second.bgra_view;
+      (void)released;
+    }
     for (auto& spare : pair.second.spares) {
       if (spare.texture) {
         id<MTLTexture> released =
@@ -419,9 +424,15 @@ void MetalRenderTargetCache::Shutdown() {
             (__bridge_transfer id<MTLTexture>)spare.view_2d;
         (void)released;
       }
+      if (spare.bgra_view) {
+        id<MTLTexture> released =
+            (__bridge_transfer id<MTLTexture>)spare.bgra_view;
+        (void)released;
+      }
     }
   }
   resolve_snapshots_.clear();
+  snapshot_key_by_texture_.clear();
   auto release_render_pipeline = [](void*& opaque) {
     if (opaque) {
       id<MTLRenderPipelineState> released =

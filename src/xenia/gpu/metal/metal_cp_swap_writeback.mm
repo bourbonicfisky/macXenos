@@ -5058,8 +5058,16 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
       return false;
     }
     id<MTLCommandBuffer> command_buffer = [queue commandBuffer];
+    const bool source_has_hw_swizzle =
+        source_rt &&
+        (source_rt.swizzle.red != MTLTextureSwizzleRed ||
+         source_rt.swizzle.green != MTLTextureSwizzleGreen ||
+         source_rt.swizzle.blue != MTLTextureSwizzleBlue ||
+         source_rt.swizzle.alpha != MTLTextureSwizzleAlpha);
     const bool swizzle_source =
-        source_rt && present_guest_swizzle != kIdentityGuestSwizzle &&
+        source_rt &&
+        (present_guest_swizzle != kIdentityGuestSwizzle ||
+         source_has_hw_swizzle) &&
         (present_source_path == std::string_view("fb-snapshot") ||
          present_source_path ==
              std::string_view("fb-snapshot-ram-fallback-failed"));

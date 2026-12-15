@@ -162,9 +162,13 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
   // At a draw resolution scale the snapshot is scaled, so only the
   // canonical kernel (which reads representative pixels) can write guest
   // memory; the snapshot blit is a 1x-only source.
+  const bool snap_identity_swizzle =
+      !snap ||
+      (((__bridge id<MTLTexture>)snap).swizzle.red == MTLTextureSwizzleRed &&
+       ((__bridge id<MTLTexture>)snap).swizzle.blue == MTLTextureSwizzleBlue);
   const bool writeback_source_available =
       canonical_packed ||
-      (resolved && snap && legacy_blit_format &&
+      (resolved && snap && snap_identity_swizzle && legacy_blit_format &&
        draw_resolution_scale_x_ == 1 && draw_resolution_scale_y_ == 1);
   // TASK 6.3: which gate decides whether the INCUMBENT writes this
   // destination. The byte comparison showed Metal leaves the implicated
@@ -1275,14 +1279,15 @@ void MetalCommandProcessor::IssueCopyColor(
                            .copy_sample_select);
           if (direct_color && resolve_info.IsClearingColor() &&
               !parent_snap && strip_y_offset == 0u && !array_dest &&
-              resolve_info.color_edram_info.fill_half_pixel_offset == 0 &&
               render_target_cache_->TrySwapDirectColorResolveSnapshot(
-                  resolve_info.copy_dest_base,
+                  frame_command_buffer_, resolve_info.copy_dest_base,
                   resolve_info.color_edram_info.format, src_x, src_y,
                   sample_sel,
                   resolve_info.copy_dest_info.copy_dest_swap != 0,
                   canonical_raw_copy, dest_pixel_format, rw, rh,
-                  exp_bias_scale, dest_int_bits, &snap)) {
+                  exp_bias_scale, dest_int_bits,
+                  resolve_info.color_edram_info.fill_half_pixel_offset != 0,
+                  &snap)) {
             resolved = true;
           } else {
             resolved = render_target_cache_->ResolveCanonicalToSnapshot(
@@ -1299,6 +1304,9 @@ void MetalCommandProcessor::IssueCopyColor(
                          dest_int_bits, /*depth_pass_direction=*/0,
                          resolve_info.color_edram_info
                                  .fill_half_pixel_offset != 0);
+            if (resolved) {
+              snap = render_target_cache_->GetActiveSnapshotConsumerView(snap);
+            }
           }
         }
       } else if (snap) {
@@ -1387,6 +1395,10 @@ void MetalCommandProcessor::IssueCopyColor(
                     resolve_info.color_edram_info.fill_half_pixel_offset !=
                         0)) {
               assembly_snap = nullptr;
+            } else {
+              assembly_snap =
+                  render_target_cache_->GetActiveSnapshotConsumerView(
+                      assembly_snap);
             }
           }
         }

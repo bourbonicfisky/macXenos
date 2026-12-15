@@ -2013,10 +2013,10 @@ kernel void resolve_canonical_color_packed_fwd(
 // scale >> 1, matching upstream resolve.xesli half_pixel_offset_fill_source.
 inline uint2 xe_resolve_snapshot_source(constant CanonicalResolveParams& p,
                                         uint2 host_dest, uint2 dest) {
+  (void)dest;
   uint2 scale = xe_resolution_scale();
-  uint2 sub = host_dest % scale;
-  uint sx_px = (p.source_x + dest.x) * scale.x + sub.x;
-  uint local_y = (dest.y - p.dest_y) * scale.y + sub.y;
+  uint sx_px = p.source_x * scale.x + host_dest.x;
+  uint local_y = host_dest.y - p.dest_y * scale.y;
   if (p.fill_half_pixel_offset != 0u) {
     if ((p.fill_half_pixel_offset & 1u) != 0u) {
       sx_px = max(sx_px, scale.x >> 1u);
@@ -2168,28 +2168,18 @@ fragment float4 resolve_canonical_color_fs(
     device const uint* canonical [[buffer(0)]],
     constant CanonicalResolveParams& p [[buffer(1)]]) {
   uint2 host_dest = uint2(in.pos.xy);
-  uint2 dest = host_dest / xe_resolution_scale();
-  if (dest.x >= p.width || dest.y < p.dest_y ||
-      dest.y - p.dest_y >= p.height) {
-    discard_fragment();
-  }
   return xe_resolve_snapshot_value(
       xe_resolve_color_value(canonical, p,
-                            xe_resolve_snapshot_source(p, host_dest, dest)), p);
+                            xe_resolve_snapshot_source(p, host_dest, uint2(0u))), p);
 }
 fragment float4 resolve_canonical_depth_fs(
     ColorVOut in [[stage_in]],
     device const uint* canonical [[buffer(0)]],
     constant CanonicalResolveParams& p [[buffer(1)]]) {
   uint2 host_dest = uint2(in.pos.xy);
-  uint2 dest = host_dest / xe_resolution_scale();
-  if (dest.x >= p.width || dest.y < p.dest_y ||
-      dest.y - p.dest_y >= p.height) {
-    discard_fragment();
-  }
   return float4(xe_resolve_snapshot_depth(
                     canonical, p,
-                    xe_resolve_snapshot_source(p, host_dest, dest)),
+                    xe_resolve_snapshot_source(p, host_dest, uint2(0u))),
                 0.0, 0.0, 0.0);
 }
 // Compute twins of the two snapshot fragment functions above
@@ -2205,14 +2195,15 @@ kernel void resolve_canonical_color_cs(
     texture2d_array<float, access::write> snapshot [[texture(0)]],
     uint2 gid [[thread_position_in_grid]]) {
   uint2 host_dest = origin + gid;
-  uint2 dest = host_dest / xe_resolution_scale();
-  if (dest.x >= p.width || dest.y < p.dest_y ||
-      dest.y - p.dest_y >= p.height) {
+  uint2 scale = xe_resolution_scale();
+  if (host_dest.x >= p.width * scale.x ||
+      host_dest.y < p.dest_y * scale.y ||
+      host_dest.y - p.dest_y * scale.y >= p.height * scale.y) {
     return;
   }
   snapshot.write(xe_resolve_snapshot_value(xe_resolve_color_value(
                      canonical, p,
-                     xe_resolve_snapshot_source(p, host_dest, dest)), p),
+                     xe_resolve_snapshot_source(p, host_dest, uint2(0u))), p),
                  host_dest, 0u);
 }
 kernel void resolve_canonical_depth_cs(
@@ -2222,14 +2213,15 @@ kernel void resolve_canonical_depth_cs(
     texture2d_array<float, access::write> snapshot [[texture(0)]],
     uint2 gid [[thread_position_in_grid]]) {
   uint2 host_dest = origin + gid;
-  uint2 dest = host_dest / xe_resolution_scale();
-  if (dest.x >= p.width || dest.y < p.dest_y ||
-      dest.y - p.dest_y >= p.height) {
+  uint2 scale = xe_resolution_scale();
+  if (host_dest.x >= p.width * scale.x ||
+      host_dest.y < p.dest_y * scale.y ||
+      host_dest.y - p.dest_y * scale.y >= p.height * scale.y) {
     return;
   }
   snapshot.write(float4(xe_resolve_snapshot_depth(
                             canonical, p,
-                            xe_resolve_snapshot_source(p, host_dest, dest)),
+                            xe_resolve_snapshot_source(p, host_dest, uint2(0u))),
                         0.0, 0.0, 0.0),
                  host_dest, 0u);
 }
@@ -2240,12 +2232,13 @@ kernel void resolve_canonical_depth_raw_rgba8_cs(
     texture2d_array<float, access::write> snapshot [[texture(0)]],
     uint2 gid [[thread_position_in_grid]]) {
   uint2 host_dest = origin + gid;
-  uint2 dest = host_dest / xe_resolution_scale();
-  if (dest.x >= p.width || dest.y < p.dest_y ||
-      dest.y - p.dest_y >= p.height) {
+  uint2 scale = xe_resolution_scale();
+  if (host_dest.x >= p.width * scale.x ||
+      host_dest.y < p.dest_y * scale.y ||
+      host_dest.y - p.dest_y * scale.y >= p.height * scale.y) {
     return;
   }
-  uint2 source = xe_resolve_snapshot_source(p, host_dest, dest);
+  uint2 source = xe_resolve_snapshot_source(p, host_dest, uint2(0u));
   uint idx = xe_edram_offset_bytes(
                  source.x, source.y, p.surface.base, p.surface.pitch,
                  p.surface.msaa, p.surface.is_depth, 0u, p.sample_select) >>
@@ -2575,14 +2568,16 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
       texture2d_array<float, access::write> snapshot [[texture(0)]],           \
       uint2 gid [[thread_position_in_grid]]) {                                 \
     uint2 host_dest = origin + gid;                                            \
-    uint2 dest = host_dest / xe_resolution_scale();                            \
-    if (dest.x >= p.width || dest.y < p.dest_y ||                              \
-        dest.y - p.dest_y >= p.height) {                                       \
+    uint2 scale = xe_resolution_scale();                                       \
+    if (host_dest.x >= p.width * scale.x ||                                    \
+        host_dest.y < p.dest_y * scale.y ||                                    \
+        host_dest.y - p.dest_y * scale.y >= p.height * scale.y) {              \
       return;                                                                  \
     }                                                                          \
     snapshot.write(xe_resolve_snapshot_value(xe_direct_color_value_##SUFFIX(   \
                        source_texture, p, rt_format,                           \
-                       xe_resolve_snapshot_source(p, host_dest, dest)), p),    \
+                       xe_resolve_snapshot_source(p, host_dest, uint2(0u))),   \
+                       p),                                                     \
                    host_dest, 0u);                                             \
   }                                                                            \
   fragment float4 resolve_direct_color_fs_##SUFFIX(                            \
@@ -2591,14 +2586,9 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
       constant CanonicalResolveParams& p [[buffer(1)]],                        \
       constant uint& rt_format [[buffer(3)]]) {                                \
     uint2 host_dest = uint2(in.pos.xy);                                        \
-    uint2 dest = host_dest / xe_resolution_scale();                            \
-    if (dest.x >= p.width || dest.y < p.dest_y ||                              \
-        dest.y - p.dest_y >= p.height) {                                       \
-      discard_fragment();                                                      \
-    }                                                                          \
     return xe_resolve_snapshot_value(xe_direct_color_value_##SUFFIX(           \
                source_texture, p, rt_format,                                   \
-               xe_resolve_snapshot_source(p, host_dest, dest)), p);            \
+               xe_resolve_snapshot_source(p, host_dest, uint2(0u))), p);       \
   }                                                                            \
   kernel void resolve_direct_color_packed_##SUFFIX(                            \
       TEX_T source_texture [[texture(0)]],                                     \
@@ -3040,15 +3030,16 @@ inline uint xe_direct_depth_word_ms(depth2d_ms<float, access::read> dtex,
       texture2d_array<float, access::write> snapshot [[texture(0)]],           \
       uint2 gid [[thread_position_in_grid]]) {                                 \
     uint2 host_dest = origin + gid;                                            \
-    uint2 dest = host_dest / xe_resolution_scale();                            \
-    if (dest.x >= p.width || dest.y < p.dest_y ||                              \
-        dest.y - p.dest_y >= p.height) {                                       \
+    uint2 scale = xe_resolution_scale();                                       \
+    if (host_dest.x >= p.width * scale.x ||                                    \
+        host_dest.y < p.dest_y * scale.y ||                                    \
+        host_dest.y - p.dest_y * scale.y >= p.height * scale.y) {              \
       return;                                                                  \
     }                                                                          \
     snapshot.write(                                                            \
         float4(xe_direct_snapshot_depth_##SUFFIX(                              \
                    depth_tex, p,                                               \
-                   xe_resolve_snapshot_source(p, host_dest, dest)),            \
+                   xe_resolve_snapshot_source(p, host_dest, uint2(0u))),       \
                0.0, 0.0, 0.0),                                                 \
         host_dest, 0u);                                                        \
   }                                                                            \
@@ -3060,12 +3051,13 @@ inline uint xe_direct_depth_word_ms(depth2d_ms<float, access::read> dtex,
       texture2d_array<float, access::write> snapshot [[texture(0)]],           \
       uint2 gid [[thread_position_in_grid]]) {                                 \
     uint2 host_dest = origin + gid;                                            \
-    uint2 dest = host_dest / xe_resolution_scale();                            \
-    if (dest.x >= p.width || dest.y < p.dest_y ||                              \
-        dest.y - p.dest_y >= p.height) {                                       \
+    uint2 scale = xe_resolution_scale();                                       \
+    if (host_dest.x >= p.width * scale.x ||                                    \
+        host_dest.y < p.dest_y * scale.y ||                                    \
+        host_dest.y - p.dest_y * scale.y >= p.height * scale.y) {              \
       return;                                                                  \
     }                                                                          \
-    uint2 source = xe_resolve_snapshot_source(p, host_dest, dest);             \
+    uint2 source = xe_resolve_snapshot_source(p, host_dest, uint2(0u));        \
     uint word = xe_direct_depth_word_##SUFFIX(depth_tex, stencil_tex, p,       \
                                               source, p.sample_select);        \
     snapshot.write(xe_unpack_8888(word), host_dest, 0u);                       \
@@ -3075,14 +3067,9 @@ inline uint xe_direct_depth_word_ms(depth2d_ms<float, access::read> dtex,
       DTEX_T depth_tex [[texture(1)]],                                         \
       constant CanonicalResolveParams& p [[buffer(1)]]) {                      \
     uint2 host_dest = uint2(in.pos.xy);                                        \
-    uint2 dest = host_dest / xe_resolution_scale();                            \
-    if (dest.x >= p.width || dest.y < p.dest_y ||                              \
-        dest.y - p.dest_y >= p.height) {                                       \
-      discard_fragment();                                                      \
-    }                                                                          \
     return float4(xe_direct_snapshot_depth_##SUFFIX(                           \
                       depth_tex, p,                                            \
-                      xe_resolve_snapshot_source(p, host_dest, dest)),         \
+                      xe_resolve_snapshot_source(p, host_dest, uint2(0u))),    \
                   0.0, 0.0, 0.0);                                              \
   }                                                                            \
   kernel void resolve_direct_depth_raw_##SUFFIX(                               \
@@ -3403,6 +3390,65 @@ kernel void clear_canonical_tiles_range(
     canonical[idx] = p.clear_lo;
     canonical[idx + 1u] = p.clear_hi;
   }
+}
+
+// Specialized zero-branch fast-path direct color resolve fragment shaders
+// (XE_METAL_RESOLVE_FAST_FS=0 rolls back to the generic shader).
+fragment float4 resolve_direct_color_fast_1x_fs(
+    ColorVOut in [[stage_in]],
+    texture2d<float, access::read> source_texture [[texture(1)]],
+    constant CanonicalResolveParams& p [[buffer(1)]]) {
+  uint2 host_dest = uint2(in.pos.xy);
+  uint2 scale = xe_resolution_scale();
+  uint sx_px = p.source_x * scale.x + host_dest.x;
+  uint local_y = host_dest.y - p.dest_y * scale.y;
+  if (p.fill_half_pixel_offset != 0u) {
+    if ((p.fill_half_pixel_offset & 1u) != 0u) {
+      sx_px = max(sx_px, scale.x >> 1u);
+    }
+    if ((p.fill_half_pixel_offset & 2u) != 0u) {
+      local_y = max(local_y, scale.y >> 1u);
+    }
+  }
+  uint2 src = uint2(sx_px, p.source_y * scale.y + local_y);
+  float4 v = source_texture.read(src);
+  return p.dest_swap != 0u ? v.bgra : v;
+}
+fragment float4 resolve_direct_color_fast_4x_8888_fs(
+    ColorVOut in [[stage_in]],
+    texture2d_ms<float, access::read> source_texture [[texture(1)]],
+    constant CanonicalResolveParams& p [[buffer(1)]]) {
+  uint2 host_dest = uint2(in.pos.xy);
+  uint2 scale = xe_resolution_scale();
+  uint sx_px = p.source_x * scale.x + host_dest.x;
+  uint local_y = host_dest.y - p.dest_y * scale.y;
+  if (p.fill_half_pixel_offset != 0u) {
+    if ((p.fill_half_pixel_offset & 1u) != 0u) {
+      sx_px = max(sx_px, scale.x >> 1u);
+    }
+    if ((p.fill_half_pixel_offset & 2u) != 0u) {
+      local_y = max(local_y, scale.y >> 1u);
+    }
+  }
+  uint2 src = uint2(sx_px, p.source_y * scale.y + local_y);
+  float4 c0 = source_texture.read(src, 0u);
+  float4 c1 = source_texture.read(src, 1u);
+  float4 c2 = source_texture.read(src, 2u);
+  float4 c3 = source_texture.read(src, 3u);
+  float4 v;
+#if XE_RESOLVE_AVERAGE_FLOAT != 0
+  v = (c0 + c1 + c2 + c3) * 0.25;
+#else
+  float4 b0 = round(saturate(c0) * 255.0);
+  float4 b1 = round(saturate(c1) * 255.0);
+  float4 b2 = round(saturate(c2) * 255.0);
+  float4 b3 = round(saturate(c3) * 255.0);
+  float4 sum = (b0 + b1 + b2 + b3) * 4.0 +
+               floor(b0 * (1.0 / 64.0)) + floor(b1 * (1.0 / 64.0)) +
+               floor(b2 * (1.0 / 64.0)) + floor(b3 * (1.0 / 64.0));
+  v = floor(floor(sum * 0.25) * 0.25) * (1.0 / 255.0);
+#endif
+  return p.dest_swap != 0u ? v.bgra : v;
 }
 
 // ============================================================================
