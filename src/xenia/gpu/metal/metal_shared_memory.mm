@@ -272,12 +272,10 @@ void MetalSharedMemory::Shutdown() {
   // dies here, so any final report must be taken BEFORE the shared memory is
   // destroyed (MetalCommandProcessor::ShutdownContext does).
   zero_copy_overlap_.Shutdown();
-  consumed_ranges_.clear();
-  consumed_index_.Clear();
-  for (auto& m : consumed_mru_) {
-    m = {0, 0, 0};
-  }
-  ClearConsumedPages();
+  consumed_page_sub_.clear();
+  consumed_floor_tag_ = 0;
+  max_consumed_tag_ = 0;
+  last_consumed_tag_ = 0;
   if (fetch_queue_) {
     id<MTLCommandQueue> released_queue =
         (__bridge_transfer id<MTLCommandQueue>)fetch_queue_;
@@ -312,7 +310,10 @@ bool MetalSharedMemory::RequestConsumedRange(uint32_t start, uint32_t length) {
     return true;
   }
   if (pre_consume_range_callback_ &&
-      (!deferred_writebacks_size_ptr_ || *deferred_writebacks_size_ptr_ != 0)) {
+      (!deferred_writebacks_size_ptr_ || *deferred_writebacks_size_ptr_ != 0) &&
+      (!deferred_writebacks_region_mask_ptr_ ||
+       (*deferred_writebacks_region_mask_ptr_ &
+        DeferredWbRegionMask(start, length)) != 0)) {
     pre_consume_range_callback_(start, length);
   }
   // RequestRange uploads only the pages invalidated since their last use; a
@@ -362,38 +363,41 @@ bool MetalSharedMemory::RequestConsumedRange(uint32_t start, uint32_t length) {
   return NoteConsumed(start, length, result);
 }
 
-void MetalSharedMemory::IndexConsumedRange(uint32_t index) {
-  const ConsumedRange& r = consumed_ranges_[index];
-  if (r.second <= r.first) {
+void MetalSharedMemory::MarkConsumedPages(uint32_t start, uint32_t length,
+                                          uint64_t submission) {
+  if (!length) {
     return;
   }
-  if (consumed_pages_.empty()) {
-    consumed_pages_.resize(size_t(kBufferSize >> kConsumedPageShift));
+  const uint32_t page_shift = page_size_log2();
+  const uint32_t page_count = uint32_t(kBufferSize >> page_shift);
+  if (XE_UNLIKELY(consumed_page_sub_.empty())) {
+    consumed_page_sub_.assign(page_count, 0);
   }
-  const uint32_t first = r.first >> kConsumedPageShift;
-  const uint32_t last = std::min(uint32_t((r.second - 1) >> kConsumedPageShift),
-                                 uint32_t(consumed_pages_.size() - 1));
-  for (uint32_t page = first; page <= last; ++page) {
-    std::vector<uint32_t>& list = consumed_pages_[page];
-    if (list.empty()) {
-      consumed_pages_touched_.push_back(page);
+  const uint32_t first = start >> page_shift;
+  const uint64_t end_addr = uint64_t(start) + uint64_t(length) - 1u;
+  const uint32_t last =
+      uint32_t(std::min<uint64_t>(end_addr >> page_shift, page_count - 1u));
+  if (XE_UNLIKELY(first > last)) {
+    return;
+  }
+  const uint64_t tag =
+      submission ? (submission + 1u) : (consumed_floor_tag_ + 1u);
+  if (first == last_consumed_first_page_ && last == last_consumed_last_page_ &&
+      tag <= last_consumed_tag_) {
+    return;
+  }
+  uint64_t* subs = consumed_page_sub_.data();
+  for (uint32_t p = first; p <= last; ++p) {
+    if (subs[p] < tag) {
+      subs[p] = tag;
     }
-    list.push_back(index);
   }
-}
-
-void MetalSharedMemory::ClearConsumedPages() {
-  for (uint32_t page : consumed_pages_touched_) {
-    consumed_pages_[page].clear();
+  if (max_consumed_tag_ < tag) {
+    max_consumed_tag_ = tag;
   }
-  consumed_pages_touched_.clear();
-}
-
-void MetalSharedMemory::AppendConsumedRange(uint32_t start, uint32_t end, uint64_t submission) {
-  const uint32_t index = uint32_t(consumed_ranges_.size());
-  consumed_index_.Insert((uint64_t(start) << 32) | end, index, true);
-  consumed_ranges_.push_back(ConsumedRange{start, end, submission});
-  IndexConsumedRange(index);
+  last_consumed_first_page_ = first;
+  last_consumed_last_page_ = last;
+  last_consumed_tag_ = tag;
 }
 
 void MetalSharedMemory::NoteGpuWriteInFlight(uint32_t start, uint32_t length,
@@ -401,14 +405,7 @@ void MetalSharedMemory::NoteGpuWriteInFlight(uint32_t start, uint32_t length,
   if (!length || !submission) {
     return;
   }
-  const uint32_t end = start + length;
-  if (const uint32_t* it =
-          consumed_index_.Find((uint64_t(start) << 32) | end)) {
-    ConsumedRange& range = consumed_ranges_[*it];
-    range.submission = std::max(range.submission, submission);
-    return;
-  }
-  AppendConsumedRange(start, end, submission);
+  MarkConsumedPages(start, length, submission);
 }
 
 bool MetalSharedMemory::OnDemandReadbackEnabled() {
@@ -691,55 +688,11 @@ MetalSharedMemory::VramFetchStats MetalSharedMemory::ConsumeVramFetchStats() {
 
 bool MetalSharedMemory::NoteConsumed(uint32_t start, uint32_t length,
                                      bool result) {
-  const uint32_t end = start + length;
   const uint64_t submission =
       fast_submission_counter_
           ? (fast_submission_tags_off_ ? 0 : (*fast_submission_counter_ + 1))
           : (submission_provider_ ? submission_provider_() : 0);
-  for (uint32_t m = 0; m < kConsumedMruEntries; ++m) {
-    const ConsumedRange& mru = consumed_mru_[m];
-    if (mru.second && start >= mru.first && end <= mru.second &&
-        mru.submission >= submission) {
-      return result;
-    }
-  }
-  auto remember_mru = [&](uint32_t first, uint32_t second, uint64_t sub) {
-    for (uint32_t m = 0; m < kConsumedMruEntries; ++m) {
-      if (consumed_mru_[m].first == first && consumed_mru_[m].second == second) {
-        consumed_mru_[m].submission = std::max(consumed_mru_[m].submission, sub);
-        return;
-      }
-    }
-    consumed_mru_[consumed_mru_next_++ & (kConsumedMruEntries - 1)] = {
-        first, second, sub};
-  };
-  {
-    const uint32_t* hit =
-        consumed_index_.Find((uint64_t(start) << 32) | end);
-    if (hit && *hit < consumed_ranges_.size()) {
-      ConsumedRange& range = consumed_ranges_[*hit];
-      if (range.first == start && range.second == end) {
-        range.submission = std::max(range.submission, submission);
-        remember_mru(range.first, range.second, range.submission);
-        return result;
-      }
-    }
-  }
-  // A containing range covers start's page; the list is ascending, so the
-  // first match is the earliest containing range.
-  if (!consumed_pages_.empty() &&
-      (start >> kConsumedPageShift) < consumed_pages_.size()) {
-    for (uint32_t i : consumed_pages_[start >> kConsumedPageShift]) {
-      ConsumedRange& range = consumed_ranges_[i];
-      if (start >= range.first && end <= range.second) {
-        range.submission = std::max(range.submission, submission);
-        remember_mru(range.first, range.second, range.submission);
-        return result;
-      }
-    }
-  }
-  AppendConsumedRange(start, end, submission);
-  remember_mru(start, end, submission);
+  MarkConsumedPages(start, length, submission);
   return result;
 }
 
@@ -780,7 +733,10 @@ bool MetalSharedMemory::RequestVertexFetchRange(uint32_t start, uint32_t length,
     return true;
   }
   if (pre_consume_range_callback_ &&
-      (!deferred_writebacks_size_ptr_ || *deferred_writebacks_size_ptr_ != 0)) {
+      (!deferred_writebacks_size_ptr_ || *deferred_writebacks_size_ptr_ != 0) &&
+      (!deferred_writebacks_region_mask_ptr_ ||
+       (*deferred_writebacks_region_mask_ptr_ &
+        DeferredWbRegionMask(start, length)) != 0)) {
     pre_consume_range_callback_(start, length);
   }
   rename_context_ = true;
@@ -839,60 +795,13 @@ bool MetalSharedMemory::AllocateRename(uint32_t length,
 }
 
 void MetalSharedMemory::ReleaseConsumedRanges(uint64_t completed_submission) {
-  const uint32_t count = uint32_t(consumed_ranges_.size());
-  uint32_t first_removed = 0;
-  while (first_removed < count &&
-         consumed_ranges_[first_removed].submission > completed_submission) {
-    ++first_removed;
+  const uint64_t floor_tag = completed_submission + 1u;
+  if (consumed_floor_tag_ < floor_tag) {
+    consumed_floor_tag_ = floor_tag;
   }
-  if (first_removed == count) {
-    return;
+  if (last_consumed_tag_ <= consumed_floor_tag_) {
+    last_consumed_tag_ = 0;
   }
-  // Compact in place and remap both indices: survivors keep their order, so
-  // every page list stays ascending.
-  constexpr uint32_t kRemoved = UINT32_MAX;
-  consumed_remap_.resize(count);
-  for (uint32_t i = 0; i < first_removed; ++i) {
-    consumed_remap_[i] = i;
-  }
-  uint32_t kept = first_removed;
-  for (uint32_t i = first_removed; i < count; ++i) {
-    const ConsumedRange range = consumed_ranges_[i];
-    if (range.submission <= completed_submission) {
-      consumed_remap_[i] = kRemoved;
-      continue;
-    }
-    consumed_ranges_[kept] = range;
-    consumed_remap_[i] = kept++;
-  }
-  consumed_ranges_.resize(kept);
-  for (auto& m : consumed_mru_) {
-    m = {0, 0, 0};
-  }
-  // The flat map has no erase; refilling it keeps its storage (no allocation)
-  // and, like AppendConsumedRange, lets the newest range own a duplicate key.
-  consumed_index_.Clear();
-  for (uint32_t i = 0; i < kept; ++i) {
-    const ConsumedRange& range = consumed_ranges_[i];
-    consumed_index_.Insert((uint64_t(range.first) << 32) | range.second, i,
-                           true);
-  }
-  size_t pages_kept = 0;
-  for (uint32_t page : consumed_pages_touched_) {
-    std::vector<uint32_t>& list = consumed_pages_[page];
-    size_t out = 0;
-    for (uint32_t index : list) {
-      const uint32_t mapped = consumed_remap_[index];
-      if (mapped != kRemoved) {
-        list[out++] = mapped;
-      }
-    }
-    list.resize(out);
-    if (out) {
-      consumed_pages_touched_[pages_kept++] = page;
-    }
-  }
-  consumed_pages_touched_.resize(pages_kept);
 }
 
 ZeroCopyOverlapSnapshot MetalSharedMemory::zero_copy_overlap_snapshot() const {
@@ -1055,50 +964,34 @@ bool MetalSharedMemory::UploadRanges(
   // stipple is shared-memory upload staleness at all.
   static const bool s_flush_all =
       std::getenv("XE_METAL_FLUSH_ALL_UPLOADS") != nullptr;
-  if (s_flush_all && !consumed_ranges_.empty()) {
+  const bool any_consumed = max_consumed_tag_ > consumed_floor_tag_;
+  if (s_flush_all && any_consumed) {
     hazard = true;
     hazard_in_open_buffer = true;
   }
-  for (uint32_t i = 0; i < num_upload_ranges && !hazard_in_open_buffer; ++i) {
-    uint32_t range_start = upload_page_ranges[i].first << page_size_log2();
-    uint32_t range_end = range_start
-                         + (upload_page_ranges[i].second << page_size_log2());
-    auto test = [&](const ConsumedRange& consumed) {
-      if (range_start < consumed.second && range_end > consumed.first) {
-        if (!hazard) {
-          hazard = true;
-          hazard_upload_start = range_start;
-          hazard_upload_end = range_end;
-          hazard_consumed_start = consumed.first;
-          hazard_consumed_end = consumed.second;
-        }
-        if (!open_submission || consumed.submission >= open_submission) {
-          hazard_in_open_buffer = true;
-          return true;
-        }
-      }
-      return false;
-    };
-    // Candidates from the pages the upload covers, visited in ascending
-    // range order (first-hazard bookkeeping is deterministic).
-    if (!consumed_pages_.empty() && range_end > range_start) {
-      upload_candidates_.clear();
-      const uint32_t first = range_start >> kConsumedPageShift;
-      const uint32_t last = std::min(uint32_t((range_end - 1) >> kConsumedPageShift),
-                                     uint32_t(consumed_pages_.size() - 1));
-      for (uint32_t page = first; page <= last; ++page) {
-        const std::vector<uint32_t>& list = consumed_pages_[page];
-        upload_candidates_.insert(upload_candidates_.end(), list.begin(), list.end());
-      }
-      if (first != last) {
-        std::sort(upload_candidates_.begin(), upload_candidates_.end());
-        upload_candidates_.erase(
-            std::unique(upload_candidates_.begin(), upload_candidates_.end()),
-            upload_candidates_.end());
-      }
-      for (uint32_t c : upload_candidates_) {
-        if (test(consumed_ranges_[c])) {
-          break;
+  if (any_consumed && !consumed_page_sub_.empty()) {
+    const uint64_t* subs = consumed_page_sub_.data();
+    const uint32_t max_pages = uint32_t(consumed_page_sub_.size());
+    const uint32_t page_shift = page_size_log2();
+    const uint64_t open_tag = open_submission + 1u;
+    for (uint32_t i = 0; i < num_upload_ranges && !hazard_in_open_buffer; ++i) {
+      const uint32_t first_page = upload_page_ranges[i].first;
+      const uint32_t count = upload_page_ranges[i].second;
+      const uint32_t end_page = std::min(first_page + count, max_pages);
+      for (uint32_t p = first_page; p < end_page; ++p) {
+        const uint64_t tag = subs[p];
+        if (tag > consumed_floor_tag_) {
+          if (!hazard) {
+            hazard = true;
+            hazard_upload_start = first_page << page_shift;
+            hazard_upload_end = (first_page + count) << page_shift;
+            hazard_consumed_start = p << page_shift;
+            hazard_consumed_end = (p + 1u) << page_shift;
+          }
+          if (!open_submission || tag >= open_tag) {
+            hazard_in_open_buffer = true;
+            break;
+          }
         }
       }
     }
@@ -1122,7 +1015,7 @@ bool MetalSharedMemory::UploadRanges(
           can_stage ? (hazard_in_open_buffer ? "commit+stage" : "stage")
                     : "flush+wait",
           hazard_upload_start, hazard_upload_end, hazard_consumed_start,
-          hazard_consumed_end, consumed_ranges_.size(),
+          hazard_consumed_end, consumed_range_count(),
           hazard_in_open_buffer ? 1 : 0);
     }
     if (rename_context_ && !is_zero_copy_ && gpu_visible_length_ > kBufferSize &&
@@ -1320,7 +1213,7 @@ bool MetalSharedMemory::UploadRanges(
             // The blit's target is consumed by its submission: a later
             // direct memcpy over it before the blit executes would be undone
             // by the blit, so it must stage too (the overlap test sees it).
-            AppendConsumedRange(piece_start, piece_start + piece_length, blit_submission);
+            MarkConsumedPages(piece_start, piece_length, blit_submission);
             // Side-command-buffer texture loads must not read these pages
             // before the blit runs (AnyStagedUploadPending). Entries of
             // earlier, committed submissions are dropped as we go.

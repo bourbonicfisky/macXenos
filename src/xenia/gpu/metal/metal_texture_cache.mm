@@ -539,7 +539,7 @@ MetalTextureCache::~MetalTextureCache() {
     pair.second.fitted = ResolvedTarget::FittedView{};
   }
   resolved_targets_.clear();
-  resolved_target_bloom_ = 0;
+  ClearResolvedTargetBloom();
   for (auto& pair : scaled_assemblies_) {
     for (auto& sv : pair.second.swizzle_views) {
       if (sv.second.view) {
@@ -608,7 +608,7 @@ void MetalTextureCache::RetireAllResolvedTargets() {
     RetireResolvedTarget(pair.second);
   }
   resolved_targets_.clear();
-  resolved_target_bloom_ = 0;
+  ClearResolvedTargetBloom();
   for (auto& pair : scaled_assemblies_) {
     RetireScaledAssembly(pair.second);
   }
@@ -3295,7 +3295,7 @@ void MetalTextureCache::RegisterResolvedTarget(uint32_t base, void* texture,
       is_depth,
       requires_fetch_swizzle};
   CacheSnapshotProperties(resolved_targets_[base]);
-  resolved_target_bloom_ |= ResolvedTargetBloomMask(base);
+  AddResolvedTargetBloom(base);
   if (IsDrawResolutionScaled()) {
     ResolvedTarget& registered = resolved_targets_[base];
     registered.scaled_rows_written = height;

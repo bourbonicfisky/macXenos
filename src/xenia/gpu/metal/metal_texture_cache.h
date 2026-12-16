@@ -368,14 +368,14 @@ class MetalTextureCache {
   uint32_t resolved_bridge_count() const {
     return uint32_t(resolved_targets_.size());
   }
-  static uint64_t ResolvedTargetBloomMask(uint32_t base) {
-    const uint32_t p = base >> 12;
-    return (uint64_t(1) << (p & 63u)) |
-           (uint64_t(1) << (((p * 0x9E3779B9u) >> 26) & 63u));
-  }
   bool MayHaveResolvedTarget(uint32_t base) const {
-    const uint64_t m = ResolvedTargetBloomMask(base);
-    return (resolved_target_bloom_ & m) == m;
+    const uint32_t p = base >> 12;
+    const uint32_t h1 = p & 511u;
+    const uint32_t h2 = ((p * 0x9E3779B9u) >> 23) & 511u;
+    return ((resolved_target_bloom_[h1 >> 6] & (uint64_t(1) << (h1 & 63u))) !=
+            0) &&
+           ((resolved_target_bloom_[h2 >> 6] & (uint64_t(1) << (h2 & 63u))) !=
+            0);
   }
   // True when every retained bridge satisfies the retention invariant above.
   bool retained_bridges_are_authoritative() const {
@@ -835,13 +835,24 @@ class MetalTextureCache {
   };
   // Keyed by guest resolve destination base (fetch.base_address << 12).
   std::unordered_map<uint32_t, ResolvedTarget> resolved_targets_;
-  uint64_t resolved_target_bloom_ = 0;
+  // 512-bit (64 B = 1 cache line) Bloom filter over resolved_targets_ keys
+  // (drops false positive rate on GTA IV's ~35 resolved targets from ~44% to <2%).
+  uint64_t resolved_target_bloom_[8] = {};
+  void AddResolvedTargetBloom(uint32_t base) {
+    const uint32_t p = base >> 12;
+    const uint32_t h1 = p & 511u;
+    const uint32_t h2 = ((p * 0x9E3779B9u) >> 23) & 511u;
+    resolved_target_bloom_[h1 >> 6] |= uint64_t(1) << (h1 & 63u);
+    resolved_target_bloom_[h2 >> 6] |= uint64_t(1) << (h2 & 63u);
+  }
+  void ClearResolvedTargetBloom() {
+    std::memset(resolved_target_bloom_, 0, sizeof(resolved_target_bloom_));
+  }
   void RebuildResolvedTargetBloom() {
-    uint64_t b = 0;
+    ClearResolvedTargetBloom();
     for (const auto& kv : resolved_targets_) {
-      b |= ResolvedTargetBloomMask(kv.first);
+      AddResolvedTargetBloom(kv.first);
     }
-    resolved_target_bloom_ = b;
   }
   uint64_t registry_epoch_ = 0;
   uint64_t binding_generation_ = 0;

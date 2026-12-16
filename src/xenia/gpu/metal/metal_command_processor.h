@@ -762,6 +762,8 @@ class MetalCommandProcessor : public CommandProcessor {
   uint64_t fetch_route_valid_mask_ = 0;
   uint64_t fetch_route_epoch_ = ~uint64_t(0);
   void WriteRegister(uint32_t index, uint32_t value) override;
+  void WriteRegisterRangeFromRing(xe::RingBuffer* ring, uint32_t base,
+                                  uint32_t num_registers) override;
   void OnRegistersRestoredRaw(uint32_t first_register,
                               uint32_t register_count) override;
   void OnPlainConstantsWritten(uint32_t first_register,
@@ -1627,6 +1629,12 @@ class MetalCommandProcessor : public CommandProcessor {
     bool discarded = false;
   };
   std::vector<DeferredSnapshotWriteback> deferred_writebacks_;
+  // 64-bit 8 MiB region bitmask over deferred_writebacks_ extents (bit k set
+  // iff any deferred writeback overlaps [k*8MiB, (k+1)*8MiB)). Read inline by
+  // MetalSharedMemory::RequestVertexFetchRange/RequestConsumedRange and at the
+  // top of MaterializeDeferredWritebacksForRange to skip linear scans.
+  uint64_t deferred_wb_region_mask_ = 0;
+  void RebuildDeferredWritebackRegionMask();
   bool materializing_deferred_writebacks_ = false;
   std::mutex deferred_watch_mutex_;
   std::vector<DeferredWatchEntry> deferred_watch_ranges_;
@@ -1776,6 +1784,21 @@ class MetalCommandProcessor : public CommandProcessor {
   // is_depth) key, so frame-start clears survive end-of-frame EDRAM reuse by
   // post-FX/shadow passes.
   std::unordered_map<uint64_t, uint8_t> last_scene_msaa_;
+  uint64_t last_scene_msaa_depth_hk_ = UINT64_MAX;
+  uint8_t last_scene_msaa_depth_val_ = 0xFF;
+  uint64_t last_scene_msaa_color_hk_ = UINT64_MAX;
+  uint8_t last_scene_msaa_color_val_ = 0xFF;
+  // 512-bit (64 B = 1 cache line) 1 MiB bucket bitmap covering all pending
+  // writebacks and memexports. Used in IssueDrawRouteTextures to prove zero
+  // pending-producer overlap in O(N_textures) without TexDependencyMemo hashing
+  // or GetGuestTextureLayout (XE_METAL_PRODUCER_1MB_FAST=0 rolls back).
+  uint64_t pending_producer_1mb_mask_[8] = {};
+  uint64_t pending_producer_mask_seq_ = UINT64_MAX;
+  size_t pending_producer_mask_wb_ = 0;
+  size_t pending_producer_mask_me_ = 0;
+  void SyncPendingProducer1MbMask();
+  bool FetchOverlapsPendingProducer1MbMask(
+      const xenos::xe_gpu_texture_fetch_t& fetch) const;
   // CPU vertex-shader evaluation for the fold's value/alignment proof.
   std::unique_ptr<ShaderInterpreter> msaa_fold_interpreter_;
   uint64_t memory_authority_sequence_ = 0;

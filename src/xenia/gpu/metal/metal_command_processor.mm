@@ -1495,6 +1495,134 @@ void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
   CommandProcessor::WriteRegister(index, value);
 }
 
+void MetalCommandProcessor::WriteRegisterRangeFromRing(
+    xe::RingBuffer* ring, uint32_t base, uint32_t num_registers) {
+  static const bool s_batch_reg = [] {
+    if (std::getenv("XE_GPU_WATCH_REG") != nullptr ||
+        std::getenv("XE_GPU_FORCE_BOOL") != nullptr) {
+      return false;
+    }
+    const char* v = std::getenv("XE_METAL_RING_BATCH_REG");
+    return !(v && v[0] == '0' && !v[1]);
+  }();
+  if (!s_batch_reg || !num_registers ||
+      base + num_registers < base ||
+      base + num_registers > RegisterFile::kRegisterCount) {
+    CommandProcessor::WriteRegisterRangeFromRing(ring, base, num_registers);
+    return;
+  }
+  const uint32_t end = base + num_registers;
+  constexpr uint32_t kFetchBase = XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0;
+  constexpr uint32_t kFetchEnd = kFetchBase + 32u * 6u;
+  constexpr uint32_t kVsFloatBase = XE_GPU_REG_SHADER_CONSTANT_000_X;
+  // Batch 1: Texture/vertex fetch constant block [0x4800, 0x48C0).
+  // No special registers live in this range; bulk-swapping avoids 6 virtual
+  // WriteRegister calls per texture binding while preserving exact dirty-slot
+  // tracking.
+  if (base >= kFetchBase && end <= kFetchEnd) {
+    uint32_t* values = &register_file_->values[base];
+    uint32_t dirty_slots = 0;
+    uint32_t reg_idx = base;
+    uint32_t remaining = num_registers;
+    while (remaining) {
+      const size_t offset = ring->read_offset();
+      const uint32_t run = uint32_t(
+          std::min<size_t>(remaining, (ring->capacity() - offset) >> 2));
+      if (XE_UNLIKELY(!run)) {
+        const uint32_t v = ring->ReadAndSwap<uint32_t>();
+        if (*values != v) {
+          *values = v;
+          dirty_slots |= 1u << ((reg_idx - kFetchBase) / 6u);
+        }
+        ++values;
+        ++reg_idx;
+        --remaining;
+        continue;
+      }
+      const uint8_t* src = ring->buffer() + offset;
+      for (uint32_t i = 0; i < run; ++i) {
+        const uint32_t v = xe::load_and_swap<uint32_t>(src + size_t(i) * 4u);
+        if (values[i] != v) {
+          values[i] = v;
+          dirty_slots |= 1u << ((reg_idx + i - kFetchBase) / 6u);
+        }
+      }
+      ring->set_read_offset(offset + size_t(run) * 4u);
+      values += run;
+      reg_idx += run;
+      remaining -= run;
+    }
+    if (dirty_slots) {
+      fetch_constant_dirty_mask_ |= dirty_slots;
+      tex_dep_dirty_fetch_mask_ |= dirty_slots;
+      fetch_plain_known_mask_ &= ~dirty_slots;
+      ++fetch_static_generation_;
+      bind_memo_fetch_written_ |= dirty_slots;
+      fetch_constants_dirty_ = true;
+      uint32_t m = dirty_slots;
+      while (m) {
+        const uint32_t slot = uint32_t(__builtin_ctz(m));
+        m &= m - 1u;
+        fetch_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
+      }
+    }
+    return;
+  }
+  // Batch 2: Draw-state registers [0x2000, 0x4000).
+  // All special registers (SCRATCH_REG0..7 = 0x0578..0x057F, COHER_STATUS_HOST
+  // = 0x0A31, DC_LUT_* = 0x1921..0x1936) lie strictly below 0x2000.
+  if (base >= 0x2000u && end <= kVsFloatBase) {
+    uint32_t* values = &register_file_->values[base];
+    bool state_changed = false;
+    uint32_t reg_idx = base;
+    uint32_t remaining = num_registers;
+    auto note_changed = [&](uint32_t idx) {
+      if (idx != XE_GPU_REG_VGT_DRAW_INITIATOR &&
+          idx != XE_GPU_REG_VGT_INDX_OFFSET &&
+          idx != XE_GPU_REG_VGT_MIN_VTX_INDX &&
+          idx != XE_GPU_REG_VGT_MAX_VTX_INDX &&
+          idx != XE_GPU_REG_VGT_DMA_BASE &&
+          idx != XE_GPU_REG_VGT_DMA_SIZE &&
+          idx != XE_GPU_REG_VGT_IMMED_DATA) {
+        state_changed = true;
+      }
+    };
+    while (remaining) {
+      const size_t offset = ring->read_offset();
+      const uint32_t run = uint32_t(
+          std::min<size_t>(remaining, (ring->capacity() - offset) >> 2));
+      if (XE_UNLIKELY(!run)) {
+        const uint32_t v = ring->ReadAndSwap<uint32_t>();
+        if (*values != v) {
+          *values = v;
+          note_changed(reg_idx);
+        }
+        ++values;
+        ++reg_idx;
+        --remaining;
+        continue;
+      }
+      const uint8_t* src = ring->buffer() + offset;
+      for (uint32_t i = 0; i < run; ++i) {
+        const uint32_t v = xe::load_and_swap<uint32_t>(src + size_t(i) * 4u);
+        if (values[i] != v) {
+          values[i] = v;
+          note_changed(reg_idx + i);
+        }
+      }
+      ring->set_read_offset(offset + size_t(run) * 4u);
+      values += run;
+      reg_idx += run;
+      remaining -= run;
+    }
+    if (state_changed) {
+      ++draw_state_reg_gen_;
+    }
+    return;
+  }
+  CommandProcessor::WriteRegisterRangeFromRing(ring, base, num_registers);
+}
+
 void MetalCommandProcessor::OnRegistersRestoredRaw(uint32_t first_register,
                                                    uint32_t register_count) {
   MarkShaderConstantRangeDirty(first_register, register_count);
@@ -1924,6 +2052,8 @@ bool MetalCommandProcessor::SetupContext() {
     return S7TagsOff() ? 0 : CurrentEncodingSubmission();
   });
   shared_memory_->SetFastSubmissionCounter(&submission_counter_, S7TagsOff());
+  shared_memory_->SetHasDeferredWritebacksPtr(nullptr,
+                                              &deferred_wb_region_mask_);
   // Zero-copy overlap evidence (pre-gate tasks 5.1/5.2). Installed before
   // Initialize so the observer is armed before the physical invalidation
   // callback exists, and never reassigned afterwards -- the faulting guest
@@ -4277,6 +4407,17 @@ bool MetalCommandProcessor::LazyWritebackDepthEnabled() const {
   return LazyWritebackEnabled() && s_depth;
 }
 
+void MetalCommandProcessor::RebuildDeferredWritebackRegionMask() {
+  uint64_t mask = 0;
+  for (const DeferredSnapshotWriteback& d : deferred_writebacks_) {
+    if (d.extent_length) {
+      mask |= MetalSharedMemory::DeferredWbRegionMask(d.extent_start,
+                                                      d.extent_length);
+    }
+  }
+  deferred_wb_region_mask_ = mask;
+}
+
 void MetalCommandProcessor::PrepareDeferredWritebacksForOverwrite(
     void* snapshot, uint32_t dest_base, uint32_t extent_start,
     uint32_t extent_length, uint32_t width, uint32_t height,
@@ -4413,6 +4554,9 @@ void MetalCommandProcessor::PrepareDeferredWritebacksForOverwrite(
     }
     ++i;
   }
+  if (!discarded_seqs.empty() || !retired_seqs.empty()) {
+    RebuildDeferredWritebackRegionMask();
+  }
   if (!retired_seqs.empty()) {
     std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
     deferred_watch_ranges_.erase(
@@ -4438,6 +4582,10 @@ void MetalCommandProcessor::RegisterDeferredSnapshotWriteback(
     stored.snapshot = (__bridge_retained void*)tex;
   }
   deferred_writebacks_.push_back(stored);
+  if (stored.extent_length) {
+    deferred_wb_region_mask_ |= MetalSharedMemory::DeferredWbRegionMask(
+        stored.extent_start, stored.extent_length);
+  }
   ++deferred_wb_enqueued_;
   if (shared_memory_) {
     // Invalidate watching shared_texture_cache_ entries on this range so any
@@ -4564,8 +4712,13 @@ bool MetalCommandProcessor::MaterializeSingleDeferredWriteback(
 
 bool MetalCommandProcessor::MaterializeDeferredWritebacksForRange(
     uint32_t start, uint32_t length, bool from_cpu) {
-  if (deferred_writebacks_.empty() || !length ||
-      materializing_deferred_writebacks_) {
+  if (!deferred_wb_region_mask_ || !length ||
+      materializing_deferred_writebacks_ ||
+      (deferred_wb_region_mask_ &
+       MetalSharedMemory::DeferredWbRegionMask(start, length)) == 0) {
+    return false;
+  }
+  if (deferred_writebacks_.empty()) {
     return false;
   }
   const uint64_t r0 = start;
@@ -4586,6 +4739,7 @@ bool MetalCommandProcessor::MaterializeDeferredWritebacksForRange(
   if (to_mat.empty()) {
     return false;
   }
+  RebuildDeferredWritebackRegionMask();
   bool any = false;
   for (DeferredSnapshotWriteback& rec : to_mat) {
     if (from_cpu) {
@@ -4639,6 +4793,7 @@ void MetalCommandProcessor::MaterializeDeferredWritebacksForSnapshot(
   if (to_mat.empty()) {
     return;
   }
+  RebuildDeferredWritebackRegionMask();
   {
     std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
     deferred_watch_ranges_.erase(
@@ -4666,6 +4821,7 @@ void MetalCommandProcessor::MaterializeAllDeferredWritebacks() {
   }
   std::vector<DeferredSnapshotWriteback> to_mat;
   to_mat.swap(deferred_writebacks_);
+  deferred_wb_region_mask_ = 0;
   {
     std::lock_guard<std::mutex> lock(deferred_watch_mutex_);
     deferred_watch_ranges_.clear();
@@ -4686,6 +4842,7 @@ void MetalCommandProcessor::ClearDeferredWritebacks() {
     }
   }
   deferred_writebacks_.clear();
+  deferred_wb_region_mask_ = 0;
   lazy_wb_cpu_read_bases_.clear();
   {
     std::lock_guard<std::mutex> lock(deferred_watch_mutex_);

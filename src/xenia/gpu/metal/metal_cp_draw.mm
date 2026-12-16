@@ -2302,14 +2302,26 @@ bool MetalCommandProcessor::IssueDrawPrepareTargetsAndMemexport(
           if (depth_bound) {
             const uint64_t hk = (uint64_t(rb_depth_info.depth_base) << 20u) |
                                 (uint64_t(pitch_1x) << 1u) | 1ull;
-            last_scene_msaa_[hk] = uint8_t(si_now.msaa_samples);
+            const uint8_t mv = uint8_t(si_now.msaa_samples);
+            if (hk != last_scene_msaa_depth_hk_ ||
+                mv != last_scene_msaa_depth_val_) {
+              last_scene_msaa_[hk] = mv;
+              last_scene_msaa_depth_hk_ = hk;
+              last_scene_msaa_depth_val_ = mv;
+            }
           }
           if (normalized_color_mask & 1u) {
             const auto ci0 = regs.Get<reg::RB_COLOR_INFO>(
                 reg::RB_COLOR_INFO::rt_register_indices[0]);
             const uint64_t hk = (uint64_t(ci0.color_base) << 20u) |
                                 (uint64_t(pitch_1x) << 1u);
-            last_scene_msaa_[hk] = uint8_t(si_now.msaa_samples);
+            const uint8_t mv = uint8_t(si_now.msaa_samples);
+            if (hk != last_scene_msaa_color_hk_ ||
+                mv != last_scene_msaa_color_val_) {
+              last_scene_msaa_[hk] = mv;
+              last_scene_msaa_color_hk_ = hk;
+              last_scene_msaa_color_val_ = mv;
+            }
           }
         }
       }
@@ -4437,6 +4449,113 @@ bool MetalCommandProcessor::IssueDrawPrepareRenderTargetsAndPipeline(
   return true;
 }
 
+void MetalCommandProcessor::SyncPendingProducer1MbMask() {
+  if (pending_producer_mask_seq_ == memory_authority_sequence_ &&
+      pending_producer_mask_wb_ == pending_writebacks_.size() &&
+      pending_producer_mask_me_ == pending_memexports_.size()) {
+    return;
+  }
+  std::memset(pending_producer_1mb_mask_, 0,
+              sizeof(pending_producer_1mb_mask_));
+  auto mark_range = [&](uint32_t addr, uint32_t length) {
+    if (!length) {
+      return;
+    }
+    const uint32_t first = addr >> 20;
+    if (first >= 512u) {
+      return;
+    }
+    const uint64_t end_addr = uint64_t(addr) + uint64_t(length) - 1u;
+    const uint32_t last = uint32_t(std::min<uint64_t>(end_addr >> 20, 511u));
+    const uint32_t w0 = first >> 6;
+    const uint32_t w1 = last >> 6;
+    const uint64_t lo = ~uint64_t(0) << (first & 63u);
+    const uint64_t hi = ~uint64_t(0) >> (63u - (last & 63u));
+    if (w0 == w1) {
+      pending_producer_1mb_mask_[w0] |= lo & hi;
+    } else {
+      pending_producer_1mb_mask_[w0] |= lo;
+      for (uint32_t w = w0 + 1u; w < w1; ++w) {
+        pending_producer_1mb_mask_[w] = ~uint64_t(0);
+      }
+      pending_producer_1mb_mask_[w1] |= hi;
+    }
+  };
+  for (const PendingWriteback& p : pending_writebacks_) {
+    mark_range(p.guest_addr, p.range_bytes());
+  }
+  for (const PendingMemexport& p : pending_memexports_) {
+    mark_range(p.base_address, p.size_bytes);
+  }
+  pending_producer_mask_seq_ = memory_authority_sequence_;
+  pending_producer_mask_wb_ = pending_writebacks_.size();
+  pending_producer_mask_me_ = pending_memexports_.size();
+}
+
+bool MetalCommandProcessor::FetchOverlapsPendingProducer1MbMask(
+    const xenos::xe_gpu_texture_fetch_t& fetch) const {
+  if (!IsTextureFetchConstantServable(
+          fetch.type, cvars::gpu_allow_invalid_fetch_constants)) {
+    return false;
+  }
+  // Conservative exact fast test for plain 2D textures (99%+ of bindings).
+  // Non-2D or stacked/cube/3D textures return true to fall through to exact
+  // TexDependencyMemo + GetGuestTextureLayout.
+  if (fetch.dimension != xenos::DataDimension::k2DOrStacked ||
+      fetch.size_2d.stack_depth != 0) {
+    return true;
+  }
+  const FormatInfo* fi = FormatInfo::Get(fetch.format);
+  if (!fi || !fi->bits_per_pixel) {
+    return true;
+  }
+  auto range_hits = [&](uint32_t addr, uint64_t bytes) -> bool {
+    if (!addr || !bytes) {
+      return false;
+    }
+    const uint32_t first = addr >> 20;
+    if (first >= 512u) {
+      return false;
+    }
+    const uint64_t end_addr = uint64_t(addr) + bytes - 1u;
+    const uint32_t last = uint32_t(std::min<uint64_t>(end_addr >> 20, 511u));
+    const uint32_t w0 = first >> 6;
+    const uint32_t w1 = last >> 6;
+    const uint64_t lo = ~uint64_t(0) << (first & 63u);
+    const uint64_t hi = ~uint64_t(0) >> (63u - (last & 63u));
+    if (w0 == w1) {
+      return (pending_producer_1mb_mask_[w0] & (lo & hi)) != 0;
+    }
+    if ((pending_producer_1mb_mask_[w0] & lo) != 0) {
+      return true;
+    }
+    for (uint32_t w = w0 + 1u; w < w1; ++w) {
+      if (pending_producer_1mb_mask_[w] != 0) {
+        return true;
+      }
+    }
+    return (pending_producer_1mb_mask_[w1] & hi) != 0;
+  };
+  const uint32_t w =
+      std::max(uint32_t(fetch.size_2d.width) + 1u, uint32_t(fetch.pitch) << 5);
+  const uint32_t h = uint32_t(fetch.size_2d.height) + 1u;
+  const uint64_t w_al = (uint64_t(w) + 127u) & ~uint64_t(127u);
+  const uint64_t h_al = (uint64_t(h) + 127u) & ~uint64_t(127u);
+  const uint64_t base_bytes =
+      ((w_al * h_al * uint64_t(fi->bits_per_pixel)) >> 3) + 65536u;
+  const uint32_t base_addr = uint32_t(fetch.base_address) << 12;
+  if (range_hits(base_addr, base_bytes)) {
+    return true;
+  }
+  if (fetch.mip_address && fetch.mip_max_level > 0) {
+    const uint32_t mip_addr = uint32_t(fetch.mip_address) << 12;
+    if (range_hits(mip_addr, base_bytes + 262144u)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
   const auto& regs = *register_file_;
   MetalShader* const vertex_shader = d.vertex_shader;
@@ -4516,6 +4635,33 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
       tex_dep_memo_hit = true;
       ++memo.hits;
     } else {
+      static const bool s_producer_1mb_fast = [] {
+        const char* v = std::getenv("XE_METAL_PRODUCER_1MB_FAST");
+        return !(v && v[0] == '0' && !v[1]);
+      }();
+      if (s_tex_dep_memo == 1 && s_producer_1mb_fast) {
+        SyncPendingProducer1MbMask();
+        bool any_overlap = false;
+        for (uint32_t m = bound_mask; m;) {
+          const uint32_t slot = uint32_t(__builtin_ctz(m));
+          m &= m - 1u;
+          if (FetchOverlapsPendingProducer1MbMask(regs.GetTextureFetch(slot))) {
+            any_overlap = true;
+            break;
+          }
+        }
+        if (!any_overlap) {
+          tex_dep_memo_hit = true;
+          ++memo.hits;
+          memo.last_vs = vertex_shader;
+          memo.last_ps = pixel_shader;
+          memo.last_bound_mask = bound_mask;
+          memo.last_hit_valid = true;
+          tex_dep_dirty_fetch_mask_ &= ~bound_mask;
+        }
+      }
+    }
+    if (!tex_dep_memo_hit) {
       const uint64_t vs_bits = uint64_t(uintptr_t(vertex_shader));
       const uint64_t ps_bits = uint64_t(uintptr_t(pixel_shader));
       tex_dep_key_buf[0] = uint32_t(vs_bits);
