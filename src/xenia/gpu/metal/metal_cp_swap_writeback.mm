@@ -1342,6 +1342,7 @@ void MetalCommandProcessor::ResetEncoderDedupe() {
   encoder_static_uav_stages_ = 0;
   encoder_static_ab_ = nullptr;
   encoder_static_ab_stages_ = 0;
+  sysconst_fast_.valid = false;
   for (auto& stage : encoder_buffer_binds_) {
     for (EncoderBufferBind& bind : stage) {
       bind = EncoderBufferBind{};

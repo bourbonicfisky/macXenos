@@ -261,6 +261,16 @@ class MetalSharedMemory : public SharedMemory {
   void SetPreConsumeRangeCallback(std::function<void(uint32_t, uint32_t)> cb) {
     pre_consume_range_callback_ = std::move(cb);
   }
+  // Fast direct-read hooks for hot vertex-fetch calls (avoids std::function
+  // indirect dispatch on every vertex stream in RequestVertexFetchRange /
+  // NoteConsumed).
+  void SetFastSubmissionCounter(const uint64_t* counter_ptr, bool tags_off) {
+    fast_submission_counter_ = counter_ptr;
+    fast_submission_tags_off_ = tags_off;
+  }
+  void SetHasDeferredWritebacksPtr(const size_t* deferred_count_ptr) {
+    deferred_writebacks_size_ptr_ = deferred_count_ptr;
+  }
 
   // RequestRange plus recording [start, start+length) as consumed by the
   // current frame for the hazard detection above.
@@ -550,6 +560,9 @@ class MetalSharedMemory : public SharedMemory {
   uint64_t vfetch_renames_ = 0, vfetch_rename_bytes_ = 0,
            vfetch_rename_refusals_ = 0;
   std::function<uint64_t()> submission_provider_;
+  const uint64_t* fast_submission_counter_ = nullptr;
+  bool fast_submission_tags_off_ = false;
+  const size_t* deferred_writebacks_size_ptr_ = nullptr;
   std::function<void()> hazard_flush_callback_;
   std::function<void()> hazard_commit_callback_;
   std::function<uint64_t(uint32_t, uint32_t)> staged_upload_callback_;

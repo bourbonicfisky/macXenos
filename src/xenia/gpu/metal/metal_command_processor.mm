@@ -1392,6 +1392,8 @@ void MetalCommandProcessor::ResetConstantAllocCache() {
   last_fetch_alloc_valid_ = false;
   last_ab_alloc_valid_ = false;
   bind_memo_.alloc_valid = false;
+  pipeline_fast_.valid = false;
+  sysconst_fast_.valid = false;
   for (uint32_t i = 0; i < 4; ++i) {
     vs_float_dirty_bitmap_[i] = ~uint64_t(0);
     ps_float_dirty_bitmap_[i] = ~uint64_t(0);
@@ -1479,6 +1481,15 @@ void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
       ps_float_dirty_bitmap_[c >> 6] |= uint64_t(1) << (c & 63u);
     } else if (index >= kBoolLoopBase && index < kBoolLoopEnd) {
       bool_loop_constants_dirty_ = true;
+    } else if (index < kVsFloatBase &&
+               index != XE_GPU_REG_VGT_DRAW_INITIATOR &&
+               index != XE_GPU_REG_VGT_INDX_OFFSET &&
+               index != XE_GPU_REG_VGT_MIN_VTX_INDX &&
+               index != XE_GPU_REG_VGT_MAX_VTX_INDX &&
+               index != XE_GPU_REG_VGT_DMA_BASE &&
+               index != XE_GPU_REG_VGT_DMA_SIZE &&
+               index != XE_GPU_REG_VGT_IMMED_DATA) {
+      ++draw_state_reg_gen_;
     }
   }
   CommandProcessor::WriteRegister(index, value);
@@ -1487,6 +1498,10 @@ void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
 void MetalCommandProcessor::OnRegistersRestoredRaw(uint32_t first_register,
                                                    uint32_t register_count) {
   MarkShaderConstantRangeDirty(first_register, register_count);
+  ++draw_state_reg_gen_;
+  ++fetch_static_info_gen_;
+  pipeline_fast_.valid = false;
+  sysconst_fast_.valid = false;
   // Trace playback restores register snapshots without WriteRegister: every
   // fetch constant in the range is dirty and its cached sign/plain state stale.
   constexpr uint32_t kFetchBase = 0x4800u;
@@ -1908,6 +1923,7 @@ bool MetalCommandProcessor::SetupContext() {
   shared_memory_->SetSubmissionProvider([this]() {
     return S7TagsOff() ? 0 : CurrentEncodingSubmission();
   });
+  shared_memory_->SetFastSubmissionCounter(&submission_counter_, S7TagsOff());
   // Zero-copy overlap evidence (pre-gate tasks 5.1/5.2). Installed before
   // Initialize so the observer is armed before the physical invalidation
   // callback exists, and never reassigned afterwards -- the faulting guest

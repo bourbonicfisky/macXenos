@@ -311,7 +311,8 @@ bool MetalSharedMemory::RequestConsumedRange(uint32_t start, uint32_t length) {
   if (!length) {
     return true;
   }
-  if (pre_consume_range_callback_) {
+  if (pre_consume_range_callback_ &&
+      (!deferred_writebacks_size_ptr_ || *deferred_writebacks_size_ptr_ != 0)) {
     pre_consume_range_callback_(start, length);
   }
   // RequestRange uploads only the pages invalidated since their last use; a
@@ -691,7 +692,10 @@ MetalSharedMemory::VramFetchStats MetalSharedMemory::ConsumeVramFetchStats() {
 bool MetalSharedMemory::NoteConsumed(uint32_t start, uint32_t length,
                                      bool result) {
   const uint32_t end = start + length;
-  const uint64_t submission = submission_provider_ ? submission_provider_() : 0;
+  const uint64_t submission =
+      fast_submission_counter_
+          ? (fast_submission_tags_off_ ? 0 : (*fast_submission_counter_ + 1))
+          : (submission_provider_ ? submission_provider_() : 0);
   for (uint32_t m = 0; m < kConsumedMruEntries; ++m) {
     const ConsumedRange& mru = consumed_mru_[m];
     if (mru.second && start >= mru.first && end <= mru.second &&
@@ -775,7 +779,8 @@ bool MetalSharedMemory::RequestVertexFetchRange(uint32_t start, uint32_t length,
   if (!length) {
     return true;
   }
-  if (pre_consume_range_callback_) {
+  if (pre_consume_range_callback_ &&
+      (!deferred_writebacks_size_ptr_ || *deferred_writebacks_size_ptr_ != 0)) {
     pre_consume_range_callback_(start, length);
   }
   rename_context_ = true;
