@@ -309,7 +309,8 @@ class TextureCache {
     // the end of the usage queue. Must be called any time the texture is
     // referenced by any GPU work in the implementation to make sure it's not
     // destroyed while still in use.
-    void MarkAsUsed();
+    inline void MarkAsUsed();
+    void MarkAsUsedSlow();
 
     void LogAction(const char* action) const;
 
@@ -746,6 +747,15 @@ class TextureCache {
   // constants again and again.
   uint32_t texture_bindings_in_sync_ = 0;
 };
+
+inline void TextureCache::Texture::MarkAsUsed() {
+  if (!in_usage_list_ ||
+      last_usage_submission_index_ >=
+          texture_cache_.current_submission_index_) {
+    return;
+  }
+  MarkAsUsedSlow();
+}
 
 }  // namespace gpu
 }  // namespace xe

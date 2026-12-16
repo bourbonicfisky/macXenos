@@ -1391,6 +1391,7 @@ void MetalCommandProcessor::ResetConstantAllocCache() {
   last_bool_loop_alloc_valid_ = false;
   last_fetch_alloc_valid_ = false;
   last_ab_alloc_valid_ = false;
+  last_empty_desc_alloc_valid_ = false;
   bind_memo_.alloc_valid = false;
   pipeline_fast_.valid = false;
   sysconst_fast_.valid = false;
@@ -1471,6 +1472,8 @@ void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
       fetch_plain_known_mask_ &= ~(1u << slot);
       ++fetch_static_generation_;
       fetch_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
+      fetch_static_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
+      fetch_sampler_valid_mask_ &= ~(1u << slot);
       bind_memo_fetch_written_ |= 1u << slot;
       fetch_constants_dirty_ = true;
     } else if (index >= kVsFloatBase && index < kPsFloatBase) {
@@ -1512,17 +1515,42 @@ void MetalCommandProcessor::WriteRegisterRangeFromRing(
     return;
   }
   const uint32_t end = base + num_registers;
+  constexpr uint32_t kVsFloatBase = XE_GPU_REG_SHADER_CONSTANT_000_X;
+  constexpr uint32_t kPsFloatEnd = XE_GPU_REG_SHADER_CONSTANT_511_W + 1u;
   constexpr uint32_t kFetchBase = XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0;
   constexpr uint32_t kFetchEnd = kFetchBase + 32u * 6u;
-  constexpr uint32_t kVsFloatBase = XE_GPU_REG_SHADER_CONSTANT_000_X;
+  constexpr uint32_t kBoolLoopBase = XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031;
+  constexpr uint32_t kBoolLoopEnd = XE_GPU_REG_SHADER_CONSTANT_LOOP_31 + 1u;
+  // Batch 0: ALU float constants [0x4000, 0x4800) and bool/loop [0x4900, 0x4928).
+  // Handled directly here to avoid virtual OnPlainConstantsWritten dispatch.
+  if ((base >= kVsFloatBase && end <= kPsFloatEnd) ||
+      (base >= kBoolLoopBase && end <= kBoolLoopEnd)) {
+    uint32_t* values = &register_file_->values[base];
+    uint32_t remaining = num_registers;
+    while (remaining) {
+      const size_t offset = ring->read_offset();
+      const uint32_t run = uint32_t(
+          std::min<size_t>(remaining, (ring->capacity() - offset) >> 2));
+      if (XE_UNLIKELY(!run)) {
+        *values++ = ring->ReadAndSwap<uint32_t>();
+        --remaining;
+        continue;
+      }
+      xe::copy_and_swap_32_unaligned(values, ring->buffer() + offset, run);
+      ring->set_read_offset(offset + size_t(run) * 4u);
+      values += run;
+      remaining -= run;
+    }
+    MarkShaderConstantRangeDirty(base, num_registers);
+    return;
+  }
   // Batch 1: Texture/vertex fetch constant block [0x4800, 0x48C0).
-  // No special registers live in this range; bulk-swapping avoids 6 virtual
-  // WriteRegister calls per texture binding while preserving exact dirty-slot
-  // tracking.
+  // Precompute (slot, rem) once outside the loop (eliminates per-dword / 6u).
   if (base >= kFetchBase && end <= kFetchEnd) {
     uint32_t* values = &register_file_->values[base];
     uint32_t dirty_slots = 0;
-    uint32_t reg_idx = base;
+    uint32_t slot = (base - kFetchBase) / 6u;
+    uint32_t rem = (base - kFetchBase) - slot * 6u;
     uint32_t remaining = num_registers;
     while (remaining) {
       const size_t offset = ring->read_offset();
@@ -1532,10 +1560,13 @@ void MetalCommandProcessor::WriteRegisterRangeFromRing(
         const uint32_t v = ring->ReadAndSwap<uint32_t>();
         if (*values != v) {
           *values = v;
-          dirty_slots |= 1u << ((reg_idx - kFetchBase) / 6u);
+          dirty_slots |= 1u << slot;
         }
         ++values;
-        ++reg_idx;
+        if (++rem == 6u) {
+          rem = 0;
+          ++slot;
+        }
         --remaining;
         continue;
       }
@@ -1544,26 +1575,32 @@ void MetalCommandProcessor::WriteRegisterRangeFromRing(
         const uint32_t v = xe::load_and_swap<uint32_t>(src + size_t(i) * 4u);
         if (values[i] != v) {
           values[i] = v;
-          dirty_slots |= 1u << ((reg_idx + i - kFetchBase) / 6u);
+          dirty_slots |= 1u << slot;
+        }
+        if (++rem == 6u) {
+          rem = 0;
+          ++slot;
         }
       }
       ring->set_read_offset(offset + size_t(run) * 4u);
       values += run;
-      reg_idx += run;
       remaining -= run;
     }
     if (dirty_slots) {
       fetch_constant_dirty_mask_ |= dirty_slots;
       tex_dep_dirty_fetch_mask_ |= dirty_slots;
       fetch_plain_known_mask_ &= ~dirty_slots;
+      fetch_sampler_valid_mask_ &= ~dirty_slots;
       ++fetch_static_generation_;
       bind_memo_fetch_written_ |= dirty_slots;
       fetch_constants_dirty_ = true;
       uint32_t m = dirty_slots;
       while (m) {
-        const uint32_t slot = uint32_t(__builtin_ctz(m));
+        const uint32_t s = uint32_t(__builtin_ctz(m));
         m &= m - 1u;
-        fetch_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
+        const uint64_t pair_bits = uint64_t(3u) << (s * 2u);
+        fetch_route_valid_mask_ &= ~pair_bits;
+        fetch_static_route_valid_mask_ &= ~pair_bits;
       }
     }
     return;
@@ -1577,13 +1614,14 @@ void MetalCommandProcessor::WriteRegisterRangeFromRing(
     uint32_t reg_idx = base;
     uint32_t remaining = num_registers;
     auto note_changed = [&](uint32_t idx) {
-      if (idx != XE_GPU_REG_VGT_DRAW_INITIATOR &&
-          idx != XE_GPU_REG_VGT_INDX_OFFSET &&
-          idx != XE_GPU_REG_VGT_MIN_VTX_INDX &&
-          idx != XE_GPU_REG_VGT_MAX_VTX_INDX &&
-          idx != XE_GPU_REG_VGT_DMA_BASE &&
-          idx != XE_GPU_REG_VGT_DMA_SIZE &&
-          idx != XE_GPU_REG_VGT_IMMED_DATA) {
+      if (XE_LIKELY((idx - 0x2100u) > 0xFDu) ||
+          (idx != XE_GPU_REG_VGT_DRAW_INITIATOR &&
+           idx != XE_GPU_REG_VGT_INDX_OFFSET &&
+           idx != XE_GPU_REG_VGT_MIN_VTX_INDX &&
+           idx != XE_GPU_REG_VGT_MAX_VTX_INDX &&
+           idx != XE_GPU_REG_VGT_DMA_BASE &&
+           idx != XE_GPU_REG_VGT_DMA_SIZE &&
+           idx != XE_GPU_REG_VGT_IMMED_DATA)) {
         state_changed = true;
       }
     };
@@ -1645,6 +1683,8 @@ void MetalCommandProcessor::OnRegistersRestoredRaw(uint32_t first_register,
     tex_dep_dirty_fetch_mask_ |= 1u << slot;
     fetch_plain_known_mask_ &= ~(1u << slot);
     fetch_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
+    fetch_static_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
+    fetch_sampler_valid_mask_ &= ~(1u << slot);
     bind_memo_fetch_written_ |= 1u << slot;
   }
   fetch_constants_dirty_ = true;

@@ -1628,7 +1628,6 @@ bool MetalSharedTextureCache::AcquireView(MetalTexture& texture,
                                           uint32_t host_swizzle,
                                           bool is_signed, void** view_out,
                                           uint32_t* slot_out) {
-  ++serve_generation_;
   for (const MetalTexture::CachedView& view : texture.views) {
     if (view.host_swizzle == host_swizzle && view.is_signed == is_signed) {
       *view_out = view.view;
@@ -1636,6 +1635,7 @@ bool MetalSharedTextureCache::AcquireView(MetalTexture& texture,
       return true;
     }
   }
+  ++serve_generation_;
   if (!legacy_) {
     return false;
   }

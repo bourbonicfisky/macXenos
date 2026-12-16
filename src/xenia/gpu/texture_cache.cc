@@ -647,14 +647,13 @@ void TextureCache::Texture::MakeUpToDateAndWatch(
   }
 }
 
-void TextureCache::Texture::MarkAsUsed() {
+void TextureCache::Texture::MarkAsUsedSlow() {
   // Textures not in usage tracking (track_usage=false) should not be linked.
   if (!in_usage_list_) {
     return;
   }
   assert_true(last_usage_submission_index_ <=
               texture_cache_.current_submission_index_);
-  // This is called very frequently, don't relink unless needed for caching.
   if (last_usage_submission_index_ >=
       texture_cache_.current_submission_index_) {
     return;

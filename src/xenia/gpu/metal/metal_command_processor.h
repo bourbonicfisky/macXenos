@@ -748,6 +748,7 @@ class MetalCommandProcessor : public CommandProcessor {
   // SharedRouteEligible + ClassifyFetchService + PrepareSnapshotFit hash
   // lookups across the three per-binding loops inside IssueDraw.
   struct FetchRouteCacheEntry {
+    uint32_t fetch_base = 0;
     uint8_t servable : 1;
     uint8_t shared_eligible : 1;
     uint8_t corridor_required : 1;
@@ -760,7 +761,29 @@ class MetalCommandProcessor : public CommandProcessor {
   };
   FetchRouteCacheEntry fetch_route_cache_[64] = {};
   uint64_t fetch_route_valid_mask_ = 0;
+  // Fetch-word-only subset (servable, shared_eligible, corridor_required,
+  // skip_any, dead_sign, fetch_base): invalidated ONLY when a fetch slot is
+  // written, never on texture_cache_->registry_epoch() bumps.
+  uint64_t fetch_static_route_valid_mask_ = 0;
   uint64_t fetch_route_epoch_ = ~uint64_t(0);
+  // Per-fetch-slot normalized sampler base parameters (XE_METAL_SAMPLER_BASE_CACHE=0
+  // rolls back): avoids calling GetClampModesForDimension +
+  // GetSubresourcesFromFetchConstant on every draw's sampler binding.
+  struct FetchSamplerCacheEntry {
+    uint8_t ncx;
+    uint8_t ncy;
+    uint8_t ncz;
+    uint8_t border;
+    uint8_t force_bc_w;
+    uint8_t nmin_level;
+    uint8_t nmax_level;
+    uint8_t fetch_mag;
+    uint8_t fetch_min;
+    uint8_t fetch_mip;
+    uint8_t fetch_aniso;
+  };
+  FetchSamplerCacheEntry fetch_sampler_cache_[32] = {};
+  uint32_t fetch_sampler_valid_mask_ = 0;
   void WriteRegister(uint32_t index, uint32_t value) override;
   void WriteRegisterRangeFromRing(xe::RingBuffer* ring, uint32_t base,
                                   uint32_t num_registers) override;
@@ -786,6 +809,7 @@ class MetalCommandProcessor : public CommandProcessor {
   bool last_bool_loop_alloc_valid_ = false;
   bool last_fetch_alloc_valid_ = false;
   bool last_ab_alloc_valid_ = false;
+  bool last_empty_desc_alloc_valid_ = false;
   alignas(16) uint8_t last_system_constants_bytes_[768] = {};
   uint64_t last_vs_float_bitmap_[4] = {};
   uint64_t last_ps_float_bitmap_[4] = {};
@@ -796,6 +820,7 @@ class MetalCommandProcessor : public CommandProcessor {
   MetalUploadAllocation last_bool_loop_alloc_{};
   MetalUploadAllocation last_fetch_alloc_{};
   MetalUploadAllocation last_ab_alloc_{};
+  MetalUploadAllocation last_empty_desc_alloc_{};
 
   // Fast-path cache for IssueDrawPrepareRenderTargetsAndPipeline
   // (XE_METAL_PIPELINE_FAST=0 disables). Reuses the finalized PSO, shader
