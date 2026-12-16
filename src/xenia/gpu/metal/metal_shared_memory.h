@@ -431,7 +431,9 @@ class MetalSharedMemory : public SharedMemory {
     }
     consumed_floor_tag_ = 0;
     max_consumed_tag_ = 0;
-    last_consumed_tag_ = 0;
+    for (auto& m : consumed_page_mru_) {
+      m = {UINT32_MAX, 0, 0};
+    }
   }
   // Post-clear evidence: submission-tagged hazard records still held. At a
   // quiesced boundary every submission has completed, so ReleaseConsumedRanges
@@ -532,9 +534,16 @@ class MetalSharedMemory : public SharedMemory {
   std::vector<uint64_t> consumed_page_sub_;
   uint64_t consumed_floor_tag_ = 0;
   uint64_t max_consumed_tag_ = 0;
-  uint32_t last_consumed_first_page_ = UINT32_MAX;
-  uint32_t last_consumed_last_page_ = 0;
-  uint64_t last_consumed_tag_ = 0;
+  // 4-slot MRU (64 B = 1 cache line) avoids re-walking large alternating
+  // multi-MiB vertex buffers within the same submission (e.g. Mafia II).
+  struct ConsumedPageMru {
+    uint32_t first_page = UINT32_MAX;
+    uint32_t last_page = 0;
+    uint64_t tag = 0;
+  };
+  static constexpr uint32_t kConsumedPageMruEntries = 4;
+  ConsumedPageMru consumed_page_mru_[kConsumedPageMruEntries] = {};
+  uint32_t consumed_page_mru_next_ = 0;
   // Staged hazard uploads not yet executed (see AnyStagedUploadPending);
   // entries of an older submission are dropped as new ones are appended.
   struct StagedRange {

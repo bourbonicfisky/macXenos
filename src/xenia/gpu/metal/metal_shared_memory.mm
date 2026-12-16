@@ -275,7 +275,9 @@ void MetalSharedMemory::Shutdown() {
   consumed_page_sub_.clear();
   consumed_floor_tag_ = 0;
   max_consumed_tag_ = 0;
-  last_consumed_tag_ = 0;
+  for (auto& m : consumed_page_mru_) {
+    m = {UINT32_MAX, 0, 0};
+  }
   if (fetch_queue_) {
     id<MTLCommandQueue> released_queue =
         (__bridge_transfer id<MTLCommandQueue>)fetch_queue_;
@@ -382,9 +384,11 @@ void MetalSharedMemory::MarkConsumedPages(uint32_t start, uint32_t length,
   }
   const uint64_t tag =
       submission ? (submission + 1u) : (consumed_floor_tag_ + 1u);
-  if (first == last_consumed_first_page_ && last == last_consumed_last_page_ &&
-      tag <= last_consumed_tag_) {
-    return;
+  for (uint32_t m = 0; m < kConsumedPageMruEntries; ++m) {
+    const ConsumedPageMru& e = consumed_page_mru_[m];
+    if (first >= e.first_page && last <= e.last_page && tag <= e.tag) {
+      return;
+    }
   }
   uint64_t* subs = consumed_page_sub_.data();
   for (uint32_t p = first; p <= last; ++p) {
@@ -395,9 +399,15 @@ void MetalSharedMemory::MarkConsumedPages(uint32_t start, uint32_t length,
   if (max_consumed_tag_ < tag) {
     max_consumed_tag_ = tag;
   }
-  last_consumed_first_page_ = first;
-  last_consumed_last_page_ = last;
-  last_consumed_tag_ = tag;
+  for (uint32_t m = 0; m < kConsumedPageMruEntries; ++m) {
+    if (consumed_page_mru_[m].first_page == first &&
+        consumed_page_mru_[m].last_page == last) {
+      consumed_page_mru_[m].tag = std::max(consumed_page_mru_[m].tag, tag);
+      return;
+    }
+  }
+  consumed_page_mru_[consumed_page_mru_next_++ & (kConsumedPageMruEntries - 1)] =
+      {first, last, tag};
 }
 
 void MetalSharedMemory::NoteGpuWriteInFlight(uint32_t start, uint32_t length,
@@ -799,8 +809,10 @@ void MetalSharedMemory::ReleaseConsumedRanges(uint64_t completed_submission) {
   if (consumed_floor_tag_ < floor_tag) {
     consumed_floor_tag_ = floor_tag;
   }
-  if (last_consumed_tag_ <= consumed_floor_tag_) {
-    last_consumed_tag_ = 0;
+  for (auto& m : consumed_page_mru_) {
+    if (m.tag <= consumed_floor_tag_) {
+      m = {UINT32_MAX, 0, 0};
+    }
   }
 }
 
