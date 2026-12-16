@@ -1338,6 +1338,10 @@ void MetalCommandProcessor::ResetEncoderDedupe() {
   encoder_declared_resources_.Clear();
   encoder_heaps_declared_ = 0;
   encoder_heap_stages_ = 0;
+  encoder_static_stages_ = 0;
+  encoder_static_uav_stages_ = 0;
+  encoder_static_ab_ = nullptr;
+  encoder_static_ab_stages_ = 0;
   for (auto& stage : encoder_buffer_binds_) {
     for (EncoderBufferBind& bind : stage) {
       bind = EncoderBufferBind{};
@@ -1368,17 +1372,19 @@ bool MetalCommandProcessor::ClosureBitsEnabled() {
   return s_enabled;
 }
 
-metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexed(
+const metal::ConsumerDecision& MetalCommandProcessor::DecideConsumerIndexed(
     metal::ConsumerKind consumer, const metal::ConsumerRequest& request,
     uint64_t completed_submission) const {
   static const bool s_memo = [] {
     const char* v = std::getenv("XE_METAL_DECISION_MEMO");
     return !(v && v[0] == '0' && !v[1]);
   }();
-  if (!s_memo) {
-    return DecideConsumerIndexedImpl(consumer, request, completed_submission);
-  }
   ProducerIndex& index = producer_index_;
+  if (!s_memo) {
+    index.scratch_decision =
+        DecideConsumerIndexedImpl(consumer, request, completed_submission);
+    return index.scratch_decision;
+  }
   auto same_ranges = [](const std::vector<metal::GuestRange>& cached,
                         const metal::GuestRangeSet& set) {
     const std::vector<metal::GuestRange>& ranges = set.ranges();
@@ -1405,8 +1411,6 @@ metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexed(
       return memo.decision;
     }
   }
-  metal::ConsumerDecision decision =
-      DecideConsumerIndexedImpl(consumer, request, completed_submission);
   ProducerIndex::DecisionMemo& slot =
       index.memo[index.memo_next++ % ProducerIndex::kDecisionMemoEntries];
   slot.valid = true;
@@ -1417,8 +1421,9 @@ metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexed(
   slot.order_memexport_producers = request.order_memexport_producers;
   slot.resolve_ranges = request.resolve_ranges.ranges();
   slot.memexport_ranges = request.memexport_ranges.ranges();
-  slot.decision = decision;
-  return decision;
+  slot.decision =
+      DecideConsumerIndexedImpl(consumer, request, completed_submission);
+  return slot.decision;
 }
 
 metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexedImpl(
@@ -1788,7 +1793,7 @@ metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexedImpl(
   return decision;
 }
 
-metal::ConsumerDecision
+const metal::ConsumerDecision&
 MetalCommandProcessor::QueryPendingProducerDependencies(
     metal::ConsumerKind consumer,
     const metal::ConsumerRequest& request) const {
@@ -1801,9 +1806,19 @@ MetalCommandProcessor::QueryPendingProducerDependencies(
   const uint64_t completed =
       completed_submission_.load(std::memory_order_acquire);
   if (!any_page_hit) {
-    metal::ConsumerDecision none;
+    metal::ConsumerDecision& none = producer_index_.empty_decision;
     none.consumer = consumer;
+    none.action = metal::AuthorityAction::kNoDependency;
+    none.await = false;
+    none.drain = false;
     none.revalidate_gpu_bytes = metal::ConsumerReadsSharedBuffer(consumer);
+    none.max_wait_submission = 0;
+    none.requires_gpu_ordering = false;
+    none.max_order_submission = 0;
+    none.selected.clear();
+    if (!LeanDecisionEnabled()) {
+      none.requested = request.Combined();
+    }
     return none;
   }
   return DecideConsumerIndexed(consumer, request, completed);

@@ -134,8 +134,10 @@ class MetalSharedTextureCache::MetalTexture final
     : public TextureCache::Texture {
  public:
   MetalTexture(MetalSharedTextureCache& cache, const TextureKey& key,
-               void* mtl_texture)
-      : Texture(cache, key), mtl_texture_(mtl_texture) {
+               void* mtl_texture, bool heap_backed)
+      : Texture(cache, key),
+        mtl_texture_(mtl_texture),
+        heap_backed_(heap_backed) {
     // Full chain, not just the base level: LRU eviction and the memory limits
     // are driven by this number, so a mipped texture must not under-report.
     uint64_t bytes = 0;
@@ -223,6 +225,7 @@ class MetalSharedTextureCache::MetalTexture final
     }
   }
   void* mtl_texture() const { return mtl_texture_; }
+  bool heap_backed() const { return heap_backed_; }
   // Resolve forwarding: an unsigned integer view of the texture (retained),
   // created on the first forward.
   void* forward_view = nullptr;
@@ -252,6 +255,7 @@ class MetalSharedTextureCache::MetalTexture final
 
  private:
   void* mtl_texture_;  // id<MTLTexture>, 2D base, retained.
+  bool heap_backed_ = false;
 };
 
 MetalSharedTextureCache::MetalSharedTextureCache(
@@ -492,9 +496,11 @@ std::unique_ptr<TextureCache::Texture> MetalSharedTextureCache::CreateTexture(
   // per pass instead of a per-draw declaration). Release is through the
   // legacy retire pool (~MetalTexture), which waits for the submissions.
   id<MTLTexture> texture = nil;
+  bool heap_backed = false;
   if (legacy_ && legacy_->texture_heaps_enabled()) {
     texture = (__bridge_transfer id<MTLTexture>)legacy_->NewHeapTexture(
         (__bridge void*)desc);
+    heap_backed = (texture != nil);
   }
   if (!texture) {
     texture = [device newTextureWithDescriptor:desc];
@@ -502,8 +508,8 @@ std::unique_ptr<TextureCache::Texture> MetalSharedTextureCache::CreateTexture(
   if (!texture) {
     return nullptr;
   }
-  return std::unique_ptr<Texture>(
-      new MetalTexture(*this, key, (__bridge_retained void*)texture));
+  return std::unique_ptr<Texture>(new MetalTexture(
+      *this, key, (__bridge_retained void*)texture, heap_backed));
 }
 
 namespace {
@@ -1855,13 +1861,15 @@ uint32_t MetalSharedTextureCache::GetServedSlot(uint32_t fetch_constant_index,
     }
     texture->MarkAsUsed();
     if (legacy_) {
-      legacy_->AddActiveTexture(binding_slot.signed_view);
+      legacy_->AddActiveTexture(binding_slot.signed_view,
+                                metal_texture->heap_backed());
     }
     return binding_slot.signed_slot;
   }
   texture->MarkAsUsed();
   if (legacy_) {
-    legacy_->AddActiveTexture(binding_slot.sampled_view);
+    legacy_->AddActiveTexture(binding_slot.sampled_view,
+                              metal_texture->heap_backed());
   }
   return binding_slot.slot;
 }

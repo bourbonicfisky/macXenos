@@ -153,31 +153,127 @@ class MetalLazyPublication {
     std::lock_guard<std::mutex> lock(mutex_);
     uint32_t first = owner.guest_addr >> kPageShift;
     uint32_t last = (owner.guest_addr + owner.range_bytes - 1) >> kPageShift;
-    std::vector<uint32_t>& owned = owner_pages_[owner.authority_sequence];
-    owned.reserve(owned.size() + (last - first + 1));
-    for (uint32_t page = first; page <= last; ++page) {
-      std::vector<Owner>& owners = PageOwnersForWrite(page);
-      if (owner.linear && owner.guest_addr <= (page << kPageShift) &&
-          owner.guest_addr + owner.range_bytes >= ((page + 1) << kPageShift)) {
-        for (const Owner& old : owners) {
-          ForgetPage(old.authority_sequence, page);
-        }
-        owners.clear();
+    const uint64_t seq = owner.authority_sequence;
+    OwnerEntry& entry = owners_by_seq_[seq];
+    if (entry.ref_pages == 0) {
+      entry.owner = owner;
+      entry.arm_order = next_arm_order_++;
+      entry.first_page = first;
+      entry.last_page = last;
+      if (last < kFlatPageCount && free_slot_mask_ != 0) {
+        const uint8_t s = uint8_t(__builtin_ctzll(free_slot_mask_));
+        free_slot_mask_ &= ~(uint64_t(1) << s);
+        slot_seq_[s] = seq;
+        entry.slot = s;
       } else {
-        // Re-arming the same record (watch re-enable) must not duplicate it.
-        bool present = false;
-        for (const Owner& old : owners) {
-          if (old.authority_sequence == owner.authority_sequence) {
-            present = true;
-            break;
+        entry.slot = kOverflowSlot;
+      }
+    } else {
+      entry.owner = owner;
+      if (first < entry.first_page) {
+        entry.first_page = first;
+      }
+      if (last > entry.last_page) {
+        entry.last_page = last;
+      }
+      // If a bitmask-slotted owner is re-armed beyond kFlatPageCount, spill it
+      // to overflow_pages_ cleanly so one owner never splits storage modes.
+      if (entry.slot < 64 && last >= kFlatPageCount) {
+        SpillSlotOwnerToOverflow(seq, entry);
+      }
+    }
+
+    if (entry.slot < 64) {
+      if (flat_masks_.empty()) {
+        flat_masks_.assign(kFlatPageCount, 0);
+      }
+      const uint64_t bit = uint64_t(1) << entry.slot;
+      uint64_t* masks = flat_masks_.data();
+      if (!owner.linear) {
+        uint32_t newly_owned = 0;
+        size_t newly_armed = 0;
+        for (uint32_t page = first; page <= last; ++page) {
+          uint64_t m = masks[page];
+          if (!(m & bit)) {
+            newly_armed += (m == 0);
+            masks[page] = m | bit;
+            ++newly_owned;
           }
         }
-        if (present) {
-          continue;
+        flat_armed_pages_ += newly_armed;
+        entry.ref_pages += newly_owned;
+      } else {
+        for (uint32_t page = first; page <= last; ++page) {
+          const bool full_page =
+              owner.guest_addr <= (page << kPageShift) &&
+              owner.guest_addr + owner.range_bytes >= ((page + 1) << kPageShift);
+          if (full_page) {
+            uint64_t m = masks[page];
+            uint64_t others = m & ~bit;
+            while (others) {
+              const uint32_t s = uint32_t(__builtin_ctzll(others));
+              others &= others - 1;
+              DecrementOwnerRef(slot_seq_[s]);
+            }
+            if (!overflow_pages_.empty()) {
+              auto oit = overflow_pages_.find(page);
+              if (oit != overflow_pages_.end()) {
+                for (uint32_t i = 0; i < oit->second.size(); ++i) {
+                  DecrementOwnerRef(oit->second[i]);
+                }
+                overflow_pages_.erase(oit);
+              }
+            }
+            if (m == 0) {
+              ++flat_armed_pages_;
+            }
+            if (!(m & bit)) {
+              ++entry.ref_pages;
+            }
+            masks[page] = bit;
+          } else {
+            uint64_t m = masks[page];
+            if (!(m & bit)) {
+              flat_armed_pages_ += (m == 0);
+              masks[page] = m | bit;
+              ++entry.ref_pages;
+            }
+          }
         }
       }
-      owners.push_back(owner);
-      owned.push_back(page);
+    } else {
+      for (uint32_t page = first; page <= last; ++page) {
+        const bool full_page =
+            owner.linear && owner.guest_addr <= (page << kPageShift) &&
+            owner.guest_addr + owner.range_bytes >= ((page + 1) << kPageShift);
+        if (full_page && page < flat_masks_.size() && flat_masks_[page]) {
+          uint64_t m = flat_masks_[page];
+          while (m) {
+            const uint32_t s = uint32_t(__builtin_ctzll(m));
+            m &= m - 1;
+            DecrementOwnerRef(slot_seq_[s]);
+          }
+          flat_masks_[page] = 0;
+          --flat_armed_pages_;
+        }
+        SmallSeqList& seqs = overflow_pages_[page];
+        if (full_page) {
+          for (uint32_t i = 0; i < seqs.size(); ++i) {
+            if (seqs[i] == seq) {
+              if (entry.ref_pages > 0) {
+                --entry.ref_pages;
+              }
+            } else {
+              DecrementOwnerRef(seqs[i]);
+            }
+          }
+          seqs.clear();
+        } else if (seqs.contains(seq)) {
+          continue;
+        }
+        seqs.push_back(seq);
+        ++entry.ref_pages;
+      }
     }
     ++stats_.armed_records;
     stats_.armed_pages += last - first + 1;
@@ -193,15 +289,47 @@ class MetalLazyPublication {
   // published eagerly or superseded). Returns the number of pages dropped.
   uint32_t Retire(uint64_t authority_sequence) {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = owner_pages_.find(authority_sequence);
-    if (it == owner_pages_.end()) {
+    auto it = owners_by_seq_.find(authority_sequence);
+    if (it == owners_by_seq_.end()) {
       return 0;
     }
+    const uint32_t first = it->second.first_page;
+    const uint32_t last = it->second.last_page;
     uint32_t dropped = 0;
-    for (uint32_t page : it->second) {
-      dropped += RemoveOwnerFromPage(page, authority_sequence) ? 1u : 0u;
+    if (it->second.slot < 64) {
+      const uint8_t s = it->second.slot;
+      const uint64_t bit = uint64_t(1) << s;
+      const uint64_t inv = ~bit;
+      if (!flat_masks_.empty()) {
+        uint64_t* masks = flat_masks_.data();
+        size_t unarmed = 0;
+        const uint32_t end = std::min<uint32_t>(last, kFlatPageCount - 1);
+        for (uint32_t page = first; page <= end; ++page) {
+          uint64_t m = masks[page];
+          if (m & bit) {
+            uint64_t nm = m & inv;
+            masks[page] = nm;
+            unarmed += (nm == 0);
+            ++dropped;
+          }
+        }
+        flat_armed_pages_ -= unarmed;
+      }
+      free_slot_mask_ |= bit;
+      slot_seq_[s] = 0;
+    } else {
+      for (uint32_t page = first; page <= last; ++page) {
+        auto oit = overflow_pages_.find(page);
+        if (oit != overflow_pages_.end() &&
+            oit->second.remove_all(authority_sequence)) {
+          ++dropped;
+          if (oit->second.empty()) {
+            overflow_pages_.erase(oit);
+          }
+        }
+      }
     }
-    owner_pages_.erase(it);
+    owners_by_seq_.erase(it);
     if (dropped) {
       ++stats_.retired_records;
     }
@@ -219,15 +347,31 @@ class MetalLazyPublication {
     uint32_t last = (phys_start + length - 1) >> kPageShift;
     uint32_t dropped = 0;
     for (uint32_t page = first; page <= last; ++page) {
-      std::vector<Owner>* owners = FindPageOwners(page);
-      if (!owners) {
-        continue;
+      bool had_any = false;
+      if (page < flat_masks_.size() && flat_masks_[page]) {
+        uint64_t m = flat_masks_[page];
+        flat_masks_[page] = 0;
+        --flat_armed_pages_;
+        had_any = true;
+        while (m) {
+          const uint32_t s = uint32_t(__builtin_ctzll(m));
+          m &= m - 1;
+          DecrementOwnerRef(slot_seq_[s]);
+        }
       }
-      for (const Owner& old : *owners) {
-        ForgetPage(old.authority_sequence, page);
+      if (!overflow_pages_.empty()) {
+        auto oit = overflow_pages_.find(page);
+        if (oit != overflow_pages_.end()) {
+          had_any = true;
+          for (uint32_t i = 0; i < oit->second.size(); ++i) {
+            DecrementOwnerRef(oit->second[i]);
+          }
+          overflow_pages_.erase(oit);
+        }
       }
-      ErasePage(page);
-      ++dropped;
+      if (had_any) {
+        ++dropped;
+      }
     }
     return dropped;
   }
@@ -239,25 +383,24 @@ class MetalLazyPublication {
   void OwnedRangesOf(uint64_t authority_sequence,
                      std::vector<std::pair<uint32_t, uint32_t>>* out) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = owner_pages_.find(authority_sequence);
-    if (it == owner_pages_.end()) {
+    auto it = owners_by_seq_.find(authority_sequence);
+    if (it == owners_by_seq_.end() || it->second.ref_pages == 0) {
       return;
     }
-    std::vector<uint32_t> pages = it->second;
-    std::sort(pages.begin(), pages.end());
-    pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
-    for (uint32_t page : pages) {
-      const std::vector<Owner>* owners = FindPageOwners(page);
-      bool held = false;
-      if (owners) {
-        for (const Owner& o : *owners) {
-          if (o.authority_sequence == authority_sequence) {
-            held = true;
-            break;
-          }
-        }
+    const uint32_t first = it->second.first_page;
+    const uint32_t last = it->second.last_page;
+    const uint8_t s = it->second.slot;
+    const uint64_t bit = s < 64 ? (uint64_t(1) << s) : 0;
+    for (uint32_t page = first; page <= last; ++page) {
+      bool owns = false;
+      if (s < 64) {
+        owns = page < flat_masks_.size() && (flat_masks_[page] & bit) != 0;
+      } else {
+        auto oit = overflow_pages_.find(page);
+        owns = oit != overflow_pages_.end() &&
+               oit->second.contains(authority_sequence);
       }
-      if (!held) {
+      if (!owns) {
         continue;
       }
       uint32_t start = page << kPageShift;
@@ -271,8 +414,8 @@ class MetalLazyPublication {
 
   bool Owns(uint64_t authority_sequence) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = owner_pages_.find(authority_sequence);
-    return it != owner_pages_.end() && !it->second.empty();
+    auto it = owners_by_seq_.find(authority_sequence);
+    return it != owners_by_seq_.end() && it->second.ref_pages > 0;
   }
 
   // Appends the page-granular sub-ranges of [phys_start, phys_start + length)
@@ -290,8 +433,7 @@ class MetalLazyPublication {
     uint32_t last = uint32_t((end - 1) >> kPageShift);
     uint64_t run_start = 0, run_end = 0;
     for (uint32_t page = first; page <= last; ++page) {
-      const std::vector<Owner>* owners = FindPageOwners(page);
-      if (!owners || owners->empty()) {
+      if (!PageHasAnyOwner(page)) {
         continue;
       }
       uint64_t p0 = std::max<uint64_t>(uint64_t(page) << kPageShift,
@@ -322,8 +464,7 @@ class MetalLazyPublication {
     uint32_t last =
         uint32_t((uint64_t(phys_start) + length - 1) >> kPageShift);
     for (uint32_t page = first; page <= last; ++page) {
-      const std::vector<Owner>* owners = FindPageOwners(page);
-      if (owners && !owners->empty()) {
+      if (PageHasAnyOwner(page)) {
         return true;
       }
     }
@@ -344,19 +485,35 @@ class MetalLazyPublication {
     uint64_t end = uint64_t(phys_start) + length;
     uint32_t first = phys_start >> kPageShift;
     uint32_t last = uint32_t((end - 1) >> kPageShift);
-    for (uint32_t page = first; page <= last; ++page) {
-      const std::vector<Owner>* owners = FindPageOwners(page);
-      if (!owners) {
-        continue;
+    auto check_seq = [&](uint64_t seq) {
+      if (seq >= sequence || (oldest && seq >= oldest)) {
+        return;
       }
-      for (const Owner& owner : *owners) {
-        if (owner.authority_sequence >= sequence ||
-            (oldest && owner.authority_sequence >= oldest)) {
-          continue;
+      auto oit = owners_by_seq_.find(seq);
+      if (oit == owners_by_seq_.end()) {
+        return;
+      }
+      const Owner& owner = oit->second.owner;
+      uint64_t owner_end = uint64_t(owner.guest_addr) + owner.range_bytes;
+      if (owner.guest_addr < end && phys_start < owner_end) {
+        oldest = seq;
+      }
+    };
+    for (uint32_t page = first; page <= last; ++page) {
+      if (page < flat_masks_.size()) {
+        uint64_t m = flat_masks_[page];
+        while (m) {
+          const uint32_t s = uint32_t(__builtin_ctzll(m));
+          m &= m - 1;
+          check_seq(slot_seq_[s]);
         }
-        uint64_t owner_end = uint64_t(owner.guest_addr) + owner.range_bytes;
-        if (owner.guest_addr < end && phys_start < owner_end) {
-          oldest = owner.authority_sequence;
+      }
+      if (!overflow_pages_.empty()) {
+        auto oit = overflow_pages_.find(page);
+        if (oit != overflow_pages_.end()) {
+          for (uint32_t i = 0; i < oit->second.size(); ++i) {
+            check_seq(oit->second[i]);
+          }
         }
       }
     }
@@ -392,9 +549,10 @@ class MetalLazyPublication {
       // finds them published.
       WaitForInFlight(lock, first, last);
       for (uint32_t page = first; page <= last; ++page) {
-        const std::vector<Owner>* owners = FindPageOwners(page);
-        if (owners && !owners->empty()) {
-          touched.emplace_back(page, *owners);
+        std::vector<Owner> snap;
+        CollectPageOwners(page, &snap);
+        if (!snap.empty()) {
+          touched.emplace_back(page, std::move(snap));
         }
       }
     }
@@ -451,20 +609,13 @@ class MetalLazyPublication {
       for (size_t t = 0; t < touched.size(); ++t) {
         const uint32_t page = touched[t].first;
         std::vector<Owner>& owners = touched[t].second;
-        const std::vector<Owner>* now = FindPageOwners(page);
+        const bool any_now = PageHasAnyOwner(page);
         uint32_t kept = 0;
         for (uint32_t i = 0; i < done_counts[t]; ++i) {
-          bool present = false;
-          if (now) {
-            for (const Owner& o : *now) {
-              if (o.authority_sequence == owners[i].authority_sequence) {
-                present = true;
-                break;
-              }
-            }
-          }
+          const bool present =
+              any_now && PageHasSeq(page, owners[i].authority_sequence);
           if (!present) {
-            if (!now || now->empty()) {
+            if (!any_now) {
               const uint64_t n = ++stats_.already_published;
               if (n <= 4 || (n & 16383) == 0) {
                 XELOGI("MetalLazyPublication: page {:08X} of seq={} was "
@@ -563,8 +714,9 @@ class MetalLazyPublication {
         const std::vector<Owner>& owners = touched[t].second;
         const uint32_t done = done_counts[t];
         for (uint32_t i = 0; i < done; ++i) {
-          RemoveOwnerFromPage(page, owners[i].authority_sequence);
-          ForgetPage(owners[i].authority_sequence, page);
+          if (RemoveOwnerFromPage(page, owners[i].authority_sequence)) {
+            DecrementOwnerRef(owners[i].authority_sequence);
+          }
         }
         if (done) {
           ++stats_.fault_pages_copied;
@@ -598,60 +750,181 @@ class MetalLazyPublication {
   // The owners of `page` in arm order (diagnostics).
   std::vector<Owner> PageOwners(uint32_t page) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    const std::vector<Owner>* owners = FindPageOwners(page);
-    return owners ? *owners : std::vector<Owner>();
+    std::vector<Owner> result;
+    CollectPageOwners(page, &result);
+    return result;
   }
 
   size_t armed_page_count() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return flat_armed_pages_ + pages_.size();
+    size_t count = flat_armed_pages_;
+    if (!overflow_pages_.empty()) {
+      for (const auto& kv : overflow_pages_) {
+        if (kv.first >= flat_masks_.size() || flat_masks_[kv.first] == 0) {
+          ++count;
+        }
+      }
+    }
+    return count;
   }
 
  private:
-  // Removes `authority_sequence` from `page`'s owner list; erases the page
-  // when no owner remains. Returns true when the owner was present.
-  bool RemoveOwnerFromPage(uint32_t page, uint64_t authority_sequence) {
-    std::vector<Owner>* found = FindPageOwners(page);
-    if (!found) {
+  // Compact inline owner-sequence list per 4 KiB page: avoids copying 80-byte
+  // Owner structs (and atomic shared_ptr refcounts) on every page of a
+  // multi-megabyte resolve. Up to 4 concurrent owners fit inline with zero
+  // heap allocation.
+  struct SmallSeqList {
+    static constexpr uint32_t kInlineCap = 4;
+    uint64_t inline_buf[kInlineCap] = {};
+    uint32_t count = 0;
+    std::unique_ptr<std::vector<uint64_t>> overflow;
+
+    bool empty() const { return count == 0; }
+    uint32_t size() const { return count; }
+    uint64_t operator[](uint32_t i) const {
+      return overflow ? (*overflow)[i] : inline_buf[i];
+    }
+    bool contains(uint64_t seq) const {
+      if (overflow) {
+        for (uint64_t v : *overflow) {
+          if (v == seq) return true;
+        }
+        return false;
+      }
+      for (uint32_t i = 0; i < count; ++i) {
+        if (inline_buf[i] == seq) return true;
+      }
       return false;
     }
-    std::vector<Owner>& owners = *found;
-    bool removed = false;
-    for (size_t i = 0; i < owners.size();) {
-      if (owners[i].authority_sequence == authority_sequence) {
-        owners.erase(owners.begin() + i);
-        removed = true;
-      } else {
-        ++i;
+    void push_back(uint64_t seq) {
+      if (overflow) {
+        overflow->push_back(seq);
+        ++count;
+        return;
+      }
+      if (count < kInlineCap) {
+        inline_buf[count++] = seq;
+        return;
+      }
+      overflow = std::make_unique<std::vector<uint64_t>>(
+          inline_buf, inline_buf + count);
+      overflow->push_back(seq);
+      ++count;
+    }
+    bool remove_all(uint64_t seq) {
+      bool removed = false;
+      if (overflow) {
+        size_t w = 0;
+        for (size_t r = 0; r < overflow->size(); ++r) {
+          if ((*overflow)[r] == seq) {
+            removed = true;
+          } else {
+            (*overflow)[w++] = (*overflow)[r];
+          }
+        }
+        overflow->resize(w);
+        count = uint32_t(w);
+        return removed;
+      }
+      uint32_t w = 0;
+      for (uint32_t r = 0; r < count; ++r) {
+        if (inline_buf[r] == seq) {
+          removed = true;
+        } else {
+          inline_buf[w++] = inline_buf[r];
+        }
+      }
+      count = w;
+      return removed;
+    }
+    void clear() {
+      count = 0;
+      if (overflow) {
+        overflow->clear();
       }
     }
-    if (owners.empty()) {
-      if (page < kFlatPageCount) {
-        // Found non-empty above, emptied by the loop: the page leaves.
-        --flat_armed_pages_;
-      } else {
-        pages_.erase(page);
-      }
-    }
-    return removed;
-  }
+  };
 
-  // Drops `page` from the owner's page index (the owner no longer covers it).
-  void ForgetPage(uint64_t authority_sequence, uint32_t page) {
-    auto it = owner_pages_.find(authority_sequence);
-    if (it == owner_pages_.end()) {
+  static constexpr uint8_t kOverflowSlot = 64;
+
+  struct OwnerEntry {
+    Owner owner;
+    uint64_t arm_order = 0;
+    uint32_t first_page = 0;
+    uint32_t last_page = 0;
+    uint32_t ref_pages = 0;
+    uint8_t slot = kOverflowSlot;
+  };
+
+  void SpillSlotOwnerToOverflow(uint64_t seq, OwnerEntry& entry) {
+    const uint8_t s = entry.slot;
+    if (s >= 64) {
       return;
     }
-    std::vector<uint32_t>& pages = it->second;
-    for (size_t i = 0; i < pages.size(); ++i) {
-      if (pages[i] == page) {
-        pages[i] = pages.back();
-        pages.pop_back();
-        break;
+    const uint64_t bit = uint64_t(1) << s;
+    const uint64_t inv = ~bit;
+    if (!flat_masks_.empty()) {
+      const uint32_t end =
+          std::min<uint32_t>(entry.last_page, kFlatPageCount - 1);
+      for (uint32_t page = entry.first_page; page <= end; ++page) {
+        uint64_t m = flat_masks_[page];
+        if (m & bit) {
+          uint64_t nm = m & inv;
+          flat_masks_[page] = nm;
+          if (nm == 0) {
+            --flat_armed_pages_;
+          }
+          overflow_pages_[page].push_back(seq);
+        }
       }
     }
-    if (pages.empty()) {
-      owner_pages_.erase(it);
+    free_slot_mask_ |= bit;
+    slot_seq_[s] = 0;
+    entry.slot = kOverflowSlot;
+  }
+
+  // Removes `authority_sequence` from `page`'s owner list; returns true when
+  // the owner was present.
+  bool RemoveOwnerFromPage(uint32_t page, uint64_t authority_sequence) {
+    auto it = owners_by_seq_.find(authority_sequence);
+    if (it != owners_by_seq_.end() && it->second.slot < 64) {
+      const uint64_t bit = uint64_t(1) << it->second.slot;
+      if (page < flat_masks_.size() && (flat_masks_[page] & bit)) {
+        uint64_t nm = flat_masks_[page] & ~bit;
+        flat_masks_[page] = nm;
+        if (nm == 0) {
+          --flat_armed_pages_;
+        }
+        return true;
+      }
+      return false;
+    }
+    if (!overflow_pages_.empty()) {
+      auto oit = overflow_pages_.find(page);
+      if (oit != overflow_pages_.end()) {
+        const bool removed = oit->second.remove_all(authority_sequence);
+        if (oit->second.empty()) {
+          overflow_pages_.erase(oit);
+        }
+        return removed;
+      }
+    }
+    return false;
+  }
+
+  void DecrementOwnerRef(uint64_t authority_sequence) {
+    auto it = owners_by_seq_.find(authority_sequence);
+    if (it == owners_by_seq_.end()) {
+      return;
+    }
+    if (it->second.ref_pages <= 1) {
+      if (it->second.slot < 64) {
+        free_slot_mask_ |= uint64_t(1) << it->second.slot;
+        slot_seq_[it->second.slot] = 0;
+      }
+      owners_by_seq_.erase(it);
+    } else {
+      --it->second.ref_pages;
     }
   }
 
@@ -813,49 +1086,70 @@ class MetalLazyPublication {
     return copied;
   }
 
-  // Page owner storage: a flat array indexed by page whose emptied lists keep
-  // their capacity (pages >= kFlatPageCount spill to pages_).
+  // Page owner storage: a compact 1 MiB flat bitmask array (8 bytes per 4 KiB
+  // page, up to 64 simultaneous armed owners) with overflow_pages_ only when
+  // >64 owners are armed concurrently or a page is >= 512 MiB.
   static constexpr uint32_t kFlatPageCount = uint32_t(1) << (29 - kPageShift);
-  std::vector<Owner>* FindPageOwners(uint32_t page) {
-    if (page < kFlatPageCount) {
-      if (page >= flat_pages_.size() || flat_pages_[page].empty()) {
-        return nullptr;
-      }
-      return &flat_pages_[page];
+
+  bool PageHasAnyOwner(uint32_t page) const {
+    if (page < flat_masks_.size() && flat_masks_[page] != 0) {
+      return true;
     }
-    auto it = pages_.find(page);
-    return it == pages_.end() ? nullptr : &it->second;
+    return !overflow_pages_.empty() &&
+           overflow_pages_.find(page) != overflow_pages_.end();
   }
-  const std::vector<Owner>* FindPageOwners(uint32_t page) const {
-    return const_cast<MetalLazyPublication*>(this)->FindPageOwners(page);
-  }
-  // The caller appends at least one owner (Arm), so a flat page that was
-  // empty becomes armed here.
-  std::vector<Owner>& PageOwnersForWrite(uint32_t page) {
-    if (page < kFlatPageCount) {
-      if (flat_pages_.empty()) {
-        flat_pages_.resize(kFlatPageCount);
-      }
-      std::vector<Owner>& owners = flat_pages_[page];
-      if (owners.empty()) {
-        ++flat_armed_pages_;
-      }
-      return owners;
+
+  bool PageHasSeq(uint32_t page, uint64_t seq) const {
+    auto it = owners_by_seq_.find(seq);
+    if (it == owners_by_seq_.end()) {
+      return false;
     }
-    return pages_[page];
-  }
-  void ErasePage(uint32_t page) {
-    if (page < kFlatPageCount) {
-      if (page >= flat_pages_.size()) {
-        return;
-      }
-      if (!flat_pages_[page].empty()) {
-        --flat_armed_pages_;
-      }
-      flat_pages_[page].clear();
-      return;
+    if (it->second.slot < 64) {
+      return page < flat_masks_.size() &&
+             (flat_masks_[page] & (uint64_t(1) << it->second.slot)) != 0;
     }
-    pages_.erase(page);
+    auto oit = overflow_pages_.find(page);
+    return oit != overflow_pages_.end() && oit->second.contains(seq);
+  }
+
+  void CollectPageOwners(uint32_t page, std::vector<Owner>* out) const {
+    struct OrderedOwner {
+      uint64_t order;
+      const Owner* owner;
+    };
+    std::vector<OrderedOwner> found;
+    if (page < flat_masks_.size()) {
+      uint64_t m = flat_masks_[page];
+      while (m) {
+        const uint32_t s = uint32_t(__builtin_ctzll(m));
+        m &= m - 1;
+        auto oit = owners_by_seq_.find(slot_seq_[s]);
+        if (oit != owners_by_seq_.end()) {
+          found.push_back({oit->second.arm_order, &oit->second.owner});
+        }
+      }
+    }
+    if (!overflow_pages_.empty()) {
+      auto oit = overflow_pages_.find(page);
+      if (oit != overflow_pages_.end()) {
+        for (uint32_t i = 0; i < oit->second.size(); ++i) {
+          auto eit = owners_by_seq_.find(oit->second[i]);
+          if (eit != owners_by_seq_.end()) {
+            found.push_back({eit->second.arm_order, &eit->second.owner});
+          }
+        }
+      }
+    }
+    if (found.size() > 1) {
+      std::sort(found.begin(), found.end(),
+                [](const OrderedOwner& a, const OrderedOwner& b) {
+                  return a.order < b.order;
+                });
+    }
+    out->reserve(out->size() + found.size());
+    for (const OrderedOwner& item : found) {
+      out->push_back(*item.owner);
+    }
   }
 
   // Blocks while another access holds a page of [first, last]. The holder
@@ -886,11 +1180,14 @@ class MetalLazyPublication {
   // are removed).
   std::vector<const std::vector<uint32_t>*> in_flight_;
   std::condition_variable in_flight_done_;
-  std::vector<std::vector<Owner>> flat_pages_;
+  std::vector<uint64_t> flat_masks_;
   size_t flat_armed_pages_ = 0;
-  std::unordered_map<uint32_t, std::vector<Owner>> pages_;
-  // authority_sequence -> pages it still owns (O(1) retire).
-  std::unordered_map<uint64_t, std::vector<uint32_t>> owner_pages_;
+  uint64_t free_slot_mask_ = ~uint64_t(0);
+  uint64_t slot_seq_[64] = {};
+  uint64_t next_arm_order_ = 1;
+  std::unordered_map<uint32_t, SmallSeqList> overflow_pages_;
+  // authority_sequence -> single Owner payload + contiguous page span + slot.
+  std::unordered_map<uint64_t, OwnerEntry> owners_by_seq_;
   Stats stats_;
 };
 

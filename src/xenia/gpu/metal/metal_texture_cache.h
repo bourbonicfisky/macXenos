@@ -368,6 +368,15 @@ class MetalTextureCache {
   uint32_t resolved_bridge_count() const {
     return uint32_t(resolved_targets_.size());
   }
+  static uint64_t ResolvedTargetBloomMask(uint32_t base) {
+    const uint32_t p = base >> 12;
+    return (uint64_t(1) << (p & 63u)) |
+           (uint64_t(1) << (((p * 0x9E3779B9u) >> 26) & 63u));
+  }
+  bool MayHaveResolvedTarget(uint32_t base) const {
+    const uint64_t m = ResolvedTargetBloomMask(base);
+    return (resolved_target_bloom_ & m) == m;
+  }
   // True when every retained bridge satisfies the retention invariant above.
   bool retained_bridges_are_authoritative() const {
     for (const auto& pair : resolved_targets_) {
@@ -453,7 +462,22 @@ class MetalTextureCache {
     retired_textures_.emplace_back(RetireSubmission(), texture_bridge);
   }
   // Per-draw residency registration for a texture served by the subclass.
-  void AddActiveTexture(void* texture_bridge) {
+  // Heap-backed textures are already made resident for the pass by UseHeaps(),
+  // so when encoder dedupe + heaps are active we skip active_textures_ and
+  // avoid per-draw Objective-C [tex heap] queries.
+  void SetSkipHeapActiveTextures(bool skip) {
+    skip_heap_active_textures_ = skip;
+  }
+  uint64_t ConsumeHeapSkippedActive() {
+    uint64_t n = heap_skipped_active_;
+    heap_skipped_active_ = 0;
+    return n;
+  }
+  void AddActiveTexture(void* texture_bridge, bool heap_backed = false) {
+    if (heap_backed && heaps_enabled_ && skip_heap_active_textures_) {
+      ++heap_skipped_active_;
+      return;
+    }
     active_textures_.push_back(texture_bridge);
   }
 
@@ -481,6 +505,8 @@ class MetalTextureCache {
  private:
   static constexpr uint32_t kMaxTextureHeaps = 64;
   bool heaps_enabled_ = false;
+  bool skip_heap_active_textures_ = false;
+  uint64_t heap_skipped_active_ = 0;
   void* heaps_[kMaxTextureHeaps] = {};
   std::atomic<uint32_t> heap_count_{0};
   std::mutex heap_mutex_;
@@ -522,6 +548,7 @@ class MetalTextureCache {
   bool trace_playback_ = false;
   void* view_heap_;  // id<MTLBuffer>, not owned.
   void* view_heap_contents_;  // IRDescriptorTableEntry* (CPU pointer).
+  bool view_heap_managed_ = false;
   void* null_texture_ = nullptr;  // id<MTLTexture>, not owned; may be null.
   uint32_t view_heap_slots_;
   uint32_t next_slot_ = 1;  // 0 == null texture.
@@ -808,6 +835,14 @@ class MetalTextureCache {
   };
   // Keyed by guest resolve destination base (fetch.base_address << 12).
   std::unordered_map<uint32_t, ResolvedTarget> resolved_targets_;
+  uint64_t resolved_target_bloom_ = 0;
+  void RebuildResolvedTargetBloom() {
+    uint64_t b = 0;
+    for (const auto& kv : resolved_targets_) {
+      b |= ResolvedTargetBloomMask(kv.first);
+    }
+    resolved_target_bloom_ = b;
+  }
   uint64_t registry_epoch_ = 0;
   uint64_t binding_generation_ = 0;
   void RetireSlot(uint64_t submission, uint32_t slot) {

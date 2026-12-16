@@ -17,12 +17,27 @@
 
 namespace xe {
 
+#ifdef __APPLE__
+namespace {
+const mach_timebase_info_data_t& CachedMachTimebase() {
+  static const mach_timebase_info_data_t kInfo = []() {
+    mach_timebase_info_data_t info = {0, 0};
+    mach_timebase_info(&info);
+    return info;
+  }();
+  return kInfo;
+}
+}  // namespace
+#endif
+
 uint64_t Clock::host_tick_frequency_platform() {
 #ifdef __APPLE__
-  mach_timebase_info_data_t info;
-  mach_timebase_info(&info);
-  return (uint64_t)((1000000000ull * (uint64_t)info.denom) /
-                    (uint64_t)info.numer);
+  static const uint64_t kFreq = []() {
+    const auto& info = CachedMachTimebase();
+    return (uint64_t)((1000000000ull * (uint64_t)info.denom) /
+                      (uint64_t)info.numer);
+  }();
+  return kFreq;
 #else
   timespec res;
   int error = clock_getres(CLOCK_MONOTONIC_RAW, &res);
@@ -64,7 +79,14 @@ uint64_t Clock::QueryHostSystemTime() {
 }
 
 uint64_t Clock::QueryHostUptimeMillis() {
+#ifdef __APPLE__
+  const auto& info = CachedMachTimebase();
+  return static_cast<uint64_t>(
+      (static_cast<unsigned __int128>(mach_absolute_time()) * info.numer) /
+      (static_cast<uint64_t>(info.denom) * 1000000ull));
+#else
   return host_tick_count_platform() * 1000 / host_tick_frequency_platform();
+#endif
 }
 
 uint64_t Clock::QueryHostInterruptTime() { return host_tick_count_platform(); }

@@ -363,6 +363,7 @@ MetalTextureCache::MetalTextureCache(void* device, Memory* memory,
       view_heap_slots_(view_heap_slots) {
   id<MTLBuffer> heap = (__bridge id<MTLBuffer>)view_heap_;
   view_heap_contents_ = [heap contents];
+  view_heap_managed_ = heap && heap.storageMode == MTLStorageModeManaged;
   id<MTLDevice> mtl_device = (__bridge id<MTLDevice>)device_;
   bc_supported_ = [mtl_device supportsBCTextureCompression];
   // XE_METAL_PACKED16_FALLBACK=1 takes the non-Apple path on Apple GPUs too
@@ -538,6 +539,7 @@ MetalTextureCache::~MetalTextureCache() {
     pair.second.fitted = ResolvedTarget::FittedView{};
   }
   resolved_targets_.clear();
+  resolved_target_bloom_ = 0;
   for (auto& pair : scaled_assemblies_) {
     for (auto& sv : pair.second.swizzle_views) {
       if (sv.second.view) {
@@ -588,6 +590,7 @@ void MetalTextureCache::ReleaseDerivedResolveBridges(
     }
     it = resolved_targets_.erase(it);
   }
+  RebuildResolvedTargetBloom();
   // Column assemblies are derived from RAM-backed column resolves too. Their
   // textures stay with the render-target cache; only serving retires.
   for (auto& pair : scaled_assemblies_) {
@@ -605,6 +608,7 @@ void MetalTextureCache::RetireAllResolvedTargets() {
     RetireResolvedTarget(pair.second);
   }
   resolved_targets_.clear();
+  resolved_target_bloom_ = 0;
   for (auto& pair : scaled_assemblies_) {
     RetireScaledAssembly(pair.second);
   }
@@ -629,6 +633,9 @@ bool MetalTextureCache::RetireResolvedTargetsNaming(void* texture) {
       ++it;
     }
   }
+  if (named) {
+    RebuildResolvedTargetBloom();
+  }
   for (auto it = scaled_assemblies_.begin(); it != scaled_assemblies_.end();) {
     if (it->second.texture == texture) {
       RetireScaledAssembly(it->second);
@@ -637,6 +644,9 @@ bool MetalTextureCache::RetireResolvedTargetsNaming(void* texture) {
     } else {
       ++it;
     }
+  }
+  if (named) {
+    RebuildResolvedTargetBloom();
   }
   if (named) {
     ++registry_epoch_;
@@ -1001,7 +1011,11 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
   static const bool s_tip_ram_fetch =
       std::getenv("XE_METAL_TIP_RAM_FETCH") != nullptr;
   out->has_resolved_target = false;
-  auto rit = resolved_targets_.find(fetch.base_address << 12);
+  const uint32_t fetch_base = fetch.base_address << 12;
+  if (!MayHaveResolvedTarget(fetch_base)) {
+    return false;
+  }
+  auto rit = resolved_targets_.find(fetch_base);
   if (rit == resolved_targets_.end() || !rit->second.texture) {
     return false;
   }
@@ -3281,6 +3295,7 @@ void MetalTextureCache::RegisterResolvedTarget(uint32_t base, void* texture,
       is_depth,
       requires_fetch_swizzle};
   CacheSnapshotProperties(resolved_targets_[base]);
+  resolved_target_bloom_ |= ResolvedTargetBloomMask(base);
   if (IsDrawResolutionScaled()) {
     ResolvedTarget& registered = resolved_targets_[base];
     registered.scaled_rows_written = height;
@@ -3534,6 +3549,11 @@ void MetalTextureCache::WriteSlotDescriptor(uint32_t slot,
   }
   IRDescriptorTableSetTexture(&entries[slot],
                               (__bridge id<MTLTexture>)texture_bridge, 0.0f, 0);
+  if (view_heap_managed_) {
+    [(__bridge id<MTLBuffer>)view_heap_
+        didModifyRange:NSMakeRange(size_t(slot) * sizeof(IRDescriptorTableEntry),
+                                   sizeof(IRDescriptorTableEntry))];
+  }
   if (residency_add_ && texture_bridge) {
     residency_add_(texture_bridge);
   }
@@ -3889,6 +3909,9 @@ uint32_t MetalTextureCache::InvalidateRange(uint32_t base, uint32_t length,
         ++it;
       }
     }
+    if (evicted) {
+      RebuildResolvedTargetBloom();
+    }
     for (auto it = scaled_assemblies_.begin();
          it != scaled_assemblies_.end();) {
       auto extent = metal::GuestRange::FromBaseLength(
@@ -3901,6 +3924,9 @@ uint32_t MetalTextureCache::InvalidateRange(uint32_t base, uint32_t length,
       } else {
         ++it;
       }
+    }
+    if (evicted) {
+      RebuildResolvedTargetBloom();
     }
   }
   if (census) {

@@ -274,8 +274,9 @@ void MetalSharedMemory::Shutdown() {
   zero_copy_overlap_.Shutdown();
   consumed_ranges_.clear();
   consumed_index_.Clear();
-  consumed_mru_[0] = {0, 0, 0};
-  consumed_mru_[1] = {0, 0, 0};
+  for (auto& m : consumed_mru_) {
+    m = {0, 0, 0};
+  }
   ClearConsumedPages();
   if (fetch_queue_) {
     id<MTLCommandQueue> released_queue =
@@ -691,7 +692,7 @@ bool MetalSharedMemory::NoteConsumed(uint32_t start, uint32_t length,
                                      bool result) {
   const uint32_t end = start + length;
   const uint64_t submission = submission_provider_ ? submission_provider_() : 0;
-  for (uint32_t m = 0; m < 2; ++m) {
+  for (uint32_t m = 0; m < kConsumedMruEntries; ++m) {
     const ConsumedRange& mru = consumed_mru_[m];
     if (mru.second && start >= mru.first && end <= mru.second &&
         mru.submission >= submission) {
@@ -699,13 +700,14 @@ bool MetalSharedMemory::NoteConsumed(uint32_t start, uint32_t length,
     }
   }
   auto remember_mru = [&](uint32_t first, uint32_t second, uint64_t sub) {
-    for (uint32_t m = 0; m < 2; ++m) {
+    for (uint32_t m = 0; m < kConsumedMruEntries; ++m) {
       if (consumed_mru_[m].first == first && consumed_mru_[m].second == second) {
         consumed_mru_[m].submission = std::max(consumed_mru_[m].submission, sub);
         return;
       }
     }
-    consumed_mru_[consumed_mru_next_++ & 1u] = {first, second, sub};
+    consumed_mru_[consumed_mru_next_++ & (kConsumedMruEntries - 1)] = {
+        first, second, sub};
   };
   {
     const uint32_t* hit =
@@ -859,8 +861,9 @@ void MetalSharedMemory::ReleaseConsumedRanges(uint64_t completed_submission) {
     consumed_remap_[i] = kept++;
   }
   consumed_ranges_.resize(kept);
-  consumed_mru_[0] = {0, 0, 0};
-  consumed_mru_[1] = {0, 0, 0};
+  for (auto& m : consumed_mru_) {
+    m = {0, 0, 0};
+  }
   // The flat map has no erase; refilling it keeps its storage (no allocation)
   // and, like AppendConsumedRange, lets the newest range own a duplicate key.
   consumed_index_.Clear();

@@ -403,7 +403,7 @@ class MetalCommandProcessor : public CommandProcessor {
       std::vector<metal::PendingProducer>& out,
       std::vector<metal::PendingProducer>& scratch) const;
   std::vector<metal::PendingProducer> SnapshotPendingProducers() const;
-  metal::ConsumerDecision QueryPendingProducerDependencies(
+  const metal::ConsumerDecision& QueryPendingProducerDependencies(
       metal::ConsumerKind consumer,
       const metal::ConsumerRequest& request) const;
 
@@ -580,6 +580,13 @@ class MetalCommandProcessor : public CommandProcessor {
   // Real guest samplers: filters/clamps/aniso packed into a key ->
   // sampler-heap slot, created on first use (states retained until shutdown).
   bool GetOrCreateSamplerSlot(uint64_t key, uint32_t* out_slot);
+  static constexpr uint32_t kSamplerMruEntries = 8;
+  struct SamplerMruEntry {
+    uint64_t key = 0;
+    uint32_t slot = 0;  // 0 = empty (valid guest slots start at 1)
+  };
+  SamplerMruEntry sampler_mru_[kSamplerMruEntries] = {};
+  uint32_t sampler_mru_next_ = 0;
   std::unordered_map<uint64_t, uint32_t> sampler_slot_cache_;
   uint32_t next_sampler_slot_ = 1;     // 0 == null sampler.
   uint32_t sampler_heap_slots_ = 0;    // Set when the heap is created.
@@ -692,6 +699,12 @@ class MetalCommandProcessor : public CommandProcessor {
   // Texture heaps: heaps declared on the open encoder and for which stages.
   uint32_t encoder_heaps_declared_ = 0;
   uint32_t encoder_heap_stages_ = 0;
+  // Static draw resources (shared/view/sampler/system/null + last AB buffer)
+  // already declared on the open encoder for these render stages.
+  uint32_t encoder_static_stages_ = 0;
+  uint32_t encoder_static_uav_stages_ = 0;
+  void* encoder_static_ab_ = nullptr;
+  uint32_t encoder_static_ab_stages_ = 0;
   uint64_t heap_declarations_ = 0, heap_skipped_declarations_ = 0;
   uint64_t texture_declarations_ = 0;
   // Fetch constants written since the shared texture cache last parsed
@@ -701,6 +714,7 @@ class MetalCommandProcessor : public CommandProcessor {
   // this every draw re-parsed every binding, ~5 ms a frame of RDR's 3789
   // draws). XE_METAL_FETCH_DIRTY=0 restores the per-draw re-parse.
   uint32_t fetch_constant_dirty_mask_ = ~0u;
+  uint32_t tex_dep_dirty_fetch_mask_ = ~0u;
   // Per fetch constant: whether its four component signs are all kUnsigned
   // (fetch_plain_mask_), and whether that answer is current
   // (fetch_plain_known_mask_, cleared by WriteRegister on a changed dword).
@@ -1587,11 +1601,16 @@ class MetalCommandProcessor : public CommandProcessor {
     MetalFlatIndexMap index;
     std::vector<KeySpan> spans;
     std::vector<uint32_t> key_pool;
+    const void* last_vs = nullptr;
+    const void* last_ps = nullptr;
+    uint32_t last_bound_mask = 0;
+    bool last_hit_valid = false;
     bool Empty() const { return spans.empty(); }
     void Clear() {
       index.Clear();
       spans.clear();
       key_pool.clear();
+      last_hit_valid = false;
     }
     bool Contains(uint64_t hash, const uint32_t* key, uint32_t key_len) {
       const uint32_t* i = index.Find(hash);
@@ -1599,9 +1618,23 @@ class MetalCommandProcessor : public CommandProcessor {
         return false;
       }
       const KeySpan& span = spans[*i];
-      return span.length == key_len &&
-             std::memcmp(key, key_pool.data() + span.offset,
-                         size_t(key_len) * sizeof(uint32_t)) == 0;
+      if (span.length != key_len) {
+        return false;
+      }
+      const uint32_t* stored = key_pool.data() + span.offset;
+      uint32_t k = 0;
+      for (; k + 2 <= key_len; k += 2) {
+        uint64_t a, b;
+        std::memcpy(&a, key + k, sizeof(a));
+        std::memcpy(&b, stored + k, sizeof(b));
+        if (a != b) {
+          return false;
+        }
+      }
+      if (k < key_len && key[k] != stored[k]) {
+        return false;
+      }
+      return true;
     }
     void Insert(uint64_t hash, const uint32_t* key, uint32_t key_len) {
       // Overwritten keys stay in the pool until the next clear; bound it.
@@ -1745,6 +1778,8 @@ class MetalCommandProcessor : public CommandProcessor {
     } memo[kDecisionMemoEntries];
     uint32_t memo_next = 0;
     uint64_t memo_hits = 0;
+    metal::ConsumerDecision scratch_decision;
+    metal::ConsumerDecision empty_decision;
     // Work per indexed decision (logged with the counters above): page
     // entries visited by the seed walk and by the predecessor closure, and
     // the selected records.
@@ -1775,7 +1810,7 @@ class MetalCommandProcessor : public CommandProcessor {
   metal::ConsumerDecision DecideConsumerIndexedImpl(
       metal::ConsumerKind consumer, const metal::ConsumerRequest& request,
       uint64_t completed_submission) const;
-  metal::ConsumerDecision DecideConsumerIndexed(
+  const metal::ConsumerDecision& DecideConsumerIndexed(
       metal::ConsumerKind consumer, const metal::ConsumerRequest& request,
       uint64_t completed_submission) const;
   // Exact "does [start, end) overlap a pending producer of this kind"

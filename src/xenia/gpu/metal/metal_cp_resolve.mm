@@ -2665,8 +2665,22 @@ bool MetalCommandProcessor::IssueCopy() {
   // -> 23.1 fps (-19%), while the proven-0-fault probe configuration bounded
   // only the scene-sized resolve. 1MB splits the scene G-buffers/frontbuffer
   // (1.9-3.7MB) from the pyramid/quarter chain (4-256KB).
-  static const bool s_no_resolve_commit =
-      std::getenv("XE_METAL_NO_RESOLVE_COMMIT") != nullptr;
+  // On discrete GPUs (!hasUnifiedMemory / discrete_mirror_), per-commit driver
+  // and encode-stream drain overhead dominates while the GPU finishes frames
+  // well inside watchdog limits, so skip resolve-size splits by default unless
+  // overridden via XE_METAL_NO_RESOLVE_COMMIT=0 or explicit min-bytes/draws.
+  static const int s_no_resolve_commit_override = [] {
+    const char* v = std::getenv("XE_METAL_NO_RESOLVE_COMMIT");
+    if (!v || !v[0]) return -1;
+    return (v[0] == '0' && !v[1]) ? 0 : 1;
+  }();
+  static const bool s_explicit_resolve_commit_knob =
+      std::getenv("XE_METAL_RESOLVE_COMMIT_MIN_BYTES") != nullptr ||
+      std::getenv("XE_METAL_RESOLVE_COMMIT_MIN_DRAWS") != nullptr;
+  const bool no_resolve_commit =
+      s_no_resolve_commit_override >= 0
+          ? (s_no_resolve_commit_override != 0)
+          : (discrete_mirror_ && !s_explicit_resolve_commit_knob);
   // A/B knobs (defaults = the behavior above): XE_METAL_RESOLVE_COMMIT_MIN_BYTES
   // moves the size threshold; XE_METAL_RESOLVE_COMMIT_MIN_DRAWS=N also commits
   // at any resolve once N draws are encoded (resolves already end the pass,
@@ -2680,7 +2694,7 @@ bool MetalCommandProcessor::IssueCopy() {
     const char* v = std::getenv("XE_METAL_RESOLVE_COMMIT_MIN_DRAWS");
     return v ? uint32_t(std::strtoul(v, nullptr, 10)) : 0u;
   }();
-  if (!s_no_resolve_commit && draws_since_commit_ > 0 &&
+  if (!no_resolve_commit && draws_since_commit_ > 0 &&
       (resolve_info.copy_dest_extent_length >= s_resolve_commit_min_bytes ||
        (s_resolve_commit_min_draws &&
         draws_since_commit_ >= s_resolve_commit_min_draws))) {

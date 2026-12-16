@@ -260,6 +260,7 @@ class X64Emitter : public Xbyak::CodeGenerator {
 
   void Call(const hir::Instr* instr, GuestFunction* function);
   void CallIndirect(const hir::Instr* instr, const Xbyak::Reg64& reg);
+  bool MakesCall(const hir::Instr* instr) const;
   void CallExtern(const hir::Instr* instr, const Function* function);
   void CallNative(void* fn);
   void CallNative(uint64_t (*fn)(void* raw_context));
@@ -274,6 +275,11 @@ class X64Emitter : public Xbyak::CodeGenerator {
   Xbyak::Reg64 GetContextReg() const;
   Xbyak::Reg64 GetMembaseReg() const;
   bool CanUseMembaseLow32As0() const { return may_use_membase32_as_zero_reg_; }
+  // Whether SOURCE_OFFSET emits nothing that changes the flags.
+  bool SourceOffsetsPreserveFlags() const {
+    return !(debug_info_flags_ &
+             DebugInfoFlags::kDebugInfoTraceFunctionCoverage);
+  }
   void ReloadMembase();
 
   void nop(size_t length = 1);
@@ -426,6 +432,9 @@ class X64Emitter : public Xbyak::CodeGenerator {
       label_cache_;  // for creating labels that need to be referenced much
                      // later by tail emitters
   MXCSRMode mxcsr_mode_ = MXCSRMode::Unknown;
+  // Whether this function records a stackpoint (skipped for leaf functions
+  // that make no guest/host calls or traps).
+  bool function_has_stackpoint_ = true;
 };
 
 }  // namespace x64

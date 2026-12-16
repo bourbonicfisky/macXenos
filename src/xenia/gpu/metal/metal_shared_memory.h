@@ -499,9 +499,11 @@ class MetalSharedMemory : public SharedMemory {
     uint64_t submission;
   };
   std::vector<ConsumedRange> consumed_ranges_;
-  // 2-entry MRU cache for NoteConsumed: consecutive draws frequently fetch
-  // from the same 1-2 vertex buffers within the same submission.
-  ConsumedRange consumed_mru_[2] = {{0, 0, 0}, {0, 0, 0}};
+  // 8-entry MRU cache for NoteConsumed: multi-stream 3D draws commonly fetch
+  // from 3-8 vertex buffers within the same submission (2 entries thrashed on
+  // every draw in GTA IV / Gears).
+  static constexpr uint32_t kConsumedMruEntries = 8;
+  ConsumedRange consumed_mru_[kConsumedMruEntries] = {};
   uint32_t consumed_mru_next_ = 0;
   // Staged hazard uploads not yet executed (see AnyStagedUploadPending);
   // entries of an older submission are dropped as new ones are appended.

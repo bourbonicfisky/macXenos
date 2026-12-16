@@ -1288,7 +1288,8 @@ MetalCommandProcessor::ComputeDrawFetchRouteSlow(uint32_t fc, bool is_signed) {
                   fetch_base) != s_skip_any_route.end();
     entry.skip_any = skip_any ? 1 : 0;
     ResolvedFetchService svc = ResolvedFetchService::kNotResolveBacked;
-    if (texture_cache_ && fetch_base) {
+    if (texture_cache_ && fetch_base &&
+        texture_cache_->MayHaveResolvedTarget(fetch_base)) {
       svc = texture_cache_->ClassifyFetchService(fetch, is_signed);
     }
     entry.service = uint8_t(svc);
@@ -3247,7 +3248,7 @@ bool MetalCommandProcessor::IssueDrawPrepareVertexAndIndexMemory(
       vertex_request.access = metal::ConsumerAccess::kSharedBuffer;
       vertex_request.order_memexport_producers = true;
     }
-    metal::ConsumerDecision authority_decision =
+    const metal::ConsumerDecision& authority_decision =
         QueryPendingProducerDependencies(metal::ConsumerKind::kVertex,
                                          vertex_request);
     note_memexport_ordering(authority_decision);
@@ -3361,7 +3362,7 @@ bool MetalCommandProcessor::IssueDrawPrepareVertexAndIndexMemory(
         index_request.memexport_ranges.Add(index_range);
         index_request.access = metal::ConsumerAccess::kGuestRam;
         index_request.order_memexport_producers = false;
-        metal::ConsumerDecision index_decision =
+        const metal::ConsumerDecision& index_decision =
             QueryPendingProducerDependencies(metal::ConsumerKind::kVertex,
                                              index_request);
         if (!index_decision.selected.empty()) {
@@ -3425,11 +3426,12 @@ bool MetalCommandProcessor::IssueDrawPrepareVertexAndIndexMemory(
             if (s_index_stale_log) {
               // The validation detector: after publication nothing under the
               // index range may still be GPU-only.
-              index_decision = QueryPendingProducerDependencies(
-                  metal::ConsumerKind::kVertex, index_request);
+              const metal::ConsumerDecision& residual_decision =
+                  QueryPendingProducerDependencies(metal::ConsumerKind::kVertex,
+                                                   index_request);
               const bool owned = lazy_publication_.OwnsAny(
                   index_buffer_info->guest_base, index_bytes);
-              if (!index_decision.selected.empty() || owned) {
+              if (!residual_decision.selected.empty() || owned) {
                 static std::atomic<uint64_t> s_residual{0};
                 const uint64_t r = ++s_residual;
                 if (r <= 1000 || (r & 1023) == 0) {
@@ -3438,7 +3440,7 @@ bool MetalCommandProcessor::IssueDrawPrepareVertexAndIndexMemory(
                       "index={:08X}+{:X} still_selected={} owned={}",
                       r, swap_count_, trace_draw_index_,
                       index_buffer_info->guest_base, index_bytes,
-                      index_decision.selected.size(), owned ? 1 : 0);
+                      residual_decision.selected.size(), owned ? 1 : 0);
                 }
               }
             }
@@ -4344,6 +4346,7 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
   uint64_t tex_dep_memo_hash = 0;
   uint32_t tex_dep_key_buf[5 + 32 * 6];
   uint32_t tex_dep_key_len = 0;
+  uint32_t tex_dep_bound_mask = 0;
   if (s_tex_dep_memo &&
       (!pending_writebacks_.empty() || !pending_memexports_.empty())) {
     TexDependencyMemo& memo = tex_dependency_memo_;
@@ -4365,6 +4368,8 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
       if (!memo.Empty()) {
         memo.Clear();
         ++memo.clears;
+      } else {
+        memo.last_hit_valid = false;
       }
       memo.sequence = memory_authority_sequence_;
       memo.completed = completed;
@@ -4373,12 +4378,6 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
       memo.memexports = pending_memexports_.size();
       memo.trace_open = trace_open;
     }
-    const uint64_t vs_bits = uint64_t(uintptr_t(vertex_shader));
-    const uint64_t ps_bits = uint64_t(uintptr_t(pixel_shader));
-    tex_dep_key_buf[0] = uint32_t(vs_bits);
-    tex_dep_key_buf[1] = uint32_t(vs_bits >> 32);
-    tex_dep_key_buf[2] = uint32_t(ps_bits);
-    tex_dep_key_buf[3] = uint32_t(ps_bits >> 32);
     uint32_t bound_mask = 0;
     if (vertex_shader) {
       bound_mask |= vertex_shader->GetPostTranslationTextureFetchMask();
@@ -4386,27 +4385,55 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
     if (pixel_shader) {
       bound_mask |= pixel_shader->GetPostTranslationTextureFetchMask();
     }
-    tex_dep_key_buf[4] = bound_mask;
-    uint32_t klen = 5;
-    for (uint32_t m = bound_mask; m;) {
-      const uint32_t slot = uint32_t(__builtin_ctz(m));
-      m &= m - 1;
-      const uint32_t* w = &register_file_->values
-          [XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + slot * 6];
-      std::memcpy(tex_dep_key_buf + klen, w, 6 * sizeof(uint32_t));
-      klen += 6;
-    }
-    tex_dep_key_len = klen;
-    uint64_t hash = 0xcbf29ce484222325ull;
-    for (uint32_t i = 0; i < klen; ++i) {
-      hash = (hash ^ tex_dep_key_buf[i]) * 0x100000001b3ull;
-    }
-    tex_dep_memo_hash = hash;
-    tex_dep_memo_hit = memo.Contains(hash, tex_dep_key_buf, klen);
-    if (tex_dep_memo_hit) {
+    tex_dep_bound_mask = bound_mask;
+    if (s_tex_dep_memo == 1 && memo.last_hit_valid &&
+        memo.last_vs == vertex_shader && memo.last_ps == pixel_shader &&
+        (tex_dep_dirty_fetch_mask_ & bound_mask) == 0) {
+      tex_dep_memo_hit = true;
       ++memo.hits;
     } else {
-      ++memo.misses;
+      const uint64_t vs_bits = uint64_t(uintptr_t(vertex_shader));
+      const uint64_t ps_bits = uint64_t(uintptr_t(pixel_shader));
+      tex_dep_key_buf[0] = uint32_t(vs_bits);
+      tex_dep_key_buf[1] = uint32_t(vs_bits >> 32);
+      tex_dep_key_buf[2] = uint32_t(ps_bits);
+      tex_dep_key_buf[3] = uint32_t(ps_bits >> 32);
+      tex_dep_key_buf[4] = bound_mask;
+      uint64_t h0 = vs_bits ^ UINT64_C(0x9E3779B97F4A7C15);
+      uint64_t h1 = ps_bits ^ (uint64_t(bound_mask) * UINT64_C(0xBF58476D1CE4E5B9));
+      uint32_t klen = 5;
+      for (uint32_t m = bound_mask; m;) {
+        const uint32_t slot = uint32_t(__builtin_ctz(m));
+        m &= m - 1;
+        const uint32_t* w = &register_file_->values
+            [XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + slot * 6];
+        std::memcpy(tex_dep_key_buf + klen, w, 6 * sizeof(uint32_t));
+        uint64_t q0, q1, q2;
+        std::memcpy(&q0, w, 8);
+        std::memcpy(&q1, w + 2, 8);
+        std::memcpy(&q2, w + 4, 8);
+        h0 = (h0 ^ q0) * UINT64_C(0x9E3779B97F4A7C15);
+        h1 = (h1 ^ q1) * UINT64_C(0xBF58476D1CE4E5B9);
+        h0 = (h0 ^ q2) * UINT64_C(0x94D049BB133111EB);
+        klen += 6;
+      }
+      tex_dep_key_len = klen;
+      uint64_t hash = h0 ^ (h1 * UINT64_C(0x94D049BB133111EB));
+      hash ^= hash >> 30;
+      hash *= UINT64_C(0xBF58476D1CE4E5B9);
+      hash ^= hash >> 27;
+      tex_dep_memo_hash = hash;
+      tex_dep_memo_hit = memo.Contains(hash, tex_dep_key_buf, klen);
+      if (tex_dep_memo_hit) {
+        ++memo.hits;
+        memo.last_vs = vertex_shader;
+        memo.last_ps = pixel_shader;
+        memo.last_bound_mask = bound_mask;
+        memo.last_hit_valid = true;
+        tex_dep_dirty_fetch_mask_ &= ~bound_mask;
+      } else {
+        ++memo.misses;
+      }
     }
     if (((memo.hits + memo.misses) & 0xFFFFF) == 0) {
       XELOGI(
@@ -4755,7 +4782,7 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
                s_ord_eligible, s_ord_blocked);
       }
     }
-    metal::ConsumerDecision authority_decision =
+    const metal::ConsumerDecision& authority_decision =
         QueryPendingProducerDependencies(metal::ConsumerKind::kTexture,
                                          texture_request);
     DrawTraceMilestone("after-tex-query");
@@ -4918,6 +4945,7 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
     // indices whose ordered execution is demoted to the await+drain boundary.
     static const char* s_order_skip_env =
         std::getenv("XE_METAL_ORDER_SKIP_DRAWS");
+    std::optional<metal::ConsumerDecision> demoted_decision;
     if (s_order_skip_env &&
         authority_decision.action ==
             metal::AuthorityAction::kOrderAgainstGpuProducers) {
@@ -4928,16 +4956,19 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
           break;
         }
         if (v == trace_draw_index_) {
-          authority_decision.action = metal::AuthorityAction::kAwaitProducer;
+          demoted_decision.emplace(authority_decision);
+          demoted_decision->action = metal::AuthorityAction::kAwaitProducer;
           break;
         }
         p = (*end == ',') ? end + 1 : end;
       }
     }
+    const metal::ConsumerDecision& effective_authority_decision =
+        demoted_decision ? *demoted_decision : authority_decision;
     draw_gpu_ordering_active_ =
-        authority_decision.action ==
+        effective_authority_decision.action ==
         metal::AuthorityAction::kOrderAgainstGpuProducers;
-    note_memexport_ordering(authority_decision);
+    note_memexport_ordering(effective_authority_decision);
     // Bounded ordered-execution log (10395 corner artifact): name every draw
     // whose wait was elided and the producer ranges it was ordered against.
     static const bool s_order_log = std::getenv("XE_METAL_ORDER_LOG") != nullptr;
@@ -4945,7 +4976,7 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
       static uint32_t s_order_logs = 0;
       if (s_order_logs++ < 512) {
         std::string sel;
-        for (const auto& p : authority_decision.selected) {
+        for (const auto& p : effective_authority_decision.selected) {
           sel += fmt::format(" {:08X}(+{}){}", p.range.start(),
                              p.range.length(),
                              p.state == metal::TransitState::kPendingMemexport
@@ -4953,11 +4984,11 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
                                  : "R");
         }
         XELOGI("MetalOrderedDraw draw={} producers={}:{}", trace_draw_index_,
-               authority_decision.selected.size(), sel);
+               effective_authority_decision.selected.size(), sel);
       }
     }
     ProducerDependencyOutcome dependency_outcome =
-        ResolvePendingProducerDependencies(authority_decision);
+        ResolvePendingProducerDependencies(effective_authority_decision);
     if (!dependency_outcome.complete) {
       XELOGE(
           "MetalCommandProcessor: texture dependency convergence retired {} "
@@ -4985,6 +5016,13 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
       } else if (no_dependency) {
         memo.Insert(tex_dep_memo_hash, tex_dep_key_buf, tex_dep_key_len);
         ++memo.inserts;
+        memo.last_vs = vertex_shader;
+        memo.last_ps = pixel_shader;
+        memo.last_bound_mask = tex_dep_bound_mask;
+        memo.last_hit_valid = true;
+        tex_dep_dirty_fetch_mask_ &= ~tex_dep_bound_mask;
+      } else {
+        memo.last_hit_valid = false;
       }
     }
   }
@@ -7811,20 +7849,47 @@ bool MetalCommandProcessor::IssueDrawBindResourcesAndEmit(DrawContext& d) {
     }
     es.UseResource(resource, usage, stages, retain);
   };
-  use_resource(shared_buffer, memexport_uav_bound ? (MTLResourceUsageRead | MTLResourceUsageWrite)
-                                                  : MTLResourceUsageRead);
-  use_resource(ab_buffer, MTLResourceUsageRead);
-  use_resource(view_heap, MTLResourceUsageRead);
-  use_resource(sampler_heap, MTLResourceUsageRead);
-  use_resource(system_view, MTLResourceUsageRead);
-  use_resource(null_buffer, MTLResourceUsageRead);
-  use_resource(null_texture, MTLResourceUsageRead);
+  const uint32_t stage_bits_static = uint32_t(stages);
+  if (!encoder_dedupe ||
+      (stage_bits_static & ~encoder_static_stages_) != 0 ||
+      (memexport_uav_bound &&
+       (stage_bits_static & ~encoder_static_uav_stages_) != 0)) {
+    use_resource(shared_buffer,
+                 memexport_uav_bound
+                     ? (MTLResourceUsageRead | MTLResourceUsageWrite)
+                     : MTLResourceUsageRead);
+    use_resource(view_heap, MTLResourceUsageRead);
+    use_resource(sampler_heap, MTLResourceUsageRead);
+    use_resource(system_view, MTLResourceUsageRead);
+    use_resource(null_buffer, MTLResourceUsageRead);
+    use_resource(null_texture, MTLResourceUsageRead);
+    if (encoder_dedupe) {
+      encoder_static_stages_ |= stage_bits_static;
+      if (memexport_uav_bound) {
+        encoder_static_uav_stages_ |= stage_bits_static;
+      }
+    }
+  }
+  void* raw_ab_buf = (__bridge void*)ab_buffer;
+  if (!encoder_dedupe || raw_ab_buf != encoder_static_ab_ ||
+      (stage_bits_static & ~encoder_static_ab_stages_) != 0) {
+    use_resource(ab_buffer, MTLResourceUsageRead);
+    if (encoder_dedupe) {
+      if (raw_ab_buf == encoder_static_ab_) {
+        encoder_static_ab_stages_ |= stage_bits_static;
+      } else {
+        encoder_static_ab_ = raw_ab_buf;
+        encoder_static_ab_stages_ = stage_bits_static;
+      }
+    }
+  }
   // Texture heaps (discrete AMD): every heap is resident for the stages
   // declared so far on this encoder; a new heap, or a draw needing more
   // stages, re-declares. Textures allocated from a heap then skip the
   // per-texture declaration (tagged in the dedupe table on first sight).
   const bool heaps_active = encoder_dedupe && texture_cache_->texture_heaps_enabled();
   if (heaps_active) {
+    heap_skipped_declarations_ += texture_cache_->ConsumeHeapSkippedActive();
     const uint32_t heap_count = texture_cache_->texture_heap_count();
     const uint32_t stage_bits = uint32_t(stages);
     const bool new_stages = (stage_bits & ~encoder_heap_stages_) != 0;

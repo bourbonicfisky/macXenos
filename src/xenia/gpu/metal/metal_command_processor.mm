@@ -330,9 +330,17 @@ MetalCommandProcessor::~MetalCommandProcessor() = default;
 
 bool MetalCommandProcessor::GetOrCreateSamplerSlot(uint64_t key, uint32_t* out_slot) {
   *out_slot = 0;
+  for (uint32_t i = 0; i < kSamplerMruEntries; ++i) {
+    if (sampler_mru_[i].slot && sampler_mru_[i].key == key) {
+      *out_slot = sampler_mru_[i].slot;
+      return true;
+    }
+  }
   auto it = sampler_slot_cache_.find(key);
   if (it != sampler_slot_cache_.end()) {
-    *out_slot = it->second;
+    const uint32_t slot = it->second;
+    sampler_mru_[sampler_mru_next_++ & (kSamplerMruEntries - 1)] = {key, slot};
+    *out_slot = slot;
     return true;
   }
   if (next_sampler_slot_ >= sampler_heap_slots_ || !sampler_bindless_heap_) {
@@ -461,11 +469,18 @@ bool MetalCommandProcessor::GetOrCreateSamplerSlot(uint64_t key, uint32_t* out_s
     return false;
   }
   uint32_t slot = next_sampler_slot_++;
-  auto* entries = static_cast<IRDescriptorTableEntry*>(
-      [(__bridge id<MTLBuffer>)sampler_bindless_heap_ contents]);
+  id<MTLBuffer> sampler_heap = (__bridge id<MTLBuffer>)sampler_bindless_heap_;
+  auto* entries =
+      static_cast<IRDescriptorTableEntry*>([sampler_heap contents]);
   IRDescriptorTableSetSampler(&entries[slot], state, 0.0f);
+  if (sampler_heap.storageMode == MTLStorageModeManaged) {
+    [sampler_heap
+        didModifyRange:NSMakeRange(size_t(slot) * sizeof(IRDescriptorTableEntry),
+                                   sizeof(IRDescriptorTableEntry))];
+  }
   sampler_states_.push_back((__bridge_retained void*)state);
   sampler_slot_cache_.emplace(key, slot);
+  sampler_mru_[sampler_mru_next_++ & (kSamplerMruEntries - 1)] = {key, slot};
   *out_slot = slot;
   return true;
 }
@@ -1450,6 +1465,7 @@ void MetalCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
       // changed dword makes the binding worth re-parsing.
       const uint32_t slot = (index - kFetchBase) / 6u;
       fetch_constant_dirty_mask_ |= 1u << slot;
+      tex_dep_dirty_fetch_mask_ |= 1u << slot;
       fetch_plain_known_mask_ &= ~(1u << slot);
       ++fetch_static_generation_;
       fetch_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
@@ -1483,6 +1499,7 @@ void MetalCommandProcessor::OnRegistersRestoredRaw(uint32_t first_register,
   for (uint32_t slot = (first - kFetchBase) / 6u;
        slot <= (end - 1u - kFetchBase) / 6u; ++slot) {
     fetch_constant_dirty_mask_ |= 1u << slot;
+    tex_dep_dirty_fetch_mask_ |= 1u << slot;
     fetch_plain_known_mask_ &= ~(1u << slot);
     fetch_route_valid_mask_ &= ~(uint64_t(3u) << (slot * 2u));
     bind_memo_fetch_written_ |= 1u << slot;
@@ -2166,17 +2183,33 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
   if (!upload_arena_->Initialize()) {
     return false;
   }
-  XELOGI("MetalUploadArena: {} MiB", upload_arena_bytes >> 20);
+  XELOGI("MetalUploadArena: {} MiB ({})", upload_arena_bytes >> 20,
+         upload_arena_->is_managed() ? "managed VRAM" : "shared");
   InitializeMemoryPressureMonitor();
+
+  // On discrete GPUs, place hot read-mostly descriptor heaps and system tables
+  // in Managed VRAM so shader waves fetch them from GDDR6/Infinity Cache rather
+  // than PCIe 3.0. Apple Silicon (hasUnifiedMemory) keeps StorageModeShared.
+  const bool discrete_managed = upload_arena_->is_managed();
+  const MTLResourceOptions static_buf_opts =
+      discrete_managed ? MTLResourceStorageModeManaged
+                       : MTLResourceStorageModeShared;
+  const MTLResourceOptions desc_heap_opts =
+      discrete_managed ? MTLResourceStorageModeManaged
+                       : (MTLResourceStorageModeShared |
+                          MTLResourceCPUCacheModeWriteCombined);
 
   // Small buffer standing in for inactive CBV slots so MSC never dereferences a
   // null gpuAddress.
   id<MTLBuffer> null_buffer =
-      [device newBufferWithLength:256 options:MTLResourceStorageModeShared];
+      [device newBufferWithLength:256 options:static_buf_opts];
   if (!null_buffer) {
     return false;
   }
   std::memset([null_buffer contents], 0, 256);
+  if (discrete_managed) {
+    [null_buffer didModifyRange:NSMakeRange(0, 256)];
+  }
   null_buffer_ = (__bridge_retained void*)null_buffer;
 
   // 1x1 null texture + default sampler so unbound bindless samples are safe.
@@ -2227,15 +2260,13 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
   // slot with the null texture/sampler so any index is valid.
   id<MTLBuffer> view_heap = [device
       newBufferWithLength:kViewBindlessHeapSlots * sizeof(IRDescriptorTableEntry)
-                  options:MTLResourceStorageModeShared |
-                          MTLResourceCPUCacheModeWriteCombined];
+                  options:desc_heap_opts];
   sampler_heap_slots_ = uint32_t(std::min<NSUInteger>(
       kSamplerBindlessHeapSlots, device.maxArgumentBufferSamplerCount));
   id<MTLBuffer> sampler_heap = [device
       newBufferWithLength:sampler_heap_slots_ *
                           sizeof(IRDescriptorTableEntry)
-                  options:MTLResourceStorageModeShared |
-                          MTLResourceCPUCacheModeWriteCombined];
+                  options:desc_heap_opts];
   if (!view_heap || !sampler_heap) {
     return false;
   }
@@ -2249,14 +2280,17 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
   for (uint32_t i = 0; i < sampler_heap_slots_; ++i) {
     IRDescriptorTableSetSampler(&sampler_entries[i], null_sampler, 0.0f);
   }
+  if (discrete_managed) {
+    [view_heap didModifyRange:NSMakeRange(0, view_heap.length)];
+    [sampler_heap didModifyRange:NSMakeRange(0, sampler_heap.length)];
+  }
   view_bindless_heap_ = (__bridge_retained void*)view_heap;
   sampler_bindless_heap_ = (__bridge_retained void*)sampler_heap;
 
   // Fixed system view table: entry 0 = shared-memory SRV, entry 1 = null UAV.
   id<MTLBuffer> system_view = [device
       newBufferWithLength:kSystemViewEntryCount * sizeof(IRDescriptorTableEntry)
-                  options:MTLResourceStorageModeShared |
-                          MTLResourceCPUCacheModeWriteCombined];
+                  options:desc_heap_opts];
   if (!system_view) {
     return false;
   }
@@ -2272,6 +2306,9 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
   IRDescriptorTableSetBuffer(&system_entries[kSystemViewSharedMemoryUAV],
                              [shared_buffer gpuAddress],
                              shared_memory_->gpu_visible_length());
+  if (discrete_managed) {
+    [system_view didModifyRange:NSMakeRange(0, system_view.length)];
+  }
   system_view_tables_ = (__bridge_retained void*)system_view;
 
   texture_cache_ = std::make_unique<MetalTextureCache>(
@@ -2290,6 +2327,7 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
     });
   }
   texture_cache_->EnableTextureHeaps();
+  texture_cache_->SetSkipHeapActiveTextures(EncoderDedupeEnabled());
   if (render_target_cache_ && texture_cache_->texture_heaps_enabled()) {
     render_target_cache_->SetSnapshotTextureAllocator([this](void* desc) {
       return texture_cache_ ? texture_cache_->NewHeapTexture(desc) : nullptr;
@@ -2521,7 +2559,8 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
   shared_texture_cache_->SetSubmissionProvider(
       [this]() { return CurrentEncodingSubmission(); });
   shared_texture_cache_->SetSubmissionFaultQuery([this](uint64_t submission) {
-    return faulted_submissions_.count(submission) != 0;
+    return !faulted_submissions_.empty() &&
+           faulted_submissions_.count(submission) != 0;
   });
   shared_texture_cache_->SetCompletedSubmissionProvider([this]() {
     return completed_submission_.load(std::memory_order_acquire);
@@ -2629,7 +2668,8 @@ void MetalCommandProcessor::OnGameConfigLoaded() {
         [this]() { return CurrentEncodingSubmission(); });
     shared_texture_cache_->SetSubmissionFaultQuery(
         [this](uint64_t submission) {
-          return faulted_submissions_.count(submission) != 0;
+          return !faulted_submissions_.empty() &&
+                 faulted_submissions_.count(submission) != 0;
         });
     shared_texture_cache_->SetCompletedSubmissionProvider([this]() {
       return completed_submission_.load(std::memory_order_acquire);
@@ -2678,6 +2718,10 @@ void MetalCommandProcessor::ShutdownDrawResources() {
   }
   sampler_states_.clear();
   sampler_slot_cache_.clear();
+  for (auto& m : sampler_mru_) {
+    m = SamplerMruEntry{};
+  }
+  sampler_mru_next_ = 0;
   next_sampler_slot_ = 1;
   upload_arena_.reset();
 }

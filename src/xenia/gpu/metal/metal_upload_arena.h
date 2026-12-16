@@ -60,6 +60,9 @@ class MetalUploadArena {
   // Ring capacity in bytes (diagnostic: ring-end proximity checks).
   uint32_t size() const { return size_; }
 
+  // Whether the arena uses MTLStorageModeManaged (discrete GPU VRAM backing).
+  bool is_managed() const { return managed_; }
+
   // Bytes allocated since the last MarkSubmission (the open submission's
   // share of the ring, alignment and wrap waste included).
   uint64_t open_bytes() const {
@@ -68,9 +71,14 @@ class MetalUploadArena {
   }
 
  private:
+  void FlushManagedRanges();
+
   void* device_;   // id<MTLDevice>, not owned.
   uint32_t size_;
   uint32_t head_ = 0;  // ring write cursor
+  uint32_t dirty_start_ = 0;
+  bool wrapped_since_mark_ = false;
+  bool managed_ = false;
   // Monotonic byte counters (include alignment + end-of-buffer wrap waste).
   uint64_t total_allocated_ = 0;
   uint64_t total_reclaimed_ = 0;
