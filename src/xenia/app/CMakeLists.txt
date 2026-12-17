@@ -85,14 +85,16 @@ target_link_libraries(xenia-app PRIVATE
   xxhash
 )
 
-# Vulkan/SPIR-V backends (macOS via MoltenVK).
-target_link_libraries(xenia-app PRIVATE
-  xenia-gpu-vulkan
-  xenia-ui-vulkan
-  glslang-spirv
-)
+# Vulkan/SPIR-V backend (opt-in on macOS via -DXENIA_GPU_VULKAN=ON).
+if(XENIA_GPU_VULKAN)
+  target_link_libraries(xenia-app PRIVATE
+    xenia-gpu-vulkan
+    xenia-ui-vulkan
+    glslang-spirv
+  )
+endif()
 
-# Experimental native-Metal backend (Apple only, opt-in via XENIA_GPU_METAL).
+# Native Metal backend (Apple only, default ON).
 if(APPLE AND XENIA_GPU_METAL)
   target_link_libraries(xenia-app PRIVATE xenia-gpu-metal-backend)
 endif()
@@ -102,6 +104,11 @@ target_link_libraries(xenia-app PRIVATE
   xenia-app-discord
   xenia-debug-ui
 )
+# Native CoreAudio backend (Apple only, default on macOS; SDL kept as fallback).
+if(APPLE)
+  target_link_libraries(xenia-app PRIVATE xenia-apu-coreaudio)
+endif()
+
 # SDL audio/input. On macOS SDL3 is built from the vendored submodule, so the
 # app links the SDL modules on all desktop platforms (audio is registered;
 # SDL HID remains unregistered on macOS until input is wired separately).
@@ -182,6 +189,10 @@ if(APPLE)
   # Beside it, the third-party notices the page shows under About >
   # Acknowledgements (docs/acknowledgements/manifest.json). Lenient here: a
   # development build may lack Sparkle; package_mac.sh collects them strictly.
+  set(_ack_extra_args)
+  if(XENIA_GPU_VULKAN)
+    list(APPEND _ack_extra_args --with-vulkan)
+  endif()
   add_custom_target(xenia-app-blades ALL
     COMMAND ${CMAKE_COMMAND} -E remove_directory "$<TARGET_FILE_DIR:xenia-app>/blades"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/blades_ui/dist" "$<TARGET_FILE_DIR:xenia-app>/blades"
@@ -191,6 +202,7 @@ if(APPLE)
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/build/collect_licenses.py"
             --out "$<TARGET_FILE_DIR:xenia-app>/blades/acknowledgements.json"
             --sparkle-dir "${PROJECT_BINARY_DIR}/sparkle/Sparkle-2.10.0/x"
+            ${_ack_extra_args}
     COMMENT "Copying the Preferences blades")
   add_dependencies(xenia-app xenia-app-blades)
 endif()

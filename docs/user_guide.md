@@ -146,9 +146,6 @@ You can change these in the config file under `[HID.Key]` (see
 
 Everything here is on the **Graphics** blade.
 
-- **Renderer.** Leave this on **Metal**, which draws natively on your Mac's
-  GPU. **Vulkan** runs through the MoltenVK translation layer, is slower, and
-  is kept only for comparison by developers.
 - **Internal resolution.** How sharp the game is drawn. **1x** is the
   Xbox 360's own 720p. **2x** (1440p) and **3x** (2160p) look sharper but
   cost a lot more GPU time. On many games 2x runs at about half the frame

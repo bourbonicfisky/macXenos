@@ -1,12 +1,15 @@
 add_library(xenia-gpu STATIC)
-xe_platform_sources(xenia-gpu ${CMAKE_CURRENT_SOURCE_DIR})
-# The Vulkan/SPIR-V backend is now built on macOS (MoltenVK), so the spirv_*
-# sources and glslang/Vulkan-Headers includes are needed on all platforms.
-target_include_directories(xenia-gpu PRIVATE
-  ${PROJECT_SOURCE_DIR}/third_party/Vulkan-Headers/include
-  ${PROJECT_SOURCE_DIR}/third_party/glslang
-)
-target_link_libraries(xenia-gpu PUBLIC d3d11-tessellator dxbc fmt glslang-spirv snappy xxhash xenia-base xenia-ui)
+if(XENIA_GPU_VULKAN)
+  xe_platform_sources(xenia-gpu ${CMAKE_CURRENT_SOURCE_DIR})
+  target_include_directories(xenia-gpu PRIVATE
+    ${PROJECT_SOURCE_DIR}/third_party/Vulkan-Headers/include
+    ${PROJECT_SOURCE_DIR}/third_party/glslang
+  )
+  target_link_libraries(xenia-gpu PUBLIC d3d11-tessellator dxbc fmt glslang-spirv snappy xxhash xenia-base xenia-ui)
+else()
+  xe_platform_sources(xenia-gpu ${CMAKE_CURRENT_SOURCE_DIR} EXCLUDE "^spirv_")
+  target_link_libraries(xenia-gpu PUBLIC d3d11-tessellator dxbc fmt snappy xxhash xenia-base xenia-ui)
+endif()
 xe_target_defaults(xenia-gpu)
 
 if(XENIA_BUILD_TESTS)
@@ -16,7 +19,7 @@ if(XENIA_BUILD_TESTS)
   add_subdirectory(conformance)
 endif()
 
-# Experimental native-Metal shader path (Apple only, opt-in).
+# Native Metal backend (Apple only, default ON).
 if(APPLE AND XENIA_GPU_METAL)
   add_subdirectory(metal)
   add_subdirectory(benchmarks)
@@ -29,12 +32,18 @@ if(XENIA_BUILD_MISC)
   )
   target_sources(xenia-gpu-shader-compiler PRIVATE
     ${PROJECT_SOURCE_DIR}/src/xenia/base/console_app_main_posix.cc)
-  target_include_directories(xenia-gpu-shader-compiler PRIVATE
-    ${PROJECT_SOURCE_DIR}/third_party/Vulkan-Headers/include
-    ${PROJECT_SOURCE_DIR}/third_party/glslang
-  )
-  target_link_libraries(xenia-gpu-shader-compiler PRIVATE
-    dxbc fmt glslang-spirv snappy xenia-base xenia-gpu xenia-ui xenia-ui-vulkan
-  )
+  if(XENIA_GPU_VULKAN)
+    target_include_directories(xenia-gpu-shader-compiler PRIVATE
+      ${PROJECT_SOURCE_DIR}/third_party/Vulkan-Headers/include
+      ${PROJECT_SOURCE_DIR}/third_party/glslang
+    )
+    target_link_libraries(xenia-gpu-shader-compiler PRIVATE
+      dxbc fmt glslang-spirv snappy xenia-base xenia-gpu xenia-ui xenia-ui-vulkan
+    )
+  else()
+    target_link_libraries(xenia-gpu-shader-compiler PRIVATE
+      dxbc fmt snappy xenia-base xenia-gpu xenia-ui
+    )
+  endif()
   xe_target_defaults(xenia-gpu-shader-compiler)
 endif()

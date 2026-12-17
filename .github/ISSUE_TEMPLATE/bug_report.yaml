@@ -42,16 +42,6 @@ body:
       description: From macXenos > About macXenos.
     validations:
       required: true
-  - id: renderer
-    type: dropdown
-    attributes:
-      label: Renderer
-      description: Shown in the window's title bar.
-      options:
-        - Metal
-        - Vulkan (MoltenVK)
-    validations:
-      required: true
   - id: logfile
     type: textarea
     attributes:

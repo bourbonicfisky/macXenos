@@ -80,6 +80,7 @@ def main():
     parser.add_argument("--sparkle-dir")
     parser.add_argument("--homebrew-prefix", default="/opt/homebrew")
     parser.add_argument("--bundled", nargs="*", default=[])
+    parser.add_argument("--with-vulkan", action="store_true")
     args = parser.parse_args()
 
     with open(MANIFEST, encoding="utf-8") as f:
@@ -89,6 +90,8 @@ def main():
     accounted = set()
     out = []
     for component in manifest["components"]:
+        if component.get("optional") == "vulkan" and not args.with_vulkan:
+            continue
         accounted.update(component.get("libs", []))
         texts = []
         try:

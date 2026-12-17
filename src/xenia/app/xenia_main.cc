@@ -51,6 +51,9 @@
 
 // Available audio systems:
 #include "xenia/apu/nop/nop_audio_system.h"
+#if XE_PLATFORM_MAC
+#include "xenia/apu/coreaudio/coreaudio_audio_system.h"
+#endif  // XE_PLATFORM_MAC
 #if XE_PLATFORM_LINUX
 #include "xenia/apu/alsa/alsa_audio_system.h"
 #endif  // XE_PLATFORM_LINUX
@@ -65,7 +68,9 @@
 #include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/gpu/null/null_graphics_system.h"
+#if XE_GPU_VULKAN
 #include "xenia/gpu/vulkan/vulkan_graphics_system.h"
+#endif  // XE_GPU_VULKAN
 #if XE_PLATFORM_WIN32
 #include "xenia/gpu/d3d12/d3d12_graphics_system.h"
 #endif  // XE_PLATFORM_WIN32
@@ -92,13 +97,29 @@
 #define APU_OPTIONS "[any, alsa, nop, sdl]"
 #define GPU_OPTIONS "[any, vulkan, null]"
 #define HID_OPTIONS "[any, nop, scripted, sdl, keyboard]"
+#elif XE_PLATFORM_MAC
+#define APU_OPTIONS "[any, coreaudio, nop, sdl]"
+#if XE_GPU_METAL && XE_GPU_VULKAN
+#define GPU_OPTIONS "[any, metal, vulkan, null]"
+#elif XE_GPU_METAL
+#define GPU_OPTIONS "[any, metal, null]"
+#elif XE_GPU_VULKAN
+#define GPU_OPTIONS "[any, vulkan, null]"
+#else
+#define GPU_OPTIONS "[any, null]"
+#endif
+#define HID_OPTIONS "[any, nop, scripted, sdl, keyboard]"
 #else
 #define APU_OPTIONS "[any, nop, sdl]"
-#if XE_GPU_METAL
+#if XE_GPU_METAL && XE_GPU_VULKAN
 #define GPU_OPTIONS "[any, metal, vulkan, null]"
-#else
+#elif XE_GPU_METAL
+#define GPU_OPTIONS "[any, metal, null]"
+#elif XE_GPU_VULKAN
 #define GPU_OPTIONS "[any, vulkan, null]"
-#endif  // XE_GPU_METAL
+#else
+#define GPU_OPTIONS "[any, null]"
+#endif
 #define HID_OPTIONS "[any, nop, scripted, sdl, keyboard]"
 #endif
 
@@ -413,6 +434,9 @@ EmulatorApp::~EmulatorApp() {
 std::unique_ptr<apu::AudioSystem> EmulatorApp::CreateAudioSystem(
     cpu::Processor* processor) {
   Factory<apu::AudioSystem, cpu::Processor*> factory;
+#if XE_PLATFORM_MAC
+  factory.Add<apu::coreaudio::CoreAudioSystem>("coreaudio");
+#endif  // XE_PLATFORM_MAC
 #if XE_PLATFORM_WIN32
   factory.Add<apu::xaudio2::XAudio2AudioSystem>("xaudio2");
 #endif  // XE_PLATFORM_WIN32
@@ -498,23 +522,31 @@ std::unique_ptr<gpu::GraphicsSystem> EmulatorApp::CreateGraphicsSystem() {
   // For maintainability, as much implementation code as possible should be
   // placed in `xe::gpu` and shared between the backends rather than duplicated
   // between them.
-  const std::string gpu_implementation_name = cvars::gpu;
+  std::string gpu_implementation_name = cvars::gpu;
   if (gpu_implementation_name == "null") {
     return std::make_unique<gpu::null::NullGraphicsSystem>();
   }
+#if !XE_GPU_VULKAN && XE_GPU_METAL
+  if (gpu_implementation_name == "vulkan") {
+    XELOGW(
+        "Vulkan backend is not included in this build; falling back to Metal.");
+    gpu_implementation_name = "metal";
+  }
+#endif  // !XE_GPU_VULKAN && XE_GPU_METAL
   Factory<gpu::GraphicsSystem> factory;
 #if XE_PLATFORM_WIN32
   factory.Add<gpu::d3d12::D3D12GraphicsSystem>("d3d12");
 #endif  // XE_PLATFORM_WIN32
   // "any" takes the first backend registered, so the order here is the
   // default. The native Metal path is the product backend on every Mac
-  // (Apple Silicon and Intel alike, 2026-10-04); MoltenVK stays available as
-  // the legacy comparator. `gpu = vulkan` / `gpu = metal` still select
-  // explicitly.
+  // (Apple Silicon and Intel alike, 2026-10-04); Vulkan/MoltenVK is an opt-in
+  // dev comparator (-DXENIA_GPU_VULKAN=ON).
 #if XE_GPU_METAL
   factory.Add<gpu::metal::MetalGraphicsSystem>("metal");
 #endif  // XE_GPU_METAL
+#if XE_GPU_VULKAN
   factory.Add<gpu::vulkan::VulkanGraphicsSystem>("vulkan");
+#endif  // XE_GPU_VULKAN
   std::unique_ptr<gpu::GraphicsSystem> gpu_implementation =
       factory.Create(gpu_implementation_name);
   if (!gpu_implementation) {
@@ -531,10 +563,12 @@ std::unique_ptr<gpu::GraphicsSystem> EmulatorApp::CreateGraphicsSystem() {
         "compatible with Direct3D 12 feature level 11_0.\n"
         "\n"
 #endif  // XE_PLATFORM_WIN32
+#if XE_GPU_VULKAN
         "For Vulkan, the Vulkan runtime must be installed, and the GPU must "
         "support at least Vulkan 1.0. The Vulkan runtime can be downloaded at "
         "https://vulkan.lunarg.com/sdk/home.\n"
         "\n"
+#endif  // XE_GPU_VULKAN
         "Also, ensure that you have the latest driver installed for your GPU.\n"
         "\n"
 #endif  // XE_PLATFORM_ANDROID

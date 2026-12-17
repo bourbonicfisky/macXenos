@@ -12,7 +12,7 @@ src,out=os.path.realpath(sys.argv[1]),sys.argv[2]
 pat=re.compile(r'DEFINE_(bool|int32|uint32|uint64|int64|double|string|path|unicode_string)\(\s*([a-zA-Z0-9_]+)\s*,(.*?)"\s*\)\s*;?\s*\n',re.S)
 res={}
 for root,_,fs in os.walk(src):
-  if any(x in root for x in ('/d3d12','xinput','xaudio2','/blades_ui')): continue
+  if any(x in root for x in ('/d3d12','/vulkan','xinput','xaudio2','/blades_ui')): continue
   for f in fs:
     if not f.endswith(('.cc','.mm')) or '_test' in f or f.endswith('_win.cc') or 'shader_compiler_main' in f or 'trace_dump' in f: continue
     s=open(os.path.join(root,f),errors='ignore').read()

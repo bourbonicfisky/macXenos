@@ -19,11 +19,11 @@ but it isn't built or tested here.
 - [Homebrew](https://brew.sh) packages:
 
   ```sh
-  brew install cmake ninja python molten-vk vulkan-loader
+  brew install cmake ninja python
   ```
 
-  MoltenVK and the Vulkan loader are needed for the Vulkan renderer and are
-  bundled into the app when you package it.
+  If you want the optional Vulkan (MoltenVK) developer comparator backend
+  (`-DXENIA_GPU_VULKAN=ON`), also install `molten-vk` and `vulkan-loader`.
 - Node.js 22 or later, only if you change the dashboard
   (`src/xenia/app/blades_ui`).
 
@@ -43,8 +43,8 @@ git submodule update --init --recursive
 ## Building
 
 ```sh
-# Configure. The Metal renderer is off unless you ask for it.
-cmake --preset default -DXENIA_GPU_METAL=ON
+# Configure (native Metal is ON by default; Vulkan/MoltenVK is OFF by default).
+cmake --preset default
 
 # Write build/version.h (CMake doesn't generate it).
 python3 tools/build/generate_version_header.py --source-root . --output build/version.h
@@ -52,6 +52,9 @@ python3 tools/build/generate_version_header.py --source-root . --output build/ve
 # Build the emulator.
 cmake --build build --config Release --target macXenos
 ```
+
+To include the optional Vulkan (MoltenVK) comparator backend for development,
+configure with `-DXENIA_GPU_VULKAN=ON`.
 
 The program is written to `build/bin/macOS/Release/macXenos`.
 
@@ -91,6 +94,31 @@ build/bin/macOS/Release/macXenos "/path/to/game.iso"
 A bare binary writes its log next to itself. The packaged app writes it to
 `~/Library/Application Support/macXenos/xenia.log`.
 
+### Command-line options
+
+Any setting from `macXenos.config.toml` can be overridden for one run as
+`--<name>=<value>`. Run `build/bin/macOS/Release/macXenos --help` for the full
+list. Common flags for development and testing:
+
+| Option | Effect |
+| --- | --- |
+| `<path>` (or `--target=<path>`) | Launch a game (`.iso`, `.xex`, or STFS package) directly. |
+| `--gpu=<metal\|vulkan\|null>` | Choose the graphics backend (`metal` is default; `vulkan` requires `-DXENIA_GPU_VULKAN=ON`). |
+| `--apu=<any\|coreaudio\|sdl\|nop>` | Choose the audio backend (`any` defaults to native CoreAudio on macOS; `sdl` keeps SDL3 available for comparison). |
+| `--hid=<any\|sdl\|keyboard\|scripted\|nop>` | Choose the input backend. Combine `--hid=scripted` with `--input_script=<toml>` to replay scripted controller input. |
+| `--config=<path>` | Load a specific config file instead of the default one. |
+| `--storage_root=<dir>` / `--portable` | Use an alternate storage folder, or run in portable mode beside the app/binary. |
+| `--log_file=<path>`, `--log_level=<0-3>`, `--log_to_stdout=<true\|false>` | Control where logs go and how verbose they are (`0`=error, `1`=warning, `2`=info, `3`=debug). |
+| `--draw_resolution_scale_x=<1-3>`, `--draw_resolution_scale_y=<1-3>` | Override internal rendering resolution scale. |
+| `--fullscreen=<true\|false>`, `--vsync=<true\|false>`, `--apply_patches=<true\|false>` | Override fullscreen, VSync, or game patches for a run. |
+| `--screenshot_path=<dir>`, `--screenshot_interval=<sec>`, `--screenshot_interval_ms=<ms>`, `--log_fps_interval=<sec>` | Capture periodic guest-output screenshots or `GuestFps` log lines during unattended test runs. |
+
+When launching the packaged app from Terminal, pass flags after `--args`:
+
+```sh
+open -n /Applications/macXenos.app --args --log_level=3 "/path/to/game.iso"
+```
+
 ## Packaging the app
 
 `tools/build/package_mac.sh` turns a Release build into `macXenos.app` and a
@@ -123,14 +151,15 @@ cmake --build build-x86_64 --config Release --target macXenos
 ```
 
 The configure output should say `XE_TARGET_X86_64=TRUE`. Then package both
-slices together. The second path is a folder whose `lib/` holds x86_64
-copies of `libMoltenVK.dylib` and `libvulkan.1.dylib`:
+slices together:
 
 ```sh
 tools/build/package_mac.sh \
-  --x86_64 build-x86_64/bin/macOS/Release/macXenos \
-  --x86_64-libs <folder with x86_64 Vulkan libraries>
+  --x86_64 build-x86_64/bin/macOS/Release/macXenos
 ```
+
+If you built with `-DXENIA_GPU_VULKAN=ON` and want to bundle MoltenVK too,
+pass `--with-vulkan --x86_64-libs <folder with x86_64 Vulkan libraries>`.
 
 ## Code style
 

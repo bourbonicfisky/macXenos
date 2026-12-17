@@ -296,87 +296,6 @@
 "description": "Macs with more than one GPU: the Metal device to render with, given as part of its name (for example \"6900\" or \"580\", any case). Empty uses the system default. The log lists the devices at startup.",
 "changed": false
 },
-"vulkan_log_debug_messages": {
-"name": "vulkan_log_debug_messages",
-"category": "Vulkan",
-"type": "bool",
-"value": true,
-"defaultValue": true,
-"description": "Write Vulkan VK_EXT_debug_utils messages to the macXenos log, as opposed to the OS debug output.",
-"changed": false
-},
-"mvk_config_defaults": {
-"name": "mvk_config_defaults",
-"category": "Vulkan",
-"type": "bool",
-"value": true,
-"defaultValue": true,
-"description": "Apply a curated set of MoltenVK MVK_CONFIG_* translation-layer defaults before instance creation (e.g. recover from transient Metal command-buffer errors instead of losing the device). Each knob is only set if the same environment variable is not already present, so a user-provided value always wins. Set to false to let MoltenVK run on its own defaults (for regression bisection). Does not change rendering output (no resolution scaling, no anti-aliasing).",
-"changed": false
-},
-"mvk_metal_argument_buffers": {
-"name": "mvk_metal_argument_buffers",
-"category": "Vulkan",
-"type": "bool",
-"value": true,
-"defaultValue": true,
-"description": "On Apple GPUs, enable MoltenVK Metal argument buffers (MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1) by default. Lowers per-draw descriptor overhead - measured ~10% higher in-fight fps in USF4 on M4 (~44 -> ~48-51). Part of the curated mvk_config_defaults set; an explicit MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS in the environment still wins. Set to false if a title shows descriptor-related visual corruption - argument buffers change Metal descriptor handling and can glitch on some content.",
-"changed": false
-},
-"vulkan_validation": {
-"name": "vulkan_validation",
-"category": "Vulkan",
-"type": "bool",
-"value": false,
-"defaultValue": false,
-"description": "Enable the Vulkan validation layer (VK_LAYER_KHRONOS_validation). Messages will be written to the macXenos log if 'vulkan_log_debug_messages' is enabled, or to the OS debug output otherwise.",
-"changed": false
-},
-"vulkan_device": {
-"name": "vulkan_device",
-"category": "Vulkan",
-"type": "int",
-"value": -1,
-"defaultValue": -1,
-"description": "Index of the preferred Vulkan physical device, or -1 to use any compatible device.",
-"changed": false
-},
-"vulkan_allow_present_mode_immediate": {
-"name": "vulkan_allow_present_mode_immediate",
-"category": "Vulkan",
-"type": "bool",
-"value": true,
-"defaultValue": true,
-"description": "When available, allow the immediate presentation mode (1st priority), offering the lowest latency with the possibility of tearing in certain cases, and, depending on the configuration, variable refresh rate.",
-"changed": false
-},
-"vulkan_allow_present_mode_mailbox": {
-"name": "vulkan_allow_present_mode_mailbox",
-"category": "Vulkan",
-"type": "bool",
-"value": true,
-"defaultValue": true,
-"description": "When available, allow the mailbox presentation mode (2nd priority), offering low latency without the possibility of tearing.",
-"changed": false
-},
-"vulkan_allow_present_mode_fifo_relaxed": {
-"name": "vulkan_allow_present_mode_fifo_relaxed",
-"category": "Vulkan",
-"type": "bool",
-"value": true,
-"defaultValue": true,
-"description": "When available, allow the relaxed first-in-first-out presentation mode (3rd priority), which causes waiting for host display vertical sync, but may present with tearing if frames don't meet the host display refresh rate.",
-"changed": false
-},
-"vulkan_semaphore_reuse_workaround": {
-"name": "vulkan_semaphore_reuse_workaround",
-"category": "Vulkan",
-"type": "bool",
-"value": false,
-"defaultValue": false,
-"description": "Wait for presentation queue idle before each frame to prevent semaphore reuse. May fix rendering issues but causes significant performance loss.",
-"changed": false
-},
 "vfs_create_content_parents": {
 "name": "vfs_create_content_parents",
 "category": "Content",
@@ -1772,105 +1691,6 @@
 "description": "Metal: create pipelines a game has not used before on background threads. Until one is ready, draws into a render target redrawn every frame are skipped (an object can be missing for a few frames) instead of the game pausing; one-off renders, small render targets and memory exports still wait. Off: every new pipeline is built during the frame that needs it. XE_METAL_ASYNC_PIPELINES=0/1 overrides.",
 "changed": false
 },
-"texture_host_dump": {
-"name": "texture_host_dump",
-"category": "GPU",
-"type": "string",
-"value": "",
-"defaultValue": "",
-"description": "Diagnostic: hex guest base address of a texture whose CONVERTED host buffer contents (output of the texture load compute shader, before the copy to the host image) are read back and written to texhost_<base>_<seq>.bin in the current directory at shutdown. For cross-host comparison of loaded texture content.",
-"changed": false
-},
-"texture_host_dump_image": {
-"name": "texture_host_dump_image",
-"category": "GPU",
-"type": "string",
-"value": "",
-"defaultValue": "",
-"description": "Diagnostic: hex guest base address of a texture whose HOST IMAGE contents (read back with vkCmdCopyImageToBuffer immediately after the buffer-to-image copy at load) are written to texhostimg_<base>_<seq>.bin in the current directory at shutdown, in the same buffer layout as --texture_host_dump (bytes outside the copied level rectangles are zero-filled). A texhost_ vs texhostimg_ difference on one machine convicts the buffer-to-image copy path; identical contents exonerate it and implicate the image view/sampler.",
-"changed": false
-},
-"texture_host_dump_sample": {
-"name": "texture_host_dump_sample",
-"category": "GPU",
-"type": "string",
-"value": "",
-"defaultValue": "",
-"description": "Diagnostic, requires --texture_host_dump_image with the same value: hex guest base address of a texture whose base level is additionally read back through the SHADER SAMPLING path - a y-flipped nearest-filter vkCmdBlitImage into a temporary image (MoltenVK implements flipped blits by rendering with the source bound as a sampled texture, bypassing this app's descriptors), then a transfer readback of the temporary image, written to texhostsmp_<base>_<seq>.bin (base level only, tightly packed, rows bottom-up). Differing from texhostimg_ means shader reads of the texture disagree with transfer reads at the Metal level.",
-"changed": false
-},
-"render_target_path_vulkan": {
-"name": "render_target_path_vulkan",
-"category": "GPU",
-"type": "string",
-"value": "",
-"defaultValue": "",
-"description": "Render target emulation path to use on Vulkan.\nUse: [any, fbo, fsi]\n fbo:\n  Host framebuffers and fixed-function blending and depth / stencil testing, copying between render targets when needed.\n  Lower accuracy (limited pixel format support).\n  Performance limited primarily by render target layout changes requiring copying, but generally higher.\n fsi:\n  Manual pixel packing, blending and depth / stencil testing, with free render target layout changes.\n  Requires a GPU supporting fragment shader interlock.\n  Highest accuracy (all pixel formats handled in software).\n  Performance limited primarily by overdraw.\n Any other value:\n  Choose what is considered the most optimal for the system (currently always FB because the FSI path is much slower now).",
-"changed": false
-},
-"vulkan_sparse_shared_memory": {
-"name": "vulkan_sparse_shared_memory",
-"category": "Vulkan",
-"type": "bool",
-"value": true,
-"defaultValue": true,
-"description": "Enable sparse binding for shared memory emulation. Disabling it increases video memory usage - a 512 MB buffer is created - but allows graphics debuggers that don't support sparse binding to work.",
-"changed": false
-},
-"moltenvk_disable_centroid_interpolation": {
-"name": "moltenvk_disable_centroid_interpolation",
-"category": "GPU",
-"type": "bool",
-"value": false,
-"defaultValue": false,
-"description": "Temporary G1 diagnostic: force all pixel shader interpolators to center (never centroid) sampling. Centroid interpolation only differs from center on partially-covered MSAA edge pixels; if the dark edge-line mesh disappears with this set, MoltenVK/Metal centroid handling at MSAA edge pixels is the source. Diagnostic use only - center sampling can cause texture bleeding at polygon edges the guest avoided via centroid.",
-"changed": false
-},
-"depth_only_fragment_shader": {
-"name": "depth_only_fragment_shader",
-"category": "GPU",
-"type": "bool",
-"value": false,
-"defaultValue": false,
-"description": "Attach a minimal empty fragment shader to depth/stencil-only guest pipelines instead of omitting the fragment stage entirely. Probe for Apple-GPU depth interpolation divergence between fragment-less (depth-only fast path) and full pipelines, which breaks EQUAL-class depth tests of Z-prepassed geometry (fix-apple-gpu-raster-cracks).",
-"changed": false
-},
-"moltenvk_force_primitive_restart": {
-"name": "moltenvk_force_primitive_restart",
-"category": "GPU",
-"type": "bool",
-"value": true,
-"defaultValue": true,
-"description": "On MoltenVK, create strip/fan pipelines with primitiveRestartEnable forced on to match Metal's always-enabled primitive restart. Disable only for G1 diagnosis (A/B of the 681935cc3 force-on): MoltenVK will warn per strip pipeline, and some MoltenVK versions may fail pipeline creation (historically observed as a DOA5 round-load stall).",
-"changed": false
-},
-"vulkan_pipeline_creation_threads": {
-"name": "vulkan_pipeline_creation_threads",
-"category": "Vulkan",
-"type": "int",
-"value": -1,
-"defaultValue": -1,
-"description": "Number of threads used for graphics pipeline creation. -1 to calculate automatically (75% of logical CPU cores), a positive number to specify the number of threads explicitly (up to the number of logical CPU cores), 0 to disable multithreaded pipeline creation.",
-"changed": false
-},
-"depth_bias_extra": {
-"name": "depth_bias_extra",
-"category": "GPU",
-"type": "float",
-"value": 0.0,
-"defaultValue": 0.0,
-"description": "Extra host depth bias constant factor (in minimal-resolvable-depth units, i.e. Vulkan depthBiasConstantFactor) added to every guest draw with a depth attachment on the host render target path. Biasing fragment depth slightly towards the viewer (positive, with the Xbox 360's inverted depth range) makes GREATER_EQUAL depth tests of multi-pass geometry robust against sub-24-bit fixed-function depth interpolation differences between the passes' pipelines - on Apple GPUs these differences otherwise produce dark triangle-edge lines (the cross-title \"wireframe mesh\"). 16 = about two 20e4 depth ULPs.",
-"changed": false
-},
-"moltenvk_skip_rectangle_draws": {
-"name": "moltenvk_skip_rectangle_draws",
-"category": "GPU",
-"type": "bool",
-"value": false,
-"defaultValue": false,
-"description": "Temporary G1 diagnostic: skip all draws that use the rectangle-list-as-triangle-strip vertex shader expansion (the geometry-shader-less MoltenVK path). If the wireframe overlay disappears while this is set, the rectangle expansion is the source. Breaks fullscreen passes / UI compositing while enabled - diagnostic use only.",
-"changed": false
-},
 "fullscreen": {
 "name": "fullscreen",
 "category": "Display",
@@ -2841,6 +2661,24 @@
 "value": "default",
 "defaultValue": "default",
 "description": "Host audio output device for game sound.\nUse: [default, <device name>]\n default: Use your Mac's current system default output device.\n <device name>: Use a specific audio output device by name.",
+"changed": false
+},
+"audio_surround_mode": {
+"name": "audio_surround_mode",
+"category": "APU",
+"type": "string",
+"value": "auto",
+"defaultValue": "auto",
+"description": "Surround sound output mode for CoreAudio on macOS.\nUse: [auto, stereo, pcm51, ac3]\n auto: Match the output device's speaker layout (5.1 LPCM on surround HDMI/USB devices, stereo otherwise).\n stereo: Always fold 5.1 game audio down to 2.0 stereo.\n pcm51: Output discrete 5.1 uncompressed LPCM over HDMI/eARC or multichannel USB audio interfaces.\n ac3: Real-time Dolby Digital 5.1 (AC-3 over IEC 61937) bitstream passthrough for optical S/PDIF, HDMI ARC, and compatible receivers.",
+"changed": false
+},
+"audio_channel_map": {
+"name": "audio_channel_map",
+"category": "APU",
+"type": "string",
+"value": "auto",
+"defaultValue": "auto",
+"description": "Optional custom 5.1 speaker-to-CoreAudio output channel map on macOS.\nUse: [auto, <FL,FR,C,LFE,BL,BR>]\n auto: Route channels automatically from the device's speaker layout.\n <FL,FR,C,LFE,BL,BR>: Six comma-separated 1-based CoreAudio hardware output channel numbers (0 mutes that speaker), e.g. \"1,2,3,4,5,6\" or \"3,4,5,6,7,8\".",
 "changed": false
 },
 "mic_input_device": {

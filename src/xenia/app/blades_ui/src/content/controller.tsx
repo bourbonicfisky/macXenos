@@ -12,7 +12,6 @@ import {
   type Option
 } from "../ui/settings-controls";
 import { Aside, PaneAction } from "./parts";
-import { rendererShown } from "./visibility";
 import { ControllerMap } from "../ui/controller-map";
 import { formatPercent, t, type MessageKey } from "../i18n";
 
@@ -210,7 +209,7 @@ function HotkeyChart({ inGame }: { inGame: boolean }) {
   const hotkeys = state.hotkeys
     .filter((h) => h.inGame === inGame)
     .map((h) => ({ ...h, ...parseHotkey(h.label) }))
-    .filter((h) => !h.vulkanOnly || rendererShown(state, "vulkan"));
+    .filter((h) => !h.vulkanOnly);
   return (
     <div className="grid">
       {inGame && !listening ? (
@@ -239,7 +238,6 @@ function HotkeyChart({ inGame }: { inGame: boolean }) {
             </span>
             <span className="hotkey-action min-w-0 flex-1">
               {hotkey.action}
-              {hotkey.vulkanOnly ? <span className="pref-tag">{t("controller.vulkanOnly")}</span> : null}
             </span>
             <button
               type="button"

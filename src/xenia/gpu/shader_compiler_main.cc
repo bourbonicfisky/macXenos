@@ -12,7 +12,9 @@
 #include <string>
 #include <utility>
 
+#if XE_GPU_VULKAN
 #include "third_party/glslang/SPIRV/disassemble.h"
+#endif  // XE_GPU_VULKAN
 #include "xenia/base/assert.h"
 #include "xenia/base/console_app_main.h"
 #include "xenia/base/cvar.h"
@@ -22,9 +24,13 @@
 #include "xenia/base/string_buffer.h"
 #include "xenia/gpu/dxbc_shader_translator.h"
 #include "xenia/gpu/shader_translator.h"
+#if XE_GPU_VULKAN
 #include "xenia/gpu/spirv_shader_translator.h"
+#endif  // XE_GPU_VULKAN
 #include "xenia/gpu/xenos.h"
+#if XE_GPU_VULKAN
 #include "xenia/ui/vulkan/spirv_tools_context.h"
+#endif  // XE_GPU_VULKAN
 
 // For D3DDisassemble:
 #if XE_PLATFORM_WIN32
@@ -117,14 +123,17 @@ int shader_compiler_main(const std::vector<std::string>& args) {
   shader->AnalyzeUcode(ucode_disasm_buffer);
 
   std::unique_ptr<ShaderTranslator> translator;
+#if XE_GPU_VULKAN
   SpirvShaderTranslator::Features spirv_features(true);
   if (cvars::shader_output_type == "spirv" ||
       cvars::shader_output_type == "spirvtext") {
     translator = std::make_unique<SpirvShaderTranslator>(
         spirv_features, true, true,
         cvars::shader_output_pixel_shader_interlock);
-  } else if (cvars::shader_output_type == "dxbc" ||
-             cvars::shader_output_type == "dxbctext") {
+  } else
+#endif  // XE_GPU_VULKAN
+  if (cvars::shader_output_type == "dxbc" ||
+      cvars::shader_output_type == "dxbctext") {
     translator = std::make_unique<DxbcShaderTranslator>(
         ui::GraphicsProvider::GpuVendorID(0),
         cvars::shader_output_bindless_resources,
@@ -186,6 +195,7 @@ int shader_compiler_main(const std::vector<std::string>& args) {
   const void* source_data = translation->translated_binary().data();
   size_t source_data_size = translation->translated_binary().size();
 
+#if XE_GPU_VULKAN
   std::string spirv_disasm;
   if (cvars::shader_output_type == "spirvtext") {
     std::ostringstream spirv_disasm_stream;
@@ -211,6 +221,7 @@ int shader_compiler_main(const std::vector<std::string>& args) {
     source_data = spirv_disasm.c_str();
     source_data_size = spirv_disasm.size();
   }
+#endif  // XE_GPU_VULKAN
 #if XE_PLATFORM_WIN32
   ID3DBlob* dxbc_disasm_blob = nullptr;
   if (cvars::shader_output_type == "dxbctext") {

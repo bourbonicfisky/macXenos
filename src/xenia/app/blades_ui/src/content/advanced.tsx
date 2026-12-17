@@ -24,7 +24,6 @@ const CATEGORY: Record<string, { label: string; glyph: GlyphName }> = {
   GPU: { label: "GPU", glyph: "monitor" },
   Display: { get label() { return t("advanced.display"); }, glyph: "eye" },
   Video: { get label() { return t("advanced.video"); }, glyph: "resolution" },
-  Vulkan: { label: "Vulkan", glyph: "layers" },
   CPU: { label: "CPU", glyph: "chip" },
   a64: { get label() { return t("advanced.cpuCodeAppleSilicon"); }, glyph: "chip" },
   x64: { get label() { return t("advanced.cpuCodeIntel"); }, glyph: "chip" },

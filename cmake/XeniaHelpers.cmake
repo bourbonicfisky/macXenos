@@ -8,7 +8,7 @@ set(XE_PLATFORM_SUFFIXES
   _win _linux _posix _gnulinux _x11 _gtk _android _mac _amd64 _x64 _arm64
 )
 
-# xe_platform_sources(target base_path [RECURSIVE])
+# xe_platform_sources(target base_path [RECURSIVE] [EXCLUDE regex...])
 #
 # Adds platform-filtered source files to a target.
 # Globs *.h, *.cc, *.cpp, *.c, *.inc from base_path.
@@ -16,7 +16,8 @@ set(XE_PLATFORM_SUFFIXES
 # Always excludes *_main.cc and *_test.cc.
 function(xe_platform_sources target base_path)
   set(options RECURSIVE)
-  cmake_parse_arguments(ARG "${options}" "" "" ${ARGN})
+  set(multiValueArgs EXCLUDE)
+  cmake_parse_arguments(ARG "${options}" "" "${multiValueArgs}" ${ARGN})
 
   if(ARG_RECURSIVE)
     set(glob_mode GLOB_RECURSE)
@@ -43,6 +44,18 @@ function(xe_platform_sources target base_path)
     # Exclude *_main.cc, *_test.cc, and *_demo.cc
     if(_name_we MATCHES "_main$" OR _name_we MATCHES "_test$" OR _name_we MATCHES "_demo$")
       list(APPEND _excluded ${src})
+      continue()
+    endif()
+    # Exclude caller-requested filename patterns
+    set(_matched_exclude FALSE)
+    foreach(pattern ${ARG_EXCLUDE})
+      if(_name_we MATCHES "${pattern}")
+        list(APPEND _excluded ${src})
+        set(_matched_exclude TRUE)
+        break()
+      endif()
+    endforeach()
+    if(_matched_exclude)
       continue()
     endif()
     # Exclude all platform suffixes

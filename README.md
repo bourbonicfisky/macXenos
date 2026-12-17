@@ -54,8 +54,9 @@ macXenos.
   Early experimental releases include **MetalFX frame generation** and **texture
   upscaling**.
 
-The older Vulkan renderer (through MoltenVK) is kept for developers to compare
-against; use Metal.
+The older Vulkan renderer (through MoltenVK) is no longer shipped in release
+builds, and stays in the tree as an opt-in CMake build option
+(`-DXENIA_GPU_VULKAN=ON`) for developers comparing against Metal.
 
 ### Only in macXenos
 

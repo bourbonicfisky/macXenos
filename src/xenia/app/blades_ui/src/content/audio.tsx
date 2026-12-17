@@ -4,9 +4,9 @@ import { NextLaunchNote, Options, Slider, Toggle, Value, type Option } from "../
 import { Aside } from "./parts";
 import { t } from "../i18n";
 
-// "any" plays through SDL on a Mac, so it reads as the Mac's output.
+// "any" uses native CoreAudio on macOS, so it reads as the Mac's output.
 const OUTPUTS: Option[] = [
-  { value: "sdl", get label() { return t("audio.yourMac"); }, get short() { return t("audio.yourMac"); }, recommended: true },
+  { value: "any", get label() { return t("audio.yourMac"); }, get short() { return t("audio.yourMac"); }, recommended: true },
   { value: "nop", get label() { return t("home.gameFolders.none"); }, get short() { return t("home.gameFolders.none"); } }
 ];
 
@@ -70,6 +70,175 @@ const DECODERS: Option[] = [
   { value: "fake", get label() { return t("audio.silent"); }, get short() { return t("audio.silent"); } }
 ];
 
+const SURROUND_MODES: Option[] = [
+  { value: "auto", get label() { return t("controller.automatic"); }, get short() { return t("controller.automatic"); }, recommended: true },
+  { value: "stereo", get label() { return t("audio.surround.stereo"); }, get short() { return t("audio.surround.stereo"); } },
+  { value: "pcm51", get label() { return t("audio.surround.pcm51"); }, get short() { return t("audio.surround.pcm51"); } },
+  { value: "ac3", get label() { return t("audio.surround.ac3"); }, get short() { return t("audio.surround.ac3"); } }
+];
+
+const SPEAKER_SLOTS = [
+  { index: 0, key: "audio.channelMap.fl" as const },
+  { index: 1, key: "audio.channelMap.fr" as const },
+  { index: 2, key: "audio.channelMap.c" as const },
+  { index: 3, key: "audio.channelMap.lfe" as const },
+  { index: 4, key: "audio.channelMap.bl" as const },
+  { index: 5, key: "audio.channelMap.br" as const }
+];
+
+function parseChannelMap(raw: string): number[] | null {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || trimmed === "auto" || trimmed === "default" || trimmed === "off") {
+    return null;
+  }
+  const parts = trimmed.split(",").map((s) => Number.parseInt(s.trim(), 10));
+  if (parts.length !== 6 || parts.some((n) => !Number.isFinite(n) || n < 0 || n > 256)) {
+    return null;
+  }
+  return parts;
+}
+
+function defaultChannelMapFor(channels: number): number[] {
+  if (channels >= 6) return [1, 2, 3, 4, 5, 6];
+  if (channels >= 4) return [1, 2, 0, 0, 3, 4];
+  return [1, Math.min(2, Math.max(1, channels)), 0, 0, 0, 0];
+}
+
+function formatOutputChannel(ch: number, names?: string[]): string {
+  if (ch <= 0) return t("common.off");
+  const customName = names?.[ch - 1]?.trim();
+  const base = t("audio.microphone.channelNumber", { number: ch });
+  return customName ? `${ch} · ${customName}` : base;
+}
+
+function ChannelMapControls({
+  raw,
+  device,
+  activeSpeaker
+}: {
+  raw: string;
+  device?: NativeState["audioOutputs"][number];
+  activeSpeaker: number;
+}) {
+  const hwChannels = Math.max(2, Math.min(device?.channels ?? 2, 64));
+  const parsed = parseChannelMap(raw);
+  const isCustom = parsed !== null;
+  const mapping = parsed ?? defaultChannelMapFor(hwChannels);
+
+  const commit = (next: number[]) => {
+    send({ op: "set", name: "audio_channel_map", value: next.join(",") });
+  };
+
+  const stepSlot = (slot: number, delta: number) => {
+    const next = [...mapping];
+    const span = hwChannels + 1; // 0 (Off) .. hwChannels
+    next[slot] = (next[slot] + delta + span) % span;
+    commit(next);
+  };
+
+  return (
+    <>
+      <p className="pref-group">{t("audio.channelMap")}</p>
+      <div className="flex flex-wrap gap-[0.5em]" role="radiogroup" aria-label={t("audio.channelMap")}>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={!isCustom}
+          className="pref-option rounded-row inline-flex min-h-[2.2em] cursor-pointer items-center px-[0.85em]"
+          onClick={() => send({ op: "set", name: "audio_channel_map", value: "auto" })}
+        >
+          {t("controller.automatic")}
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={isCustom}
+          className="pref-option rounded-row inline-flex min-h-[2.2em] cursor-pointer items-center px-[0.85em]"
+          onClick={() => {
+            if (!isCustom) {
+              commit(defaultChannelMapFor(hwChannels));
+            }
+          }}
+        >
+          {t("audio.channelMap.custom")}
+        </button>
+      </div>
+      {isCustom ? (
+        <>
+          <Aside>{t("audio.channelMap.detail")}</Aside>
+          <div className="mt-[0.5em] flex flex-col gap-[0.4em]">
+            {SPEAKER_SLOTS.map(({ index, key }) => {
+              const label = t(key);
+              const ch = mapping[index];
+              const chLabel = formatOutputChannel(ch, device?.channelNames);
+              const isPlaying = activeSpeaker === index;
+              return (
+                <div
+                  key={key}
+                  className={`flex items-center justify-between gap-[0.6em] rounded-[0.35em] px-[0.35em] py-[0.15em] ${
+                    isPlaying ? "bg-white/15 font-semibold" : ""
+                  }`}
+                >
+                  <span className="text-[0.95em] opacity-90">
+                    {isPlaying ? "● " : ""}
+                    {label}
+                  </span>
+                  <div className="flex items-center gap-[0.35em]">
+                    <button
+                      type="button"
+                      className="pref-option rounded-row inline-flex min-h-[2em] min-w-[2em] cursor-pointer items-center justify-center px-[0.5em]"
+                      aria-label={`${label} −`}
+                      onClick={() => stepSlot(index, -1)}
+                    >
+                      −
+                    </button>
+                    <span className="min-w-[8.5em] text-center text-[0.9em]">{chLabel}</span>
+                    <button
+                      type="button"
+                      className="pref-option rounded-row inline-flex min-h-[2em] min-w-[2em] cursor-pointer items-center justify-center px-[0.5em]"
+                      aria-label={`${label} +`}
+                      onClick={() => stepSlot(index, 1)}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function SpeakerTestControl({
+  speakerTest
+}: {
+  speakerTest?: NativeState["speakerTest"];
+}) {
+  const running = Boolean(speakerTest?.running);
+  const channel = running ? (speakerTest?.channel ?? -1) : -1;
+  const activeSlot = SPEAKER_SLOTS.find((s) => s.index === channel);
+  return (
+    <div className="mt-[0.65em] flex flex-wrap items-center gap-[0.65em]">
+      <button
+        type="button"
+        className="pref-option rounded-row inline-flex min-h-[2.2em] cursor-pointer items-center px-[0.9em]"
+        aria-pressed={running}
+        onClick={() => send({ op: "speakerTest", action: running ? "stop" : "start" })}
+      >
+        {running ? t("audio.speakerTest.stop") : t("audio.speakerTest.start")}
+      </button>
+      {running && activeSlot ? (
+        <span className="text-[0.9em] opacity-90">
+          {t("audio.speakerTest.playing", { speaker: t(activeSlot.key) })}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 function OutputDeviceStatus({ current, state }: { current: string; state: NativeState }) {
   const lower = current.toLowerCase();
   if (lower === "" || lower === "default") {
@@ -82,6 +251,19 @@ function OutputDeviceStatus({ current, state }: { current: string; state: Native
   const present = state.audioOutputs.some((d) => d.name.toLowerCase() === lower);
   if (!present) {
     return <Aside>{t("audio.output.disconnected")}</Aside>;
+  }
+  return null;
+}
+
+function SurroundStatus({ mode, device }: { mode: string; device?: NativeState["audioOutputs"][number] }) {
+  if (mode === "ac3") {
+    if (device && device.supportsPassthrough === false) {
+      return <Aside>{t("audio.surround.ac3Unsupported")}</Aside>;
+    }
+    return <Aside>{t("audio.surround.ac3Note")}</Aside>;
+  }
+  if (mode === "pcm51" && device && (device.channels ?? 2) < 6) {
+    return <Aside>{t("audio.surround.pcm51Unsupported")}</Aside>;
   }
   return null;
 }
@@ -111,7 +293,7 @@ function MicrophoneStatus({ current, state }: { current: string; state: NativeSt
 }
 
 export function audio(state: NativeState): BladeDef {
-  const output = String(state.cvars.apu?.value ?? "any") === "nop" ? "nop" : "sdl";
+  const output = String(state.cvars.apu?.value ?? "any") === "nop" ? "nop" : "any";
   const outputDevRaw = String(state.cvars.audio_output_device?.value ?? "default");
   const outputDevLower = outputDevRaw.toLowerCase();
   const outputDevCurrent =
@@ -127,6 +309,20 @@ export function audio(state: NativeState): BladeDef {
     outputDevOptions.push({ value: outputDevCurrent, label: outputDevCurrent, short: outputDevCurrent });
   }
   const defaultOutputDev = state.audioOutputs.find((d) => d.isDefault) ?? state.audioOutputs[0];
+  const activeOutputDev =
+    outputDevCurrent === "default"
+      ? defaultOutputDev
+      : (state.audioOutputs.find((d) => d.name.toLowerCase() === outputDevLower) ?? defaultOutputDev);
+  const surroundRaw = String(state.cvars.audio_surround_mode?.value ?? "auto").toLowerCase();
+  const surroundCurrent =
+    surroundRaw === "stereo" || surroundRaw === "pcm51" || surroundRaw === "ac3"
+      ? surroundRaw
+      : "auto";
+  const channelMapRaw = String(state.cvars.audio_channel_map?.value ?? "auto");
+  const showChannelMap =
+    surroundCurrent !== "stereo" &&
+    surroundCurrent !== "ac3" &&
+    ((activeOutputDev?.channels ?? 2) > 2 || parseChannelMap(channelMapRaw) !== null);
   const outputRowValue =
     output === "nop"
       ? t("home.gameFolders.none")
@@ -257,9 +453,25 @@ export function audio(state: NativeState): BladeDef {
                   current={outputDevCurrent}
                 />
                 <OutputDeviceStatus current={outputDevCurrent} state={state} />
+                <p className="pref-group">{t("audio.surround")}</p>
+                <Options
+                  name="audio_surround_mode"
+                  title={t("audio.surround")}
+                  options={SURROUND_MODES}
+                  current={surroundCurrent}
+                />
+                <SurroundStatus mode={surroundCurrent} device={activeOutputDev} />
+                {showChannelMap ? (
+                  <ChannelMapControls
+                    raw={channelMapRaw}
+                    device={activeOutputDev}
+                    activeSpeaker={state.speakerTest?.running ? state.speakerTest.channel : -1}
+                  />
+                ) : null}
+                <SpeakerTestControl speakerTest={state.speakerTest} />
               </>
             ) : null}
-            <NextLaunchNote names={["apu", "audio_output_device"]} />
+            <NextLaunchNote names={["apu"]} />
           </>
         )
       },

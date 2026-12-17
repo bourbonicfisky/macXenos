@@ -53,7 +53,9 @@
 #include "xenia/emulator.h"
 #include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/graphics_system.h"
+#if XE_GPU_VULKAN
 #include "xenia/gpu/vulkan/vulkan_graphics_system.h"
+#endif  // XE_GPU_VULKAN
 #if XE_GPU_METAL
 #include "xenia/gpu/metal/metal_graphics_system.h"
 #endif  // XE_GPU_METAL
@@ -1205,9 +1207,11 @@ uint32_t EmulatorWindow::ActiveRendererMask() const {
   if (!graphics_system) {
     return 0;
   }
+#if XE_GPU_VULKAN
   if (dynamic_cast<gpu::vulkan::VulkanGraphicsSystem*>(graphics_system)) {
     return kRendererVulkan;
   }
+#endif  // XE_GPU_VULKAN
 #if XE_GPU_METAL
   if (dynamic_cast<gpu::metal::MetalGraphicsSystem*>(graphics_system)) {
     return kRendererMetal;

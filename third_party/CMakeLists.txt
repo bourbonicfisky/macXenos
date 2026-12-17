@@ -130,19 +130,21 @@ add_library(fmt STATIC
 target_include_directories(fmt PUBLIC fmt/include)
 
 # ==============================================================================
-# glslang-spirv (needed by the Vulkan/SPIR-V backend, including macOS+MoltenVK)
+# glslang-spirv (needed only when the Vulkan/SPIR-V backend is enabled)
 # ==============================================================================
-file(GLOB _glslang_spirv_cpp "glslang/SPIRV/*.cpp")
-file(GLOB _glslang_spirv_h "glslang/SPIRV/*.h")
-file(GLOB _glslang_spirv_hpp "glslang/SPIRV/*.hpp11")
-list(FILTER _glslang_spirv_cpp EXCLUDE REGEX "GlslangToSpv\\.cpp$")
-add_library(glslang-spirv STATIC
-  ${_glslang_spirv_cpp}
-  ${_glslang_spirv_h}
-  ${_glslang_spirv_hpp}
-  glslang/glslang/Include/visibility.h
-)
-target_include_directories(glslang-spirv PUBLIC glslang)
+if(XENIA_GPU_VULKAN)
+  file(GLOB _glslang_spirv_cpp "glslang/SPIRV/*.cpp")
+  file(GLOB _glslang_spirv_h "glslang/SPIRV/*.h")
+  file(GLOB _glslang_spirv_hpp "glslang/SPIRV/*.hpp11")
+  list(FILTER _glslang_spirv_cpp EXCLUDE REGEX "GlslangToSpv\\.cpp$")
+  add_library(glslang-spirv STATIC
+    ${_glslang_spirv_cpp}
+    ${_glslang_spirv_h}
+    ${_glslang_spirv_hpp}
+    glslang/glslang/Include/visibility.h
+  )
+  target_include_directories(glslang-spirv PUBLIC glslang)
+endif()
 
 # ==============================================================================
 # imgui
@@ -542,11 +544,20 @@ ffmpeg_common(libavutil)
 
 # --- libavcodec ---
 add_library(libavcodec STATIC
+  FFmpeg/libavcodec/ac3.c
+  FFmpeg/libavcodec/ac3_channel_layout_tab.c
   FFmpeg/libavcodec/ac3_parser.c
+  FFmpeg/libavcodec/ac3dsp.c
+  FFmpeg/libavcodec/ac3enc.c
+  FFmpeg/libavcodec/ac3enc_float.c
+  FFmpeg/libavcodec/ac3tab.c
   FFmpeg/libavcodec/adts_parser.c
   FFmpeg/libavcodec/allcodecs.c
+  FFmpeg/libavcodec/audiodsp.c
   FFmpeg/libavcodec/avcodec.c
   FFmpeg/libavcodec/avdct.c
+  FFmpeg/libavcodec/kbdwin.c
+  FFmpeg/libavcodec/me_cmp.c
   FFmpeg/libavcodec/packet.c
   FFmpeg/libavcodec/bitstream.c
   FFmpeg/libavcodec/bitstream_filters.c
@@ -625,11 +636,15 @@ endif()
 if(XE_TARGET_AARCH64)
   if(XE_HAS_GAS_ASM)
     target_sources(libavcodec PRIVATE
+      FFmpeg/libavcodec/aarch64/ac3dsp_init_aarch64.c
       FFmpeg/libavcodec/aarch64/idctdsp_init_aarch64.c
+      FFmpeg/libavcodec/aarch64/me_cmp_init_aarch64.c
       FFmpeg/libavcodec/aarch64/mpegaudiodsp_init.c
     )
     xe_add_gas_sources(libavcodec
+      FFmpeg/libavcodec/aarch64/ac3dsp_neon.S
       FFmpeg/libavcodec/aarch64/idctdsp_neon.S
+      FFmpeg/libavcodec/aarch64/me_cmp_neon.S
       FFmpeg/libavcodec/aarch64/mpegaudiodsp_neon.S
       FFmpeg/libavcodec/aarch64/simple_idct_neon.S
     )

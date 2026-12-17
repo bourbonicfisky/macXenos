@@ -22,6 +22,27 @@ DEFINE_string(
     " <device name>: Use a specific audio output device by name.",
     "APU");
 DEFINE_string(
+    audio_surround_mode, "auto",
+    "Surround sound output mode for CoreAudio on macOS.\n"
+    "Use: [auto, stereo, pcm51, ac3]\n"
+    " auto: Match the output device's speaker layout (5.1 LPCM on surround "
+    "HDMI/USB devices, stereo otherwise).\n"
+    " stereo: Always fold 5.1 game audio down to 2.0 stereo.\n"
+    " pcm51: Output discrete 5.1 uncompressed LPCM over HDMI/eARC or "
+    "multichannel USB audio interfaces.\n"
+    " ac3: Real-time Dolby Digital 5.1 (AC-3 over IEC 61937) bitstream "
+    "passthrough for optical S/PDIF, HDMI ARC, and compatible receivers.",
+    "APU");
+DEFINE_string(
+    audio_channel_map, "auto",
+    "Optional custom 5.1 speaker-to-CoreAudio output channel map on macOS.\n"
+    "Use: [auto, <FL,FR,C,LFE,BL,BR>]\n"
+    " auto: Route channels automatically from the device's speaker layout.\n"
+    " <FL,FR,C,LFE,BL,BR>: Six comma-separated 1-based CoreAudio hardware "
+    "output channel numbers (0 mutes that speaker), e.g. \"1,2,3,4,5,6\" or "
+    "\"3,4,5,6,7,8\".",
+    "APU");
+DEFINE_string(
     mic_input_device, "auto",
     "Host audio input device for USB microphone games (e.g. Rock Band, Guitar "
     "Hero).\n"

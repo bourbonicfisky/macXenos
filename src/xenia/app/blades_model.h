@@ -141,6 +141,8 @@ class BladesModel {
   std::string last_audio_outputs_;
   std::string last_audio_inputs_;
   std::string last_kinect_;
+  bool last_speaker_test_running_ = false;
+  int last_speaker_test_channel_ = -1;
   std::chrono::steady_clock::time_point last_kinect_probe_{};
   std::function<void()> deferred_;
 };

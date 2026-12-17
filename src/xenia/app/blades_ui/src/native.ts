@@ -137,6 +137,10 @@ export type MusicPlayer = {
 export type AudioOutput = {
   name: string;
   isDefault: boolean;
+  channels?: number;
+  isSurround?: boolean;
+  supportsPassthrough?: boolean;
+  channelNames?: string[];
 };
 
 export type AudioInput = {
@@ -261,6 +265,7 @@ export type NativeState = {
   musicPlayer: MusicPlayer;
   audioOutputs: AudioOutput[];
   audioInputs: AudioInput[];
+  speakerTest?: { running: boolean; channel: number };
   kinect: KinectStatus;
   profiles: Profile[];
   dashSounds: DashSounds;
@@ -292,6 +297,7 @@ export type NativeMessage =
   | { op: "action"; id: string; value?: number }
   | { op: "sound"; file: string; gain: number }
   | { op: "dashSounds"; action: "download" | "decline" }
+  | { op: "speakerTest"; action: "start" | "stop" }
   | { op: "updateOffer"; schedule: "launch" | "weekly" | "monthly" | "never" }
   | { op: "gamerPicturesDownload" }
   | { op: "gamerPicturesReveal" }

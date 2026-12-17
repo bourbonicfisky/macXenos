@@ -51,6 +51,7 @@
     },
     {
       "name": "MoltenVK",
+      "optional": "vulkan",
       "license": "Apache-2.0",
       "url": "https://github.com/KhronosGroup/MoltenVK",
       "libs": ["libMoltenVK.dylib"],
@@ -58,6 +59,7 @@
     },
     {
       "name": "Vulkan Loader",
+      "optional": "vulkan",
       "license": "Apache-2.0",
       "url": "https://github.com/KhronosGroup/Vulkan-Loader",
       "libs": ["libvulkan.1.dylib"],
@@ -89,6 +91,7 @@
     },
     {
       "name": "glslang",
+      "optional": "vulkan",
       "license": "BSD-3-Clause and others",
       "url": "https://github.com/KhronosGroup/glslang",
       "libs": ["libglslang-spirv.a"],
@@ -294,12 +297,14 @@
     },
     {
       "name": "Vulkan Headers",
+      "optional": "vulkan",
       "license": "Apache-2.0 OR MIT",
       "url": "https://github.com/KhronosGroup/Vulkan-Headers",
       "files": [{ "path": "third_party/Vulkan-Headers/LICENSE.md" }]
     },
     {
       "name": "Vulkan Memory Allocator",
+      "optional": "vulkan",
       "license": "MIT",
       "url": "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator",
       "files": [{ "path": "third_party/VulkanMemoryAllocator/LICENSE.txt" }]

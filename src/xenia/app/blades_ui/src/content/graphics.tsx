@@ -21,13 +21,6 @@ import {
 } from "../ui/console-controls";
 import { rendererShown } from "./visibility";
 
-const RENDERERS: Option[] = [
-  { value: "metal", label: "Metal", short: "Metal", recommended: true },
-  { value: "vulkan", label: "Vulkan (MoltenVK)", short: "Vulkan" }
-];
-
-// The emulated console's refresh: VSync on is 60 Hz, the beat games pace
-// themselves to; off fires it as fast as it can (graphics_system.cc).
 const REFRESH: Option[] = [
   { value: true, get label() { return t("graphics.60Hz"); }, get short() { return t("graphics.60Hz"); }, recommended: true },
   { value: false, get label() { return t("graphics.unlocked"); }, get short() { return t("graphics.unlocked"); } }
@@ -49,15 +42,6 @@ const UPSCALER_LABELS: Record<string, Option> = {
   fsr: { value: "fsr", label: "AMD FSR 1.0", short: "FSR" },
   metalfx: { value: "metalfx", label: "Apple MetalFX", short: "MetalFX", recommended: true }
 };
-
-const ANISOTROPY: Option[] = [
-  { value: -1, get label() { return t("graphics.asTheGameAsks"); }, get short() { return t("graphics.game"); } },
-  { value: 0, get label() { return t("graphics.qos.off"); }, get short() { return t("graphics.qos.off"); } },
-  { value: 2, label: "2x", short: "2x" },
-  { value: 3, label: "4x", short: "4x" },
-  { value: 4, label: "8x", short: "8x" },
-  { value: 5, label: "16x", short: "16x" }
-];
 
 const WINDOW_SIZING: Option[] = [
   { value: "scaled", get label() { return t("graphics.gameSize"); }, get short() { return t("graphics.gameSize"); } },
@@ -89,8 +73,6 @@ export function graphics(state: NativeState): BladeDef {
   const antialiasing =
     antialiasingValue === "fxaa" || antialiasingValue === "fxaa_extreme" ? antialiasingValue : "none";
   const upscalers = state.upscalers.map((id) => UPSCALER_LABELS[id]).filter(Boolean);
-  // "any" picks Metal on a Mac, so it reads as Metal.
-  const renderer = String(state.cvars.gpu?.value ?? "any") === "vulkan" ? "vulkan" : "metal";
   const vsync = state.cvars.vsync?.value !== false;
   const limit = Number(state.cvars.framerate_limit?.value ?? 0);
   const limitUncapped = state.cvars.limit_uncapped_games?.value === true;
@@ -108,20 +90,6 @@ export function graphics(state: NativeState): BladeDef {
   const scaleY = Number(state.cvars.draw_resolution_scale_y?.value ?? 1);
 
   const menu: MenuItem[] = [
-    {
-      id: "renderer",
-      label: t("graphics.renderer"),
-      glyph: "monitor",
-      value: <Value name="gpu" options={RENDERERS} current={renderer} />,
-      heading: t("graphics.renderer"),
-      detail: (
-        <>
-          <p>{t("graphics.renderer.detail")}</p>
-          <Options name="gpu" title={t("graphics.renderer")} options={RENDERERS} current={renderer} />
-          <NextLaunchNote names={["gpu"]} />
-        </>
-      )
-    },
     {
       id: "refresh",
       label: t("graphics.refreshRate"),
@@ -362,23 +330,6 @@ export function graphics(state: NativeState): BladeDef {
     }
   ];
 
-  if (rendererShown(state, "vulkan")) {
-    menu.push({
-      id: "filtering",
-      label: t("graphics.textureFiltering"),
-      glyph: "layers",
-      value: <Value name="anisotropic_override" options={ANISOTROPY} />,
-      heading: t("graphics.textureFilteringVulkanOnly"),
-      detail: (
-        <>
-          <p>{t("graphics.filtering.detail")}</p>
-          <Options name="anisotropic_override" title={t("graphics.textureFiltering")} options={ANISOTROPY} />
-          <NextLaunchNote names={["anisotropic_override"]} />
-        </>
-      )
-    });
-  }
-
   if (rendererShown(state, "metal")) {
     const unsetInputs: Option[] = [
       { value: "auto", label: t("graphics.unsetInputs.auto"), recommended: true },
@@ -466,12 +417,6 @@ export function graphics(state: NativeState): BladeDef {
             <Aside>{t("graphics.serialize.aside")}</Aside>
           </>
         ) : null}
-        {rendererShown(state, "vulkan") ? (
-          <>
-            <p className="pref-group">{t("graphics.vulkanRenderer")}</p>
-            <Check name="mvk_config_defaults" label={t("graphics.moltenVkDefaults")} />
-          </>
-        ) : null}
         <NextLaunchNote
           names={[
             "metal_msaa_clear_fold",
@@ -480,8 +425,7 @@ export function graphics(state: NativeState): BladeDef {
             "metal_raster_sync_skip",
             "metal_raster_mark_skip",
             "metal_fsr_half_precision",
-            "metal_memexport_raster_mode",
-            "mvk_config_defaults"
+            "metal_memexport_raster_mode"
           ]}
         />
         <ResetGroup
@@ -494,8 +438,7 @@ export function graphics(state: NativeState): BladeDef {
             "metal_raster_mark_skip",
             "metal_fsr_half_precision",
             "metal_memexport_raster_mode",
-            "metal_completion_wait_exports",
-            "mvk_config_defaults"
+            "metal_completion_wait_exports"
           ]}
         />
       </>

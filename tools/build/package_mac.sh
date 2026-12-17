@@ -10,7 +10,7 @@
 # Usage:
 #   tools/build/package_mac.sh [--config Release|Checked|Debug] [--notarize] [--adhoc]
 #                              [--version <str>] [--x86_64 <bin>] [--x86_64-libs <prefix>]
-#                              [--feed-url <url>] [--no-sparkle]
+#                              [--feed-url <url>] [--no-sparkle] [--with-vulkan]
 #
 #   --config       Build config to package (default: Release).
 #   --version      CFBundleShortVersionString. Default: from the tags of the
@@ -25,6 +25,8 @@
 #                  https://macxenos.com/appcast.xml). See sparkle_appcast.sh.
 #   --no-sparkle   Leave the updater out (no Sparkle.framework, no feed): the
 #                  app then has no Check for Updates and never looks.
+#   --with-vulkan  Bundle the optional Vulkan loader + MoltenVK runtime stack
+#                  (for dev comparator builds configured with -DXENIA_GPU_VULKAN=ON).
 #   --notarize     Submit to Apple notarytool + staple (default: OFF). Uses
 #                  APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID from .env.
 #   --adhoc        Sign ad-hoc instead of Developer ID (no .env identity required).
@@ -34,8 +36,7 @@
 #                  cannot be produced from an arm64-only Homebrew install.)
 #   --x86_64-libs <prefix>
 #                  Homebrew prefix holding the x86_64 libMoltenVK/libvulkan
-#                  (default: /usr/local). Only used with --x86_64; the bundled
-#                  dylibs are lipo'd so the fat executable has matching fat deps.
+#                  (default: /usr/local). Only used with --x86_64 --with-vulkan.
 #
 # Without --x86_64 the bundle is single-arch (whatever was built natively) — the
 # original behavior. codesign signs every slice of a fat binary in one pass.
@@ -55,6 +56,7 @@ X86_BIN=""
 X86_LIB_PREFIX="/usr/local"
 FEED_URL="https://macxenos.com/appcast.xml"
 WITH_SPARKLE=1
+WITH_VULKAN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --config) CONFIG="$2"; shift 2 ;;
@@ -65,6 +67,7 @@ while [[ $# -gt 0 ]]; do
     --x86_64-libs) X86_LIB_PREFIX="$2"; shift 2 ;;
     --feed-url) FEED_URL="$2"; shift 2 ;;
     --no-sparkle) WITH_SPARKLE=0; shift ;;
+    --with-vulkan) WITH_VULKAN=1; shift ;;
     *) echo "error: unknown arg '$1'" >&2; exit 2 ;;
   esac
 done
@@ -126,8 +129,10 @@ BUILD_VERSION="$(TZ=UTC git -C "${REPO_ROOT}" log -1 --format=%cd \
 # ===========================================================================
 log "Assembling ${APP_NAME}.app (config=${CONFIG}, commit=${COMMIT_SHORT})"
 rm -rf "${APP_DIR}"
-mkdir -p "${CONTENTS}/MacOS" "${CONTENTS}/Frameworks" \
-         "${CONTENTS}/Resources/vulkan/icd.d"
+mkdir -p "${CONTENTS}/MacOS" "${CONTENTS}/Frameworks" "${CONTENTS}/Resources"
+if [[ "${WITH_VULKAN}" -eq 1 ]]; then
+  mkdir -p "${CONTENTS}/Resources/vulkan/icd.d"
+fi
 
 # Drop every absolute LC_RPATH the dev build baked in (they point into this
 # checkout); the bundle resolves @rpath through ../Frameworks only. Done per
@@ -212,61 +217,64 @@ else
   log "Leaving out Sparkle (--no-sparkle): no app updates"
 fi
 
-# ===========================================================================
-# 2. Bundle the runtime Vulkan stack (the only non-system runtime dep)
-# ===========================================================================
-log "Bundling Vulkan loader + MoltenVK"
-# Resolve the real (symlink-dereferenced) dylibs the loader dlopens.
-resolve() { local p; for p in "$@"; do [[ -e "$p" ]] && { readlink -f "$p"; return 0; }; done; return 1; }
-# Apple Silicon Homebrew first: a Mac migrated from Intel can still hold a
-# stale x86_64-only Homebrew in /usr/local (the M1 Max had MoltenVK 1.2.0
-# from 2022 there, which beat 1.4.2 under /opt/homebrew).
-# The loader built by build_vulkan_loader_mac.sh comes first: Universal 2 at
-# the app's minimum macOS. Homebrew's bottle targets the macOS it was poured
-# on, which the deployment-target check below refuses when that is newer.
-VK_LOADER_SRC="$(resolve "${REPO_ROOT}/build/universal-deps/vulkan-loader/lib/libvulkan.1.dylib" \
-                         /opt/homebrew/lib/libvulkan.1.dylib /usr/local/lib/libvulkan.1.dylib)" \
-  || die "libvulkan.1.dylib not found (run tools/build/build_vulkan_loader_mac.sh)"
-MVK_SRC="$(resolve /opt/homebrew/lib/libMoltenVK.dylib /usr/local/lib/libMoltenVK.dylib)" \
-  || die "libMoltenVK.dylib not found (install molten-vk via Homebrew)"
-for src in "${VK_LOADER_SRC}" "${MVK_SRC}"; do
-  lipo -archs "${src}" | grep -qw arm64 \
-    || die "${src} has no arm64 slice (got: $(lipo -archs "${src}")); install the Apple Silicon Homebrew package"
-done
-
-cp "${VK_LOADER_SRC}" "${CONTENTS}/Frameworks/libvulkan.1.dylib"
-cp "${MVK_SRC}"       "${CONTENTS}/Frameworks/libMoltenVK.dylib"
-chmod u+w "${CONTENTS}/Frameworks/"*.dylib
-
-# For a Universal 2 bundle the bundled dylibs must also carry both slices, or
-# the x86_64 executable slice will fail to load them. lipo in the x86_64 build
-# of each dylib from --x86_64-libs (skip any that is already fat).
-if [[ "${UNIVERSAL}" -eq 1 ]]; then
-  universalize_dylib() {
-    local name="$1" dst="${CONTENTS}/Frameworks/$1"
-    if lipo -archs "${dst}" | grep -qw x86_64; then
-      log "  ${name}: already universal ($(lipo -archs "${dst}"))"; return 0
-    fi
-    local x86src
-    x86src="$(resolve "${X86_LIB_PREFIX}/lib/${name}")" \
-      || die "x86_64 ${name} not found under ${X86_LIB_PREFIX}/lib (need it to build a fat bundle; set --x86_64-libs)"
-    lipo -archs "${x86src}" | grep -qw x86_64 \
-      || die "${x86src} is not x86_64 (got: $(lipo -archs "${x86src}"))"
-    lipo -create "${dst}" "${x86src}" -output "${dst}"
-    log "  ${name}: lipo'd → $(lipo -archs "${dst}")"
-  }
-  log "Universal 2: making bundled dylibs fat (x86_64 libs from ${X86_LIB_PREFIX})"
-  universalize_dylib libvulkan.1.dylib
-  universalize_dylib libMoltenVK.dylib
-fi
-
-# Self-referential install names; loader resolves them via the bundle layout
-# (OpenVulkanLoaderMac looks in ../Frameworks and ../Resources/vulkan/icd.d).
-install_name_tool -id "@rpath/libvulkan.1.dylib"  "${CONTENTS}/Frameworks/libvulkan.1.dylib"
-install_name_tool -id "@rpath/libMoltenVK.dylib"  "${CONTENTS}/Frameworks/libMoltenVK.dylib"
 # Ensure the executable can resolve @rpath against its bundled Frameworks.
 install_name_tool -add_rpath "@executable_path/../Frameworks" \
   "${CONTENTS}/MacOS/${BUNDLE_EXEC}" 2>/dev/null || true
+
+# ===========================================================================
+# 2. Bundle the optional runtime Vulkan stack (only when --with-vulkan is set)
+# ===========================================================================
+if [[ "${WITH_VULKAN}" -eq 1 ]]; then
+  log "Bundling Vulkan loader + MoltenVK (--with-vulkan)"
+  # Resolve the real (symlink-dereferenced) dylibs the loader dlopens.
+  resolve() { local p; for p in "$@"; do [[ -e "$p" ]] && { readlink -f "$p"; return 0; }; done; return 1; }
+  # Apple Silicon Homebrew first: a Mac migrated from Intel can still hold a
+  # stale x86_64-only Homebrew in /usr/local (the M1 Max had MoltenVK 1.2.0
+  # from 2022 there, which beat 1.4.2 under /opt/homebrew).
+  # The loader built by build_vulkan_loader_mac.sh comes first: Universal 2 at
+  # the app's minimum macOS. Homebrew's bottle targets the macOS it was poured
+  # on, which the deployment-target check below refuses when that is newer.
+  VK_LOADER_SRC="$(resolve "${REPO_ROOT}/build/universal-deps/vulkan-loader/lib/libvulkan.1.dylib" \
+                           /opt/homebrew/lib/libvulkan.1.dylib /usr/local/lib/libvulkan.1.dylib)" \
+    || die "libvulkan.1.dylib not found (run tools/build/build_vulkan_loader_mac.sh)"
+  MVK_SRC="$(resolve /opt/homebrew/lib/libMoltenVK.dylib /usr/local/lib/libMoltenVK.dylib)" \
+    || die "libMoltenVK.dylib not found (install molten-vk via Homebrew)"
+  for src in "${VK_LOADER_SRC}" "${MVK_SRC}"; do
+    lipo -archs "${src}" | grep -qw arm64 \
+      || die "${src} has no arm64 slice (got: $(lipo -archs "${src}")); install the Apple Silicon Homebrew package"
+  done
+
+  cp "${VK_LOADER_SRC}" "${CONTENTS}/Frameworks/libvulkan.1.dylib"
+  cp "${MVK_SRC}"       "${CONTENTS}/Frameworks/libMoltenVK.dylib"
+  chmod u+w "${CONTENTS}/Frameworks/"*.dylib
+
+  # For a Universal 2 bundle the bundled dylibs must also carry both slices, or
+  # the x86_64 executable slice will fail to load them. lipo in the x86_64 build
+  # of each dylib from --x86_64-libs (skip any that is already fat).
+  if [[ "${UNIVERSAL}" -eq 1 ]]; then
+    universalize_dylib() {
+      local name="$1" dst="${CONTENTS}/Frameworks/$1"
+      if lipo -archs "${dst}" | grep -qw x86_64; then
+        log "  ${name}: already universal ($(lipo -archs "${dst}"))"; return 0
+      fi
+      local x86src
+      x86src="$(resolve "${X86_LIB_PREFIX}/lib/${name}")" \
+        || die "x86_64 ${name} not found under ${X86_LIB_PREFIX}/lib (need it to build a fat bundle; set --x86_64-libs)"
+      lipo -archs "${x86src}" | grep -qw x86_64 \
+        || die "${x86src} is not x86_64 (got: $(lipo -archs "${x86src}"))"
+      lipo -create "${dst}" "${x86src}" -output "${dst}"
+      log "  ${name}: lipo'd → $(lipo -archs "${dst}")"
+    }
+    log "Universal 2: making bundled dylibs fat (x86_64 libs from ${X86_LIB_PREFIX})"
+    universalize_dylib libvulkan.1.dylib
+    universalize_dylib libMoltenVK.dylib
+  fi
+
+  # Self-referential install names; loader resolves them via the bundle layout
+  # (OpenVulkanLoaderMac looks in ../Frameworks and ../Resources/vulkan/icd.d).
+  install_name_tool -id "@rpath/libvulkan.1.dylib"  "${CONTENTS}/Frameworks/libvulkan.1.dylib"
+  install_name_tool -id "@rpath/libMoltenVK.dylib"  "${CONTENTS}/Frameworks/libMoltenVK.dylib"
+fi
 
 # ===========================================================================
 # 2b. Bundle the native-Metal shader path's helpers when the binary links them
@@ -295,8 +303,13 @@ if otool -L "${CONTENTS}/MacOS/${BUNDLE_EXEC}" | grep -q "@rpath/libdxilconv.dyl
   METAL_LIBS=(libdxilconv.dylib libmetalirconverter.dylib)
 fi
 
-# ICD manifest pointing at the bundled MoltenVK (relative: icd.d -> Frameworks).
-cat > "${CONTENTS}/Resources/vulkan/icd.d/MoltenVK_icd.json" <<'JSON'
+# Provenance: record what we bundled.
+cat > "${CONTENTS}/Resources/VERSIONS.txt" <<EOF
+macXenos ${SHORT_VERSION} (${BRANCH} ${COMMIT_SHORT})
+EOF
+if [[ "${WITH_VULKAN}" -eq 1 ]]; then
+  # ICD manifest pointing at the bundled MoltenVK (relative: icd.d -> Frameworks).
+  cat > "${CONTENTS}/Resources/vulkan/icd.d/MoltenVK_icd.json" <<'JSON'
 {
     "file_format_version" : "1.0.0",
     "ICD": {
@@ -306,15 +319,13 @@ cat > "${CONTENTS}/Resources/vulkan/icd.d/MoltenVK_icd.json" <<'JSON'
     }
 }
 JSON
-
-# Provenance: record what we bundled.
-MVK_VER="$(basename "$(dirname "$(dirname "${MVK_SRC}")")")"
-VKL_VER="$(basename "${VK_LOADER_SRC}" .dylib)"; VKL_VER="${VKL_VER#libvulkan.}"
-cat > "${CONTENTS}/Resources/VERSIONS.txt" <<EOF
-macXenos ${SHORT_VERSION} (${BRANCH} ${COMMIT_SHORT})
+  MVK_VER="$(basename "$(dirname "$(dirname "${MVK_SRC}")")")"
+  VKL_VER="$(basename "${VK_LOADER_SRC}" .dylib)"; VKL_VER="${VKL_VER#libvulkan.}"
+  cat >> "${CONTENTS}/Resources/VERSIONS.txt" <<EOF
 Bundled MoltenVK : ${MVK_SRC} (${MVK_VER})
 Bundled loader   : ${VK_LOADER_SRC} (${VKL_VER})
 EOF
+fi
 if [[ "${WITH_SPARKLE}" -eq 1 ]]; then
   echo "Bundled Sparkle  : ${SPARKLE_DIR} (feed ${FEED_URL})" >> "${CONTENTS}/Resources/VERSIONS.txt"
 fi
@@ -332,16 +343,18 @@ fi
 log "Collecting third-party notices"
 BUNDLED_NAMES=()
 for f in "${CONTENTS}/Frameworks/"*; do BUNDLED_NAMES+=("$(basename "$f")"); done
-# The Homebrew whose MoltenVK and loader were bundled (their license files).
-HB_PREFIX=""
-for p in /opt/homebrew /usr/local; do
-  [[ -d "${p}/opt/molten-vk" ]] && { HB_PREFIX="${p}"; break; }
-done
-[[ -n "${HB_PREFIX}" ]] || die "no Homebrew molten-vk found for its license file"
 ACK_ARGS=(--out "${CONTENTS}/Resources/blades/acknowledgements.json" --strict
           --link-ninja "${REPO_ROOT}/build/CMakeFiles/impl-${CONFIG}.ninja"
-          --homebrew-prefix "${HB_PREFIX}"
           --bundled "${BUNDLED_NAMES[@]}")
+if [[ "${WITH_VULKAN}" -eq 1 ]]; then
+  # The Homebrew whose MoltenVK and loader were bundled (their license files).
+  HB_PREFIX=""
+  for p in /opt/homebrew /usr/local; do
+    [[ -d "${p}/opt/molten-vk" ]] && { HB_PREFIX="${p}"; break; }
+  done
+  [[ -n "${HB_PREFIX}" ]] || die "no Homebrew molten-vk found for its license file"
+  ACK_ARGS+=(--homebrew-prefix "${HB_PREFIX}" --with-vulkan)
+fi
 [[ "${WITH_SPARKLE}" -eq 1 ]] && ACK_ARGS+=(--sparkle-dir "${SPARKLE_DIR}")
 python3 "${SCRIPT_DIR}/collect_licenses.py" "${ACK_ARGS[@]}" \
   || die "third-party notices incomplete (see above)"

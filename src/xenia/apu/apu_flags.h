@@ -14,6 +14,8 @@
 DECLARE_bool(mute)
 DECLARE_int32(volume)
 DECLARE_string(audio_output_device)
+DECLARE_string(audio_surround_mode)
+DECLARE_string(audio_channel_map)
 DECLARE_string(mic_input_device)
 DECLARE_string(mic_input_device_2)
 DECLARE_int32(mic_input_channel)

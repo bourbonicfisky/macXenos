@@ -40,11 +40,22 @@ message(STATUS "Target architecture: XE_TARGET_AARCH64=${XE_TARGET_AARCH64} XE_T
 # Options
 option(XENIA_BUILD_TESTS "Build test suites" OFF)
 option(XENIA_BUILD_MISC "Build misc subprojects (trace viewers, shader compiler, vfs-dump, demos)" OFF)
-# Experimental native-Metal shader path (Apple only). Off by default: it triggers
-# the heavy nested-LLVM dxilconv build. See openspec/changes/reduce-apple-gpu-frametime.
-option(XENIA_GPU_METAL "Build the experimental native Metal shader path (Apple)" OFF)
-if(XENIA_GPU_METAL)
+# GPU backends. On Apple, native Metal is the default product backend and
+# Vulkan (via MoltenVK) is an opt-in developer comparator.
+if(APPLE)
+  set(_xenia_gpu_metal_default ON)
+  set(_xenia_gpu_vulkan_default OFF)
+else()
+  set(_xenia_gpu_metal_default OFF)
+  set(_xenia_gpu_vulkan_default ON)
+endif()
+option(XENIA_GPU_METAL "Build the native Metal GPU backend (Apple)" ${_xenia_gpu_metal_default})
+if(APPLE AND XENIA_GPU_METAL)
   add_compile_definitions(XE_GPU_METAL=1)
+endif()
+option(XENIA_GPU_VULKAN "Build the Vulkan GPU backend (macOS via MoltenVK, opt-in comparator)" ${_xenia_gpu_vulkan_default})
+if(XENIA_GPU_VULKAN)
+  add_compile_definitions(XE_GPU_VULKAN=1)
 endif()
 
 # Toggle profiler

@@ -3,7 +3,7 @@
   "src/content/blades.tsx": 1,
   "src/content/controller.tsx": 4,
   "src/content/cpu.tsx": 1,
-  "src/content/graphics.tsx": 4,
+  "src/content/graphics.tsx": 3,
   "src/content/profiles.tsx": 1,
   "src/content/system.tsx": 2
 }

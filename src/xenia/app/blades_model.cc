@@ -40,6 +40,11 @@
 #include "xenia/apu/audio_input_device.h"
 #include "xenia/apu/audio_media_player.h"
 #include "xenia/apu/audio_system.h"
+#if XE_PLATFORM_MAC
+#include "xenia/apu/coreaudio/coreaudio_audio_driver.h"
+#include "xenia/apu/coreaudio/coreaudio_audio_system.h"
+#include "xenia/apu/coreaudio/coreaudio_speaker_test.h"
+#endif
 #include "xenia/apu/sdl/sdl_audio_driver.h"
 #include "xenia/apu/sdl/sdl_audio_input.h"
 #include "xenia/base/string_util.h"
@@ -458,10 +463,14 @@ void BladesModel::WriteRenderer(StateWriter& w) {
            : active == EmulatorWindow::kRendererVulkan ? "vulkan"
                                                        : "none");
   w.Key("selectedRenderer");
-#if XE_GPU_METAL
+#if XE_GPU_METAL && XE_GPU_VULKAN
   w.String(cvars::gpu == "vulkan" ? "vulkan" : "metal");
-#else
+#elif XE_GPU_METAL
+  w.String("metal");
+#elif XE_GPU_VULKAN
   w.String(cvars::gpu == "vulkan" || cvars::gpu == "any" ? "vulkan" : "none");
+#else
+  w.String("none");
 #endif
 
   const bool title_open = emulator && emulator->is_title_open();
@@ -548,7 +557,6 @@ bool BladesModel::HasRestartRequiredSettingChanges() const {
       "metal_fsr_half_precision",
       "mvk_config_defaults",
       "apu",
-      "audio_output_device",
       "mic_input_device",
       "mic_input_device_2",
       "hid",
@@ -1236,10 +1244,40 @@ void BladesModel::WriteMusicPlayer(StateWriter& w) {
 }
 
 void BladesModel::WriteAudioOutputs(StateWriter& w) {
-  std::vector<apu::sdl::AudioOutputDeviceInfo> outputs =
-      apu::sdl::EnumerateSDLAudioOutputDevices();
   w.Key("audioOutputs");
   w.StartArray();
+#if XE_PLATFORM_MAC
+  Emulator* emulator = window_.emulator();
+  apu::AudioSystem* audio = emulator ? emulator->audio_system() : nullptr;
+  if (!audio || audio->name() != "SDL") {
+    const std::vector<apu::coreaudio::CoreAudioOutputDeviceInfo> outputs =
+        apu::coreaudio::EnumerateCoreAudioOutputDevices();
+    for (const auto& output : outputs) {
+      w.StartObject();
+      w.Key("name");
+      w.String(output.name.c_str());
+      w.Key("isDefault");
+      w.Bool(output.is_default);
+      w.Key("channels");
+      w.Uint(output.channels);
+      w.Key("isSurround");
+      w.Bool(output.is_surround);
+      w.Key("supportsPassthrough");
+      w.Bool(output.supports_ac3_passthrough);
+      w.Key("channelNames");
+      w.StartArray();
+      for (const auto& ch_name : output.channel_names) {
+        w.String(ch_name.c_str());
+      }
+      w.EndArray();
+      w.EndObject();
+    }
+    w.EndArray();
+    return;
+  }
+#endif
+  std::vector<apu::sdl::AudioOutputDeviceInfo> outputs =
+      apu::sdl::EnumerateSDLAudioOutputDevices();
   for (const auto& output : outputs) {
     w.StartObject();
     w.Key("name");
@@ -1255,7 +1293,7 @@ void BladesModel::WriteAudioInputs(StateWriter& w) {
   Emulator* emulator = window_.emulator();
   apu::AudioSystem* audio = emulator ? emulator->audio_system() : nullptr;
   std::vector<apu::AudioInputDeviceInfo> inputs =
-      (audio && audio->name() == "SDL")
+      (audio && (audio->name() == "CoreAudio" || audio->name() == "SDL"))
           ? audio->EnumerateInputDevices()
           : apu::sdl::EnumerateSDLAudioInputDevices();
   w.Key("audioInputs");
@@ -1619,6 +1657,20 @@ std::string BladesModel::BuildStateJson() {
   WriteKinect(w);
   WriteProfiles(w);
   WriteApp(w);
+#if XE_PLATFORM_MAC
+  {
+    const auto st = apu::coreaudio::CoreAudioSpeakerTest::Get().status();
+    last_speaker_test_running_ = st.running;
+    last_speaker_test_channel_ = st.active_channel;
+    w.Key("speakerTest");
+    w.StartObject();
+    w.Key("running");
+    w.Bool(st.running);
+    w.Key("channel");
+    w.Int(st.active_channel);
+    w.EndObject();
+  }
+#endif
   w.EndObject();
   last_controllers_ = ControllersFingerprint();
   last_audio_outputs_ = AudioOutputsFingerprint();
@@ -1699,6 +1751,15 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
       input->RefreshVibration();
     }
 #if XE_PLATFORM_MAC
+    if (name == "audio_output_device" || name == "audio_surround_mode" ||
+        name == "audio_channel_map") {
+      apu::coreaudio::CoreAudioSpeakerTest::Get().Stop();
+      if (emulator && emulator->audio_system() &&
+          emulator->audio_system()->name() == "CoreAudio") {
+        static_cast<apu::coreaudio::CoreAudioSystem*>(emulator->audio_system())
+            ->RefreshOutputDevices(name != "audio_output_device");
+      }
+    }
     if (name == "preferences_button") {
       SetControllerHomeButtonClaimed(cvars::preferences_button == "guide");
     }
@@ -1726,6 +1787,14 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
     }
     XELOGI("Blades: reset {} settings to their defaults", reset);
     window_.ApplyDisplayConfigForCvars();
+#if XE_PLATFORM_MAC
+    apu::coreaudio::CoreAudioSpeakerTest::Get().Stop();
+    if (emulator && emulator->audio_system() &&
+        emulator->audio_system()->name() == "CoreAudio") {
+      static_cast<apu::coreaudio::CoreAudioSystem*>(emulator->audio_system())
+          ->RefreshOutputDevices(true);
+    }
+#endif
     config::SaveConfig();
     return Result::kPush;
   }
@@ -1847,6 +1916,9 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
 
   // Home: games, and the lifecycle of the one running.
   if (op == "launch") {
+#if XE_PLATFORM_MAC
+    apu::coreaudio::CoreAudioSpeakerTest::Get().Stop();
+#endif
     const std::string path = string_member("path");
     if (path.empty()) {
       return Result::kNone;
@@ -2222,6 +2294,18 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
 #endif
   }
 
+  if (op == "speakerTest") {
+#if XE_PLATFORM_MAC
+    const std::string action = string_member("action");
+    if (action == "stop") {
+      apu::coreaudio::CoreAudioSpeakerTest::Get().Stop();
+    } else {
+      apu::coreaudio::CoreAudioSpeakerTest::Get().Start();
+    }
+#endif
+    return Result::kPush;
+  }
+
   XELOGW("Blades: unknown message {}", json);
   return Result::kNone;
 }
@@ -2243,9 +2327,26 @@ std::string BladesModel::ControllersFingerprint() {
 }
 
 std::string BladesModel::AudioOutputsFingerprint() {
+  std::string out;
+#if XE_PLATFORM_MAC
+  Emulator* emulator = window_.emulator();
+  apu::AudioSystem* audio = emulator ? emulator->audio_system() : nullptr;
+  if (!audio || audio->name() != "SDL") {
+    const std::vector<apu::coreaudio::CoreAudioOutputDeviceInfo> outputs =
+        apu::coreaudio::EnumerateCoreAudioOutputDevices();
+    for (const auto& output : outputs) {
+      out += output.name;
+      out.push_back(output.is_default ? 'D' : 'd');
+      out.push_back(output.is_surround ? 'S' : 's');
+      out.push_back(output.supports_ac3_passthrough ? 'P' : 'p');
+      out += std::to_string(output.channels);
+      out.push_back('|');
+    }
+    return out;
+  }
+#endif
   std::vector<apu::sdl::AudioOutputDeviceInfo> outputs =
       apu::sdl::EnumerateSDLAudioOutputDevices();
-  std::string out;
   for (const auto& output : outputs) {
     out += output.name;
     out.push_back(output.is_default ? 'D' : 'd');
@@ -2258,7 +2359,7 @@ std::string BladesModel::AudioInputsFingerprint() {
   Emulator* emulator = window_.emulator();
   apu::AudioSystem* audio = emulator ? emulator->audio_system() : nullptr;
   std::vector<apu::AudioInputDeviceInfo> inputs =
-      (audio && audio->name() == "SDL")
+      (audio && (audio->name() == "CoreAudio" || audio->name() == "SDL"))
           ? audio->EnumerateInputDevices()
           : apu::sdl::EnumerateSDLAudioInputDevices();
   std::string out;
@@ -2308,6 +2409,15 @@ bool BladesModel::Poll() {
   if (AudioInputsFingerprint() != last_audio_inputs_) {
     push = true;
   }
+#if XE_PLATFORM_MAC
+  {
+    const auto st = apu::coreaudio::CoreAudioSpeakerTest::Get().status();
+    if (st.running != last_speaker_test_running_ ||
+        st.active_channel != last_speaker_test_channel_) {
+      push = true;
+    }
+  }
+#endif
   if (std::chrono::steady_clock::now() - last_kinect_probe_ >=
       std::chrono::seconds(2)) {
     if (KinectFingerprint() != last_kinect_) {
@@ -2332,6 +2442,9 @@ bool BladesModel::Poll() {
 }
 
 void BladesModel::CancelCapture() {
+#if XE_PLATFORM_MAC
+  apu::coreaudio::CoreAudioSpeakerTest::Get().Stop();
+#endif
   if (capturing_output_.empty()) {
     return;
   }
