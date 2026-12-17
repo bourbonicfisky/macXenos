@@ -231,6 +231,14 @@ export type GamerPictures = {
   site?: string;
 };
 
+export type StoragePaths = {
+  storage_root: string;
+  content_root: string;
+  cache_root: string;
+  save_root: string;
+  install_root: string;
+};
+
 export type NativeState = {
   /** False until the app has answered "ready"; the mock is always true. */
   connected: boolean;
@@ -287,6 +295,7 @@ export type NativeState = {
   appBuild: string;
   updater: Updater;
   localNetwork: LocalNetworkPrompt;
+  storagePaths: StoragePaths;
 };
 
 export type NativeMessage =
@@ -313,6 +322,7 @@ export type NativeMessage =
   | { op: "profilePicture"; xuid: string; picture: string }
   | { op: "gameFolderAdd" }
   | { op: "pickFolder"; name: CvarName; title: string }
+  | { op: "revealFolder"; name: CvarName }
   | { op: "gameFolderRemove"; path: string }
   | { op: "gameFoldersRescan" }
   | { op: "launch"; path: string }
@@ -477,6 +487,13 @@ function emptyState(): NativeState {
     appVersion: "",
     appBuild: "",
     updater: { available: false, asked: true },
-    localNetwork: { available: false, asked: true }
+    localNetwork: { available: false, asked: true },
+    storagePaths: {
+      storage_root: "",
+      content_root: "",
+      cache_root: "",
+      save_root: "",
+      install_root: ""
+    }
   };
 }

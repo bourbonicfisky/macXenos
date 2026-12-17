@@ -16,6 +16,8 @@
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/crypto_utils.h"
+#include "xenia/kernel/xam/content_manager.h"
+#include "xenia/kernel/xam/xam_state.h"
 #include "xenia/vfs/devices/host_path_device.h"
 
 DEFINE_string(logged_profile_slot_0_xuid, "",
@@ -425,8 +427,16 @@ uint8_t ProfileManager::GetUserIndexAssignedToProfile(
 std::filesystem::path ProfileManager::GetProfileContentPath(
     const uint64_t xuid, const uint32_t title_id,
     const XContentType content_type) const {
+  std::filesystem::path root = kernel_state_->emulator()->content_root();
+  if (content_type == XContentType::kSavedGame) {
+    if (auto* xam = kernel_state_->xam_state()) {
+      if (auto* content_manager = xam->content_manager()) {
+        root = content_manager->RootPathFor(content_type);
+      }
+    }
+  }
   std::filesystem::path profile_content_path =
-      kernel_state_->emulator()->content_root() / fmt::format("{:016X}", xuid);
+      root / fmt::format("{:016X}", xuid);
   if (title_id != -1 && title_id != 0) {
     profile_content_path =
         profile_content_path / fmt::format("{:08X}", title_id);

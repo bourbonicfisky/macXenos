@@ -1,5 +1,5 @@
 import type { BladeDef } from "../ui/blade";
-import { send, useNative, type NativeState } from "../native";
+import { send, useNative, type NativeState, type StoragePaths } from "../native";
 import {
   ConsoleCheck,
   ConsoleLockNote,
@@ -8,7 +8,7 @@ import {
   ConsoleSlider,
   ConsoleValue
 } from "../ui/console-controls";
-import { Check, NextLaunchNote, Options, TextField, Value, type Option } from "../ui/settings-controls";
+import { Check, NextLaunchNote, Options, Value, type Option } from "../ui/settings-controls";
 import { Aside, PaneAction } from "./parts";
 import { showToast } from "../ui/toast";
 import { dashboard } from "./dashboard";
@@ -21,23 +21,34 @@ const LOG_LEVELS: Option[] = [
   { value: 3, get label() { return t("system.everything"); }, get short() { return t("system.debug"); } }
 ];
 
-/** A folder setting: where it is now, the picker, and back to the default. */
-function FolderSetting({ name, title, fallback, pickerTitle }: {
-  name: "install_root" | "save_root";
+/** A folder setting: where it is now, the picker, Reveal in Finder, and back to default. */
+function FolderSetting({ name, title, fallback, pickerTitle, heading, description }: {
+  name: keyof StoragePaths;
   title: string;
   fallback: string;
   pickerTitle: string;
+  heading?: string;
+  description?: string;
 }) {
-  const cvar = useNative().cvars[name];
+  const { cvars, storagePaths } = useNative();
+  const cvar = cvars[name];
   if (!cvar) return null;
   const chosen = String(cvar.value);
+  const resolved = storagePaths?.[name] || "";
   return (
     <>
-      <p className="pref-group">{t("folder.folder")}</p>
-      <p className="m-0 break-all">{chosen || fallback}</p>
+      <p className="pref-group">{heading ?? t("folder.folder")}</p>
+      {description ? <p className="menu-note m-0 text-[0.8em]">{description}</p> : null}
+      <p className="m-0 break-all">{chosen || resolved || fallback}</p>
+      {!chosen && resolved ? (
+        <p className="menu-note m-0 text-[0.78em]">{fallback}</p>
+      ) : null}
       <div className="flex flex-wrap gap-[0.5em]">
         <PaneAction onSelect={() => send({ op: "pickFolder", name, title: pickerTitle })}>
           {t("folder.choose")}
+        </PaneAction>
+        <PaneAction onSelect={() => send({ op: "revealFolder", name })}>
+          {t("folder.reveal")}
         </PaneAction>
         <PaneAction
           disabled={!chosen}
@@ -192,12 +203,31 @@ export function system(state: NativeState): BladeDef {
         detail: (
           <>
             <p>{t("system.storage.detail")}</p>
-            <p className="pref-group">{t("system.savesAndContent")}</p>
-            <TextField name="content_root" title={t("system.contentFolder")} placeholder={t("folder.default")} />
-            <p className="pref-group">{t("system.caches")}</p>
-            <TextField name="cache_root" title={t("system.cacheFolder")} placeholder={t("folder.default")} />
-            <p className="pref-group">{t("system.settingsAndProfiles")}</p>
-            <TextField name="storage_root" title={t("system.storageFolder")} placeholder={t("folder.default")} />
+            <FolderSetting
+              name="content_root"
+              heading={t("system.savesAndContent")}
+              description={t("system.content.detail")}
+              title={t("system.contentFolder")}
+              fallback={t("system.content.default")}
+              pickerTitle={t("system.content.pickerTitle")}
+            />
+            <FolderSetting
+              name="cache_root"
+              heading={t("system.caches")}
+              description={t("system.cache.detail")}
+              title={t("system.cacheFolder")}
+              fallback={t("system.cache.default")}
+              pickerTitle={t("system.cache.pickerTitle")}
+            />
+            <FolderSetting
+              name="storage_root"
+              heading={t("system.settingsAndProfiles")}
+              description={t("system.storage.folderDetail")}
+              title={t("system.storageFolder")}
+              fallback={t("system.storage.default")}
+              pickerTitle={t("system.storage.pickerTitle")}
+            />
+            <p className="pref-group">{t("system.consoleDrives")}</p>
             <Check name="mount_cache" label={t("system.mountCache")} />
             <Check name="mount_scratch" label={t("system.mountScratch")} />
             <Check name="mount_memory_unit" label={t("system.mountMemoryUnit")} />
@@ -217,7 +247,7 @@ export function system(state: NativeState): BladeDef {
             <FolderSetting
               name="save_root"
               title={t("saves.label")}
-              fallback={t("saves.default")}
+              fallback={String(state.cvars.content_root?.value || "") ? t("saves.defaultContent") : t("saves.default")}
               pickerTitle={t("saves.pickerTitle")}
             />
             <Aside>{t("saves.note")}</Aside>

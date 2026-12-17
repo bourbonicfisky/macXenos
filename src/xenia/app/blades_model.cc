@@ -55,6 +55,7 @@
 #include "xenia/base/string_util.h"
 #include "xenia/base/system.h"
 #include "xenia/kernel/xam/achievement_manager.h"
+#include "xenia/kernel/xam/content_manager.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/user_tracker.h"
 #include "xenia/kernel/xam/xam_state.h"
@@ -242,6 +243,21 @@ bool IsFolderSetting(const std::string& name) {
   return name == "install_root" || name == "save_root" ||
          name == "content_root" ||
          name == "cache_root" || name == "storage_root";
+}
+
+std::filesystem::path PathSettingValue(const std::string& name) {
+  cvar::IConfigVar* var = FindSetting(name);
+  if (!var) {
+    return {};
+  }
+  if (auto* typed =
+          dynamic_cast<cvar::ConfigVar<std::filesystem::path>*>(var)) {
+    return *typed->current_value();
+  }
+  if (auto* typed = dynamic_cast<cvar::ConfigVar<std::string>*>(var)) {
+    return xe::to_path(*typed->current_value());
+  }
+  return {};
 }
 
 // Settings the presenter reads once and must be handed again after a change.
@@ -1663,6 +1679,80 @@ void BladesModel::WriteApp(StateWriter& w) {
   w.Bool(true);
 #endif
   w.EndObject();
+
+  w.Key("storagePaths");
+  w.StartObject();
+  for (const char* key : {"storage_root", "content_root", "cache_root",
+                          "save_root", "install_root"}) {
+    const std::string utf8 = xe::path_to_utf8(ResolveFolderSettingPath(key));
+    w.Key(key);
+    w.String(utf8.c_str(), rapidjson::SizeType(utf8.size()));
+  }
+  w.EndObject();
+}
+
+std::filesystem::path BladesModel::ResolveFolderSettingPath(
+    const std::string& name) const {
+  Emulator* emulator = window_.emulator();
+  if (!emulator) {
+    return {};
+  }
+  const std::filesystem::path base_storage = emulator->storage_root();
+  auto resolve_under = [&](const std::filesystem::path& configured,
+                           const std::filesystem::path& base,
+                           const std::filesystem::path& fallback) {
+    if (configured.empty()) {
+      return fallback;
+    }
+    std::filesystem::path out =
+        configured.is_absolute() ? configured : (base / configured);
+    std::error_code ec;
+    auto abs = std::filesystem::absolute(out, ec);
+    return ec ? out : abs;
+  };
+
+  const std::filesystem::path configured_storage =
+      PathSettingValue("storage_root");
+  const std::filesystem::path effective_storage =
+      resolve_under(configured_storage, base_storage, base_storage);
+
+  if (name == "storage_root") {
+    return effective_storage;
+  }
+  if (name == "content_root") {
+    const std::filesystem::path fallback =
+        configured_storage.empty() ? emulator->content_root()
+                                   : (effective_storage / "content");
+    return resolve_under(PathSettingValue("content_root"), effective_storage,
+                         fallback);
+  }
+  if (name == "cache_root") {
+    const std::filesystem::path fallback =
+        configured_storage.empty() ? emulator->cache_root()
+                                   : (effective_storage / "cache_host");
+    return resolve_under(PathSettingValue("cache_root"), effective_storage,
+                         fallback);
+  }
+  if (name == "install_root") {
+    return resolve_under(PathSettingValue("install_root"), effective_storage,
+                         effective_storage);
+  }
+  if (name == "save_root") {
+    const std::filesystem::path configured_save = PathSettingValue("save_root");
+    if (!configured_save.empty()) {
+      return resolve_under(configured_save, effective_storage, {});
+    }
+    const std::filesystem::path configured_content =
+        PathSettingValue("content_root");
+    if (!configured_content.empty()) {
+      return ResolveFolderSettingPath("content_root");
+    }
+    if (configured_storage.empty() && !emulator->default_save_root().empty()) {
+      return emulator->default_save_root();
+    }
+    return ResolveFolderSettingPath("content_root");
+  }
+  return {};
 }
 
 std::string BladesModel::BuildStateJson() {
@@ -2077,7 +2167,13 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
         profiles->DeleteProfile(xuid);
       }
     } else if (op == "profileFolder") {
-      std::filesystem::path path = profiles->GetProfileContentPath(xuid);
+      std::filesystem::path path;
+      if (auto* content_manager = kernel->xam_state()->content_manager()) {
+        path = content_manager->RootPathFor(XContentType::kSavedGame) /
+               fmt::format("{:016X}", xuid);
+      } else {
+        path = profiles->GetProfileContentPath(xuid);
+      }
       std::error_code ec;
       std::filesystem::create_directories(path, ec);
       LaunchFileExplorer(path);
@@ -2183,6 +2279,22 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
       }
 #endif
     });
+    return Result::kNone;
+  }
+  if (op == "revealFolder") {
+    const std::string name = string_member("name");
+    if (IsFolderSetting(name)) {
+      const std::filesystem::path path = ResolveFolderSettingPath(name);
+      if (!path.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(path, ec);
+        if (ec) {
+          XELOGW("Blades: could not create folder {} to reveal: {}", path,
+                 ec.message());
+        }
+        LaunchFileExplorer(path);
+      }
+    }
     return Result::kNone;
   }
   if (op == "gameFolderRemove") {

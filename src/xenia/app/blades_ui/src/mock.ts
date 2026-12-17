@@ -149,6 +149,13 @@ export function mockState(): NativeState {
     appBuild: "202611140930 (codex/metal-foundation-integration@4774abdb6)",
     updater: { available: true, asked: true },
     localNetwork: { available: true, asked: true },
+    storagePaths: {
+      storage_root: "/Users/player/Library/Application Support/macXenos",
+      content_root: "/Users/player/Library/Application Support/macXenos/content",
+      cache_root: "/Users/player/Library/Application Support/macXenos/cache_host",
+      save_root: "/Users/player/Documents/macXenos/Saves",
+      install_root: "/Users/player/Library/Application Support/macXenos"
+    },
     installedContent: [
       {
         xuid: "0000000000000000",
@@ -291,8 +298,19 @@ export function mockApply(state: NativeState, message: NativeMessage): NativeSta
     case "pickFolder": {
       const cvar = state.cvars[message.name];
       if (!cvar) return state;
-      return { ...state, cvars: { ...state.cvars, [message.name]: { ...cvar, value: "/Volumes/Games/Chosen", changed: true } } };
+      const chosen = "/Volumes/Games/Chosen";
+      const storagePaths =
+        message.name in state.storagePaths
+          ? { ...state.storagePaths, [message.name]: chosen }
+          : state.storagePaths;
+      return {
+        ...state,
+        storagePaths,
+        cvars: { ...state.cvars, [message.name]: { ...cvar, value: chosen, changed: true } }
+      };
     }
+    case "revealFolder":
+      return state;
     case "gameFolderRemove":
       return {
         ...state,

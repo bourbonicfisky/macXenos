@@ -121,6 +121,7 @@ class BladesModel {
   void LoadProfileStats();
   void SaveProfileStats();
   const std::vector<InstalledContentItem>& EnsureInstalledContent();
+  std::filesystem::path ResolveFolderSettingPath(const std::string& name) const;
 
   std::map<uint64_t, ProfileStats> profile_stats_;
   std::set<uint64_t> saved_achievement_icons_;
