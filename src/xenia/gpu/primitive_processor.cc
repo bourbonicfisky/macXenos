@@ -1976,7 +1976,15 @@ std::pair<uint32_t, uint32_t> PrimitiveProcessor::MemoryInvalidationCallback(
                    SharedMemory::kBufferSize));
     }
   }
-  if (!exact_range) {
+  // Edge 3654d09c7: shared memory already unwatches only the written pages
+  // (Edge dc137beae), so widening index-cache invalidation to 256 KiB buckets
+  // no longer saves faults and only drops unrelated cached index conversions.
+  // XE_GPU_WIDEN_INDEX_INVALIDATE=1 restores the legacy bucket widening.
+  static const bool s_widen_index_invalidate = [] {
+    const char* v = std::getenv("XE_GPU_WIDEN_INDEX_INVALIDATE");
+    return v && v[0] == '1';
+  }();
+  if (s_widen_index_invalidate && !exact_range) {
     // Invalidate entire buckets if this is an access callback rather than
     // something like a file read to disable access violation handling for a
     // bigger range for higher performance.

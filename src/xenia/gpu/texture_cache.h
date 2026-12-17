@@ -309,7 +309,8 @@ class TextureCache {
     // the end of the usage queue. Must be called any time the texture is
     // referenced by any GPU work in the implementation to make sure it's not
     // destroyed while still in use.
-    void MarkAsUsed();
+    inline void MarkAsUsed();
+    void MarkAsUsedSlow();
 
     void LogAction(const char* action) const;
 
@@ -708,6 +709,25 @@ class TextureCache {
   std::unordered_map<TextureKey, std::unique_ptr<Texture>, TextureKey::Hasher>
       textures_;
 
+  // 2-way set-associative L1 lookup cache (4,096 entries) in front of textures_
+  // (XE_METAL_TEXTURE_L1_CACHE=0 disables). Eliminates pointer-chasing
+  // std::unordered_map lookups in FindOrCreateTexture on draw-heavy titles
+  // with 1,500+ live textures per frame (GTA IV / JC2 / Gears).
+  static constexpr size_t kLookupCacheSets = 2048;
+  static constexpr size_t kLookupCacheMask = kLookupCacheSets - 1;
+  struct LookupCacheEntry {
+    TextureKey key;
+    Texture* texture = nullptr;
+  };
+  struct LookupCacheSet {
+    LookupCacheEntry ways[2];
+  };
+  static size_t LookupCacheSetIndex(const TextureKey& key) {
+    const uint64_t h = uint64_t(TextureKey::Hasher()(key));
+    return size_t(((h * UINT64_C(0x9E3779B97F4A7C15)) >> 53) & kLookupCacheMask);
+  }
+  LookupCacheSet lookup_cache_[kLookupCacheSets];
+
   uint64_t textures_total_host_memory_usage_ = 0;
   // SetHostMemoryLimitsMB.
   uint32_t host_memory_limit_soft_mb_ = 0;
@@ -727,6 +747,15 @@ class TextureCache {
   // constants again and again.
   uint32_t texture_bindings_in_sync_ = 0;
 };
+
+inline void TextureCache::Texture::MarkAsUsed() {
+  if (!in_usage_list_ ||
+      last_usage_submission_index_ >=
+          texture_cache_.current_submission_index_) {
+    return;
+  }
+  MarkAsUsedSlow();
+}
 
 }  // namespace gpu
 }  // namespace xe

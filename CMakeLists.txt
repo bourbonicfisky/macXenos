@@ -206,7 +206,16 @@ add_compile_definitions(_LIB)
 
 # Clang/GCC
 if(XE_TARGET_X86_64)
-  add_compile_options(-mavx)
+  if(APPLE)
+    # macOS 13+ on Intel requires Haswell+ (BMI1/BMI2/POPCNT/LZCNT/MOVBE/F16C).
+    # Avoid -mavx2/-mfma globally because Clang 256-bit AVX2 auto-vectorization
+    # inside host loops triggers Cascade Lake Xeon AVX2 turbo downclocking
+    # (measured -8.5% on Mac Pro Gears 1x). Explicit AVX2 paths (e.g.
+    # copy_and_swap_32_unaligned) use __attribute__((target("avx2"))).
+    add_compile_options(-mavx -mbmi -mbmi2 -mpopcnt -mlzcnt -mmovbe -mf16c)
+  else()
+    add_compile_options(-mavx)
+  endif()
 endif()
 
 # Disable specific warnings for C++

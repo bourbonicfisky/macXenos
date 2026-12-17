@@ -286,7 +286,14 @@ uint32_t TextureCache::DestroyLeastRecentlyUsedTextures(
 
 void TextureCache::DestroyTexture(Texture* texture) {
   // Remove the texture from the map and destroy it via its unique_ptr.
-  auto found_texture_it = textures_.find(texture->key());
+  const TextureKey& key = texture->key();
+  LookupCacheSet& set = lookup_cache_[LookupCacheSetIndex(key)];
+  if (set.ways[0].texture == texture) {
+    set.ways[0].texture = nullptr;
+  } else if (set.ways[1].texture == texture) {
+    set.ways[1].texture = nullptr;
+  }
+  auto found_texture_it = textures_.find(key);
   assert_true(found_texture_it != textures_.end());
   if (found_texture_it != textures_.end()) {
     assert_true(found_texture_it->second.get() == texture);
@@ -640,14 +647,13 @@ void TextureCache::Texture::MakeUpToDateAndWatch(
   }
 }
 
-void TextureCache::Texture::MarkAsUsed() {
+void TextureCache::Texture::MarkAsUsedSlow() {
   // Textures not in usage tracking (track_usage=false) should not be linked.
   if (!in_usage_list_) {
     return;
   }
   assert_true(last_usage_submission_index_ <=
               texture_cache_.current_submission_index_);
-  // This is called very frequently, don't relink unless needed for caching.
   if (last_usage_submission_index_ >=
       texture_cache_.current_submission_index_) {
     return;
@@ -694,6 +700,10 @@ void TextureCache::WatchCallback(const global_unique_lock_type& global_lock,
 
 void TextureCache::DestroyAllTextures(bool from_destructor) {
   ResetTextureBindings(from_destructor);
+  for (auto& set : lookup_cache_) {
+    set.ways[0].texture = nullptr;
+    set.ways[1].texture = nullptr;
+  }
   textures_.clear();
   COUNT_profile_set("gpu/texture_cache/textures", 0);
 }
@@ -713,6 +723,27 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
              key.mip_page << 12,
              scaled_resolve_guest_layout.mips_total_extent_bytes))) {
       key.scaled_resolve = 1;
+    }
+  }
+
+  // Try the 2-way L1 lookup cache first: an already-created texture has already
+  // passed host dimension checks, so hits avoid both virtual calls and
+  // std::unordered_map pointer chasing.
+  static const bool s_l1_cache = [] {
+    const char* v = std::getenv("XE_METAL_TEXTURE_L1_CACHE");
+    return !(v && v[0] == '0' && !v[1]);
+  }();
+  LookupCacheSet& l1_set = lookup_cache_[LookupCacheSetIndex(key)];
+  if (s_l1_cache) {
+    if (l1_set.ways[0].texture && l1_set.ways[0].key == key) {
+      return l1_set.ways[0].texture;
+    }
+    if (l1_set.ways[1].texture && l1_set.ways[1].key == key) {
+      // Promote to MRU way 0.
+      LookupCacheEntry hit = l1_set.ways[1];
+      l1_set.ways[1] = l1_set.ways[0];
+      l1_set.ways[0] = hit;
+      return hit.texture;
     }
   }
 
@@ -740,7 +771,13 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
   // previously 0, now not 0, to save memory - common case in streaming.
   auto found_texture_it = textures_.find(key);
   if (found_texture_it != textures_.end()) {
-    return found_texture_it->second.get();
+    Texture* found = found_texture_it->second.get();
+    if (s_l1_cache) {
+      l1_set.ways[1] = l1_set.ways[0];
+      l1_set.ways[0].key = key;
+      l1_set.ways[0].texture = found;
+    }
+    return found;
   }
 
   // Create the texture and add it to the map.

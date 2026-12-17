@@ -39,7 +39,7 @@
 #include "xenia/cpu/hir/hir_builder.h"
 #include "xenia/cpu/processor.h"
 
-DEFINE_bool(use_fast_dot_product, false,
+DEFINE_bool(use_fast_dot_product, true,
             "Experimental optimization, much shorter sequence on dot products, "
             "treating inf as overflow instead of using mcxsr"
             "four insn dotprod",
@@ -392,7 +392,8 @@ struct CONVERT_F32_F64
   static void Emit(X64Emitter& e, const EmitArgType& i) {
     e.ChangeMxcsrMode(MXCSRMode::Fpu);
     // TODO(benvanik): saturation check? cvtt* (trunc?)
-    e.vcvtsd2ss(i.dest, GetInputRegOrConstant(e, i.src1, e.xmm0));
+    Xmm src = GetInputRegOrConstant(e, i.src1, e.xmm0);
+    e.vcvtsd2ss(i.dest, src, src);
   }
 };
 struct CONVERT_F64_I64
@@ -406,14 +407,17 @@ struct CONVERT_F64_I64
       e.mov(input, (uintptr_t)i.src1.constant());
     }
     // TODO(benvanik): saturation check? cvtt* (trunc?)
-    e.vcvtsi2sd(i.dest, input);
+    // A zeroed merge source keeps dest's old value out of the dependency chain.
+    e.vxorpd(e.xmm0, e.xmm0, e.xmm0);
+    e.vcvtsi2sd(i.dest, e.xmm0, input);
   }
 };
 struct CONVERT_F64_F32
     : Sequence<CONVERT_F64_F32, I<OPCODE_CONVERT, F64Op, F32Op>> {
   static void Emit(X64Emitter& e, const EmitArgType& i) {
     e.ChangeMxcsrMode(MXCSRMode::Fpu);
-    e.vcvtss2sd(i.dest, GetInputRegOrConstant(e, i.src1, e.xmm0));
+    Xmm src = GetInputRegOrConstant(e, i.src1, e.xmm0);
+    e.vcvtss2sd(i.dest, src, src);
   }
 };
 EMITTER_OPCODE_TABLE(OPCODE_CONVERT, CONVERT_I32_F32, CONVERT_I32_F64,
@@ -437,8 +441,8 @@ struct TOSINGLE_F64_F64
          i compared the results for this cvtss/cvtsd to results generated
          on actual hardware, it looks good to me
       */
-      e.vcvtsd2ss(e.xmm0, srcreg);
-      e.vcvtss2sd(i.dest, e.xmm0);
+      e.vcvtsd2ss(e.xmm0, srcreg, srcreg);
+      e.vcvtss2sd(i.dest, e.xmm0, e.xmm0);
     }
   }
 };
@@ -457,16 +461,16 @@ struct ROUND_F64 : Sequence<ROUND_F64, I<OPCODE_ROUND, F64Op, F64Op>> {
     Xmm src1 = GetInputRegOrConstant(e, i.src1, e.xmm0);
     switch (i.instr->flags) {
       case ROUND_TO_ZERO:
-        e.vroundsd(i.dest, src1, 0b00000011);
+        e.vroundsd(i.dest, src1, src1, 0b00000011);
         break;
       case ROUND_TO_NEAREST:
-        e.vroundsd(i.dest, src1, 0b00000000);
+        e.vroundsd(i.dest, src1, src1, 0b00000000);
         break;
       case ROUND_TO_MINUS_INFINITY:
-        e.vroundsd(i.dest, src1, 0b00000001);
+        e.vroundsd(i.dest, src1, src1, 0b00000001);
         break;
       case ROUND_TO_POSITIVE_INFINITY:
-        e.vroundsd(i.dest, src1, 0b00000010);
+        e.vroundsd(i.dest, src1, src1, 0b00000010);
         break;
     }
   }
@@ -2107,13 +2111,15 @@ struct SQRT_F32 : Sequence<SQRT_F32, I<OPCODE_SQRT, F32Op, F32Op>> {
   static void Emit(X64Emitter& e, const EmitArgType& i) {
     e.ChangeMxcsrMode(MXCSRMode::Fpu);
 
-    e.vsqrtss(i.dest, GetInputRegOrConstant(e, i.src1, e.xmm0));
+    Xmm src1 = GetInputRegOrConstant(e, i.src1, e.xmm0);
+    e.vsqrtss(i.dest, src1, src1);
   }
 };
 struct SQRT_F64 : Sequence<SQRT_F64, I<OPCODE_SQRT, F64Op, F64Op>> {
   static void Emit(X64Emitter& e, const EmitArgType& i) {
     e.ChangeMxcsrMode(MXCSRMode::Fpu);
-    e.vsqrtsd(i.dest, GetInputRegOrConstant(e, i.src1, e.xmm0));
+    Xmm src1 = GetInputRegOrConstant(e, i.src1, e.xmm0);
+    e.vsqrtsd(i.dest, src1, src1);
   }
 };
 struct SQRT_V128 : Sequence<SQRT_V128, I<OPCODE_SQRT, V128Op, V128Op>> {

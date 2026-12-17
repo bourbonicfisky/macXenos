@@ -172,6 +172,16 @@ void* X64Emitter::Emplace(const EmitFunctionInfo& func_info,
 bool X64Emitter::Emit(HIRBuilder* builder, EmitFunctionInfo& func_info) {
   Xbyak::Label epilog_label;
   epilog_label_ = &epilog_label;
+  function_has_stackpoint_ = false;
+  for (const hir::Block* block = builder->first_block();
+       block && !function_has_stackpoint_; block = block->next) {
+    for (const Instr* i = block->instr_head; i; i = i->next) {
+      if (MakesCall(i)) {
+        function_has_stackpoint_ = true;
+        break;
+      }
+    }
+  }
 
   // Calculate stack size. We need to align things to their natural sizes.
   // This could be much better (sort by type/etc).
@@ -1740,8 +1750,26 @@ void X64Emitter::HandleStackpointOverflowError(ppc::PPCContext* context) {
       "macXenos developers.");
 }
 
+bool X64Emitter::MakesCall(const hir::Instr* instr) const {
+  switch (instr->opcode->num) {
+    case hir::OPCODE_CALL:
+    case hir::OPCODE_CALL_TRUE:
+    case hir::OPCODE_CALL_INDIRECT:
+    case hir::OPCODE_CALL_INDIRECT_TRUE:
+    case hir::OPCODE_CALL_EXTERN:
+    case hir::OPCODE_TRAP:
+    case hir::OPCODE_TRAP_TRUE:
+    case hir::OPCODE_DEBUG_BREAK:
+    case hir::OPCODE_DEBUG_BREAK_TRUE:
+      return true;
+    default:
+      return false;
+  }
+}
+
 void X64Emitter::PushStackpoint() {
-  if (!cvars::enable_host_guest_stack_synchronization) {
+  if (!cvars::enable_host_guest_stack_synchronization ||
+      !function_has_stackpoint_) {
     return;
   }
   // push the current host and guest stack pointers
@@ -1785,7 +1813,8 @@ void X64Emitter::PushStackpoint() {
   jge(overflowed_stackpoints, T_NEAR);
 }
 void X64Emitter::PopStackpoint() {
-  if (!cvars::enable_host_guest_stack_synchronization) {
+  if (!cvars::enable_host_guest_stack_synchronization ||
+      !function_has_stackpoint_) {
     return;
   }
   // todo: maybe verify that rsp and r1 == the stackpoint?

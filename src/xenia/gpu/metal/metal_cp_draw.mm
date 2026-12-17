@@ -1265,6 +1265,9 @@ MetalCommandProcessor::ComputeDrawFetchRouteSlow(uint32_t fc, bool is_signed) {
   const uint32_t cache_idx = (fc << 1u) | uint32_t(is_signed);
   const uint64_t cache_bit = uint64_t(1u) << cache_idx;
   FetchRouteCacheEntry& entry = fetch_route_cache_[cache_idx];
+  const bool have_static =
+      s_tex_route_cache && ((fetch_static_route_valid_mask_ & cache_bit) != 0);
+  if (!have_static) {
     entry = FetchRouteCacheEntry{};
     auto fetch = regs.GetTextureFetch(fc);
     const bool servable = IsTextureFetchConstantServable(
@@ -1282,28 +1285,12 @@ MetalCommandProcessor::ComputeDrawFetchRouteSlow(uint32_t fc, bool is_signed) {
     entry.shared_eligible = shared_eligible ? 1 : 0;
     entry.corridor_required = corridor_required ? 1 : 0;
     const uint32_t fetch_base = uint32_t(fetch.base_address << 12);
+    entry.fetch_base = fetch_base;
     const bool skip_any =
         !s_skip_any_route.empty() &&
         std::find(s_skip_any_route.begin(), s_skip_any_route.end(),
                   fetch_base) != s_skip_any_route.end();
     entry.skip_any = skip_any ? 1 : 0;
-    ResolvedFetchService svc = ResolvedFetchService::kNotResolveBacked;
-    if (texture_cache_ && fetch_base) {
-      svc = texture_cache_->ClassifyFetchService(fetch, is_signed);
-    }
-    entry.service = uint8_t(svc);
-    entry.needs_snapshot_fit =
-        (fetch_base && svc != ResolvedFetchService::kNotResolveBacked) ? 1 : 0;
-    entry.route_service_ok = RouteServiceOk(svc, fetch_base) ? 1 : 0;
-    const bool scaled =
-        draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1;
-    entry.snapshot_at_scale =
-        (scaled && texture_cache_ &&
-         (svc == ResolvedFetchService::kBridgeSnapshot ||
-          svc == ResolvedFetchService::kExactCoverSnapshot ||
-          svc == ResolvedFetchService::kScaledCoverSnapshot))
-            ? 1
-            : 0;
     {
       auto is_signed_sign = [](xenos::TextureSign s) {
         return s == xenos::TextureSign::kSigned;
@@ -1323,10 +1310,52 @@ MetalCommandProcessor::ComputeDrawFetchRouteSlow(uint32_t fc, bool is_signed) {
               ? 1
               : 0;
     }
+    ResolvedFetchService svc = ResolvedFetchService::kNotResolveBacked;
+    if (texture_cache_ && fetch_base &&
+        texture_cache_->MayHaveResolvedTarget(fetch_base)) {
+      svc = texture_cache_->ClassifyFetchService(fetch, is_signed);
+    }
+    entry.service = uint8_t(svc);
+    entry.needs_snapshot_fit =
+        (fetch_base && svc != ResolvedFetchService::kNotResolveBacked) ? 1 : 0;
+    entry.route_service_ok = RouteServiceOk(svc, fetch_base) ? 1 : 0;
+    const bool scaled =
+        draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1;
+    entry.snapshot_at_scale =
+        (scaled && texture_cache_ &&
+         (svc == ResolvedFetchService::kBridgeSnapshot ||
+          svc == ResolvedFetchService::kExactCoverSnapshot ||
+          svc == ResolvedFetchService::kScaledCoverSnapshot))
+            ? 1
+            : 0;
     if (s_tex_route_cache) {
+      fetch_static_route_valid_mask_ |= cache_bit;
       fetch_route_valid_mask_ |= cache_bit;
     }
     return entry;
+  }
+  const uint32_t fetch_base = entry.fetch_base;
+  ResolvedFetchService svc = ResolvedFetchService::kNotResolveBacked;
+  if (texture_cache_ && fetch_base &&
+      texture_cache_->MayHaveResolvedTarget(fetch_base)) {
+    auto fetch = regs.GetTextureFetch(fc);
+    svc = texture_cache_->ClassifyFetchService(fetch, is_signed);
+  }
+  entry.service = uint8_t(svc);
+  entry.needs_snapshot_fit =
+      (fetch_base && svc != ResolvedFetchService::kNotResolveBacked) ? 1 : 0;
+  entry.route_service_ok = RouteServiceOk(svc, fetch_base) ? 1 : 0;
+  const bool scaled =
+      draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1;
+  entry.snapshot_at_scale =
+      (scaled && texture_cache_ &&
+       (svc == ResolvedFetchService::kBridgeSnapshot ||
+        svc == ResolvedFetchService::kExactCoverSnapshot ||
+        svc == ResolvedFetchService::kScaledCoverSnapshot))
+          ? 1
+          : 0;
+  fetch_route_valid_mask_ |= cache_bit;
+  return entry;
 }
 
 bool MetalCommandProcessor::IssueDrawPrepareShadersAndPrimitive(
@@ -2301,14 +2330,26 @@ bool MetalCommandProcessor::IssueDrawPrepareTargetsAndMemexport(
           if (depth_bound) {
             const uint64_t hk = (uint64_t(rb_depth_info.depth_base) << 20u) |
                                 (uint64_t(pitch_1x) << 1u) | 1ull;
-            last_scene_msaa_[hk] = uint8_t(si_now.msaa_samples);
+            const uint8_t mv = uint8_t(si_now.msaa_samples);
+            if (hk != last_scene_msaa_depth_hk_ ||
+                mv != last_scene_msaa_depth_val_) {
+              last_scene_msaa_[hk] = mv;
+              last_scene_msaa_depth_hk_ = hk;
+              last_scene_msaa_depth_val_ = mv;
+            }
           }
           if (normalized_color_mask & 1u) {
             const auto ci0 = regs.Get<reg::RB_COLOR_INFO>(
                 reg::RB_COLOR_INFO::rt_register_indices[0]);
             const uint64_t hk = (uint64_t(ci0.color_base) << 20u) |
                                 (uint64_t(pitch_1x) << 1u);
-            last_scene_msaa_[hk] = uint8_t(si_now.msaa_samples);
+            const uint8_t mv = uint8_t(si_now.msaa_samples);
+            if (hk != last_scene_msaa_color_hk_ ||
+                mv != last_scene_msaa_color_val_) {
+              last_scene_msaa_[hk] = mv;
+              last_scene_msaa_color_hk_ = hk;
+              last_scene_msaa_color_val_ = mv;
+            }
           }
         }
       }
@@ -3247,7 +3288,7 @@ bool MetalCommandProcessor::IssueDrawPrepareVertexAndIndexMemory(
       vertex_request.access = metal::ConsumerAccess::kSharedBuffer;
       vertex_request.order_memexport_producers = true;
     }
-    metal::ConsumerDecision authority_decision =
+    const metal::ConsumerDecision& authority_decision =
         QueryPendingProducerDependencies(metal::ConsumerKind::kVertex,
                                          vertex_request);
     note_memexport_ordering(authority_decision);
@@ -3361,7 +3402,7 @@ bool MetalCommandProcessor::IssueDrawPrepareVertexAndIndexMemory(
         index_request.memexport_ranges.Add(index_range);
         index_request.access = metal::ConsumerAccess::kGuestRam;
         index_request.order_memexport_producers = false;
-        metal::ConsumerDecision index_decision =
+        const metal::ConsumerDecision& index_decision =
             QueryPendingProducerDependencies(metal::ConsumerKind::kVertex,
                                              index_request);
         if (!index_decision.selected.empty()) {
@@ -3425,11 +3466,12 @@ bool MetalCommandProcessor::IssueDrawPrepareVertexAndIndexMemory(
             if (s_index_stale_log) {
               // The validation detector: after publication nothing under the
               // index range may still be GPU-only.
-              index_decision = QueryPendingProducerDependencies(
-                  metal::ConsumerKind::kVertex, index_request);
+              const metal::ConsumerDecision& residual_decision =
+                  QueryPendingProducerDependencies(metal::ConsumerKind::kVertex,
+                                                   index_request);
               const bool owned = lazy_publication_.OwnsAny(
                   index_buffer_info->guest_base, index_bytes);
-              if (!index_decision.selected.empty() || owned) {
+              if (!residual_decision.selected.empty() || owned) {
                 static std::atomic<uint64_t> s_residual{0};
                 const uint64_t r = ++s_residual;
                 if (r <= 1000 || (r & 1023) == 0) {
@@ -3438,7 +3480,7 @@ bool MetalCommandProcessor::IssueDrawPrepareVertexAndIndexMemory(
                       "index={:08X}+{:X} still_selected={} owned={}",
                       r, swap_count_, trace_draw_index_,
                       index_buffer_info->guest_base, index_bytes,
-                      index_decision.selected.size(), owned ? 1 : 0);
+                      residual_decision.selected.size(), owned ? 1 : 0);
                 }
               }
             }
@@ -3576,6 +3618,125 @@ bool MetalCommandProcessor::IssueDrawPrepareRenderTargetsAndPipeline(
                    zpd_count_only_draw ? "zpd-count-no-targets"
                                        : "no-bound-targets");
     return false;
+  }
+
+  uint64_t raw_color_pixel_formats[xenos::kMaxColorRenderTargets];
+  std::memcpy(raw_color_pixel_formats, color_pixel_formats,
+              sizeof(raw_color_pixel_formats));
+
+  // Helper to refresh fetch_static_info_ for any dirty slots in `fetch_mask`,
+  // bumping fetch_static_info_gen_ ONLY when a slot's sign/scale/bias metadata
+  // actually changed (not on ordinary texture base-address swaps).
+  static const bool s_fetch_specialize = [] {
+    const char* v = std::getenv("XE_METAL_FETCH_SPECIALIZE");
+    return !(v && v[0] == '0' && !v[1]);
+  }();
+  auto refresh_fetch_static_info = [&](uint32_t fetch_mask) {
+    uint32_t unknown = fetch_mask & ~fetch_plain_known_mask_;
+    uint32_t slot;
+    while (xe::bit_scan_forward(unknown, &slot)) {
+      unknown = xe::clear_lowest_bit(unknown);
+      const auto f = regs.GetTextureFetch(slot);
+      Shader::FetchStaticInfo next_info{};
+      next_info.swizzled_signs = texture_util::SwizzleSigns(f);
+      next_info.integer_scale_bits =
+          texture_util::IntegerScaleBits(f, next_info.swizzled_signs);
+      if (cvars::dxbc_implicit_lod) {
+        next_info.integer_scale_bits |=
+            SnapMipsBit(f, next_info.integer_scale_bits);
+      }
+      next_info.exp_adjust = int8_t(f.exp_adjust);
+      Shader::FetchStaticInfo& info = fetch_static_info_[slot];
+      const uint32_t slot_bit = 1u << slot;
+      if (!(fetch_static_info_ever_valid_ & slot_bit) ||
+          info.swizzled_signs != next_info.swizzled_signs ||
+          info.integer_scale_bits != next_info.integer_scale_bits ||
+          info.exp_adjust != next_info.exp_adjust) {
+        info = next_info;
+        fetch_static_info_ever_valid_ |= slot_bit;
+        ++fetch_static_info_gen_;
+      }
+      bool plain = true;
+      for (uint32_t c = 0; c < 4; ++c) {
+        const uint32_t sign = (info.swizzled_signs >> (c * 2)) & 3;
+        if (sign == uint32_t(xenos::TextureSign::kUnsignedBiased) ||
+            sign == uint32_t(xenos::TextureSign::kGamma)) {
+          plain = false;
+        }
+      }
+      fetch_plain_mask_ = plain ? (fetch_plain_mask_ | slot_bit)
+                                : (fetch_plain_mask_ & ~slot_bit);
+      const bool static_unsigned =
+          info.swizzled_signs == 0 && info.exp_adjust == 0 &&
+          (info.integer_scale_bits & ((1u << 26) - 1)) == 0;
+      fetch_static_unsigned_mask_ =
+          static_unsigned ? (fetch_static_unsigned_mask_ | slot_bit)
+                          : (fetch_static_unsigned_mask_ & ~slot_bit);
+      fetch_plain_known_mask_ |= slot_bit;
+    }
+  };
+  if (s_fetch_specialize && pixel_shader) {
+    refresh_fetch_static_info(pixel_shader->GetTextureBindingsFetchMask());
+  }
+
+  static const bool s_pipeline_fast = [] {
+    const char* v = std::getenv("XE_METAL_PIPELINE_FAST");
+    return !(v && v[0] == '0' && !v[1]);
+  }();
+  static const bool s_interp_census_env =
+      std::getenv("XE_GPU_INTERP_CENSUS") != nullptr;
+  static const bool s_early_hint_draws_env =
+      std::getenv("XE_METAL_EARLY_HINT_DRAWS") != nullptr;
+  const uint32_t current_raster_samples =
+      (memexport_draw || pixel_export_only)
+          ? 1u
+          : render_target_cache_->current_raster_sample_count();
+  if (s_pipeline_fast && pipeline_fast_.valid && !memexport_draw &&
+      !pixel_export_only && !use_geometry_emulation &&
+      !use_tessellation_emulation && !zpd_count_only_draw &&
+      !trace_writer_.is_open() && !trace_playback_context() &&
+      !s_interp_census_env && !s_early_hint_draws_env && frame_open_ &&
+      pipeline_fast_.draw_state_reg_gen == draw_state_reg_gen_ &&
+      pipeline_fast_.fetch_static_info_gen == fetch_static_info_gen_ &&
+      pipeline_fast_.vertex_shader == vertex_shader &&
+      pipeline_fast_.pixel_shader == pixel_shader &&
+      pipeline_fast_.prim_type == prim_type &&
+      pipeline_fast_.point_strip_route == point_strip_route &&
+      pipeline_fast_.rect_strip_route == rect_strip_route &&
+      pipeline_fast_.normalized_color_mask == normalized_color_mask &&
+      pipeline_fast_.norm_depth_value == norm_depth.value &&
+      pipeline_fast_.depth_bound == depth_bound &&
+      pipeline_fast_.have_color == have_color &&
+      pipeline_fast_.memexport_ranges_empty == memexport_ranges.empty() &&
+      pipeline_fast_.raster_sample_count == current_raster_samples &&
+      pipeline_fast_.encoder_attachment_key == encoder_attachment_key_ &&
+      pipeline_fast_.encoder_bound_attachments == encoder_bound_attachments_ &&
+      std::memcmp(pipeline_fast_.raw_color_pixel_formats,
+                  raw_color_pixel_formats,
+                  sizeof(raw_color_pixel_formats)) == 0) {
+    pending_pass_signature_ = pipeline_fast_.pending_pass_signature;
+    d.window_offset_tiles = window_offset_tiles;
+    std::memcpy(d.color_pixel_formats, pipeline_fast_.out_color_pixel_formats,
+                sizeof(d.color_pixel_formats));
+    d.have_color = have_color;
+    d.ps_param_gen_pos = pipeline_fast_.ps_param_gen_pos;
+    d.interpolator_mask = pipeline_fast_.interpolator_mask;
+    d.ps_translation = static_cast<MetalShader::MetalTranslation*>(
+        pipeline_fast_.ps_translation);
+    d.pipeline = pipeline_fast_.pipeline;
+    d.dummy_depth = pipeline_fast_.dummy_depth;
+    d.pipeline_depth_format = pipeline_fast_.pipeline_depth_format;
+    std::memcpy(d.blend_controls, pipeline_fast_.blend_controls,
+                sizeof(d.blend_controls));
+    d.pass_bound = pipeline_fast_.pass_bound;
+    d.deferred_pipeline.reset();
+    d.gs_vertex_size = 0;
+    d.gs_max_input_primitives = 0;
+    d.pipeline_raster_state = pipeline_fast_.pipeline_raster_state;
+    d.apply_host_depth_polygon_offset =
+        pipeline_fast_.apply_host_depth_polygon_offset;
+    d.host_depth_polygon_offset = pipeline_fast_.host_depth_polygon_offset;
+    return true;
   }
 
   // Translate to MTLFunctions (cached per modification).
@@ -3748,55 +3909,17 @@ bool MetalCommandProcessor::IssueDrawPrepareRenderTargetsAndPipeline(
     // omits the per-component decode switch after every fetch (a third of
     // Far Cry 3's fragment time). XE_METAL_FETCH_SPECIALIZE=0 keeps one
     // variant with the full decode.
-    static const bool s_fetch_specialize = [] {
-      const char* v = std::getenv("XE_METAL_FETCH_SPECIALIZE");
-      return !(v && v[0] == '0' && !v[1]);
-    }();
     if (s_fetch_specialize) {
       // The shader's sampled fetch constants, as a bit mask (cached on the
-      // shader); then the plain bits, refreshed only for constants written
-      // since the last look.
+      // shader); fetch_static_info_ was refreshed above.
       const uint32_t fetch_mask = pixel_shader->GetTextureBindingsFetchMask();
-      uint32_t unknown = fetch_mask & ~fetch_plain_known_mask_;
-      uint32_t slot;
-      while (xe::bit_scan_forward(unknown, &slot)) {
-        unknown = xe::clear_lowest_bit(unknown);
-        const auto f = regs.GetTextureFetch(slot);
-        // What the shader would read for this constant: the swizzled sign
-        // byte, the integer scale bits under those signs, the exponent bias.
-        Shader::FetchStaticInfo& info = fetch_static_info_[slot];
-        info.swizzled_signs = texture_util::SwizzleSigns(f);
-        info.integer_scale_bits =
-            texture_util::IntegerScaleBits(f, info.swizzled_signs);
-        if (cvars::dxbc_implicit_lod) {
-          info.integer_scale_bits |= SnapMipsBit(f, info.integer_scale_bits);
-        }
-        info.exp_adjust = int8_t(f.exp_adjust);
-        bool plain = true;
-        for (uint32_t c = 0; c < 4; ++c) {
-          const uint32_t sign = (info.swizzled_signs >> (c * 2)) & 3;
-          if (sign == uint32_t(xenos::TextureSign::kUnsignedBiased) ||
-              sign == uint32_t(xenos::TextureSign::kGamma)) {
-            plain = false;
-          }
-        }
-        fetch_plain_mask_ = plain ? (fetch_plain_mask_ | (1u << slot))
-                                  : (fetch_plain_mask_ & ~(1u << slot));
-        const bool static_unsigned =
-            info.swizzled_signs == 0 && info.exp_adjust == 0 &&
-            (info.integer_scale_bits & ((1u << 26) - 1)) == 0;
-        fetch_static_unsigned_mask_ =
-            static_unsigned ? (fetch_static_unsigned_mask_ | (1u << slot))
-                            : (fetch_static_unsigned_mask_ & ~(1u << slot));
-        fetch_plain_known_mask_ |= 1u << slot;
-      }
       const uint32_t plain_mask = fetch_mask & fetch_plain_mask_;
       const uint32_t static_mask = fetch_mask & fetch_static_unsigned_mask_;
       uint32_t pattern = 0;
       if (fetch_mask) {
         if (last_ps_fetch_pattern_shader_ == pixel_shader &&
             last_ps_fetch_pattern_mask_ == fetch_mask &&
-            last_ps_fetch_pattern_gen_ == fetch_static_generation_) {
+            last_ps_fetch_pattern_gen_ == fetch_static_info_gen_) {
           pattern = last_ps_fetch_pattern_result_;
         } else {
           pattern = static_cast<MetalShader*>(pixel_shader)
@@ -3804,7 +3927,7 @@ bool MetalCommandProcessor::IssueDrawPrepareRenderTargetsAndPipeline(
                                                       fetch_static_info_);
           last_ps_fetch_pattern_shader_ = pixel_shader;
           last_ps_fetch_pattern_mask_ = fetch_mask;
-          last_ps_fetch_pattern_gen_ = fetch_static_generation_;
+          last_ps_fetch_pattern_gen_ = fetch_static_info_gen_;
           last_ps_fetch_pattern_result_ = pattern;
         }
       }
@@ -4308,7 +4431,157 @@ bool MetalCommandProcessor::IssueDrawPrepareRenderTargetsAndPipeline(
   d.gs_vertex_size = gs_vertex_size;
   d.gs_max_input_primitives = gs_max_input_primitives;
   d.pipeline_raster_state = pipeline_raster_state;
+  if (s_pipeline_fast && !d.deferred_pipeline && !memexport_draw &&
+      !pixel_export_only && !use_geometry_emulation &&
+      !use_tessellation_emulation && !zpd_count_only_draw &&
+      !trace_writer_.is_open() && !trace_playback_context() &&
+      !s_interp_census_env && !s_early_hint_draws_env && frame_open_) {
+    pipeline_fast_.valid = true;
+    pipeline_fast_.draw_state_reg_gen = draw_state_reg_gen_;
+    pipeline_fast_.fetch_static_info_gen = fetch_static_info_gen_;
+    pipeline_fast_.vertex_shader = vertex_shader;
+    pipeline_fast_.pixel_shader = pixel_shader;
+    pipeline_fast_.prim_type = prim_type;
+    pipeline_fast_.point_strip_route = point_strip_route;
+    pipeline_fast_.rect_strip_route = rect_strip_route;
+    pipeline_fast_.normalized_color_mask = normalized_color_mask;
+    pipeline_fast_.norm_depth_value = norm_depth.value;
+    pipeline_fast_.depth_bound = depth_bound;
+    pipeline_fast_.have_color = have_color;
+    pipeline_fast_.memexport_ranges_empty = memexport_ranges.empty();
+    std::memcpy(pipeline_fast_.raw_color_pixel_formats, raw_color_pixel_formats,
+                sizeof(raw_color_pixel_formats));
+    pipeline_fast_.raster_sample_count = current_raster_samples;
+    pipeline_fast_.encoder_attachment_key = encoder_attachment_key_;
+    pipeline_fast_.encoder_bound_attachments = encoder_bound_attachments_;
+    pipeline_fast_.window_offset_tiles = window_offset_tiles;
+    std::memcpy(pipeline_fast_.out_color_pixel_formats, color_pixel_formats,
+                sizeof(color_pixel_formats));
+    pipeline_fast_.ps_param_gen_pos = ps_param_gen_pos;
+    pipeline_fast_.interpolator_mask = interpolator_mask;
+    pipeline_fast_.ps_translation = ps_translation;
+    pipeline_fast_.pipeline = pipeline;
+    pipeline_fast_.dummy_depth = dummy_depth;
+    pipeline_fast_.pipeline_depth_format = pipeline_depth_format;
+    std::memcpy(pipeline_fast_.blend_controls, blend_controls,
+                sizeof(blend_controls));
+    pipeline_fast_.pass_bound = pass_bound;
+    pipeline_fast_.pending_pass_signature = pending_pass_signature_;
+    pipeline_fast_.pipeline_raster_state = pipeline_raster_state;
+    pipeline_fast_.apply_host_depth_polygon_offset =
+        d.apply_host_depth_polygon_offset;
+    pipeline_fast_.host_depth_polygon_offset = d.host_depth_polygon_offset;
+  } else {
+    pipeline_fast_.valid = false;
+  }
   return true;
+}
+
+void MetalCommandProcessor::SyncPendingProducer1MbMask() {
+  if (pending_producer_mask_seq_ == memory_authority_sequence_ &&
+      pending_producer_mask_wb_ == pending_writebacks_.size() &&
+      pending_producer_mask_me_ == pending_memexports_.size()) {
+    return;
+  }
+  std::memset(pending_producer_1mb_mask_, 0,
+              sizeof(pending_producer_1mb_mask_));
+  auto mark_range = [&](uint32_t addr, uint32_t length) {
+    if (!length) {
+      return;
+    }
+    const uint32_t first = addr >> 20;
+    if (first >= 512u) {
+      return;
+    }
+    const uint64_t end_addr = uint64_t(addr) + uint64_t(length) - 1u;
+    const uint32_t last = uint32_t(std::min<uint64_t>(end_addr >> 20, 511u));
+    const uint32_t w0 = first >> 6;
+    const uint32_t w1 = last >> 6;
+    const uint64_t lo = ~uint64_t(0) << (first & 63u);
+    const uint64_t hi = ~uint64_t(0) >> (63u - (last & 63u));
+    if (w0 == w1) {
+      pending_producer_1mb_mask_[w0] |= lo & hi;
+    } else {
+      pending_producer_1mb_mask_[w0] |= lo;
+      for (uint32_t w = w0 + 1u; w < w1; ++w) {
+        pending_producer_1mb_mask_[w] = ~uint64_t(0);
+      }
+      pending_producer_1mb_mask_[w1] |= hi;
+    }
+  };
+  for (const PendingWriteback& p : pending_writebacks_) {
+    mark_range(p.guest_addr, p.range_bytes());
+  }
+  for (const PendingMemexport& p : pending_memexports_) {
+    mark_range(p.base_address, p.size_bytes);
+  }
+  pending_producer_mask_seq_ = memory_authority_sequence_;
+  pending_producer_mask_wb_ = pending_writebacks_.size();
+  pending_producer_mask_me_ = pending_memexports_.size();
+}
+
+bool MetalCommandProcessor::FetchOverlapsPendingProducer1MbMask(
+    const xenos::xe_gpu_texture_fetch_t& fetch) const {
+  if (!IsTextureFetchConstantServable(
+          fetch.type, cvars::gpu_allow_invalid_fetch_constants)) {
+    return false;
+  }
+  // Conservative exact fast test for plain 2D textures (99%+ of bindings).
+  // Non-2D or stacked/cube/3D textures return true to fall through to exact
+  // TexDependencyMemo + GetGuestTextureLayout.
+  if (fetch.dimension != xenos::DataDimension::k2DOrStacked ||
+      fetch.size_2d.stack_depth != 0) {
+    return true;
+  }
+  const FormatInfo* fi = FormatInfo::Get(fetch.format);
+  if (!fi || !fi->bits_per_pixel) {
+    return true;
+  }
+  auto range_hits = [&](uint32_t addr, uint64_t bytes) -> bool {
+    if (!addr || !bytes) {
+      return false;
+    }
+    const uint32_t first = addr >> 20;
+    if (first >= 512u) {
+      return false;
+    }
+    const uint64_t end_addr = uint64_t(addr) + bytes - 1u;
+    const uint32_t last = uint32_t(std::min<uint64_t>(end_addr >> 20, 511u));
+    const uint32_t w0 = first >> 6;
+    const uint32_t w1 = last >> 6;
+    const uint64_t lo = ~uint64_t(0) << (first & 63u);
+    const uint64_t hi = ~uint64_t(0) >> (63u - (last & 63u));
+    if (w0 == w1) {
+      return (pending_producer_1mb_mask_[w0] & (lo & hi)) != 0;
+    }
+    if ((pending_producer_1mb_mask_[w0] & lo) != 0) {
+      return true;
+    }
+    for (uint32_t w = w0 + 1u; w < w1; ++w) {
+      if (pending_producer_1mb_mask_[w] != 0) {
+        return true;
+      }
+    }
+    return (pending_producer_1mb_mask_[w1] & hi) != 0;
+  };
+  const uint32_t w =
+      std::max(uint32_t(fetch.size_2d.width) + 1u, uint32_t(fetch.pitch) << 5);
+  const uint32_t h = uint32_t(fetch.size_2d.height) + 1u;
+  const uint64_t w_al = (uint64_t(w) + 127u) & ~uint64_t(127u);
+  const uint64_t h_al = (uint64_t(h) + 127u) & ~uint64_t(127u);
+  const uint64_t base_bytes =
+      ((w_al * h_al * uint64_t(fi->bits_per_pixel)) >> 3) + 65536u;
+  const uint32_t base_addr = uint32_t(fetch.base_address) << 12;
+  if (range_hits(base_addr, base_bytes)) {
+    return true;
+  }
+  if (fetch.mip_address && fetch.mip_max_level > 0) {
+    const uint32_t mip_addr = uint32_t(fetch.mip_address) << 12;
+    if (range_hits(mip_addr, base_bytes + 262144u)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
@@ -4344,6 +4617,7 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
   uint64_t tex_dep_memo_hash = 0;
   uint32_t tex_dep_key_buf[5 + 32 * 6];
   uint32_t tex_dep_key_len = 0;
+  uint32_t tex_dep_bound_mask = 0;
   if (s_tex_dep_memo &&
       (!pending_writebacks_.empty() || !pending_memexports_.empty())) {
     TexDependencyMemo& memo = tex_dependency_memo_;
@@ -4365,6 +4639,8 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
       if (!memo.Empty()) {
         memo.Clear();
         ++memo.clears;
+      } else {
+        memo.last_hit_valid = false;
       }
       memo.sequence = memory_authority_sequence_;
       memo.completed = completed;
@@ -4373,12 +4649,6 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
       memo.memexports = pending_memexports_.size();
       memo.trace_open = trace_open;
     }
-    const uint64_t vs_bits = uint64_t(uintptr_t(vertex_shader));
-    const uint64_t ps_bits = uint64_t(uintptr_t(pixel_shader));
-    tex_dep_key_buf[0] = uint32_t(vs_bits);
-    tex_dep_key_buf[1] = uint32_t(vs_bits >> 32);
-    tex_dep_key_buf[2] = uint32_t(ps_bits);
-    tex_dep_key_buf[3] = uint32_t(ps_bits >> 32);
     uint32_t bound_mask = 0;
     if (vertex_shader) {
       bound_mask |= vertex_shader->GetPostTranslationTextureFetchMask();
@@ -4386,27 +4656,82 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
     if (pixel_shader) {
       bound_mask |= pixel_shader->GetPostTranslationTextureFetchMask();
     }
-    tex_dep_key_buf[4] = bound_mask;
-    uint32_t klen = 5;
-    for (uint32_t m = bound_mask; m;) {
-      const uint32_t slot = uint32_t(__builtin_ctz(m));
-      m &= m - 1;
-      const uint32_t* w = &register_file_->values
-          [XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + slot * 6];
-      std::memcpy(tex_dep_key_buf + klen, w, 6 * sizeof(uint32_t));
-      klen += 6;
-    }
-    tex_dep_key_len = klen;
-    uint64_t hash = 0xcbf29ce484222325ull;
-    for (uint32_t i = 0; i < klen; ++i) {
-      hash = (hash ^ tex_dep_key_buf[i]) * 0x100000001b3ull;
-    }
-    tex_dep_memo_hash = hash;
-    tex_dep_memo_hit = memo.Contains(hash, tex_dep_key_buf, klen);
-    if (tex_dep_memo_hit) {
+    tex_dep_bound_mask = bound_mask;
+    if (s_tex_dep_memo == 1 && memo.last_hit_valid &&
+        memo.last_vs == vertex_shader && memo.last_ps == pixel_shader &&
+        (tex_dep_dirty_fetch_mask_ & bound_mask) == 0) {
+      tex_dep_memo_hit = true;
       ++memo.hits;
     } else {
-      ++memo.misses;
+      static const bool s_producer_1mb_fast = [] {
+        const char* v = std::getenv("XE_METAL_PRODUCER_1MB_FAST");
+        return !(v && v[0] == '0' && !v[1]);
+      }();
+      if (s_tex_dep_memo == 1 && s_producer_1mb_fast) {
+        SyncPendingProducer1MbMask();
+        bool any_overlap = false;
+        for (uint32_t m = bound_mask; m;) {
+          const uint32_t slot = uint32_t(__builtin_ctz(m));
+          m &= m - 1u;
+          if (FetchOverlapsPendingProducer1MbMask(regs.GetTextureFetch(slot))) {
+            any_overlap = true;
+            break;
+          }
+        }
+        if (!any_overlap) {
+          tex_dep_memo_hit = true;
+          ++memo.hits;
+          memo.last_vs = vertex_shader;
+          memo.last_ps = pixel_shader;
+          memo.last_bound_mask = bound_mask;
+          memo.last_hit_valid = true;
+          tex_dep_dirty_fetch_mask_ &= ~bound_mask;
+        }
+      }
+    }
+    if (!tex_dep_memo_hit) {
+      const uint64_t vs_bits = uint64_t(uintptr_t(vertex_shader));
+      const uint64_t ps_bits = uint64_t(uintptr_t(pixel_shader));
+      tex_dep_key_buf[0] = uint32_t(vs_bits);
+      tex_dep_key_buf[1] = uint32_t(vs_bits >> 32);
+      tex_dep_key_buf[2] = uint32_t(ps_bits);
+      tex_dep_key_buf[3] = uint32_t(ps_bits >> 32);
+      tex_dep_key_buf[4] = bound_mask;
+      uint64_t h0 = vs_bits ^ UINT64_C(0x9E3779B97F4A7C15);
+      uint64_t h1 = ps_bits ^ (uint64_t(bound_mask) * UINT64_C(0xBF58476D1CE4E5B9));
+      uint32_t klen = 5;
+      for (uint32_t m = bound_mask; m;) {
+        const uint32_t slot = uint32_t(__builtin_ctz(m));
+        m &= m - 1;
+        const uint32_t* w = &register_file_->values
+            [XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + slot * 6];
+        std::memcpy(tex_dep_key_buf + klen, w, 6 * sizeof(uint32_t));
+        uint64_t q0, q1, q2;
+        std::memcpy(&q0, w, 8);
+        std::memcpy(&q1, w + 2, 8);
+        std::memcpy(&q2, w + 4, 8);
+        h0 = (h0 ^ q0) * UINT64_C(0x9E3779B97F4A7C15);
+        h1 = (h1 ^ q1) * UINT64_C(0xBF58476D1CE4E5B9);
+        h0 = (h0 ^ q2) * UINT64_C(0x94D049BB133111EB);
+        klen += 6;
+      }
+      tex_dep_key_len = klen;
+      uint64_t hash = h0 ^ (h1 * UINT64_C(0x94D049BB133111EB));
+      hash ^= hash >> 30;
+      hash *= UINT64_C(0xBF58476D1CE4E5B9);
+      hash ^= hash >> 27;
+      tex_dep_memo_hash = hash;
+      tex_dep_memo_hit = memo.Contains(hash, tex_dep_key_buf, klen);
+      if (tex_dep_memo_hit) {
+        ++memo.hits;
+        memo.last_vs = vertex_shader;
+        memo.last_ps = pixel_shader;
+        memo.last_bound_mask = bound_mask;
+        memo.last_hit_valid = true;
+        tex_dep_dirty_fetch_mask_ &= ~bound_mask;
+      } else {
+        ++memo.misses;
+      }
     }
     if (((memo.hits + memo.misses) & 0xFFFFF) == 0) {
       XELOGI(
@@ -4755,7 +5080,7 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
                s_ord_eligible, s_ord_blocked);
       }
     }
-    metal::ConsumerDecision authority_decision =
+    const metal::ConsumerDecision& authority_decision =
         QueryPendingProducerDependencies(metal::ConsumerKind::kTexture,
                                          texture_request);
     DrawTraceMilestone("after-tex-query");
@@ -4918,6 +5243,7 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
     // indices whose ordered execution is demoted to the await+drain boundary.
     static const char* s_order_skip_env =
         std::getenv("XE_METAL_ORDER_SKIP_DRAWS");
+    std::optional<metal::ConsumerDecision> demoted_decision;
     if (s_order_skip_env &&
         authority_decision.action ==
             metal::AuthorityAction::kOrderAgainstGpuProducers) {
@@ -4928,16 +5254,19 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
           break;
         }
         if (v == trace_draw_index_) {
-          authority_decision.action = metal::AuthorityAction::kAwaitProducer;
+          demoted_decision.emplace(authority_decision);
+          demoted_decision->action = metal::AuthorityAction::kAwaitProducer;
           break;
         }
         p = (*end == ',') ? end + 1 : end;
       }
     }
+    const metal::ConsumerDecision& effective_authority_decision =
+        demoted_decision ? *demoted_decision : authority_decision;
     draw_gpu_ordering_active_ =
-        authority_decision.action ==
+        effective_authority_decision.action ==
         metal::AuthorityAction::kOrderAgainstGpuProducers;
-    note_memexport_ordering(authority_decision);
+    note_memexport_ordering(effective_authority_decision);
     // Bounded ordered-execution log (10395 corner artifact): name every draw
     // whose wait was elided and the producer ranges it was ordered against.
     static const bool s_order_log = std::getenv("XE_METAL_ORDER_LOG") != nullptr;
@@ -4945,7 +5274,7 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
       static uint32_t s_order_logs = 0;
       if (s_order_logs++ < 512) {
         std::string sel;
-        for (const auto& p : authority_decision.selected) {
+        for (const auto& p : effective_authority_decision.selected) {
           sel += fmt::format(" {:08X}(+{}){}", p.range.start(),
                              p.range.length(),
                              p.state == metal::TransitState::kPendingMemexport
@@ -4953,11 +5282,11 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
                                  : "R");
         }
         XELOGI("MetalOrderedDraw draw={} producers={}:{}", trace_draw_index_,
-               authority_decision.selected.size(), sel);
+               effective_authority_decision.selected.size(), sel);
       }
     }
     ProducerDependencyOutcome dependency_outcome =
-        ResolvePendingProducerDependencies(authority_decision);
+        ResolvePendingProducerDependencies(effective_authority_decision);
     if (!dependency_outcome.complete) {
       XELOGE(
           "MetalCommandProcessor: texture dependency convergence retired {} "
@@ -4985,6 +5314,13 @@ bool MetalCommandProcessor::IssueDrawRouteTextures(DrawContext& d) {
       } else if (no_dependency) {
         memo.Insert(tex_dep_memo_hash, tex_dep_key_buf, tex_dep_key_len);
         ++memo.inserts;
+        memo.last_vs = vertex_shader;
+        memo.last_ps = pixel_shader;
+        memo.last_bound_mask = tex_dep_bound_mask;
+        memo.last_hit_valid = true;
+        tex_dep_dirty_fetch_mask_ &= ~tex_dep_bound_mask;
+      } else {
+        memo.last_hit_valid = false;
       }
     }
   }
@@ -5704,6 +6040,118 @@ bool MetalCommandProcessor::IssueDrawMarshalConstants(DrawContext& d) {
         pixel_shader && pixel_shader->writes_depth()));
   }
 
+  static const bool s_const_alloc_cache = [] {
+    const char* v = std::getenv("XE_METAL_CONST_ALLOC_CACHE");
+    if (v && v[0] == '0' && !v[1]) {
+      return false;
+    }
+    if (std::getenv("XE_GPU_FORCE_REG") || std::getenv("XE_GPU_FORCE_FLOAT")) {
+      return false;
+    }
+    return true;
+  }();
+  static const bool s_sysconst_fast = [] {
+    const char* v = std::getenv("XE_METAL_SYSCONST_FAST");
+    return !(v && v[0] == '0' && !v[1]);
+  }();
+  const bool scaled_session =
+      draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1;
+  auto compute_textures_resolution_scaled = [&]() -> uint32_t {
+    if (!scaled_session || !texture_cache_) {
+      return 0u;
+    }
+    SyncDrawFetchRouteEpoch();
+    uint32_t mask = 0;
+    auto accum = [&](MetalShader* shader) {
+      if (!shader) return;
+      for (const auto& binding : shader->GetTextureBindingsAfterTranslation()) {
+        const uint32_t fc = binding.fetch_constant;
+        if (fc < xenos::kTextureFetchConstantCount &&
+            GetDrawFetchRoute(fc, binding.is_signed).snapshot_at_scale) {
+          mask |= uint32_t(1) << fc;
+        }
+      }
+    };
+    accum(vertex_shader);
+    accum(pixel_shader);
+    return mask;
+  };
+  bool sysconst_fast_handled = false;
+  if (s_sysconst_fast && s_const_alloc_cache && last_system_alloc_valid_ &&
+      sysconst_fast_.valid && state_dedupe && !memexport_draw &&
+      !pixel_export_only && !use_tessellation_emulation &&
+      !use_geometry_emulation && !auto_line_loop_route &&
+      prim_type != xenos::PrimitiveType::kRectangleList &&
+      !metal::GetMetalEnvFlags().expo_trace_hash && tri_log_count_ >= 12 &&
+      sysconst_fast_.draw_state_reg_gen == draw_state_reg_gen_ &&
+      sysconst_fast_.fetch_static_info_gen == fetch_static_info_gen_ &&
+      sysconst_fast_.encoder == (__bridge void*)encoder &&
+      sysconst_fast_.prim_type == prim_type &&
+      sysconst_fast_.memexport_raster_routed == memexport_raster_routed &&
+      sysconst_fast_.window_offset_tiles == window_offset_tiles &&
+      sysconst_fast_.msaa_fold_scale_x == msaa_fold_scale_x &&
+      sysconst_fast_.msaa_fold_scale_y == msaa_fold_scale_y &&
+      sysconst_fast_.msaa_fold_pin_depth == msaa_fold_pin_depth &&
+      sysconst_fast_.msaa_fold_pin_ndc_z == msaa_fold_pin_ndc_z &&
+      sysconst_fast_.depth_bound == depth_bound &&
+      sysconst_fast_.color_bound == color_bound &&
+      sysconst_fast_.have_color == have_color &&
+      sysconst_fast_.normalized_color_mask == normalized_color_mask &&
+      sysconst_fast_.vertex_shader == vertex_shader &&
+      sysconst_fast_.pixel_shader == pixel_shader &&
+      sysconst_fast_.direct_index == direct_index &&
+      sysconst_fast_.direct_index_endian == direct_index_endian &&
+      sysconst_fast_.apply_host_depth_polygon_offset ==
+          d.apply_host_depth_polygon_offset &&
+      sysconst_fast_.sample_count_log2_x ==
+          pipeline_raster_state.sample_count_log2_x &&
+      sysconst_fast_.sample_count_log2_y ==
+          pipeline_raster_state.sample_count_log2_y &&
+      sysconst_fast_.alpha_to_mask == pipeline_raster_state.alpha_to_mask) {
+    const uint32_t vs_fmask =
+        vertex_shader ? vertex_shader->GetTextureBindingsFetchMask() : 0u;
+    const uint32_t ps_fmask =
+        pixel_shader ? pixel_shader->GetTextureBindingsFetchMask() : 0u;
+    if (((vs_fmask | ps_fmask) & ~fetch_plain_known_mask_) == 0) {
+      const uint32_t scaled_mask = compute_textures_resolution_scaled();
+      if (scaled_mask == sysconst_fast_.textures_resolution_scaled) {
+        const uint32_t vtx_offset = regs[XE_GPU_REG_VGT_INDX_OFFSET];
+        const uint32_t vtx_min = regs[XE_GPU_REG_VGT_MIN_VTX_INDX];
+        const uint32_t vtx_max = regs[XE_GPU_REG_VGT_MAX_VTX_INDX];
+        draw_host_x0 = sysconst_fast_.draw_host_x0;
+        draw_host_y0 = sysconst_fast_.draw_host_y0;
+        draw_host_y1 = sysconst_fast_.draw_host_y1;
+        draw_full_width = sysconst_fast_.draw_full_width;
+        if (vtx_offset == sysconst_fast_.vertex_index_offset &&
+            vtx_min == sysconst_fast_.vertex_index_min &&
+            vtx_max == sysconst_fast_.vertex_index_max) {
+          system_alloc = last_system_alloc_;
+          sysconst_fast_handled = true;
+        } else {
+          std::memcpy(&system_constants, last_system_constants_bytes_,
+                      sizeof(system_constants));
+          system_constants.vertex_index_offset = vtx_offset;
+          system_constants.vertex_index_min = vtx_min;
+          system_constants.vertex_index_max = vtx_max;
+          if (!ArenaAllocate(sizeof(system_constants), 256, &system_alloc)) {
+            RecordDrawSkip(MetalDrawSkipReason::kResourceFailure,
+                           "sysconst-alloc");
+            return false;
+          }
+          std::memcpy(system_alloc.cpu_ptr, &system_constants,
+                      sizeof(system_constants));
+          std::memcpy(last_system_constants_bytes_, &system_constants,
+                      sizeof(system_constants));
+          last_system_alloc_ = system_alloc;
+          sysconst_fast_.vertex_index_offset = vtx_offset;
+          sysconst_fast_.vertex_index_min = vtx_min;
+          sysconst_fast_.vertex_index_max = vtx_max;
+          sysconst_fast_handled = true;
+        }
+      }
+    }
+  }
+
   // --- Marshal the constant buffers (b0-b4), matching the D3D12 backend. ---
   // Color-aliased D24S8/D24FS8 depth+stencil restore at draw resolution scale
   // (e.g. Far Cry 3's 32 40-guest-pixel half-tile-swapped strips sampling the
@@ -5713,6 +6161,7 @@ bool MetalCommandProcessor::IssueDrawMarshalConstants(DrawContext& d) {
   // half_pixel_offset_fill_axes fills the overhanging [40*S*k, +S>>1) columns.
   // XE_METAL_DEPTH_RESTORE_HALF_TILE_HPO=0 rolls back both adjustments.
   bool is_color_depth_restore = false;
+  if (!sysconst_fast_handled) {
   if ((draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) &&
       texture_cache_ && pixel_shader &&
       prim_type == xenos::PrimitiveType::kRectangleList && index_count > 3 &&
@@ -5916,84 +6365,62 @@ bool MetalCommandProcessor::IssueDrawMarshalConstants(DrawContext& d) {
     // does not change which cached shaders are valid.
     const bool integer_texture_scaling_enabled =
         cvars::metal_texture_integer_scale;
+    if (scaled_session && texture_cache_) {
+      SyncDrawFetchRouteEpoch();
+    }
     auto fill_texture_signs = [&](MetalShader* shader) {
       if (!shader) return;
+      static const bool s_signs_memo = [] {
+        const char* v = std::getenv("XE_METAL_FETCH_SIGNS_MEMO");
+        return !(v && v[0] == '0' && !v[1]);
+      }();
       for (const auto& binding : shader->GetTextureBindingsAfterTranslation()) {
         uint32_t fc = binding.fetch_constant;
-        auto fetch = regs.GetTextureFetch(fc);
-        // fetch_static_info_ holds the signs and scale bits of every constant
-        // whose known bit survives (cleared by WriteRegister on a changed
-        // dword); recomputing them per binding per draw was ~1.5% of the
-        // Burnout command-processor thread. XE_METAL_FETCH_SIGNS_MEMO=0
-        // recomputes.
-        static const bool s_signs_memo = [] {
-          const char* v = std::getenv("XE_METAL_FETCH_SIGNS_MEMO");
-          return !(v && v[0] == '0' && !v[1]);
-        }();
         const bool signs_known =
             s_signs_memo && fc < 32 && (fetch_plain_known_mask_ & (1u << fc));
-        uint32_t signs = signs_known ? fetch_static_info_[fc].swizzled_signs
-                                     : texture_util::SwizzleSigns(fetch);
-        system_constants.texture_swizzled_signs[fc >> 2] |=
-            signs << ((fc & 3) * 8);
-        // Integer num_format on a fixed-point format needs the guest's
-        // unnormalized range restored in the shader. Derive it HERE, beside the
-        // signs, from the same fetch constant.
-        //
-        // Deliberately not routed through shared TextureCache::RequestTextures
-        // / TextureBinding the way upstream does: MetalTextureCache is a
-        // standalone class, not a shared-TextureCache subclass, and shared
-        // RequestTextures only ever runs for the C1T-R eligible subset. A
-        // census probe placed there reported two binding classes for an entire
-        // Just Cause 2 frame — a false zero that would have closed this work
-        // wrongly. This loop, over GetTextureBindingsAfterTranslation, is the
-        // site that sees EVERY Metal binding.
-        //
-        // fetch.swizzle is passed as the swizzle, matching SwizzleSigns above
-        // exactly: both resolve output component i back to the same source
-        // component, so the scale field for a lane always describes the same
-        // component as that lane's sign. They are consumed together, in the
-        // same shader, one immediately after the other.
-        if (integer_texture_scaling_enabled) {
-          if (signs_known) {
-            if (fc < kMetalIntegerScaleSlotCount) {
-              system_constants.texture_integer_scale_bits[fc] =
-                  fetch_static_info_[fc].integer_scale_bits;
-            }
-          } else {
+        uint32_t signs;
+        if (signs_known) {
+          signs = fetch_static_info_[fc].swizzled_signs;
+          system_constants.texture_swizzled_signs[fc >> 2] |=
+              signs << ((fc & 3) * 8);
+          if (integer_texture_scaling_enabled &&
+              fc < kMetalIntegerScaleSlotCount) {
+            system_constants.texture_integer_scale_bits[fc] =
+                fetch_static_info_[fc].integer_scale_bits;
+          }
+        } else {
+          auto fetch = regs.GetTextureFetch(fc);
+          signs = texture_util::SwizzleSigns(fetch);
+          system_constants.texture_swizzled_signs[fc >> 2] |=
+              signs << ((fc & 3) * 8);
+          if (integer_texture_scaling_enabled) {
             PublishIntegerScaleBits(fc, fetch, uint8_t(signs),
                                     system_constants.texture_integer_scale_bits,
                                     kMetalIntegerScaleSlotCount,
                                     cvars::dxbc_implicit_lod);
           }
         }
-        // Draw resolution scaling: a fetch served from a resolve snapshot reads
-        // the scaled snapshot, so the shader applies the scaled texel-offset
-        // convention to it. Decided by the shared serve classification, the
-        // same one GetTextureSlot serves from; every other source is 1x.
-        if ((draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) &&
-            texture_cache_) {
-          ResolvedFetchService service =
-              texture_cache_->ClassifyFetchService(fetch, binding.is_signed);
-          if (service == ResolvedFetchService::kBridgeSnapshot ||
-              service == ResolvedFetchService::kExactCoverSnapshot ||
-              service == ResolvedFetchService::kScaledCoverSnapshot) {
-            system_constants.textures_resolution_scaled |= uint32_t(1) << fc;
-          }
+        // Draw resolution scaling: reuse cached fetch-route snapshot_at_scale
+        // (same 3-value ClassifyFetchService check, avoids 20k+/frame uncached
+        // hash lookups at 3x resolution).
+        if (scaled_session && texture_cache_ &&
+            fc < xenos::kTextureFetchConstantCount &&
+            GetDrawFetchRoute(fc, binding.is_signed).snapshot_at_scale) {
+          system_constants.textures_resolution_scaled |= uint32_t(1) << fc;
         }
       }
     };
     fill_texture_signs(vertex_shader);
     fill_texture_signs(pixel_shader);
-    // Color exponent bias multiplies the pixel output. Metal stores the fixed
-    // 16-bit formats in SNORM host targets, which truncate to -1..1, so unlike
-    // a backend configured for full-range fixed16 storage we must not apply
-    // the additional /32 remap here. Doing so starves temporal luminance
-    // passes and made SF4 compensate into a live white-out. The guest exponent
-    // is still required for HDR formats (notably Red Dead's 7e3 chain).
+    // Color exponent bias multiplies the pixel output: color_exp_bias is a
+    // signed 6-bit exponent (-32..31), so 2^bias is an exact IEEE-754 float32
+    // exponent bit pattern without calling libm std::ldexp 4x per draw.
     for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-      system_constants.color_exp_bias[i] =
-          std::ldexp(1.0f, int32_t(color_infos[i].color_exp_bias));
+      const uint32_t exp_bits =
+          uint32_t(127 + int32_t(color_infos[i].color_exp_bias)) << 23;
+      float exp_scale;
+      std::memcpy(&exp_scale, &exp_bits, sizeof(exp_scale));
+      system_constants.color_exp_bias[i] = exp_scale;
     }
     // Index/vfetch helpers used by the vertex shader. The endian here must
     // describe the index buffer AS BOUND, not the guest's: our draw paths
@@ -6396,16 +6823,6 @@ bool MetalCommandProcessor::IssueDrawMarshalConstants(DrawContext& d) {
           system_constants.flags, ps_translation != nullptr, depth_bound);
     }
   }
-  static const bool s_const_alloc_cache = [] {
-    const char* v = std::getenv("XE_METAL_CONST_ALLOC_CACHE");
-    if (v && v[0] == '0' && !v[1]) {
-      return false;
-    }
-    if (std::getenv("XE_GPU_FORCE_REG") || std::getenv("XE_GPU_FORCE_FLOAT")) {
-      return false;
-    }
-    return true;
-  }();
   static_assert(sizeof(system_constants) <= sizeof(last_system_constants_bytes_),
                 "last_system_constants_bytes_ too small for SystemConstants");
   if (s_const_alloc_cache && last_system_alloc_valid_ &&
@@ -6426,6 +6843,51 @@ bool MetalCommandProcessor::IssueDrawMarshalConstants(DrawContext& d) {
       last_system_alloc_valid_ = true;
     }
   }
+  if (s_sysconst_fast && s_const_alloc_cache && last_system_alloc_valid_ &&
+      state_dedupe && !memexport_draw && !pixel_export_only &&
+      !use_tessellation_emulation && !use_geometry_emulation &&
+      !auto_line_loop_route &&
+      prim_type != xenos::PrimitiveType::kRectangleList &&
+      !metal::GetMetalEnvFlags().expo_trace_hash && tri_log_count_ >= 12) {
+    sysconst_fast_.valid = true;
+    sysconst_fast_.draw_state_reg_gen = draw_state_reg_gen_;
+    sysconst_fast_.fetch_static_info_gen = fetch_static_info_gen_;
+    sysconst_fast_.encoder = (__bridge void*)encoder;
+    sysconst_fast_.prim_type = prim_type;
+    sysconst_fast_.memexport_raster_routed = memexport_raster_routed;
+    sysconst_fast_.window_offset_tiles = window_offset_tiles;
+    sysconst_fast_.msaa_fold_scale_x = msaa_fold_scale_x;
+    sysconst_fast_.msaa_fold_scale_y = msaa_fold_scale_y;
+    sysconst_fast_.msaa_fold_pin_depth = msaa_fold_pin_depth;
+    sysconst_fast_.msaa_fold_pin_ndc_z = msaa_fold_pin_ndc_z;
+    sysconst_fast_.depth_bound = depth_bound;
+    sysconst_fast_.color_bound = color_bound;
+    sysconst_fast_.have_color = have_color;
+    sysconst_fast_.normalized_color_mask = normalized_color_mask;
+    sysconst_fast_.vertex_shader = vertex_shader;
+    sysconst_fast_.pixel_shader = pixel_shader;
+    sysconst_fast_.direct_index = direct_index;
+    sysconst_fast_.direct_index_endian = direct_index_endian;
+    sysconst_fast_.apply_host_depth_polygon_offset =
+        d.apply_host_depth_polygon_offset;
+    sysconst_fast_.sample_count_log2_x =
+        pipeline_raster_state.sample_count_log2_x;
+    sysconst_fast_.sample_count_log2_y =
+        pipeline_raster_state.sample_count_log2_y;
+    sysconst_fast_.alpha_to_mask = pipeline_raster_state.alpha_to_mask;
+    sysconst_fast_.textures_resolution_scaled =
+        system_constants.textures_resolution_scaled;
+    sysconst_fast_.vertex_index_offset = system_constants.vertex_index_offset;
+    sysconst_fast_.vertex_index_min = system_constants.vertex_index_min;
+    sysconst_fast_.vertex_index_max = system_constants.vertex_index_max;
+    sysconst_fast_.draw_host_x0 = draw_host_x0;
+    sysconst_fast_.draw_host_y0 = draw_host_y0;
+    sysconst_fast_.draw_host_y1 = draw_host_y1;
+    sysconst_fast_.draw_full_width = draw_full_width;
+  } else {
+    sysconst_fast_.valid = false;
+  }
+  }  // !sysconst_fast_handled
 
   // Float constants, packed per the shader's float_bitmap (b1). Vertex + pixel.
   auto marshal_floats = [&](const Shader::ConstantRegisterMap& map,
@@ -6631,6 +7093,31 @@ bool MetalCommandProcessor::IssueDrawBindDescriptorsAndTessellate(
     // wild texture pointer and a GPU page fault (the live JC2
     // lost-command-buffer storm). Unassigned gaps read 0 = the null
     // texture/sampler slot, which is always valid.
+    // Fast path for shaders with zero texture & sampler bindings (most vertex
+    // shaders): reuse a single 4-byte zero allocation per command buffer.
+    if (!shader || (shader->GetTextureBindingsAfterTranslation().empty() &&
+                    shader->GetSamplerBindingsAfterTranslation().empty())) {
+      marshal_bytes = uint32_t(sizeof(uint32_t));
+      std::vector<uint32_t>& scratch = bind_index_scratch_[marshal_stage];
+      scratch.assign(1, 0u);
+      static const bool s_empty_desc_cache = [] {
+        const char* v = std::getenv("XE_METAL_CONST_ALLOC_CACHE");
+        return !(v && v[0] == '0' && !v[1]);
+      }();
+      if (s_empty_desc_cache && last_empty_desc_alloc_valid_) {
+        *out = last_empty_desc_alloc_;
+        return true;
+      }
+      if (!ArenaAllocate(sizeof(uint32_t), 256, out)) {
+        return false;
+      }
+      *static_cast<uint32_t*>(out->cpu_ptr) = 0u;
+      if (s_empty_desc_cache) {
+        last_empty_desc_alloc_ = *out;
+        last_empty_desc_alloc_valid_ = true;
+      }
+      return true;
+    }
     MetalDescriptorIndexPlan plan;
     if (shader) {
       const auto& texture_bindings = shader->GetTextureBindingsAfterTranslation();
@@ -6797,8 +7284,83 @@ bool MetalCommandProcessor::IssueDrawBindDescriptorsAndTessellate(
           }
         }
       }
+      static const bool s_delta_census_any =
+          std::getenv("XE_GPU_DELTA_CENSUS") != nullptr;
+      static const bool s_sampler_legacy_fast =
+          std::getenv("XE_METAL_SAMPLER_LEGACY") != nullptr;
+      static const bool s_sampler_base_cache = [] {
+        const char* v = std::getenv("XE_METAL_SAMPLER_BASE_CACHE");
+        return !(v && v[0] == '0' && !v[1]);
+      }();
       for (const auto& sb : shader->GetSamplerBindingsAfterTranslation()) {
         if (sb.bindless_descriptor_index >= count) {
+          continue;
+        }
+        if (s_sampler_base_cache && !s_delta_census_any &&
+            !s_sampler_legacy_fast &&
+            sb.fetch_constant < xenos::kTextureFetchConstantCount) {
+          const uint32_t fc = sb.fetch_constant;
+          const uint32_t fc_bit = 1u << fc;
+          FetchSamplerCacheEntry& sc = fetch_sampler_cache_[fc];
+          if ((fetch_sampler_valid_mask_ & fc_bit) == 0) {
+            auto f = regs.GetTextureFetch(fc);
+            xenos::ClampMode ncx, ncy, ncz;
+            texture_util::GetClampModesForDimension(f, ncx, ncy, ncz);
+            uint32_t nmin_level = 0, nmax_level = 0;
+            texture_util::GetSubresourcesFromFetchConstant(
+                f, nullptr, nullptr, nullptr, nullptr, nullptr, &nmin_level,
+                &nmax_level);
+            const bool border_used = xenos::ClampModeUsesBorder(ncx) ||
+                                     xenos::ClampModeUsesBorder(ncy) ||
+                                     xenos::ClampModeUsesBorder(ncz);
+            sc.ncx = uint8_t(ncx);
+            sc.ncy = uint8_t(ncy);
+            sc.ncz = uint8_t(ncz);
+            sc.border = border_used ? uint8_t(f.border_color) : 0u;
+            sc.force_bc_w = border_used ? uint8_t(f.force_bc_w_to_max) : 0u;
+            sc.nmin_level = uint8_t(nmin_level);
+            sc.nmax_level = uint8_t(nmax_level);
+            sc.fetch_mag = uint8_t(f.mag_filter);
+            sc.fetch_min = uint8_t(f.min_filter);
+            sc.fetch_mip = uint8_t(f.mip_filter);
+            sc.fetch_aniso = uint8_t(f.aniso_filter);
+            fetch_sampler_valid_mask_ |= fc_bit;
+          }
+          const uint32_t mag =
+              sb.mag_filter == xenos::TextureFilter::kUseFetchConst
+                  ? uint32_t(sc.fetch_mag)
+                  : uint32_t(sb.mag_filter);
+          const uint32_t mn =
+              sb.min_filter == xenos::TextureFilter::kUseFetchConst
+                  ? uint32_t(sc.fetch_min)
+                  : uint32_t(sb.min_filter);
+          const uint32_t mip =
+              sb.mip_filter == xenos::TextureFilter::kUseFetchConst
+                  ? uint32_t(sc.fetch_mip)
+                  : uint32_t(sb.mip_filter);
+          const uint32_t an =
+              sb.aniso_filter == xenos::AnisoFilter::kUseFetchConst
+                  ? uint32_t(sc.fetch_aniso)
+                  : uint32_t(sb.aniso_filter);
+          const uint32_t base_map =
+              mip == uint32_t(xenos::TextureFilter::kBaseMap) ? 1u : 0u;
+          const uint64_t skey =
+              (mag & 3u) | ((mn & 3u) << 2) | ((mip & 3u) << 4) |
+              ((uint32_t(sc.ncx) & 7u) << 6) | ((uint32_t(sc.ncy) & 7u) << 9) |
+              ((uint32_t(sc.ncz) & 7u) << 12) | ((an & 7u) << 15) |
+              (uint64_t(sc.border & 3u) << metal::kMetalSamplerKeyBorderShift) |
+              (uint64_t(sc.nmin_level & 15u) << 20) |
+              (uint64_t(base_map) << 24) |
+              (uint64_t(sc.force_bc_w & 1u)
+               << metal::kMetalSamplerKeyForceBcWShift) |
+              (uint64_t(sc.nmax_level & 15u) << 26);
+          uint32_t sampler_slot;
+          if (!GetOrCreateSamplerSlot(skey, &sampler_slot)) {
+            XELOGW("MetalCommandProcessor: skipping draw after sampler binding "
+                   "allocation failure");
+            return false;
+          }
+          indices[sb.bindless_descriptor_index] = sampler_slot;
           continue;
         }
         auto f = regs.GetTextureFetch(sb.fetch_constant);
@@ -7811,20 +8373,47 @@ bool MetalCommandProcessor::IssueDrawBindResourcesAndEmit(DrawContext& d) {
     }
     es.UseResource(resource, usage, stages, retain);
   };
-  use_resource(shared_buffer, memexport_uav_bound ? (MTLResourceUsageRead | MTLResourceUsageWrite)
-                                                  : MTLResourceUsageRead);
-  use_resource(ab_buffer, MTLResourceUsageRead);
-  use_resource(view_heap, MTLResourceUsageRead);
-  use_resource(sampler_heap, MTLResourceUsageRead);
-  use_resource(system_view, MTLResourceUsageRead);
-  use_resource(null_buffer, MTLResourceUsageRead);
-  use_resource(null_texture, MTLResourceUsageRead);
+  const uint32_t stage_bits_static = uint32_t(stages);
+  if (!encoder_dedupe ||
+      (stage_bits_static & ~encoder_static_stages_) != 0 ||
+      (memexport_uav_bound &&
+       (stage_bits_static & ~encoder_static_uav_stages_) != 0)) {
+    use_resource(shared_buffer,
+                 memexport_uav_bound
+                     ? (MTLResourceUsageRead | MTLResourceUsageWrite)
+                     : MTLResourceUsageRead);
+    use_resource(view_heap, MTLResourceUsageRead);
+    use_resource(sampler_heap, MTLResourceUsageRead);
+    use_resource(system_view, MTLResourceUsageRead);
+    use_resource(null_buffer, MTLResourceUsageRead);
+    use_resource(null_texture, MTLResourceUsageRead);
+    if (encoder_dedupe) {
+      encoder_static_stages_ |= stage_bits_static;
+      if (memexport_uav_bound) {
+        encoder_static_uav_stages_ |= stage_bits_static;
+      }
+    }
+  }
+  void* raw_ab_buf = (__bridge void*)ab_buffer;
+  if (!encoder_dedupe || raw_ab_buf != encoder_static_ab_ ||
+      (stage_bits_static & ~encoder_static_ab_stages_) != 0) {
+    use_resource(ab_buffer, MTLResourceUsageRead);
+    if (encoder_dedupe) {
+      if (raw_ab_buf == encoder_static_ab_) {
+        encoder_static_ab_stages_ |= stage_bits_static;
+      } else {
+        encoder_static_ab_ = raw_ab_buf;
+        encoder_static_ab_stages_ = stage_bits_static;
+      }
+    }
+  }
   // Texture heaps (discrete AMD): every heap is resident for the stages
   // declared so far on this encoder; a new heap, or a draw needing more
   // stages, re-declares. Textures allocated from a heap then skip the
   // per-texture declaration (tagged in the dedupe table on first sight).
   const bool heaps_active = encoder_dedupe && texture_cache_->texture_heaps_enabled();
   if (heaps_active) {
+    heap_skipped_declarations_ += texture_cache_->ConsumeHeapSkippedActive();
     const uint32_t heap_count = texture_cache_->texture_heap_count();
     const uint32_t stage_bits = uint32_t(stages);
     const bool new_stages = (stage_bits & ~encoder_heap_stages_) != 0;

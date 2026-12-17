@@ -4434,6 +4434,11 @@ bool MetalRenderTargetCache::CompressSnapshotsEnabled() const {
   if (s_override >= 0) {
     return s_override != 0;
   }
+  if (device_ && ![(__bridge id<MTLDevice>)device_ hasUnifiedMemory]) {
+    // Discrete AMD GPUs benefit from RDNA hardware DCC on resolved snapshots
+    // at 1x as well (2.8x faster snapshot writes vs ShaderWrite compute).
+    return true;
+  }
   return draw_resolution_scale_x() > 1 || draw_resolution_scale_y() > 1;
 }
 
@@ -4491,6 +4496,14 @@ uint64_t MetalRenderTargetCache::SnapshotSpareBudgetBytes() const {
   }
   if (working_set > 0 && working_set <= 12ull * kGiB) {
     return 192ull * kMiB;  // 16 GB Macs (base M4)
+  }
+  static const bool s_discrete_snapshot_pool = [] {
+    const char* v = std::getenv("XE_METAL_DISCRETE_SNAPSHOT_POOL");
+    return !(v && v[0] == '0' && !v[1]);
+  }();
+  if (s_discrete_snapshot_pool && device && !device.hasUnifiedMemory &&
+      working_set >= 12ull * kGiB) {
+    return 1024ull * kMiB;  // 16+ GB dedicated VRAM (e.g. RX 6900 XT at 3x)
   }
   return 384ull * kMiB;    // 24+ GB Macs
 }
@@ -4697,7 +4710,16 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
         const uint64_t host_pixels =
             uint64_t(width) * draw_resolution_scale_x() *
             uint64_t(height) * draw_resolution_scale_y();
-        const size_t max_spares = host_pixels >= 2000000u ? 1u : 2u;
+        static const bool s_discrete_snapshot_pool = [] {
+          const char* v = std::getenv("XE_METAL_DISCRETE_SNAPSHOT_POOL");
+          return !(v && v[0] == '0' && !v[1]);
+        }();
+        id<MTLDevice> dev = (__bridge id<MTLDevice>)device_;
+        const bool discrete_large_vram =
+            s_discrete_snapshot_pool && dev && !dev.hasUnifiedMemory &&
+            uint64_t(dev.recommendedMaxWorkingSetSize) >= (8ull << 30);
+        const size_t max_spares =
+            discrete_large_vram ? 4u : (host_pixels >= 2000000u ? 1u : 2u);
         while (preserved_spares.size() > max_spares) {
           SnapshotVariant evicted = preserved_spares.front();
           preserved_spares.erase(preserved_spares.begin());

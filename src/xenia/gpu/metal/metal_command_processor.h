@@ -403,7 +403,7 @@ class MetalCommandProcessor : public CommandProcessor {
       std::vector<metal::PendingProducer>& out,
       std::vector<metal::PendingProducer>& scratch) const;
   std::vector<metal::PendingProducer> SnapshotPendingProducers() const;
-  metal::ConsumerDecision QueryPendingProducerDependencies(
+  const metal::ConsumerDecision& QueryPendingProducerDependencies(
       metal::ConsumerKind consumer,
       const metal::ConsumerRequest& request) const;
 
@@ -580,6 +580,13 @@ class MetalCommandProcessor : public CommandProcessor {
   // Real guest samplers: filters/clamps/aniso packed into a key ->
   // sampler-heap slot, created on first use (states retained until shutdown).
   bool GetOrCreateSamplerSlot(uint64_t key, uint32_t* out_slot);
+  static constexpr uint32_t kSamplerMruEntries = 8;
+  struct SamplerMruEntry {
+    uint64_t key = 0;
+    uint32_t slot = 0;  // 0 = empty (valid guest slots start at 1)
+  };
+  SamplerMruEntry sampler_mru_[kSamplerMruEntries] = {};
+  uint32_t sampler_mru_next_ = 0;
   std::unordered_map<uint64_t, uint32_t> sampler_slot_cache_;
   uint32_t next_sampler_slot_ = 1;     // 0 == null sampler.
   uint32_t sampler_heap_slots_ = 0;    // Set when the heap is created.
@@ -692,6 +699,12 @@ class MetalCommandProcessor : public CommandProcessor {
   // Texture heaps: heaps declared on the open encoder and for which stages.
   uint32_t encoder_heaps_declared_ = 0;
   uint32_t encoder_heap_stages_ = 0;
+  // Static draw resources (shared/view/sampler/system/null + last AB buffer)
+  // already declared on the open encoder for these render stages.
+  uint32_t encoder_static_stages_ = 0;
+  uint32_t encoder_static_uav_stages_ = 0;
+  void* encoder_static_ab_ = nullptr;
+  uint32_t encoder_static_ab_stages_ = 0;
   uint64_t heap_declarations_ = 0, heap_skipped_declarations_ = 0;
   uint64_t texture_declarations_ = 0;
   // Fetch constants written since the shared texture cache last parsed
@@ -701,6 +714,7 @@ class MetalCommandProcessor : public CommandProcessor {
   // this every draw re-parsed every binding, ~5 ms a frame of RDR's 3789
   // draws). XE_METAL_FETCH_DIRTY=0 restores the per-draw re-parse.
   uint32_t fetch_constant_dirty_mask_ = ~0u;
+  uint32_t tex_dep_dirty_fetch_mask_ = ~0u;
   // Per fetch constant: whether its four component signs are all kUnsigned
   // (fetch_plain_mask_), and whether that answer is current
   // (fetch_plain_known_mask_, cleared by WriteRegister on a changed dword).
@@ -710,7 +724,13 @@ class MetalCommandProcessor : public CommandProcessor {
   uint32_t fetch_static_unsigned_mask_ = 0;
   Shader::FetchStaticInfo fetch_static_info_[32] = {};
   uint32_t fetch_plain_known_mask_ = 0;
+  uint32_t fetch_static_info_ever_valid_ = 0;
   uint64_t fetch_static_generation_ = 1;
+  uint64_t fetch_static_info_gen_ = 1;
+  // Bumped in WriteRegister / OnRegistersRestoredRaw whenever any non-constant
+  // draw-state register (< XE_GPU_REG_SHADER_CONSTANT_000_X, excluding pure
+  // draw-kick/index-bounds VGT registers) changes.
+  uint64_t draw_state_reg_gen_ = 1;
   // 1-entry memo for pixel shader FindOrAddFetchPatternActive: consecutive
   // draws with the same shader, fetch_mask, and unchanged fetch_static_info_
   // skip hashing/scanning the pattern table completely.
@@ -728,6 +748,7 @@ class MetalCommandProcessor : public CommandProcessor {
   // SharedRouteEligible + ClassifyFetchService + PrepareSnapshotFit hash
   // lookups across the three per-binding loops inside IssueDraw.
   struct FetchRouteCacheEntry {
+    uint32_t fetch_base = 0;
     uint8_t servable : 1;
     uint8_t shared_eligible : 1;
     uint8_t corridor_required : 1;
@@ -740,8 +761,32 @@ class MetalCommandProcessor : public CommandProcessor {
   };
   FetchRouteCacheEntry fetch_route_cache_[64] = {};
   uint64_t fetch_route_valid_mask_ = 0;
+  // Fetch-word-only subset (servable, shared_eligible, corridor_required,
+  // skip_any, dead_sign, fetch_base): invalidated ONLY when a fetch slot is
+  // written, never on texture_cache_->registry_epoch() bumps.
+  uint64_t fetch_static_route_valid_mask_ = 0;
   uint64_t fetch_route_epoch_ = ~uint64_t(0);
+  // Per-fetch-slot normalized sampler base parameters (XE_METAL_SAMPLER_BASE_CACHE=0
+  // rolls back): avoids calling GetClampModesForDimension +
+  // GetSubresourcesFromFetchConstant on every draw's sampler binding.
+  struct FetchSamplerCacheEntry {
+    uint8_t ncx;
+    uint8_t ncy;
+    uint8_t ncz;
+    uint8_t border;
+    uint8_t force_bc_w;
+    uint8_t nmin_level;
+    uint8_t nmax_level;
+    uint8_t fetch_mag;
+    uint8_t fetch_min;
+    uint8_t fetch_mip;
+    uint8_t fetch_aniso;
+  };
+  FetchSamplerCacheEntry fetch_sampler_cache_[32] = {};
+  uint32_t fetch_sampler_valid_mask_ = 0;
   void WriteRegister(uint32_t index, uint32_t value) override;
+  void WriteRegisterRangeFromRing(xe::RingBuffer* ring, uint32_t base,
+                                  uint32_t num_registers) override;
   void OnRegistersRestoredRaw(uint32_t first_register,
                               uint32_t register_count) override;
   void OnPlainConstantsWritten(uint32_t first_register,
@@ -764,6 +809,7 @@ class MetalCommandProcessor : public CommandProcessor {
   bool last_bool_loop_alloc_valid_ = false;
   bool last_fetch_alloc_valid_ = false;
   bool last_ab_alloc_valid_ = false;
+  bool last_empty_desc_alloc_valid_ = false;
   alignas(16) uint8_t last_system_constants_bytes_[768] = {};
   uint64_t last_vs_float_bitmap_[4] = {};
   uint64_t last_ps_float_bitmap_[4] = {};
@@ -774,6 +820,85 @@ class MetalCommandProcessor : public CommandProcessor {
   MetalUploadAllocation last_bool_loop_alloc_{};
   MetalUploadAllocation last_fetch_alloc_{};
   MetalUploadAllocation last_ab_alloc_{};
+  MetalUploadAllocation last_empty_desc_alloc_{};
+
+  // Fast-path cache for IssueDrawPrepareRenderTargetsAndPipeline
+  // (XE_METAL_PIPELINE_FAST=0 disables). Reuses the finalized PSO, shader
+  // translations, pass binding, and raster state on consecutive draws whose
+  // draw-state registers, shaders, attachments, and fetch-sign metadata match.
+  struct PipelineFastCache {
+    bool valid = false;
+    uint64_t draw_state_reg_gen = 0;
+    uint64_t fetch_static_info_gen = 0;
+    const Shader* vertex_shader = nullptr;
+    const Shader* pixel_shader = nullptr;
+    xenos::PrimitiveType prim_type = xenos::PrimitiveType::kNone;
+    bool point_strip_route = false;
+    bool rect_strip_route = false;
+    uint32_t normalized_color_mask = 0;
+    uint32_t norm_depth_value = 0;
+    bool depth_bound = false;
+    bool have_color = false;
+    bool memexport_ranges_empty = true;
+    uint64_t raw_color_pixel_formats[xenos::kMaxColorRenderTargets] = {};
+    uint32_t raster_sample_count = 0;
+    uint64_t encoder_attachment_key = 0;
+    uint32_t encoder_bound_attachments = 0;
+    // Cached outputs:
+    int32_t window_offset_tiles = 0;
+    uint64_t out_color_pixel_formats[xenos::kMaxColorRenderTargets] = {};
+    uint32_t ps_param_gen_pos = UINT32_MAX;
+    uint32_t interpolator_mask = 0;
+    void* ps_translation = nullptr;
+    void* pipeline = nullptr;
+    bool dummy_depth = false;
+    uint64_t pipeline_depth_format = 0;
+    uint32_t blend_controls[xenos::kMaxColorRenderTargets] = {};
+    uint32_t pass_bound = 0;
+    uint64_t pending_pass_signature = 0;
+    MetalPipelineRasterState pipeline_raster_state{};
+    bool apply_host_depth_polygon_offset = false;
+    draw_util::HostDepthPolygonOffset host_depth_polygon_offset{};
+  };
+  PipelineFastCache pipeline_fast_;
+
+  // Fast-path cache for IssueDrawMarshalConstants SystemConstants + fixed-
+  // function encoder state (XE_METAL_SYSCONST_FAST=0 disables).
+  struct SysConstFastCache {
+    bool valid = false;
+    uint64_t draw_state_reg_gen = 0;
+    uint64_t fetch_static_info_gen = 0;
+    void* encoder = nullptr;
+    xenos::PrimitiveType prim_type = xenos::PrimitiveType::kNone;
+    bool memexport_raster_routed = false;
+    int32_t window_offset_tiles = 0;
+    uint32_t msaa_fold_scale_x = 1;
+    uint32_t msaa_fold_scale_y = 1;
+    bool msaa_fold_pin_depth = false;
+    float msaa_fold_pin_ndc_z = 0.0f;
+    bool depth_bound = false;
+    bool color_bound = false;
+    bool have_color = false;
+    uint32_t normalized_color_mask = 0;
+    const Shader* vertex_shader = nullptr;
+    const Shader* pixel_shader = nullptr;
+    bool direct_index = false;
+    xenos::Endian direct_index_endian = xenos::Endian::kNone;
+    bool apply_host_depth_polygon_offset = false;
+    uint32_t sample_count_log2_x = 0;
+    uint32_t sample_count_log2_y = 0;
+    uint32_t alpha_to_mask = 0;
+    uint32_t textures_resolution_scaled = 0;
+    uint32_t vertex_index_offset = 0;
+    uint32_t vertex_index_min = 0;
+    uint32_t vertex_index_max = 0;
+    // Cached scissor outputs:
+    uint32_t draw_host_x0 = 0;
+    uint32_t draw_host_y0 = 0;
+    uint32_t draw_host_y1 = 0;
+    bool draw_full_width = false;
+  };
+  SysConstFastCache sysconst_fast_;
   void CommitSideCommandBuffer(uint64_t submission, uint64_t submit_epoch);
 
   // The attachment set (from MetalRenderTargetCache::current_attachment_key)
@@ -1529,6 +1654,12 @@ class MetalCommandProcessor : public CommandProcessor {
     bool discarded = false;
   };
   std::vector<DeferredSnapshotWriteback> deferred_writebacks_;
+  // 64-bit 8 MiB region bitmask over deferred_writebacks_ extents (bit k set
+  // iff any deferred writeback overlaps [k*8MiB, (k+1)*8MiB)). Read inline by
+  // MetalSharedMemory::RequestVertexFetchRange/RequestConsumedRange and at the
+  // top of MaterializeDeferredWritebacksForRange to skip linear scans.
+  uint64_t deferred_wb_region_mask_ = 0;
+  void RebuildDeferredWritebackRegionMask();
   bool materializing_deferred_writebacks_ = false;
   std::mutex deferred_watch_mutex_;
   std::vector<DeferredWatchEntry> deferred_watch_ranges_;
@@ -1587,11 +1718,16 @@ class MetalCommandProcessor : public CommandProcessor {
     MetalFlatIndexMap index;
     std::vector<KeySpan> spans;
     std::vector<uint32_t> key_pool;
+    const void* last_vs = nullptr;
+    const void* last_ps = nullptr;
+    uint32_t last_bound_mask = 0;
+    bool last_hit_valid = false;
     bool Empty() const { return spans.empty(); }
     void Clear() {
       index.Clear();
       spans.clear();
       key_pool.clear();
+      last_hit_valid = false;
     }
     bool Contains(uint64_t hash, const uint32_t* key, uint32_t key_len) {
       const uint32_t* i = index.Find(hash);
@@ -1599,9 +1735,23 @@ class MetalCommandProcessor : public CommandProcessor {
         return false;
       }
       const KeySpan& span = spans[*i];
-      return span.length == key_len &&
-             std::memcmp(key, key_pool.data() + span.offset,
-                         size_t(key_len) * sizeof(uint32_t)) == 0;
+      if (span.length != key_len) {
+        return false;
+      }
+      const uint32_t* stored = key_pool.data() + span.offset;
+      uint32_t k = 0;
+      for (; k + 2 <= key_len; k += 2) {
+        uint64_t a, b;
+        std::memcpy(&a, key + k, sizeof(a));
+        std::memcpy(&b, stored + k, sizeof(b));
+        if (a != b) {
+          return false;
+        }
+      }
+      if (k < key_len && key[k] != stored[k]) {
+        return false;
+      }
+      return true;
     }
     void Insert(uint64_t hash, const uint32_t* key, uint32_t key_len) {
       // Overwritten keys stay in the pool until the next clear; bound it.
@@ -1659,6 +1809,21 @@ class MetalCommandProcessor : public CommandProcessor {
   // is_depth) key, so frame-start clears survive end-of-frame EDRAM reuse by
   // post-FX/shadow passes.
   std::unordered_map<uint64_t, uint8_t> last_scene_msaa_;
+  uint64_t last_scene_msaa_depth_hk_ = UINT64_MAX;
+  uint8_t last_scene_msaa_depth_val_ = 0xFF;
+  uint64_t last_scene_msaa_color_hk_ = UINT64_MAX;
+  uint8_t last_scene_msaa_color_val_ = 0xFF;
+  // 512-bit (64 B = 1 cache line) 1 MiB bucket bitmap covering all pending
+  // writebacks and memexports. Used in IssueDrawRouteTextures to prove zero
+  // pending-producer overlap in O(N_textures) without TexDependencyMemo hashing
+  // or GetGuestTextureLayout (XE_METAL_PRODUCER_1MB_FAST=0 rolls back).
+  uint64_t pending_producer_1mb_mask_[8] = {};
+  uint64_t pending_producer_mask_seq_ = UINT64_MAX;
+  size_t pending_producer_mask_wb_ = 0;
+  size_t pending_producer_mask_me_ = 0;
+  void SyncPendingProducer1MbMask();
+  bool FetchOverlapsPendingProducer1MbMask(
+      const xenos::xe_gpu_texture_fetch_t& fetch) const;
   // CPU vertex-shader evaluation for the fold's value/alignment proof.
   std::unique_ptr<ShaderInterpreter> msaa_fold_interpreter_;
   uint64_t memory_authority_sequence_ = 0;
@@ -1745,6 +1910,8 @@ class MetalCommandProcessor : public CommandProcessor {
     } memo[kDecisionMemoEntries];
     uint32_t memo_next = 0;
     uint64_t memo_hits = 0;
+    metal::ConsumerDecision scratch_decision;
+    metal::ConsumerDecision empty_decision;
     // Work per indexed decision (logged with the counters above): page
     // entries visited by the seed walk and by the predecessor closure, and
     // the selected records.
@@ -1775,7 +1942,7 @@ class MetalCommandProcessor : public CommandProcessor {
   metal::ConsumerDecision DecideConsumerIndexedImpl(
       metal::ConsumerKind consumer, const metal::ConsumerRequest& request,
       uint64_t completed_submission) const;
-  metal::ConsumerDecision DecideConsumerIndexed(
+  const metal::ConsumerDecision& DecideConsumerIndexed(
       metal::ConsumerKind consumer, const metal::ConsumerRequest& request,
       uint64_t completed_submission) const;
   // Exact "does [start, end) overlap a pending producer of this kind"

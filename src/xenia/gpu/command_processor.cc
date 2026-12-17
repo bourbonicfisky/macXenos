@@ -1790,9 +1790,7 @@ void CommandProcessor::WriteRegistersFromMem(uint32_t start_index,
                                              uint32_t num_registers) {
   if (PlainConstantRange(start_index, num_registers)) {
     uint32_t* values = &register_file_->values[start_index];
-    for (uint32_t i = 0; i < num_registers; ++i) {
-      values[i] = xe::load_and_swap<uint32_t>(base + i);
-    }
+    xe::copy_and_swap_32_unaligned(values, base, num_registers);
     OnPlainConstantsWritten(start_index, num_registers);
     return;
   }

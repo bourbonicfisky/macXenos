@@ -261,6 +261,33 @@ class MetalSharedMemory : public SharedMemory {
   void SetPreConsumeRangeCallback(std::function<void(uint32_t, uint32_t)> cb) {
     pre_consume_range_callback_ = std::move(cb);
   }
+  // Fast direct-read hooks for hot vertex-fetch calls (avoids std::function
+  // indirect dispatch on every vertex stream in RequestVertexFetchRange /
+  // NoteConsumed).
+  void SetFastSubmissionCounter(const uint64_t* counter_ptr, bool tags_off) {
+    fast_submission_counter_ = counter_ptr;
+    fast_submission_tags_off_ = tags_off;
+  }
+  static inline uint64_t DeferredWbRegionMask(uint32_t start, uint32_t length) {
+    if (!length) {
+      return 0;
+    }
+    const uint32_t first = start >> 23;
+    if (first >= 64u) {
+      return 0;
+    }
+    const uint64_t end_addr = uint64_t(start) + uint64_t(length) - 1u;
+    const uint32_t last = uint32_t(std::min<uint64_t>(end_addr >> 23, 63u));
+    const uint32_t span = last - first + 1u;
+    const uint64_t bits =
+        (span >= 64u) ? ~uint64_t(0) : ((uint64_t(1) << span) - 1u);
+    return bits << first;
+  }
+  void SetHasDeferredWritebacksPtr(const size_t* deferred_count_ptr,
+                                   const uint64_t* region_mask_ptr = nullptr) {
+    deferred_writebacks_size_ptr_ = deferred_count_ptr;
+    deferred_writebacks_region_mask_ptr_ = region_mask_ptr;
+  }
 
   // RequestRange plus recording [start, start+length) as consumed by the
   // current frame for the hazard detection above.
@@ -398,16 +425,22 @@ class MetalSharedMemory : public SharedMemory {
   // Forgets the consumed-range set (call after the frame command buffer has
   // been committed and waited on).
   void ResetFrameRanges() {  // sync-mode/shutdown
-    consumed_ranges_.clear();
-    consumed_index_.Clear();
-    ClearConsumedPages();
+    if (!consumed_page_sub_.empty()) {
+      std::memset(consumed_page_sub_.data(), 0,
+                  consumed_page_sub_.size() * sizeof(uint64_t));
+    }
+    consumed_floor_tag_ = 0;
+    max_consumed_tag_ = 0;
+    for (auto& m : consumed_page_mru_) {
+      m = {UINT32_MAX, 0, 0};
+    }
   }
   // Post-clear evidence: submission-tagged hazard records still held. At a
   // quiesced boundary every submission has completed, so ReleaseConsumedRanges
   // (run by the pumped completion actions) should already have emptied this --
   // a claim the clear verifies rather than assumes.
   uint32_t consumed_range_count() const {
-    return uint32_t(consumed_ranges_.size());
+    return max_consumed_tag_ > consumed_floor_tag_ ? 1u : 0u;
   }
 
   // Publishes one completed memexport's exact bytes from the shared buffer to
@@ -492,17 +525,25 @@ class MetalSharedMemory : public SharedMemory {
   uint64_t upload_bytes_copied_ = 0;
   uint64_t upload_bytes_aliased_ = 0;
 
-  // Byte ranges consumed by draws encoded in the open frame command buffer.
-  struct ConsumedRange {
-    uint32_t first;   // start
-    uint32_t second;  // end
-    uint64_t submission;
+  // Host-page-granular submission tracking for consumed ranges and in-flight
+  // GPU writes. UploadRanges operates exclusively at host-page granularity
+  // (1 << page_size_log2()), so per-host-page max submission tags are exact
+  // (zero false positives/negatives) while replacing the per-range hash map +
+  // page bucket vectors + ReleaseConsumedRanges compaction with O(1) per page.
+  // Stored values are (submission + 1), with 0 meaning never consumed.
+  std::vector<uint64_t> consumed_page_sub_;
+  uint64_t consumed_floor_tag_ = 0;
+  uint64_t max_consumed_tag_ = 0;
+  // 4-slot MRU (64 B = 1 cache line) avoids re-walking large alternating
+  // multi-MiB vertex buffers within the same submission (e.g. Mafia II).
+  struct ConsumedPageMru {
+    uint32_t first_page = UINT32_MAX;
+    uint32_t last_page = 0;
+    uint64_t tag = 0;
   };
-  std::vector<ConsumedRange> consumed_ranges_;
-  // 2-entry MRU cache for NoteConsumed: consecutive draws frequently fetch
-  // from the same 1-2 vertex buffers within the same submission.
-  ConsumedRange consumed_mru_[2] = {{0, 0, 0}, {0, 0, 0}};
-  uint32_t consumed_mru_next_ = 0;
+  static constexpr uint32_t kConsumedPageMruEntries = 4;
+  ConsumedPageMru consumed_page_mru_[kConsumedPageMruEntries] = {};
+  uint32_t consumed_page_mru_next_ = 0;
   // Staged hazard uploads not yet executed (see AnyStagedUploadPending);
   // entries of an older submission are dropped as new ones are appended.
   struct StagedRange {
@@ -512,25 +553,7 @@ class MetalSharedMemory : public SharedMemory {
   };
   std::vector<StagedRange> staged_open_;
   std::vector<std::pair<uint32_t, uint32_t>> producer_span_scratch_;
-  // Exact-key lookup (start << 32 | end -> index) for the common case of a
-  // range consumed again by a later draw (the same vertex buffer): the
-  // containment scan over ~1,000 live ranges per vertex fetch was 5% of
-  // Red Dead's command-processor thread (2026-10-05). Rebuilt whenever the
-  // vector is compacted.
-  MetalFlatIndexMap consumed_index_;
-  // 64 KiB page -> indices (ascending) of the consumed ranges covering it. A
-  // range containing [start, end) covers start's page, and a range overlapping
-  // an upload covers one of its pages, so the containment lookup and the
-  // upload hazard test visit only those candidates.
-  static constexpr uint32_t kConsumedPageShift = 16;
-  std::vector<std::vector<uint32_t>> consumed_pages_;
-  std::vector<uint32_t> consumed_pages_touched_;
-  // ReleaseConsumedRanges scratch: old index -> compacted index.
-  std::vector<uint32_t> consumed_remap_;
-  std::vector<uint32_t> upload_candidates_;  // scratch for UploadRanges
-  void IndexConsumedRange(uint32_t index);
-  void ClearConsumedPages();
-  void AppendConsumedRange(uint32_t start, uint32_t end, uint64_t submission);
+  void MarkConsumedPages(uint32_t start, uint32_t length, uint64_t submission);
   bool NoteConsumed(uint32_t start, uint32_t length, bool result);
   bool AllocateRename(uint32_t length, uint32_t* arena_offset_out);
   struct RenameFence {
@@ -548,6 +571,10 @@ class MetalSharedMemory : public SharedMemory {
   uint64_t vfetch_renames_ = 0, vfetch_rename_bytes_ = 0,
            vfetch_rename_refusals_ = 0;
   std::function<uint64_t()> submission_provider_;
+  const uint64_t* fast_submission_counter_ = nullptr;
+  bool fast_submission_tags_off_ = false;
+  const size_t* deferred_writebacks_size_ptr_ = nullptr;
+  const uint64_t* deferred_writebacks_region_mask_ptr_ = nullptr;
   std::function<void()> hazard_flush_callback_;
   std::function<void()> hazard_commit_callback_;
   std::function<uint64_t(uint32_t, uint32_t)> staged_upload_callback_;
