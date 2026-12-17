@@ -148,6 +148,7 @@ export function mockState(): NativeState {
     appVersion: "1.0",
     appBuild: "202611140930 (codex/metal-foundation-integration@4774abdb6)",
     updater: { available: true, asked: true },
+    localNetwork: { available: true, asked: true },
     installedContent: [
       {
         xuid: "0000000000000000",
@@ -404,6 +405,11 @@ export function mockApply(state: NativeState, message: NativeMessage): NativeSta
       return { ...state, hotkeys: state.hotkeys.map((h) => (h.id === message.id ? { ...h, enabled: message.enabled } : h)) };
     case "rebind":
       return { ...state, rebind: { ...state.rebind, capturing: message.output } };
+    case "localNetworkOffer":
+      return {
+        ...state,
+        localNetwork: { ...state.localNetwork, asked: true }
+      };
     case "rebindCancel":
       return { ...state, rebind: { ...state.rebind, capturing: "" } };
     case "action":

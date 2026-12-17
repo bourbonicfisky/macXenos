@@ -4,9 +4,11 @@ import { NextLaunchNote, Options, Slider, Toggle, Value, type Option } from "../
 import { Aside } from "./parts";
 import { t } from "../i18n";
 
-// "any" uses native CoreAudio on macOS, so it reads as the Mac's output.
+// "any" uses native CoreAudio on macOS (supporting device selection, 5.1 LPCM,
+// AC-3 passthrough, and speaker test); "sdl" falls back to stereo-only SDL.
 const OUTPUTS: Option[] = [
-  { value: "any", get label() { return t("audio.yourMac"); }, get short() { return t("audio.yourMac"); }, recommended: true },
+  { value: "any", get label() { return t("audio.coreaudio"); }, get short() { return t("audio.coreaudio"); }, recommended: true },
+  { value: "sdl", get label() { return t("audio.sdl"); }, get short() { return t("audio.sdl"); } },
   { value: "nop", get label() { return t("home.gameFolders.none"); }, get short() { return t("home.gameFolders.none"); } }
 ];
 
@@ -293,7 +295,9 @@ function MicrophoneStatus({ current, state }: { current: string; state: NativeSt
 }
 
 export function audio(state: NativeState): BladeDef {
-  const output = String(state.cvars.apu?.value ?? "any") === "nop" ? "nop" : "any";
+  const apuRaw = String(state.cvars.apu?.value ?? "any").toLowerCase();
+  const output = apuRaw === "nop" ? "nop" : apuRaw === "sdl" ? "sdl" : "any";
+  const usingCoreAudio = output === "any";
   const outputDevRaw = String(state.cvars.audio_output_device?.value ?? "default");
   const outputDevLower = outputDevRaw.toLowerCase();
   const outputDevCurrent =
@@ -326,9 +330,11 @@ export function audio(state: NativeState): BladeDef {
   const outputRowValue =
     output === "nop"
       ? t("home.gameFolders.none")
-      : outputDevCurrent === "default"
-        ? (defaultOutputDev?.name ?? t("audio.yourMac"))
-        : outputDevCurrent;
+      : output === "sdl"
+        ? t("audio.sdl")
+        : outputDevCurrent === "default"
+          ? (defaultOutputDev?.name ?? t("audio.yourMac"))
+          : outputDevCurrent;
 
   const micRaw = String(state.cvars.mic_input_device?.value ?? "auto");
   const micLower = micRaw.toLowerCase();
@@ -443,7 +449,8 @@ export function audio(state: NativeState): BladeDef {
           <>
             <p>{t("audio.output.detail")}</p>
             <Options name="apu" title={t("audio.output")} options={OUTPUTS} current={output} />
-            {output !== "nop" ? (
+            {output === "sdl" ? <Aside>{t("audio.output.sdlNote")}</Aside> : null}
+            {usingCoreAudio ? (
               <>
                 <p className="pref-group">{t("audio.output.device")}</p>
                 <Options

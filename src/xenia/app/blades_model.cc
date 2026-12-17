@@ -31,6 +31,11 @@
 #include "xenia/app/emulator_window.h"
 #include "xenia/app/game_library.h"
 #if XE_PLATFORM_MAC
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include "xenia/app/controller_home_button_mac.h"
 #include "xenia/app/blades_overlay_mac.h"
 #include "xenia/app/dashboard_sounds_mac.h"
@@ -78,6 +83,11 @@ DECLARE_string(preferences_button);
 DECLARE_string(gpu);
 #if XE_PLATFORM_MAC
 DECLARE_bool(check_for_updates_asked);
+DEFINE_bool(
+    local_network_permission_asked, false,
+    "Whether the first-launch question about macOS Local Network access for "
+    "System Link has been answered.",
+    "Network");
 #endif
 
 namespace xe {
@@ -1639,6 +1649,20 @@ void BladesModel::WriteApp(StateWriter& w) {
   w.Bool(true);
 #endif
   w.EndObject();
+
+  w.Key("localNetwork");
+  w.StartObject();
+  w.Key("available");
+#if XE_PLATFORM_MAC
+  w.Bool(true);
+  w.Key("asked");
+  w.Bool(cvars::local_network_permission_asked);
+#else
+  w.Bool(false);
+  w.Key("asked");
+  w.Bool(true);
+#endif
+  w.EndObject();
 }
 
 std::string BladesModel::BuildStateJson() {
@@ -2188,6 +2212,35 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
       if (when == "launch") {
         ui::CheckForMacUpdatesInBackground();
       }
+    }
+    return Result::kPush;
+  }
+  if (op == "localNetworkOffer") {
+    const bool allow = message.HasMember("allow") && message["allow"].IsBool() &&
+                       message["allow"].GetBool();
+    if (cvar::IConfigVar* var = FindSetting("local_network_permission_asked")) {
+      SetSetting(var, rapidjson::Value(true));
+    }
+    config::SaveConfig();
+    if (allow) {
+      // Trigger macOS's native Local Network privacy dialog now (showing
+      // NSLocalNetworkUsageDescription from Info.plist) via a harmless
+      // broadcast UDP probe on a detached thread so the UI never blocks.
+      std::thread([]() {
+        int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0) return;
+        int broadcast = 1;
+        ::setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &broadcast,
+                     sizeof(broadcast));
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(3074);
+        dst.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+        const uint8_t probe = 0;
+        ::sendto(fd, &probe, sizeof(probe), 0,
+                 reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+        ::close(fd);
+      }).detach();
     }
     return Result::kPush;
   }

@@ -197,6 +197,12 @@ export type Updater = {
   asked: boolean;
 };
 
+/** First-launch macOS Local Network privacy prompt for System Link. */
+export type LocalNetworkPrompt = {
+  available: boolean;
+  asked: boolean;
+};
+
 export type DashSounds = {
   status: "missing" | "downloading" | "ready" | "failed" | "unavailable";
   /** Why the last download failed. */
@@ -280,6 +286,7 @@ export type NativeState = {
       a development build. */
   appBuild: string;
   updater: Updater;
+  localNetwork: LocalNetworkPrompt;
 };
 
 export type NativeMessage =
@@ -299,6 +306,7 @@ export type NativeMessage =
   | { op: "dashSounds"; action: "download" | "decline" }
   | { op: "speakerTest"; action: "start" | "stop" }
   | { op: "updateOffer"; schedule: "launch" | "weekly" | "monthly" | "never" }
+  | { op: "localNetworkOffer"; allow: boolean }
   | { op: "gamerPicturesDownload" }
   | { op: "gamerPicturesReveal" }
   | { op: "gamerPicturesDelete" }
@@ -468,6 +476,7 @@ function emptyState(): NativeState {
     systemLanguages: [],
     appVersion: "",
     appBuild: "",
-    updater: { available: false, asked: true }
+    updater: { available: false, asked: true },
+    localNetwork: { available: false, asked: true }
   };
 }

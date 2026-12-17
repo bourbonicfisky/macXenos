@@ -9,6 +9,7 @@ import { DashboardField } from "./ui/dashboard-field";
 import { startGamepad } from "./ui/gamepad";
 import { SoundOffer } from "./ui/sound-offer";
 import { UpdateOffer } from "./ui/update-offer";
+import { LocalNetworkOffer } from "./ui/local-network-offer";
 
 function App() {
   const state = useNative();
@@ -23,6 +24,7 @@ function App() {
       <BladeDeck blades={blades} />
       <SoundOffer />
       <UpdateOffer />
+      <LocalNetworkOffer />
     </>
   );
 }

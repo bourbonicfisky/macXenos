@@ -1880,6 +1880,15 @@
 "description": "Allows the user to disable the behavior where a fast double-click causes macXenos to enter fullscreen mode.",
 "changed": false
 },
+"local_network_permission_asked": {
+"name": "local_network_permission_asked",
+"category": "Network",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Whether the first-launch question about macOS Local Network access for System Link has been answered.",
+"changed": false
+},
 "apu": {
 "name": "apu",
 "category": "APU",
@@ -2397,8 +2406,8 @@
 "name": "use_fast_dot_product",
 "category": "CPU",
 "type": "bool",
-"value": false,
-"defaultValue": false,
+"value": true,
+"defaultValue": true,
 "description": "Experimental optimization, much shorter sequence on dot products, treating inf as overflow instead of using mcxsrfour insn dotprod",
 "changed": false
 },
