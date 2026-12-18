@@ -50,6 +50,10 @@ macXenos.
   [System Link compatibility list](docs/system_link_compatibility.md)).
 - **USB microphone support.** Plug in a USB or macOS microphone for games like
   *Rock Band*.
+- **Kinect support (Beta).** Plug in an Xbox 360 Kinect sensor (model 1414 or
+  1473 with a USB power adapter) for body tracking, color camera, depth map,
+  motor tilt and microphone array support, with an optional live camera/depth
+  and skeleton preview overlay in **Controller > Kinect**.
 - **Preliminary experimental builds on [Patreon](https://www.patreon.com/dmug).**
   Early experimental releases include **MetalFX frame generation** and **texture
   upscaling**.
