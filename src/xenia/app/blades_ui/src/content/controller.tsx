@@ -46,6 +46,12 @@ const INPUT_SYSTEMS: Option[] = [
   { value: "nop", get label() { return t("home.gameFolders.none"); }, get short() { return t("home.gameFolders.none"); } }
 ];
 
+const KINECT_MODES: Option[] = [
+  { value: "auto", get label() { return t("controller.automatic"); }, get short() { return t("controller.automatic"); }, recommended: true },
+  { value: "on", get label() { return t("common.on"); }, get short() { return t("common.on"); } },
+  { value: "off", get label() { return t("common.off"); }, get short() { return t("common.off"); } }
+];
+
 const KINECT_MICROPHONES: Option[] = [
   { value: "auto", get label() { return t("controller.automatic"); }, get short() { return t("controller.automatic"); }, recommended: true },
   { value: "kinect", get label() { return t("controller.kinect.micKinect"); }, get short() { return t("controller.kinect.micKinect"); } },
@@ -265,14 +271,24 @@ function ConnectedValue() {
   return <>{count === 0 ? t("home.gameFolders.none") : t("controller.connected", { count })}</>;
 }
 
+function resolveKinectMode(state: NativeState): "auto" | "on" | "off" {
+  const modeRaw = String(state.cvars.kinect_mode?.value ?? "auto").toLowerCase();
+  if (modeRaw === "off" || modeRaw === "false" || modeRaw === "0") return "off";
+  if (modeRaw === "on" || modeRaw === "true" || modeRaw === "1") return "on";
+  if (state.cvars.allow_nui_initialization?.value === true) return "on";
+  return "auto";
+}
+
 function KinectRowValue() {
   const state = useNative();
-  const enabled = state.cvars.allow_nui_initialization?.value === true;
-  if (!enabled) return <>{t("common.off")}</>;
-  if (state.kinect.connected && state.kinect.model) {
+  const mode = resolveKinectMode(state);
+  if (mode === "off") return <>{t("common.off")}</>;
+  const active = mode === "on" || state.kinect.connected;
+  if (active && state.kinect.connected && state.kinect.model) {
     return <>{t("controller.kinect.model", { model: state.kinect.model })}</>;
   }
-  return <>{t("common.on")}</>;
+  if (mode === "on") return <>{t("common.on")}</>;
+  return <>{t("controller.automatic")}</>;
 }
 
 function KinectPreviewBox({ connected, titleOpen, alt }: { connected: boolean; titleOpen: boolean; alt: string }) {
@@ -311,7 +327,8 @@ function KinectPreviewBox({ connected, titleOpen, alt }: { connected: boolean; t
 
 function KinectPane() {
   const state = useNative();
-  const enabled = state.cvars.allow_nui_initialization?.value === true;
+  const kinectMode = resolveKinectMode(state);
+  const enabled = kinectMode === "on" || (kinectMode === "auto" && state.kinect.connected);
   const preview = state.cvars.kinect_preview?.value === true;
   const mode = state.cvars.kinect_preview_mode?.value;
   const previewMode = mode === "camera" || mode === "depth" ? mode : "both";
@@ -344,7 +361,17 @@ function KinectPane() {
     <>
       <p>{t("controller.kinect.detail")}</p>
       <Aside>{statusText}</Aside>
-      <Toggle name="allow_nui_initialization" title={t("controller.kinect.enable")} />
+      <Options
+        name="kinect_mode"
+        title={t("controller.kinect.enable")}
+        options={KINECT_MODES}
+        current={kinectMode}
+        onChoose={(value) => {
+          const picked = String(value);
+          setCvar("kinect_mode", picked);
+          setCvar("allow_nui_initialization", picked === "on");
+        }}
+      />
       {enabled ? (
         <>
           <p className="pref-group">{t("controller.kinect.preview")}</p>
@@ -403,6 +430,7 @@ function KinectPane() {
       ) : null}
       <NextLaunchNote
         names={[
+          "kinect_mode",
           "allow_nui_initialization",
           "kinect_mirror",
           "kinect_microphone",

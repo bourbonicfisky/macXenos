@@ -3095,13 +3095,22 @@
 "description": "Log kernel calls with the kHighFrequency tag.",
 "changed": false
 },
+"kinect_mode": {
+"name": "kinect_mode",
+"category": "Kernel",
+"type": "string",
+"value": "auto",
+"defaultValue": "auto",
+"description": "Xbox 360 Kinect (NUI) mode: auto (enable automatically when a USB Kinect sensor is connected), on (always enabled), or off (always disabled).",
+"changed": false
+},
 "allow_nui_initialization": {
 "name": "allow_nui_initialization",
 "category": "Kernel",
 "type": "bool",
 "value": false,
 "defaultValue": false,
-"description": "Enable Xbox 360 Kinect (NUI) camera, tilt, and identity support over USB.",
+"description": "Legacy override to always enable Xbox 360 Kinect (NUI) support even when kinect_mode is auto. Prefer kinect_mode = auto/on/off.",
 "changed": false
 },
 "apply_title_update": {
@@ -3639,8 +3648,8 @@
 "name": "show_achievement_notification",
 "category": "UI",
 "type": "bool",
-"value": false,
-"defaultValue": false,
+"value": true,
+"defaultValue": true,
 "description": "Show achievement notification on screen.",
 "changed": false
 },

@@ -19,12 +19,15 @@
 #include "third_party/catch/include/catch.hpp"
 #include "xenia/base/cvar.h"
 #include "xenia/base/memory.h"
+#include "xenia/kernel/nui.h"
 #include "xenia/kernel/nui/kinect_camera.h"
 #include "xenia/kernel/nui/kinect_microphones.h"
 #include "xenia/kernel/nui/kinect_view.h"
 #include "xenia/kernel/nui/nui_data_store.h"
 #include "xenia/kernel/nui/nui_hud.h"
 
+DECLARE_bool(allow_nui_initialization);
+DECLARE_string(kinect_mode);
 DECLARE_path(kinect_playback_path);
 
 namespace xe::kernel::nui {
@@ -287,6 +290,31 @@ TEST_CASE("ProbeKinectHardware returns consistent status", "[kinect]") {
     REQUIRE(status.camera_present);
     REQUIRE_FALSE(status.model.empty());
   }
+}
+
+TEST_CASE("NUIController::IsKinectEnabled honors auto, on, off, and legacy bool",
+          "[kernel][kinect]") {
+  const std::string prev_mode = cvars::kinect_mode;
+  const bool prev_legacy = cvars::allow_nui_initialization;
+
+  cvars::allow_nui_initialization = false;
+  cvars::kinect_mode = "on";
+  REQUIRE(NUIController::IsKinectEnabled());
+
+  cvars::kinect_mode = "off";
+  cvars::allow_nui_initialization = true;
+  REQUIRE_FALSE(NUIController::IsKinectEnabled());
+
+  cvars::kinect_mode = "auto";
+  cvars::allow_nui_initialization = true;
+  REQUIRE(NUIController::IsKinectEnabled());
+
+  cvars::allow_nui_initialization = false;
+  REQUIRE(NUIController::IsKinectEnabled() ==
+          ProbeKinectHardware().connected());
+
+  cvars::kinect_mode = prev_mode;
+  cvars::allow_nui_initialization = prev_legacy;
 }
 
 // Hidden by default. Only an explicit [kinect-usb] run opens the sensor.

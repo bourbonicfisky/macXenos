@@ -16,7 +16,7 @@
 #include "xenia/kernel/xam/xdbf/gpd_info.h"
 #include "xenia/ui/imgui_guest_notification.h"
 
-DEFINE_bool(show_achievement_notification, false,
+DEFINE_bool(show_achievement_notification, true,
             "Show achievement notification on screen.", "UI");
 
 DEFINE_string(

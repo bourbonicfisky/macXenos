@@ -16,11 +16,10 @@
 #include "xenia/base/byte_order.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/string_util.h"
+#include "xenia/kernel/nui.h"
 #include "xenia/xbox.h"
 
 #include <ranges>
-
-DECLARE_bool(allow_nui_initialization);
 
 namespace xe {
 namespace kernel {
@@ -59,7 +58,7 @@ void XConfig::ReadSetting(const X_CONFIG_CATEGORY category,
               setting->size);
   if (category == X_CONFIG_CATEGORY::XCONFIG_USER_CATEGORY &&
       setting_id == XCONFIG_USER_RETAIL_FLAGS &&
-      setting->size == sizeof(uint32_t) && cvars::allow_nui_initialization) {
+      setting->size == sizeof(uint32_t) && NUIController::IsKinectEnabled()) {
     uint32_t flags = xe::load_and_swap<uint32_t>(buffer);
     flags |= X_RETAIL_FLAGS::KinectInitialized;
     xe::store_and_swap<uint32_t>(buffer, flags);

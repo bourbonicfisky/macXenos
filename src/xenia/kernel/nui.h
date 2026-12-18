@@ -36,6 +36,9 @@ class NUIController {
   ~NUIController() = default;
 
   bool NuiInitialized();
+  // True when Kinect is enabled via kinect_mode ("on", or "auto" with a USB
+  // Kinect sensor connected) or legacy allow_nui_initialization = true.
+  static bool IsKinectEnabled();
   uint32_t GetNUIDataPtr();
   char GetUnknown2();
   void SetTiltCallback(uint32_t callback);
