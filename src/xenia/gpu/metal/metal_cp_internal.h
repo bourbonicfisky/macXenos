@@ -138,6 +138,7 @@ DECLARE_string(metal_completion_wait);
 DECLARE_bool(metal_eager_publish_title);
 DECLARE_bool(metal_completion_wait_title);
 DECLARE_bool(metal_rect_vs_title_off);
+DECLARE_bool(metal_rect_vs_discrete_title_on);
 DECLARE_bool(metal_texture_integer_scale);
 DECLARE_bool(metal_guest_gamma_ramp);
 DECLARE_bool(metal_pwl_gamma);

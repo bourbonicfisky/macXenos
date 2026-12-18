@@ -2666,9 +2666,11 @@ bool MetalCommandProcessor::IssueCopy() {
   // only the scene-sized resolve. 1MB splits the scene G-buffers/frontbuffer
   // (1.9-3.7MB) from the pyramid/quarter chain (4-256KB).
   // On discrete GPUs (!hasUnifiedMemory / discrete_mirror_), per-commit driver
-  // and encode-stream drain overhead dominates while the GPU finishes frames
-  // well inside watchdog limits, so skip resolve-size splits by default unless
-  // overridden via XE_METAL_NO_RESOLVE_COMMIT=0 or explicit min-bytes/draws.
+  // and encode-stream drain overhead dominates at 1x/2x while the GPU finishes
+  // frames well inside watchdog limits, so skip resolve-size splits by default
+  // below 3x. At 3x (4K), 9x pixel work per frame can exceed the macOS AMD GPU
+  // watchdog on heavy scene-transition frames (Crysis 2 3x on RX 6900 XT), so
+  // keep resolve-size splits enabled at >=3x unless overridden.
   static const int s_no_resolve_commit_override = [] {
     const char* v = std::getenv("XE_METAL_NO_RESOLVE_COMMIT");
     if (!v || !v[0]) return -1;
@@ -2677,10 +2679,13 @@ bool MetalCommandProcessor::IssueCopy() {
   static const bool s_explicit_resolve_commit_knob =
       std::getenv("XE_METAL_RESOLVE_COMMIT_MIN_BYTES") != nullptr ||
       std::getenv("XE_METAL_RESOLVE_COMMIT_MIN_DRAWS") != nullptr;
+  const bool skip_discrete_resolve_split =
+      discrete_mirror_ && !s_explicit_resolve_commit_knob &&
+      draw_resolution_scale_x_ < 3 && draw_resolution_scale_y_ < 3;
   const bool no_resolve_commit =
       s_no_resolve_commit_override >= 0
           ? (s_no_resolve_commit_override != 0)
-          : (discrete_mirror_ && !s_explicit_resolve_commit_knob);
+          : skip_discrete_resolve_split;
   // A/B knobs (defaults = the behavior above): XE_METAL_RESOLVE_COMMIT_MIN_BYTES
   // moves the size threshold; XE_METAL_RESOLVE_COMMIT_MIN_DRAWS=N also commits
   // at any resolve once N draws are encoded (resolves already end the pass,

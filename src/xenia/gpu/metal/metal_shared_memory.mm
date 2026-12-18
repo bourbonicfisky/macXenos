@@ -595,6 +595,9 @@ bool MetalSharedMemory::EnsureCpuCurrent(uint32_t start, uint32_t length) {
     }
   }
   if (pieces.empty()) {
+    if (wait_submission && vram_wait_) {
+      return vram_wait_(wait_submission);
+    }
     return true;
   }
   const auto t0 = std::chrono::steady_clock::now();

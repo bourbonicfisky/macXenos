@@ -1562,9 +1562,13 @@ bool MetalCommandProcessor::IssueDrawPrepareShadersAndPrimitive(
   // Rectangle lists the same way (rect_vs_expansion_): 4 host vertices per
   // guest rectangle, the vertex shader running the guest program for its 3
   // vertices. Cleared below for draws that only export memory.
+  const bool rect_vs_active =
+      rect_vs_env_set_
+          ? rect_vs_expansion_
+          : ((rect_vs_expansion_ && !cvars::metal_rect_vs_title_off) ||
+             (!is_apple_gpu_ && cvars::metal_rect_vs_discrete_title_on));
   bool rect_strip_route =
-      prim_type == xenos::PrimitiveType::kRectangleList && rect_vs_expansion_ &&
-      (rect_vs_env_forced_ || !cvars::metal_rect_vs_title_off);
+      prim_type == xenos::PrimitiveType::kRectangleList && rect_vs_active;
   {
     const uint64_t vs_hash = vertex_shader->ucode_data_hash();
     const uint64_t ps_hash = pixel_shader ? pixel_shader->ucode_data_hash() : 0;

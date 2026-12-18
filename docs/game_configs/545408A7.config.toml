@@ -10,3 +10,8 @@
 # eliminates those artifacts while preserving full 2x/3x scene resolution.
 [GPU]
 draw_resolution_scaled_texture_offsets = false
+# On discrete AMD GPUs (RX 6900 XT / GFX10), MSC object+mesh rectangle-list
+# pipelines hit AMDRadeonX6000MTLDriver Internal Error (0000000a) -> SIGBUS in
+# North Yankton at 1x/2x. Expanding rectangle lists in the vertex shader fixes
+# it cleanly with 0 faults and 0 skips (no effect on Apple Silicon).
+metal_rect_vs_discrete_title_on = true

@@ -177,6 +177,14 @@ DEFINE_transient_bool(
     "built-in config. No title sets it since the RDR 580X hang was fixed "
     "(MSAA depth pack stencil). XE_METAL_RECT_VS=1 overrides.",
     "GPU");
+DEFINE_transient_bool(
+    metal_rect_vs_discrete_title_on, false,
+    "Per-title hint: expand rectangle lists in the vertex shader instead of "
+    "MSC object+mesh geometry pipelines on non-Apple (AMD) GPUs even when "
+    "Metal 3 is supported (fixes AMD GFX10 driver Internal Error / SIGBUS "
+    "crashes in Grand Theft Auto V). No effect on Apple Silicon. "
+    "XE_METAL_RECT_VS=0/1 overrides.",
+    "GPU");
 
 DEFINE_bool(
     metal_texture_integer_scale, true,
@@ -1198,6 +1206,18 @@ uint64_t MetalCommandProcessor::StageHazardUpload(uint32_t offset,
               toBuffer:shared
      destinationOffset:offset
                   size:length];
+  if (discrete_mirror_) {
+    id<MTLBuffer> cpu = (__bridge id<MTLBuffer>)shared_memory_->GetCpuBuffer();
+    if (cpu && cpu != shared && uint64_t(offset) + length <= cpu.length) {
+      [blit copyFromBuffer:staging
+              sourceOffset:0
+                  toBuffer:cpu
+         destinationOffset:offset
+                      size:length];
+      shared_memory_->NoteGpuWriteInFlight(offset, length,
+                                           CurrentEncodingSubmission());
+    }
+  }
   [blit endEncoding];
   // The staging buffer lives until the blit has executed.
   [command_buffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {
@@ -2335,9 +2355,10 @@ bool MetalCommandProcessor::InitializeDrawResources(void* device_ptr) {
   if (@available(macOS 13.0, *)) {
     metal3 = [device supportsFamily:MTLGPUFamilyMetal3];
   }
-  rect_vs_expansion_ =
-      ![device supportsFamily:MTLGPUFamilyApple7] && !metal3;
+  is_apple_gpu_ = [device supportsFamily:MTLGPUFamilyApple7];
+  rect_vs_expansion_ = !is_apple_gpu_ && !metal3;
   if (const char* v = std::getenv("XE_METAL_RECT_VS")) {
+    rect_vs_env_set_ = true;
     rect_vs_expansion_ = v[0] == '1';
     rect_vs_env_forced_ = rect_vs_expansion_;
   }
@@ -4322,10 +4343,15 @@ void MetalCommandProcessor::ArmLazyMemexport(
       completed_submission_.load(std::memory_order_acquire);
   if (MemexportMergeEnabled() && capture_pre_image && !me.pre_image &&
       staged_upload_images_dropped_through_ <= completed && shared_memory_ &&
-      !shared_memory_->is_zero_copy() && !discrete_mirror_ &&
-      me.size_bytes <= kMaxPreImageBytes) {
+      !shared_memory_->is_zero_copy() && me.size_bytes <= kMaxPreImageBytes) {
+    bool mirror_ready = true;
+    if (discrete_mirror_) {
+      mirror_ready =
+          shared_memory_->EnsureCpuCurrent(me.base_address, me.size_bytes);
+    }
     id<MTLBuffer> buffer =
-        (__bridge id<MTLBuffer>)shared_memory_->GetCpuBuffer();
+        mirror_ready ? (__bridge id<MTLBuffer>)shared_memory_->GetCpuBuffer()
+                     : nil;
     const uint8_t* contents =
         buffer ? static_cast<const uint8_t*>(buffer.contents) : nullptr;
     if (contents) {

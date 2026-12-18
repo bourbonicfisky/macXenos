@@ -603,7 +603,10 @@ class MetalCommandProcessor : public CommandProcessor {
   // Rectangle lists expanded in the vertex shader (two-triangle strips,
   // HostVertexShaderType::kRectangleListAsTriangleStrip) instead of MSC
   // geometry emulation: GPUs other than Apple's (metal_rect_vs_expansion).
+  bool is_apple_gpu_ = false;
   bool rect_vs_expansion_ = false;
+  // XE_METAL_RECT_VS=0/1 explicitly set in the environment.
+  bool rect_vs_env_set_ = false;
   // XE_METAL_RECT_VS=1: expand even for titles whose config sets
   // metal_rect_vs_title_off.
   bool rect_vs_env_forced_ = false;
