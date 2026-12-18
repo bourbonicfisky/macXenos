@@ -279,7 +279,12 @@ export type NativeState = {
   musicPlayer: MusicPlayer;
   audioOutputs: AudioOutput[];
   audioInputs: AudioInput[];
-  speakerTest?: { running: boolean; channel: number };
+  speakerTest?: {
+    running: boolean;
+    channel: number;
+    mode?: "" | "stereo" | "pcm51" | "ac3" | "failed";
+    requestedAc3?: boolean;
+  };
   kinect: KinectStatus;
   profiles: Profile[];
   dashSounds: DashSounds;

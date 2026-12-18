@@ -215,29 +215,52 @@ function ChannelMapControls({
 }
 
 function SpeakerTestControl({
-  speakerTest
+  speakerTest,
+  surroundMode
 }: {
   speakerTest?: NativeState["speakerTest"];
+  surroundMode: string;
 }) {
   const running = Boolean(speakerTest?.running);
   const channel = running ? (speakerTest?.channel ?? -1) : -1;
+  const lockingAc3 = running && channel === -2;
   const activeSlot = SPEAKER_SLOTS.find((s) => s.index === channel);
+  const mode = speakerTest?.mode ?? "";
+  const requestedAc3 = Boolean(speakerTest?.requestedAc3);
+  const startLabel = surroundMode === "ac3" ? t("audio.speakerTest.startAc3") : t("audio.speakerTest.start");
+
+  let statusNote: string | null = null;
+  if (mode === "ac3") {
+    statusNote = t("audio.speakerTest.modeAc3");
+  } else if (mode === "failed") {
+    statusNote = t("audio.speakerTest.failed");
+  } else if (requestedAc3 && mode === "pcm51") {
+    statusNote = t("audio.speakerTest.ac3FallbackPcm51");
+  } else if (requestedAc3 && mode === "stereo") {
+    statusNote = t("audio.speakerTest.ac3FallbackStereo");
+  }
+
   return (
-    <div className="mt-[0.65em] flex flex-wrap items-center gap-[0.65em]">
-      <button
-        type="button"
-        className="pref-option rounded-row inline-flex min-h-[2.2em] cursor-pointer items-center px-[0.9em]"
-        aria-pressed={running}
-        onClick={() => send({ op: "speakerTest", action: running ? "stop" : "start" })}
-      >
-        {running ? t("audio.speakerTest.stop") : t("audio.speakerTest.start")}
-      </button>
-      {running && activeSlot ? (
-        <span className="text-[0.9em] opacity-90">
-          {t("audio.speakerTest.playing", { speaker: t(activeSlot.key) })}
-        </span>
-      ) : null}
-    </div>
+    <>
+      <div className="mt-[0.65em] flex flex-wrap items-center gap-[0.65em]">
+        <button
+          type="button"
+          className="pref-option rounded-row inline-flex min-h-[2.2em] cursor-pointer items-center px-[0.9em]"
+          aria-pressed={running}
+          onClick={() => send({ op: "speakerTest", action: running ? "stop" : "start" })}
+        >
+          {running ? t("audio.speakerTest.stop") : startLabel}
+        </button>
+        {lockingAc3 ? (
+          <span className="text-[0.9em] opacity-90">{t("audio.speakerTest.lockingAc3")}</span>
+        ) : running && activeSlot ? (
+          <span className="text-[0.9em] opacity-90">
+            {t("audio.speakerTest.playing", { speaker: t(activeSlot.key) })}
+          </span>
+        ) : null}
+      </div>
+      {statusNote ? <Aside>{statusNote}</Aside> : null}
+    </>
   );
 }
 
@@ -475,7 +498,7 @@ export function audio(state: NativeState): BladeDef {
                     activeSpeaker={state.speakerTest?.running ? state.speakerTest.channel : -1}
                   />
                 ) : null}
-                <SpeakerTestControl speakerTest={state.speakerTest} />
+                <SpeakerTestControl speakerTest={state.speakerTest} surroundMode={surroundCurrent} />
               </>
             ) : null}
             <NextLaunchNote names={["apu"]} />

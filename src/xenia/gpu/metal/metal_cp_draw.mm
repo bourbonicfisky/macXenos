@@ -857,14 +857,24 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
       } else if (endian == xenos::Endian::k16in32) {
         endian = xenos::Endian::kNone;
       }
-      auto source = memory_->TranslatePhysical<const uint16_t*>(
-          base & ~uint32_t(sizeof(uint16_t) - 1));
+      uint32_t aligned_base =
+          (base & ~uint32_t(sizeof(uint16_t) - 1)) & 0x1FFFFFFFu;
+      if (uint64_t(aligned_base) + uint64_t(num_indices) * sizeof(uint16_t) >
+          SharedMemory::kBufferSize) {
+        return reject("dma-oob");
+      }
+      auto source = memory_->TranslatePhysical<const uint16_t*>(aligned_base);
       for (uint32_t i = 0; i < num_indices; ++i) {
         indices[i] = xenos::GpuSwap(uint32_t(source[i]), endian) & 0xFFFFFF;
       }
     } else {
-      auto source = memory_->TranslatePhysical<const uint32_t*>(
-          base & ~uint32_t(sizeof(uint32_t) - 1));
+      uint32_t aligned_base =
+          (base & ~uint32_t(sizeof(uint32_t) - 1)) & 0x1FFFFFFFu;
+      if (uint64_t(aligned_base) + uint64_t(num_indices) * sizeof(uint32_t) >
+          SharedMemory::kBufferSize) {
+        return reject("dma-oob");
+      }
+      auto source = memory_->TranslatePhysical<const uint32_t*>(aligned_base);
       for (uint32_t i = 0; i < num_indices; ++i) {
         indices[i] = xenos::GpuSwap(source[i], endian) & 0xFFFFFF;
       }

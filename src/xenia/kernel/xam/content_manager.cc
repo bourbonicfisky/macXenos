@@ -144,13 +144,17 @@ ContentPackage::~ContentPackage() {
 
 void ContentPackage::LoadPackageLicenseMask(
     const std::filesystem::path header_path) {
-  if (!std::filesystem::exists(header_path)) {
+  std::error_code ec;
+  if (!std::filesystem::exists(header_path, ec)) {
     return;
   }
 
   auto file = xe::filesystem::OpenFile(header_path, "rb");
-  auto file_size = std::filesystem::file_size(header_path);
-  if (file_size < sizeof(XCONTENT_AGGREGATE_DATA) + sizeof(license_)) {
+  if (!file) {
+    return;
+  }
+  auto file_size = std::filesystem::file_size(header_path, ec);
+  if (ec || file_size < sizeof(XCONTENT_AGGREGATE_DATA) + sizeof(license_)) {
     fclose(file);
     return;
   }
@@ -219,7 +223,8 @@ std::filesystem::path ContentManager::ResolvePackagePath(
     for (const auto& title_id : title_ids) {
       auto package_path = get_package_path(title_id);
 
-      if (!std::filesystem::exists(package_path)) {
+      std::error_code ec;
+      if (!std::filesystem::exists(package_path, ec)) {
         continue;
       }
       return package_path;
@@ -284,7 +289,8 @@ std::unordered_set<uint32_t> ContentManager::FindPublisherTitleIds(
         entry.path / entry.name /
         fmt::format("{:08X}", static_cast<uint32_t>(XContentType::kPublisher));
 
-    if (!std::filesystem::exists(path_to_publisher_dir)) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path_to_publisher_dir, ec)) {
       continue;
     }
 
@@ -496,7 +502,8 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
     const std::string_view root_name, const uint64_t xuid,
     const XCONTENT_AGGREGATE_DATA& data, const uint32_t disc_number) {
   auto package_path = ResolvePackagePath(xuid, data, disc_number);
-  if (!std::filesystem::exists(package_path)) {
+  std::error_code ec;
+  if (!std::filesystem::exists(package_path, ec)) {
     vfs::Entry* disc_package =
         disc_number == -1 ? ResolveDiscPackage(data) : nullptr;
     if (!disc_package) {
@@ -526,7 +533,8 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
 bool ContentManager::ContentExists(const uint64_t xuid,
                                    const XCONTENT_AGGREGATE_DATA& data) {
   auto path = ResolvePackagePath(xuid, data);
-  return std::filesystem::exists(path) || ResolveDiscPackage(data);
+  std::error_code ec;
+  return std::filesystem::exists(path, ec) || ResolveDiscPackage(data);
 }
 
 X_RESULT ContentManager::WriteContentHeaderFile(const uint64_t xuid,
@@ -544,21 +552,28 @@ X_RESULT ContentManager::WriteContentHeaderFile(const uint64_t xuid,
                                               data.title_id, data.content_type);
   auto parent_path = header_path.parent_path();
 
-  if (!std::filesystem::exists(parent_path)) {
-    if (!std::filesystem::create_directories(parent_path)) {
+  std::error_code ec;
+  if (!std::filesystem::exists(parent_path, ec)) {
+    std::filesystem::create_directories(parent_path, ec);
+    if (ec) {
+      XELOGE("ContentManager: Failed to create header directory {}: {}",
+             xe::path_to_utf8(parent_path), ec.message());
       return X_STATUS_ACCESS_DENIED;
     }
   }
 
-  xe::filesystem::CreateEmptyFile(header_path);
-
-  if (std::filesystem::exists(header_path)) {
-    auto file = xe::filesystem::OpenFile(header_path, "wb");
-    fwrite(&data, 1, sizeof(XCONTENT_AGGREGATE_DATA), file);
-    fclose(file);
-    return X_STATUS_SUCCESS;
+  auto file = xe::filesystem::OpenFile(header_path, "wb");
+  if (!file) {
+    XELOGE("ContentManager: Failed to open header file for writing: {}",
+           xe::path_to_utf8(header_path));
+    return X_STATUS_ACCESS_DENIED;
   }
-  return X_STATUS_NO_SUCH_FILE;
+  const size_t written = fwrite(&data, 1, sizeof(XCONTENT_AGGREGATE_DATA), file);
+  fclose(file);
+  if (written != sizeof(XCONTENT_AGGREGATE_DATA)) {
+    return X_STATUS_ACCESS_DENIED;
+  }
+  return X_STATUS_SUCCESS;
 }
 
 X_RESULT ContentManager::ReadContentHeaderFile(
@@ -569,13 +584,17 @@ X_RESULT ContentManager::ReadContentHeaderFile(
       ResolvePackageHeaderPath(file_name, xuid, title_id, content_type);
   constexpr uint32_t header_size = sizeof(XCONTENT_AGGREGATE_DATA);
 
-  if (std::filesystem::exists(header_file_path)) {
+  std::error_code ec;
+  if (std::filesystem::exists(header_file_path, ec)) {
     auto file = xe::filesystem::OpenFile(header_file_path, "rb");
+    if (!file) {
+      return X_STATUS_ACCESS_DENIED;
+    }
 
     std::array<uint8_t, header_size> buffer;
 
-    auto file_size = std::filesystem::file_size(header_file_path);
-    if (file_size < header_size) {
+    auto file_size = std::filesystem::file_size(header_file_path, ec);
+    if (ec || file_size < header_size) {
       fclose(file);
       return X_STATUS_END_OF_FILE;
     }
@@ -604,17 +623,22 @@ X_RESULT ContentManager::CreateContent(const std::string_view root_name,
   }
 
   auto package_path = ResolvePackagePath(xuid, data);
-  if (std::filesystem::exists(package_path)) {
+  std::error_code ec;
+  if (std::filesystem::exists(package_path, ec)) {
     // Exists, must not!
     return X_ERROR_ALREADY_EXISTS;
   }
 
-  if (!std::filesystem::create_directories(package_path)) {
+  if (!std::filesystem::create_directories(package_path, ec) || ec) {
+    XELOGE("ContentManager: Failed to create package directory {}: {}",
+           xe::path_to_utf8(package_path), ec.message());
     return X_ERROR_ACCESS_DENIED;
   }
 
   auto package = ResolvePackage(root_name, xuid, data);
-  assert_not_null(package);
+  if (!package) {
+    return X_ERROR_ACCESS_DENIED;
+  }
 
   open_packages_.insert(
       {string_key_insensitive::create(root_name), package.release()});
@@ -732,20 +756,30 @@ X_RESULT ContentManager::GetContentThumbnail(
 
   auto package_path = ResolvePackagePath(xuid, data);
   auto thumb_path = package_path / kThumbnailFileName;
+  std::error_code ec;
   if (cvars::content_thumbnail_beside_header) {
     // Thumbnails set by this build; packages from earlier builds keep theirs
     // inside the package.
     auto side_path = ResolvePackageThumbnailPath(xuid, data);
-    if (std::filesystem::exists(side_path)) {
+    if (std::filesystem::exists(side_path, ec)) {
       thumb_path = side_path;
     }
   }
-  if (std::filesystem::exists(thumb_path)) {
+  if (std::filesystem::exists(thumb_path, ec)) {
     auto file = xe::filesystem::OpenFile(thumb_path, "rb");
-    size_t file_len = std::filesystem::file_size(thumb_path);
+    if (!file) {
+      return X_ERROR_ACCESS_DENIED;
+    }
+    size_t file_len = std::filesystem::file_size(thumb_path, ec);
+    if (ec) {
+      fclose(file);
+      return X_ERROR_ACCESS_DENIED;
+    }
     buffer->resize(file_len);
-    fread(const_cast<uint8_t*>(buffer->data()), 1, buffer->size(), file);
+    const size_t read =
+        fread(const_cast<uint8_t*>(buffer->data()), 1, buffer->size(), file);
     fclose(file);
+    buffer->resize(read);
     return X_ERROR_SUCCESS;
   } else {
     return X_ERROR_FILE_NOT_FOUND;
@@ -757,12 +791,13 @@ X_RESULT ContentManager::SetContentThumbnail(
     std::vector<uint8_t> buffer) {
   auto global_lock = global_critical_region_.Acquire();
   auto package_path = ResolvePackagePath(xuid, data);
-  std::filesystem::create_directories(package_path);
-  if (std::filesystem::exists(package_path)) {
+  std::error_code ec;
+  std::filesystem::create_directories(package_path, ec);
+  if (std::filesystem::exists(package_path, ec)) {
     auto thumb_path = package_path / kThumbnailFileName;
     if (cvars::content_thumbnail_beside_header) {
       thumb_path = ResolvePackageThumbnailPath(xuid, data);
-      std::filesystem::create_directories(thumb_path.parent_path());
+      std::filesystem::create_directories(thumb_path.parent_path(), ec);
     }
     auto file = xe::filesystem::OpenFile(thumb_path, "wb");
     if (!file) {

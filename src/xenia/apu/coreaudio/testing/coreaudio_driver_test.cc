@@ -562,16 +562,34 @@ TEST_CASE("CoreAudioSpeakerTest rotates silently and stops cleanly",
   REQUIRE(saw_active);
   REQUIRE_FALSE(test.status().running);
   REQUIRE(test.status().active_channel == -1);
+  REQUIRE(test.status().output_mode != SpeakerTestMode::kNone);
+  test.ClearResult();
+  REQUIRE(test.status().output_mode == SpeakerTestMode::kNone);
 
   // Verify mid-flight cancellation stops cleanly without hanging.
   REQUIRE(test.Start(1000));
   std::this_thread::sleep_for(std::chrono::milliseconds(40));
-  test.Stop();
+  test.Stop(true);
   REQUIRE_FALSE(test.status().running);
   REQUIRE(test.status().active_channel == -1);
+  REQUIRE(test.status().output_mode == SpeakerTestMode::kNone);
 
   cvars::mute = prev_mute;
   cvars::volume = prev_vol;
+}
+
+TEST_CASE("CoreAudioSpeakerTest aligns AC-3 pre-roll and trail to 6-frame bursts",
+          "[coreaudio]") {
+  constexpr uint32_t kBatch = Ac3SpdifEncoder::kGuestFramesPerBurst;
+  const uint32_t pre_roll = CoreAudioSpeakerTest::Ac3PreRollGuestFrames();
+  REQUIRE(pre_roll >= 132);  // >= ~700 ms at 48 kHz (256 samples/frame)
+  REQUIRE(pre_roll % kBatch == 0);
+  REQUIRE(CoreAudioSpeakerTest::Ac3PreRollGuestFrames(0) == kBatch);
+
+  const uint32_t ac3_trail = CoreAudioSpeakerTest::TrailingSilentGuestFrames(true);
+  REQUIRE(ac3_trail >= kBatch * 2u);
+  REQUIRE(ac3_trail % kBatch == 0);
+  REQUIRE(CoreAudioSpeakerTest::TrailingSilentGuestFrames(false) == 4u);
 }
 
 }  // namespace

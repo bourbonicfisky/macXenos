@@ -1776,12 +1776,37 @@ std::string BladesModel::BuildStateJson() {
     const auto st = apu::coreaudio::CoreAudioSpeakerTest::Get().status();
     last_speaker_test_running_ = st.running;
     last_speaker_test_channel_ = st.active_channel;
+    last_speaker_test_mode_ = static_cast<int>(st.output_mode);
+    last_speaker_test_requested_ac3_ = st.requested_ac3;
+    const char* mode_str = "";
+    switch (st.output_mode) {
+      case apu::coreaudio::SpeakerTestMode::kStereoPcm:
+        mode_str = "stereo";
+        break;
+      case apu::coreaudio::SpeakerTestMode::kSurround51Pcm:
+        mode_str = "pcm51";
+        break;
+      case apu::coreaudio::SpeakerTestMode::kAc3Passthrough:
+        mode_str = "ac3";
+        break;
+      case apu::coreaudio::SpeakerTestMode::kFailed:
+        mode_str = "failed";
+        break;
+      case apu::coreaudio::SpeakerTestMode::kNone:
+      default:
+        mode_str = "";
+        break;
+    }
     w.Key("speakerTest");
     w.StartObject();
     w.Key("running");
     w.Bool(st.running);
     w.Key("channel");
     w.Int(st.active_channel);
+    w.Key("mode");
+    w.String(mode_str);
+    w.Key("requestedAc3");
+    w.Bool(st.requested_ac3);
     w.EndObject();
   }
 #endif
@@ -1867,7 +1892,7 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
 #if XE_PLATFORM_MAC
     if (name == "audio_output_device" || name == "audio_surround_mode" ||
         name == "audio_channel_map") {
-      apu::coreaudio::CoreAudioSpeakerTest::Get().Stop();
+      apu::coreaudio::CoreAudioSpeakerTest::Get().Stop(true);
       if (emulator && emulator->audio_system() &&
           emulator->audio_system()->name() == "CoreAudio") {
         static_cast<apu::coreaudio::CoreAudioSystem*>(emulator->audio_system())
@@ -2578,7 +2603,9 @@ bool BladesModel::Poll() {
   {
     const auto st = apu::coreaudio::CoreAudioSpeakerTest::Get().status();
     if (st.running != last_speaker_test_running_ ||
-        st.active_channel != last_speaker_test_channel_) {
+        st.active_channel != last_speaker_test_channel_ ||
+        static_cast<int>(st.output_mode) != last_speaker_test_mode_ ||
+        st.requested_ac3 != last_speaker_test_requested_ac3_) {
       push = true;
     }
   }

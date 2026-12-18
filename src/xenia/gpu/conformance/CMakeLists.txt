@@ -51,6 +51,8 @@ add_executable(xenia-gpu-conformance
   ${PROJECT_SOURCE_DIR}/src/xenia/gpu/primitive_processor.cc
   ${PROJECT_SOURCE_DIR}/src/xenia/gpu/metal/metal_primitive_processor.cc
   ${PROJECT_SOURCE_DIR}/src/xenia/gpu/register_file.cc
+  ${PROJECT_SOURCE_DIR}/src/xenia/gpu/shader_interpreter.cc
+  ${PROJECT_SOURCE_DIR}/src/xenia/gpu/ucode.cc
   # EDRAM tile/sample addressing oracle (mirror of edram.xesli). Pure math +
   # fmt/base/stb — no command_processor, so it stays in the lean target.
   ${PROJECT_SOURCE_DIR}/src/xenia/gpu/trace_analysis_decode.cc

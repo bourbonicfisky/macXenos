@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "xenia/gpu/gpu_flags.h"
+#include "xenia/gpu/shared_memory.h"
 
 namespace xe {
 namespace gpu {
@@ -1076,22 +1077,27 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(
       instr.data_format(), used_result_components);
   if (needed_dwords) {
     uint32_t data[4] = {};
+    constexpr uint64_t kPhysicalMemoryDwords =
+        uint64_t(SharedMemory::kBufferSize) / sizeof(uint32_t);
     const uint32_t* memory_dwords =
         reinterpret_cast<const uint32_t*>(memory_.physical_membase());
-    uint32_t buffer_end_dwords = fetch_constant.address + fetch_constant.size;
-    uint32_t dword_0_address_dwords =
-        uint32_t(int32_t(state_.vfetch_address_dwords) + instr.offset());
+    uint64_t buffer_end_dwords = std::min(
+        uint64_t(fetch_constant.address) + uint64_t(fetch_constant.size),
+        kPhysicalMemoryDwords);
+    int64_t dword_0_address_dwords =
+        int64_t(state_.vfetch_address_dwords) + int64_t(instr.offset());
     for (uint32_t i = 0; i < 4; ++i) {
       if (!(needed_dwords & (UINT32_C(1) << i))) {
         continue;
       }
       uint32_t dword_value = 0;
-      uint32_t dword_address_dwords = dword_0_address_dwords + i;
-      if (dword_address_dwords >= fetch_constant.address &&
-          dword_address_dwords < buffer_end_dwords) {
+      int64_t dword_address_dwords = dword_0_address_dwords + i;
+      if (dword_address_dwords >= int64_t(fetch_constant.address) &&
+          dword_address_dwords < int64_t(buffer_end_dwords)) {
         if (trace_writer_) {
           trace_writer_->WriteMemoryRead(
-              sizeof(uint32_t) * dword_address_dwords, sizeof(uint32_t));
+              sizeof(uint32_t) * uint32_t(dword_address_dwords),
+              sizeof(uint32_t));
         }
         dword_value = xenos::GpuSwap(memory_dwords[dword_address_dwords],
                                      fetch_constant.endian);

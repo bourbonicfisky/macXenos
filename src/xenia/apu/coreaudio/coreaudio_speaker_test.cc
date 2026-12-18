@@ -18,6 +18,7 @@
 
 #include "xenia/apu/apu_flags.h"
 #include "xenia/apu/audio_driver.h"
+#include "xenia/apu/coreaudio/ac3_spdif_encoder.h"
 #include "xenia/apu/coreaudio/coreaudio_audio_driver.h"
 #include "xenia/base/byte_order.h"
 #include "xenia/base/logging.h"
@@ -76,25 +77,52 @@ CoreAudioSpeakerTest& CoreAudioSpeakerTest::Get() {
 
 CoreAudioSpeakerTest::~CoreAudioSpeakerTest() { Stop(); }
 
-bool CoreAudioSpeakerTest::Start(uint32_t step_duration_ms) {
-  Stop();
+uint32_t CoreAudioSpeakerTest::Ac3PreRollGuestFrames(uint32_t pre_roll_ms) {
+  constexpr uint32_t kSamplesPerFrame = AudioDriver::kChannelSamplesDefault;
+  constexpr uint32_t kSampleRate = AudioDriver::kFrameFrequencyDefault;
+  constexpr uint32_t kBatch = Ac3SpdifEncoder::kGuestFramesPerBurst;
+  const uint32_t raw_samples = (kSampleRate * pre_roll_ms) / 1000u;
+  const uint32_t raw_frames =
+      (raw_samples + kSamplesPerFrame - 1u) / kSamplesPerFrame;
+  // Round up to a whole number of AC-3 bursts (6 guest frames each).
+  const uint32_t aligned = ((raw_frames + kBatch - 1u) / kBatch) * kBatch;
+  return std::max<uint32_t>(kBatch, aligned);
+}
 
+uint32_t CoreAudioSpeakerTest::TrailingSilentGuestFrames(bool is_ac3) {
+  // In AC-3 mode, 6 guest frames form one 1536-sample AC-3 burst; send 2 full
+  // silent bursts (12 guest frames) so the last channel's final burst flushes
+  // completely through the encoder and IOProc before teardown.
+  return is_ac3 ? (Ac3SpdifEncoder::kGuestFramesPerBurst * 2u) : 4u;
+}
+
+bool CoreAudioSpeakerTest::Start(uint32_t step_duration_ms) {
+  Stop(true);
+
+  const bool requested_ac3 =
+      (ParseSurroundMode(cvars::audio_surround_mode) == SurroundMode::kAc3);
   if (EnumerateCoreAudioOutputDevices().empty()) {
     XELOGW("CoreAudioSpeakerTest: no CoreAudio output device available");
+    requested_ac3_.store(requested_ac3, std::memory_order_release);
+    output_mode_.store(SpeakerTestMode::kFailed, std::memory_order_release);
     return false;
   }
 
   const uint32_t clamped_ms = std::clamp(step_duration_ms, 20u, 5000u);
   std::lock_guard<std::mutex> lock(mutex_);
   stop_requested_.store(false, std::memory_order_release);
+  requested_ac3_.store(requested_ac3, std::memory_order_release);
+  output_mode_.store(SpeakerTestMode::kNone, std::memory_order_release);
   running_.store(true, std::memory_order_release);
-  active_channel_.store(0, std::memory_order_release);
-  thread_ = std::thread(
-      [this, clamped_ms]() { RunThread(clamped_ms); });
+  active_channel_.store(requested_ac3 ? kLockingChannel : 0,
+                        std::memory_order_release);
+  thread_ = std::thread([this, clamped_ms, requested_ac3]() {
+    RunThread(clamped_ms, requested_ac3);
+  });
   return true;
 }
 
-void CoreAudioSpeakerTest::Stop() {
+void CoreAudioSpeakerTest::Stop(bool clear_result) {
   stop_requested_.store(true, std::memory_order_release);
   std::thread to_join;
   {
@@ -106,21 +134,36 @@ void CoreAudioSpeakerTest::Stop() {
   }
   running_.store(false, std::memory_order_release);
   active_channel_.store(-1, std::memory_order_release);
+  if (clear_result) {
+    output_mode_.store(SpeakerTestMode::kNone, std::memory_order_release);
+    requested_ac3_.store(false, std::memory_order_release);
+  }
+}
+
+void CoreAudioSpeakerTest::ClearResult() {
+  if (!running_.load(std::memory_order_acquire)) {
+    output_mode_.store(SpeakerTestMode::kNone, std::memory_order_release);
+    requested_ac3_.store(false, std::memory_order_release);
+  }
 }
 
 SpeakerTestStatus CoreAudioSpeakerTest::status() const {
   SpeakerTestStatus s;
   s.running = running_.load(std::memory_order_acquire);
   s.active_channel = active_channel_.load(std::memory_order_acquire);
+  s.output_mode = output_mode_.load(std::memory_order_acquire);
+  s.requested_ac3 = requested_ac3_.load(std::memory_order_acquire);
   return s;
 }
 
-void CoreAudioSpeakerTest::RunThread(uint32_t step_duration_ms) {
+void CoreAudioSpeakerTest::RunThread(uint32_t step_duration_ms,
+                                     bool requested_ac3) {
   xe::threading::set_name("CoreAudio Speaker Test");
 
   constexpr int kQueuedFrames = 8;
   auto sem = xe::threading::Semaphore::Create(kQueuedFrames, kQueuedFrames);
   if (!sem) {
+    output_mode_.store(SpeakerTestMode::kFailed, std::memory_order_release);
     running_.store(false, std::memory_order_release);
     active_channel_.store(-1, std::memory_order_release);
     return;
@@ -133,22 +176,40 @@ void CoreAudioSpeakerTest::RunThread(uint32_t step_duration_ms) {
       AudioDriver::kFrameChannelsDefault, true);
   if (!driver->Initialize()) {
     XELOGW("CoreAudioSpeakerTest: failed to initialize CoreAudioDriver");
+    output_mode_.store(SpeakerTestMode::kFailed, std::memory_order_release);
     running_.store(false, std::memory_order_release);
     active_channel_.store(-1, std::memory_order_release);
     return;
   }
 
+  const ActiveOutputMode active_mode = driver->active_output_mode();
+  const bool is_ac3 = (active_mode == ActiveOutputMode::kAc3SpdifPassthrough);
+  SpeakerTestMode reported_mode = SpeakerTestMode::kStereoPcm;
+  if (is_ac3) {
+    reported_mode = SpeakerTestMode::kAc3Passthrough;
+  } else if (active_mode == ActiveOutputMode::kSurround51Pcm) {
+    reported_mode = SpeakerTestMode::kSurround51Pcm;
+  }
+  output_mode_.store(reported_mode, std::memory_order_release);
+  XELOGI(
+      "CoreAudioSpeakerTest: started (requested_ac3={}, active_mode={})",
+      requested_ac3,
+      is_ac3 ? "ac3"
+             : (active_mode == ActiveOutputMode::kSurround51Pcm ? "pcm51"
+                                                                : "stereo"));
+
   // Classic 5.1 rotation matching the UI speaker order:
   // FL (0) -> FR (1) -> C (2) -> LFE (3) -> BL (4) -> BR (5).
   const CustomChannelMap custom =
       ParseCustomChannelMap(cvars::audio_channel_map);
-  const bool stereo_output =
-      (driver->active_output_mode() == ActiveOutputMode::kStereoPcm);
+  const bool stereo_output = (active_mode == ActiveOutputMode::kStereoPcm);
   std::vector<int> channels_to_test;
   channels_to_test.reserve(6);
   for (int ch = 0; ch < 6; ++ch) {
-    // Skip channels explicitly muted (0) in custom mapping.
-    if (!stereo_output && custom.enabled && custom.hw_channels[ch] == 0) {
+    // Skip channels explicitly muted (0) in custom mapping (PCM 5.1 only;
+    // AC-3 bitstream always carries the fixed 5.1 channel layout).
+    if (!stereo_output && !is_ac3 && custom.enabled &&
+        custom.hw_channels[ch] == 0) {
       continue;
     }
     // Skip LFE on 2.0 stereo downmix (stereo folddown discards LFE).
@@ -187,6 +248,20 @@ void CoreAudioSpeakerTest::RunThread(uint32_t step_duration_ms) {
     return false;
   };
 
+  // In Dolby Digital (AC-3) passthrough mode, send silent valid AC-3 bursts
+  // first so AV receivers and soundbars lock onto the IEC 61937-3 bitstream
+  // and unmute before Front Left starts.
+  if (is_ac3 && !stop_requested_.load(std::memory_order_acquire)) {
+    active_channel_.store(kLockingChannel, std::memory_order_release);
+    frame_be.fill(0.0f);
+    const uint32_t pre_roll_frames = Ac3PreRollGuestFrames();
+    for (uint32_t i = 0; i < pre_roll_frames; ++i) {
+      if (!wait_and_submit(frame_be.data())) {
+        break;
+      }
+    }
+  }
+
   for (int ch : channels_to_test) {
     if (stop_requested_.load(std::memory_order_acquire)) {
       break;
@@ -219,11 +294,12 @@ void CoreAudioSpeakerTest::RunThread(uint32_t step_duration_ms) {
     }
   }
 
-  // Drain a couple of trailing silent frames so the final speaker's tail plays
-  // cleanly before stopping AUHAL.
+  // Drain trailing silent frames so the final speaker's tail (and final AC-3
+  // burst in passthrough mode) plays cleanly before stopping AUHAL/IOProc.
   if (!stop_requested_.load(std::memory_order_acquire)) {
     frame_be.fill(0.0f);
-    for (int i = 0; i < 4; ++i) {
+    const uint32_t trailing = TrailingSilentGuestFrames(is_ac3);
+    for (uint32_t i = 0; i < trailing; ++i) {
       if (!wait_and_submit(frame_be.data())) {
         break;
       }
