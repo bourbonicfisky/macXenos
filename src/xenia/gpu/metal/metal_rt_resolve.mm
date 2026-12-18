@@ -1299,7 +1299,10 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
       const uint32_t depth_variant =
           direct_depth_ms_
               ? 1u
-              : ((s_resolve_fast_depth && (fill_hpo & ~3u) == 0u) ? 2u : 0u);
+              : ((s_resolve_fast_depth && (fill_hpo & ~3u) == 0u &&
+                  effective_sample_select == 0u)
+                     ? 2u
+                     : 0u);
       const uint64_t fs_key =
           (uint64_t(depth_variant) << 32u) | dest_pixel_format;
       auto fit = direct_depth_fs_pipelines_.find(fs_key);
@@ -3934,8 +3937,9 @@ bool MetalRenderTargetCache::BeginDirectDepthResolve(
   id<MTLTexture> texture =
       ms ? (__bridge id<MTLTexture>)target->msaa_texture()
          : (__bridge id<MTLTexture>)target->texture();
-  if (!texture ||
-      (ms && target->sample_count() != 2u && target->sample_count() != 4u)) {
+  const uint32_t expected_ms_samples =
+      msaa_samples >= uint32_t(xenos::MsaaSamples::k4X) ? 4u : 2u;
+  if (!texture || (ms && target->sample_count() != expected_ms_samples)) {
     note(2);
     return false;
   }

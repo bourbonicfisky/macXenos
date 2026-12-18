@@ -2996,8 +2996,9 @@ kernel void resolve_canonical_depth_fused_fwd(
 inline float xe_direct_depth_sample_1x(depth2d<float, access::read> dtex,
                                        constant CanonicalResolveParams& p,
                                        int2 pixel, uint sample) {
-  (void)sample;
-  float d = dtex.read(uint2(pixel));
+  uint guest_sample;
+  uint2 px = xe_direct_slot(p, uint2(pixel), sample, guest_sample);
+  float d = dtex.read(px);
   if (p.surface.is_depth == 2u) {
     return xe_f20e4_to_f32(xe_f32_to_f20e4(d * 2.0));
   }
@@ -3006,9 +3007,10 @@ inline float xe_direct_depth_sample_1x(depth2d<float, access::read> dtex,
 inline float xe_direct_depth_sample_ms(depth2d_ms<float, access::read> dtex,
                                        constant CanonicalResolveParams& p,
                                        int2 pixel, uint sample) {
-  uint mask = p.surface.msaa >= 2u ? 3u : (p.surface.msaa == 1u ? 1u : 0u);
-  uint ms = xe_metal_sample_to_guest(p.surface.msaa, sample & mask);
-  float d = dtex.read(uint2(pixel), ms);
+  uint guest_sample;
+  uint2 px = xe_direct_slot(p, uint2(pixel), sample, guest_sample);
+  uint ms = xe_metal_sample_to_guest(p.surface.msaa, guest_sample);
+  float d = dtex.read(px, ms);
   if (p.surface.is_depth == 2u) {
     return xe_f20e4_to_f32(xe_f32_to_f20e4(d * 2.0));
   }

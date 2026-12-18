@@ -1,0 +1,170 @@
+# macXenos built-in game patch: Need for Speed: The Run (4541094A).
+# Targets NFS.Main.xex (hash B833F1869FAA9190; NOT default.xex).
+# Fixes reproducible WAIT_REG_MEM hangs during the opening race and on the
+# subsequent Sam Harper loading screen (GitHub #53).
+#
+# Frostbite 2 shares the same D3D command-buffer and JobManager races patched
+# in Battlefield 3 (45410950), plus an asynchronous light-render command-list
+# race on scene transitions:
+#
+# 1. D3D command-buffer Begin (82DE5F78..82DE5FD0): clears run/ended flags at
+#    +0x68 before waiting for the buffer's previous fence. When consecutive
+#    frames reuse the same buffer across thread transitions, the second Begin
+#    can clear +0x68 before the first frame's End runs, leaving the GPU stuck
+#    on WAIT_REG_MEM. Moves the flag clear (stw r30, 0x68(r31)) and lwsync
+#    after the fence wait.
+# 2. JobManager queue pop (82DB929C..82DB92F4): stores the slot mask byte into
+#    the job object (+0x53) before the atomic compare-and-swap claims the slot.
+#    A worker that loses the CAS can overwrite a recycled job's mask. Moves the
+#    store after the successful claim.
+# 3. Light-render async jobs (83962FFC, 8396CB9C, 8396CDC0): forces the three
+#    XenonAsyncLightJobsEnable (+0x1D6) checks to false so the game consistently
+#    uses its built-in inline non-async light preparation, setup, and submission
+#    path rather than dropping End tokens across scene transitions.
+#
+# Contributed and reverse-engineered by StannyGr (macXenos #53).
+# Verified on M1 (macOS 15, 25+ min past intro race with 0 WAIT_REG_MEM hangs)
+# and M1 Max (release/1.3, 13,312 swaps at 30.0 fps, 0 faults, 0 hangs).
+# A file with this name in the storage root's patches/ folder replaces this one
+# (set is_enabled = false there to turn it off).
+title_name = "Need for Speed The Run"
+title_id = "4541094A"
+hash = "B833F1869FAA9190"
+
+[[patch]]
+    name = "Fix freeze when a command buffer is reused in consecutive frames"
+    desc = "Clear D3D command-buffer run/ended flags (+0x68) after waiting for the previous fence rather than before (Frostbite 2 analogue of the Battlefield 3 fix)."
+    author = "StannyGr"
+    is_enabled = true
+
+    # Original: 0x93C30068; replacement: nop
+    [[patch.be32]]
+        address = 0x82DE5F78
+        value = 0x60000000
+
+    # Original: 0x419A0040; replacement: bt 26, .+56
+    [[patch.be32]]
+        address = 0x82DE5F94
+        value = 0x419A0038
+
+    # Original: 0x409A0010; replacement: lis 11, -32096
+    [[patch.be32]]
+        address = 0x82DE5FA0
+        value = 0x3D6082A0
+
+    # Original: 0x3D6082A0; replacement: lwz 3, 2000(11)
+    [[patch.be32]]
+        address = 0x82DE5FA4
+        value = 0x806B07D0
+
+    # Original: 0x816B07D4; replacement: bf 26, .+8
+    [[patch.be32]]
+        address = 0x82DE5FA8
+        value = 0x409A0008
+
+    # Original: 0x4800000C; replacement: lwz 3, 2004(11)
+    [[patch.be32]]
+        address = 0x82DE5FAC
+        value = 0x806B07D4
+
+    # Original: 0x3D6082A0; replacement: lwz 4, 8(31)
+    [[patch.be32]]
+        address = 0x82DE5FB0
+        value = 0x809F0008
+
+    # Original: 0x816B07D0; replacement: lwz 3, 0(3)
+    [[patch.be32]]
+        address = 0x82DE5FB4
+        value = 0x80630000
+
+    # Original: 0x809F0008; replacement: cmplwi 6, 4, 0
+    [[patch.be32]]
+        address = 0x82DE5FB8
+        value = 0x2B040000
+
+    # Original: 0x806B0000; replacement: bt 26, .+16
+    [[patch.be32]]
+        address = 0x82DE5FBC
+        value = 0x419A0010
+
+    # Original: 0x2B040000; replacement: li 6, 0
+    [[patch.be32]]
+        address = 0x82DE5FC0
+        value = 0x38C00000
+
+    # Original: 0x419A0010; replacement: li 5, 20
+    [[patch.be32]]
+        address = 0x82DE5FC4
+        value = 0x38A00014
+
+    # Original: 0x38C00000; replacement: bl .-1212360
+    [[patch.be32]]
+        address = 0x82DE5FC8
+        value = 0x4BED8039
+
+    # Original: 0x38A00014; replacement: stw 30, 104(31)
+    [[patch.be32]]
+        address = 0x82DE5FCC
+        value = 0x93DF0068
+
+    # Original: 0x4BED8031; replacement: lwsync
+    [[patch.be32]]
+        address = 0x82DE5FD0
+        value = 0x7C2004AC
+
+[[patch]]
+    name = "Fix job queue pop writing a job it did not claim"
+    desc = "Move the JobManager queue mask store (+0x53) after the successful atomic CAS claim (Frostbite 2 analogue of the Battlefield 3 fix)."
+    author = "StannyGr"
+    is_enabled = true
+
+    # Original 0x995E0053; nop: remove pre-claim mask store
+    [[patch.be32]]
+        address = 0x82DB929C
+        value = 0x60000000
+
+    # Original 0x7CEA3B78; bne cr6,0x82DB9314: rescan on CAS mismatch
+    [[patch.be32]]
+        address = 0x82DB92E4
+        value = 0x409A0030
+
+    # Original 0x39600001; lwsync: retain acquire ordering
+    [[patch.be32]]
+        address = 0x82DB92E8
+        value = 0x7C2004AC
+
+    # Original 0x419A0008; lbz r10,0x54(r1): slot mask from local copy
+    [[patch.be32]]
+        address = 0x82DB92EC
+        value = 0x89410054
+
+    # Original 0x7FABEB78; stb r10,0x53(r30): only after successful claim
+    [[patch.be32]]
+        address = 0x82DB92F0
+        value = 0x995E0053
+
+    # Original 0x556B063F; b 0x82DB9334: original success path
+    [[patch.be32]]
+        address = 0x82DB92F4
+        value = 0x48000040
+
+[[patch]]
+    name = "Disable async light jobs on scene transitions (WAIT_REG_MEM hang)"
+    desc = "Select the game's built-in inline non-async light preparation, setup, and submission paths so scene transitions do not drop command-list End tokens."
+    author = "StannyGr"
+    is_enabled = true
+
+    # Submission: use alternate command list at +0x1570. Original 0x894A01D6.
+    [[patch.be32]]
+        address = 0x83962FFC
+        value = 0x39400000
+
+    # Job setup: clear async command-buffer pointer. Original 0x896B01D6.
+    [[patch.be32]]
+        address = 0x8396CB9C
+        value = 0x39600000
+
+    # Preparation: select existing inline preparation path. Original 0x896B01D6.
+    [[patch.be32]]
+        address = 0x8396CDC0
+        value = 0x39600000
