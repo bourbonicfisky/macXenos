@@ -2032,9 +2032,30 @@ bool MetalRenderTargetCache::PerformCanonicalResolveClear(
           std::min(row_length_used, xenos::kEdramTileCount - start);
       SetTileClear(start, start + first_length, whole_tiles, clear_lo, eff_hi,
                    defer_lazy_clear);
+      if (is_depth) {
+        const bool clear_stencil_nz = (clear_lo & 0xFFu) != 0u;
+        if (whole_tiles) {
+          SetTileStencilNonZero(start, start + first_length, clear_stencil_nz);
+        } else if (clear_stencil_nz) {
+          SetTileStencilNonZero(start, start + first_length, true);
+        }
+      } else {
+        SetTileStencilNonZero(start, start + first_length, true);
+      }
       if (first_length < row_length_used) {
         SetTileClear(0u, row_length_used - first_length, whole_tiles, clear_lo,
                      eff_hi, defer_lazy_clear);
+        if (is_depth) {
+          const bool clear_stencil_nz = (clear_lo & 0xFFu) != 0u;
+          if (whole_tiles) {
+            SetTileStencilNonZero(0u, row_length_used - first_length,
+                                  clear_stencil_nz);
+          } else if (clear_stencil_nz) {
+            SetTileStencilNonZero(0u, row_length_used - first_length, true);
+          }
+        } else {
+          SetTileStencilNonZero(0u, row_length_used - first_length, true);
+        }
       }
     }
   }
@@ -2067,6 +2088,42 @@ void MetalRenderTargetCache::SetTileClear(uint32_t start_tiles,
         TileClear{lo, hi, uint8_t(uniform ? 1u : 0u),
                   uint8_t(canonical_dirty ? 1u : 0u)};
   }
+}
+
+void MetalRenderTargetCache::SetTileStencilNonZero(uint32_t start_tiles,
+                                                   uint32_t end_tiles,
+                                                   bool may_be_nonzero) {
+  if (end_tiles <= start_tiles) {
+    return;
+  }
+  const uint32_t length =
+      std::min(end_tiles - start_tiles, uint32_t(xenos::kEdramTileCount));
+  const uint8_t value = may_be_nonzero ? 1u : 0u;
+  for (uint32_t i = 0; i < length; ++i) {
+    tile_stencil_nonzero_[(start_tiles + i) & (xenos::kEdramTileCount - 1u)] =
+        value;
+  }
+}
+
+bool MetalRenderTargetCache::SpanMayHaveNonZeroStencil(
+    uint32_t span_base, uint32_t row_length_used, uint32_t rows,
+    uint32_t span_pitch) const {
+  if (!row_length_used || !rows) {
+    return false;
+  }
+  const uint32_t capped_row =
+      std::min(row_length_used, uint32_t(xenos::kEdramTileCount));
+  for (uint32_t row = 0; row < rows; ++row) {
+    const uint32_t row_start =
+        (span_base + row * span_pitch) & (xenos::kEdramTileCount - 1u);
+    for (uint32_t i = 0; i < capped_row; ++i) {
+      if (tile_stencil_nonzero_[(row_start + i) &
+                                (xenos::kEdramTileCount - 1u)]) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 bool MetalRenderTargetCache::HasLazyCanonicalClears(uint32_t start_tiles,
@@ -2735,6 +2792,7 @@ bool MetalRenderTargetCache::PerformAttachmentColorResolveClear(
                                           start + row_length_used,
                                           ++canonical_authority_order_);
       SetTileClear(start, start + row_length_used, false, 0, 0);
+      SetTileStencilNonZero(start, start + row_length_used, true);
     }
     ++s_taken;
     if ((s_taken & (s_taken - 1)) == 0) {
@@ -3038,12 +3096,28 @@ bool MetalRenderTargetCache::PerformAttachmentDepthResolveClear(
     if (MetalCommandProcessor::PassCensusEnabled()) {
       ++pack_census_.attachment_clears;
     }
+    const uint32_t clear_tile_w =
+        xenos::kEdramTileWidthSamples >>
+        uint32_t(msaa_samples >= uint32_t(xenos::MsaaSamples::k4X));
+    const uint32_t clear_tile_h =
+        xenos::kEdramTileHeightSamples >>
+        uint32_t(msaa_samples >= uint32_t(xenos::MsaaSamples::k2X));
+    const bool whole_tiles =
+        clear_tile_w && clear_tile_h && source_x == 0 &&
+        (source_y % clear_tile_h) == 0 && (height % clear_tile_h) == 0 &&
+        width + clear_tile_w > row_length_used * clear_tile_w;
+    const bool clear_stencil_nz = (clear_val & 0xFFu) != 0u;
     for (uint32_t row = 0; row < rows; ++row) {
       const uint32_t start = span_base + row * span_pitch;
       canonical_authority_.MarkAttachment(attachment, start,
                                           start + row_length_used,
                                           ++canonical_authority_order_);
       SetTileClear(start, start + row_length_used, false, 0, 0);
+      if (whole_tiles) {
+        SetTileStencilNonZero(start, start + row_length_used, clear_stencil_nz);
+      } else if (clear_stencil_nz) {
+        SetTileStencilNonZero(start, start + row_length_used, true);
+      }
     }
   };
   const uint32_t vrs_mode = ParseMetalVrsMode();

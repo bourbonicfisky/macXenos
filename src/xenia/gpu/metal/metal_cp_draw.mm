@@ -8618,7 +8618,7 @@ bool MetalCommandProcessor::IssueDrawBindResourcesAndEmit(DrawContext& d) {
         normalized_color_mask,
         norm_depth.z_write_enable || norm_depth.stencil_enable, draw_host_y0,
         draw_host_y1, draw_host_x0, d3d_zero_hpo, hpo_clears_origin,
-        is_color_depth_restore);
+        is_color_depth_restore, norm_depth.stencil_enable != 0);
   };
 
   // Post-encode memexport publication, shared by every draw path that can

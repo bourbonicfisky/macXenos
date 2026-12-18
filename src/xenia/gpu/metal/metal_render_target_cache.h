@@ -252,7 +252,16 @@ class MetalRenderTargetCache final : public RenderTargetCache {
                                        uint32_t host_x0 = 0,
                                        bool half_pixel_offset_fill_draw = false,
                                        bool half_pixel_offset_clears_origin = false,
-                                       bool half_tile_x_hpo_fill = false);
+                                       bool half_tile_x_hpo_fill = false,
+                                       bool stencil_written = true);
+  // Conservative per-tile stencil state: true if any tile in the EDRAM resolve
+  // span may hold non-zero stencil (only proven whole-tile depth clears with
+  // clear_stencil == 0 clear this flag). Used to ensure lazy depth RAM
+  // writeback (which scatters from the stencil-less R32F snapshot) never drops
+  // stencil bits needed by games that read resolved D24S8/D24FS8 back from RAM
+  // (e.g. Forza Horizon and Midnight Club: LA player-car motion blur masks).
+  bool SpanMayHaveNonZeroStencil(uint32_t span_base, uint32_t row_length_used,
+                                 uint32_t rows, uint32_t span_pitch) const;
   // Pack census: classifies the materialized tiles this draw touches first
   // (see PackCensus::fate_*). `color_read_mask` has a bit per color slot
   // (1 << rt) whose old content the draw can observe; `full_width` is false
@@ -1224,6 +1233,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint32_t end_tiles = 0;
     uint64_t version = 0;
     bool valid = false;
+    bool stencil_marked = false;
   };
   std::array<RasterSyncMemo, xenos::kMaxColorRenderTargets + 1>
       raster_sync_memo_{};
@@ -1271,6 +1281,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint64_t rt_update_generation = 0;
     uint32_t color_write_mask = 0;
     bool depth_or_stencil_written = false;
+    bool stencil_written = false;
     uint32_t host_y0 = 0;
     uint32_t host_y1 = 0;
     uint32_t host_x0 = 0;
@@ -1362,9 +1373,19 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint8_t canonical_dirty = 0;
   };
   std::array<TileClear, xenos::kEdramTileCount> tile_clear_{};
+  // Conservative per-EDRAM-tile stencil flag (1 = stencil may be non-zero).
+  // Cleared to 0 only by a whole-tile depth clear with clear_stencil == 0;
+  // set to 1 by stencil-enabled depth draws, non-zero stencil clears, any color
+  // write/clear (which aliases stencil bits in EDRAM), or unknown resets.
+  std::array<uint8_t, xenos::kEdramTileCount> tile_stencil_nonzero_{};
   void SetTileClear(uint32_t start_tiles, uint32_t end_tiles, bool uniform,
                     uint32_t lo, uint32_t hi, bool canonical_dirty = false);
-  void ResetTileClears() { tile_clear_.fill(TileClear{}); }
+  void SetTileStencilNonZero(uint32_t start_tiles, uint32_t end_tiles,
+                             bool may_be_nonzero);
+  void ResetTileClears() {
+    tile_clear_.fill(TileClear{});
+    tile_stencil_nonzero_.fill(1u);
+  }
   bool HasLazyCanonicalClears(uint32_t start_tiles, uint32_t end_tiles) const;
   bool FlushLazyCanonicalClears(const void* command_buffer,
                                 uint32_t start_tiles, uint32_t end_tiles);

@@ -292,7 +292,9 @@ MetalRenderTargetCache::MetalRenderTargetCache(
     : RenderTargetCache(register_file, memory, trace_writer,
                         draw_resolution_scale_x, draw_resolution_scale_y),
       command_processor_(command_processor),
-      device_(device) {}
+      device_(device) {
+  tile_stencil_nonzero_.fill(1u);
+}
 
 MetalRenderTargetCache::~MetalRenderTargetCache() { Shutdown(); }
 
@@ -2665,7 +2667,7 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
     uint32_t color_write_mask, bool depth_or_stencil_written,
     uint32_t host_y0, uint32_t host_y1, uint32_t host_x0,
     bool half_pixel_offset_fill_draw, bool half_pixel_offset_clears_origin,
-    bool half_tile_x_hpo_fill) {
+    bool half_tile_x_hpo_fill, bool stencil_written) {
   if (!sample_edram_raster_enabled_) {
     return;
   }
@@ -2686,6 +2688,7 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
       mark_fast_memo_.rt_update_generation == rt_update_generation_ &&
       mark_fast_memo_.color_write_mask == color_write_mask &&
       mark_fast_memo_.depth_or_stencil_written == depth_or_stencil_written &&
+      mark_fast_memo_.stencil_written == stencil_written &&
       mark_fast_memo_.host_y0 == host_y0 &&
       mark_fast_memo_.host_y1 == host_y1 &&
       (!scaled || (mark_fast_memo_.host_x0 == host_x0 &&
@@ -2765,16 +2768,25 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
     }
     RasterSyncMemo& memo = raster_mark_memo_[slot];
     ++pack_census_.mark_slots;
+    const bool may_dirty_stencil = (slot > 0) || stencil_written;
     if (s_mark_skip && memo.valid && memo.attachment == attachment &&
         memo.start_tiles == mark_start && memo.end_tiles == mark_end &&
-        memo.version == canonical_authority_.version()) {
+        memo.version == canonical_authority_.version() &&
+        (!may_dirty_stencil || memo.stencil_marked)) {
       ++pack_census_.mark_memo_hits;
       continue;
     }
+    const bool prev_stencil_marked =
+        memo.valid && memo.attachment == attachment &&
+        memo.start_tiles == mark_start && memo.end_tiles == mark_end &&
+        memo.version == canonical_authority_.version() && memo.stencil_marked;
     pack_census_.mark_tiles += mark_end - mark_start;
     canonical_authority_.MarkAttachment(attachment, mark_start, mark_end,
                                         ++canonical_authority_order_);
     SetTileClear(mark_start, mark_end, false, 0, 0);
+    if (may_dirty_stencil) {
+      SetTileStencilNonZero(mark_start, mark_end, true);
+    }
     if (census) {
       // Census: a lower bound on pack redundancy. Behind the memo: a draw
       // whose slot memo matched re-dirtied the same tiles, and the walk
@@ -2795,7 +2807,7 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
       }
     }
     memo = {attachment, mark_start, mark_end, canonical_authority_.version(),
-            true};
+            true, may_dirty_stencil || prev_stencil_marked};
     written_spans[written_span_count++] = {slot, attachment, mark_start,
                                            mark_end};
   }
@@ -2851,6 +2863,7 @@ void MetalRenderTargetCache::MarkCurrentRasterTargetsWritten(
     mark_fast_memo_.rt_update_generation = rt_update_generation_;
     mark_fast_memo_.color_write_mask = color_write_mask;
     mark_fast_memo_.depth_or_stencil_written = depth_or_stencil_written;
+    mark_fast_memo_.stencil_written = stencil_written;
     mark_fast_memo_.host_y0 = host_y0;
     mark_fast_memo_.host_y1 = host_y1;
     mark_fast_memo_.host_x0 = host_x0;

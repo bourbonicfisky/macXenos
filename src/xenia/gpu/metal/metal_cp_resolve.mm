@@ -2250,7 +2250,21 @@ void MetalCommandProcessor::IssueCopyDepth(
           direct_depth ||
           render_target_cache_->PrepareCanonicalEdramForResolve(
               span_base, span_row_length, span_rows, span_pitch);
-      if (LazyWritebackDepthEnabled() && depth_prepared && !s_no_writeback_d &&
+      // Lazy depth RAM writeback materializes from the R32F snapshot, which
+      // carries no stencil plane and zeroes the low 8 stencil bits. Only defer
+      // when every tile in the resolve span is proven stencil-zero (e.g. shadow
+      // maps); spans with live stencil use the exact fused/canonical path so
+      // games that read resolved D24S8/D24FS8 stencil from RAM (Forza Horizon,
+      // Midnight Club: LA player-car motion-blur masks) keep their stencil.
+      static const bool s_lazy_depth_stencil_guard =
+          metal::ParseMetalEnvironmentFlag(
+              std::getenv("XE_METAL_LAZY_WRITEBACK_DEPTH_STENCIL_GUARD"), true);
+      const bool depth_span_has_stencil =
+          s_lazy_depth_stencil_guard &&
+          render_target_cache_->SpanMayHaveNonZeroStencil(
+              span_base, span_row_length, span_rows, span_pitch);
+      if (LazyWritebackDepthEnabled() && !depth_span_has_stencil &&
+          depth_prepared && !s_no_writeback_d &&
           strip_x_offset == 0 && GpuResolveScatterEnabled() &&
           shared_memory_ && !trace_writer_.is_open() &&
           !trace_playback_context() &&
