@@ -100,7 +100,7 @@ The internal resolution scale (Graphics > Resolution scale) renders the game at 
 
 ## Intel Mac (Mac Pro 2019, x86_64 + AMD RX 6900 XT) — macXenos 1.3
 
-Measured December 18–19, 2026 on a 2019 Mac Pro (16-core Xeon W-3245M, AMD Radeon RX 6900 XT, 192 GB RAM) with macXenos 1.3 (`release/1.3` `642f09fdf` and final `1.3` tag `12e1092dd`): 71 flagship titles at 1x, 2x (1440p), and 3x (4K).
+Measured December 18–19, 2026 on a 2019 Mac Pro (16-core Xeon W-3245M, AMD Radeon RX 6900 XT, 192 GB RAM) with macXenos 1.3 (`release/1.3` `642f09fdf` and final `1.3` tag `12e1092dd`): 80 flagship titles at 1x, 2x (1440p), and 3x (4K).
 
 | Game | 1x | 2x | 3x | Notes |
 | --- | ---: | ---: | ---: | --- |
@@ -164,13 +164,22 @@ Measured December 18–19, 2026 on a 2019 Mac Pro (16-core Xeon W-3245M, AMD Rad
 | Just Cause 2 | 30 | 30 | 30 |  |
 | L.A. Noire | 30* | 28 | 28 | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
 | LEGO Star Wars II | 60 | 60 | 60 |  |
-| Mafia II | 116 | 109 | 82 |  |
+| Mafia II | 116 | 109 | 82 | Doesn't cap its own frame rate |
 | Mass Effect | 30 | 30 | 30 |  |
 | Mass Effect 3 | 30 | 30 | 30 |  |
+| Max Payne 3 | 33 | 33 | 33 |  |
+| Metal Gear Solid V: The Phantom Pain | 58 | 58 | 48 |  |
 | Mirror's Edge | 30 | 30 | 30 |  |
+| Need for Speed: Most Wanted | 56 | 54 | 55 |  |
+| Project Gotham Racing 3 | 30 | 30 | 30 |  |
+| Rayman Legends | 60 | 60 | 60 |  |
 | Red Dead Redemption | 29 | 30 | 30 |  |
 | Resident Evil 5 | 30 | 30 | 30 |  |
+| Saints Row 2 | 30 | 30 | 30 |  |
+| Saints Row IV | 73* | 50 | 35 | Doesn't cap its own frame rate; `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Skate 2 | 30 | 30 | 30 |  |
 | Sonic Generations | 30 | 30 | 30 |  |
+| Tales of Vesperia | 30 | 30 | 30 |  |
 | Tekken Tag Tournament 2 | 60 | 60 | 60 |  |
 | The Elder Scrolls IV: Oblivion | 30 | 30 | 30 |  |
 | The Elder Scrolls V: Skyrim | 30 | 30 | 30 |  |
