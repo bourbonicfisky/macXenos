@@ -55,17 +55,17 @@ smoother.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | M6 | Notes |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| 007 Legends | Opening level | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
+| 007 Legends | Opening level | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
 | 007: Blood Stone | Athens harbour, in the speedboat | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
 | 007: Quantum of Solace | First level | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
-| 2006 FIFA World Cup Germany | Play Now, USA v Mexico | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – | Green and black streaks cross the stadium during the walk-out; play is clean |
+| 2006 FIFA World Cup Germany | Play Now, USA v Mexico | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> | Green and black streaks cross the stadium during the walk-out; play is clean |
 | 2010 FIFA World Cup South Africa | Quick Match, USA v Mexico, CPU vs CPU | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
 | 2014 FIFA World Cup Brazil | Kick Off, Brazil v Argentina at the Maracanã | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> | Runs 30 when the test ends on a Brazil set piece waiting for the player; open play holds 60 |
 | 50 Cent: Blood on the Sand | Mission 1, the opening street | 114 <sup>h</sup> | 193 <sup>h</sup> | 121 <sup>h</sup> | 201 <sup>h</sup> | 236 <sup>j</sup> | Doesn't cap its own frame rate (see below) |
 | Ace Combat 6: Fires of Liberation | Mission 1, the take-off sequence | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
 | Ace Combat: Assault Horizon | Mission 1, over Miami | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
-| Adventure Time: Explore the Dungeon Because I Don't Know! | New game, the Candy Kingdom hub | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
-| Adventure Time: Finn & Jake Investigations | The tutorial prompt in the treehouse | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Adventure Time: Explore the Dungeon Because I Don't Know! | New game, the Candy Kingdom hub | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Adventure Time: Finn & Jake Investigations | The tutorial prompt in the treehouse | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
 | AFL Live | Single match, CPU vs CPU at the MCG | 122 <sup>a</sup> | 136 <sup>a</sup> | 93 <sup>a</sup> | 134 <sup>b</sup> | 205 <sup>k</sup> | Doesn't cap its own frame rate (see below) |
 | AFL Live 2 | Single match, CPU vs CPU (random teams and venue) | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
 | Afro Samurai | Village tutorial fight | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
@@ -117,60 +117,60 @@ smoother.
 | Call of Duty: Modern Warfare 2 | First mission, the shooting range | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
 | Call of Duty: Modern Warfare 3 | First mission, Black Tuesday | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
 | Call of Juarez: Bound in Blood | Chapter 1, the trenches | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
-| Capcom Digital Collection | 1942: Joint Strike, mission 1, picked from the launcher | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – | Tested as the trial of 1942: Joint Strike |
-| Captain America: Super Soldier | The trench at first control | 60 <sup>d</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – | A built-in game patch fixes a start-up race in the game's own file loading (it could crash or stay on a black screen while starting, most often on the M4 mini) |
-| Carrier Command: Gaea Mission | Campaign, first control at the crash site | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – |  |
-| Cartoon Network: Punch Time Explosion XL | Story mode, the first level | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – |  |
-| Champion Jockey: G1 Jockey & Gallop Racer | Free Race, Greenfield 3200 m | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Chaotic: Shadow Warriors | Story mode, first control in the Forest of Life | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| Chikyuu Boueigun 4 (Earth Defense Force 4, Japan) | Mission 1, the city street as the giant ants advance | 45 <sup>a</sup> | 42 <sup>a</sup> | 30 <sup>b</sup> | 45 <sup>a</sup> | – | Runs below its 60 limit in this scene, which draws far more than most |
-| Child of Eden | Stage 1, the Player Life tutorial card over the paused tunnel | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | – |  |
-| Chromehounds | First training sortie | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| The Chronicles of Narnia: Prince Caspian | Level 1, Defend Cair Paravel | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | – | Tested without saving: the game's save step still loops |
-| The Chronicles of Riddick: Assault on Dark Athena | Butcher Bay, the cell block | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Civil War: A Nation Divided | Fredericksburg, first control before the bridge | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| Clash of the Titans: The Videogame | First control on the beach | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Clive Barker's Jericho | Opening scene in the transport | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – |  |
-| Command & Conquer: Red Alert 3 | Tutorial, the first training map | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| Conan | Chapter 1, first control in the temple hall | 30 <sup>a</sup> | 30 <sup>a</sup> | 21 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| Condemned: Criminal Origins | First control in the opening alley | 44 <sup>a</sup> | 43 <sup>a</sup> | 44 <sup>a</sup> | 44 <sup>b</sup> | – | Runs at about 44 everywhere, menus included, instead of 30 or 60 |
-| Conflict: Denied Ops | Campaign, first control at the monastery | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | – |  |
-| The Conveni 200X | Scenario 1, the store placement map | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – | Japanese release |
-| Crackdown | Campaign, first control in the Agency hangar | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | – | Runs a little under its 30 limit |
-| Crackdown 2 | The training room after the opening movie | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| Crash Time 4: The Syndicate | Career, the first patrol in the city | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Crash Time 5: Undercover | Career, the first mission on an Alpine pass | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | – |  |
-| Crash Time: Autobahn Pursuit | The Cases, the first chase | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| Crash: Mind over Mutant | First control in Crash's house | 30 <sup>k</sup> | 30 <sup>c</sup> | – | – | – |  |
-| Create | The first-run tutorial stage | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| Cross Channel: In Memory of All People | New game, the first story line | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – | Japanese release |
+| Capcom Digital Collection | 1942: Joint Strike, mission 1, picked from the launcher | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> | Tested as the trial of 1942: Joint Strike |
+| Captain America: Super Soldier | The trench at first control | 60 <sup>d</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> | A built-in game patch fixes a start-up race in the game's own file loading (it could crash or stay on a black screen while starting, most often on the M4 mini) |
+| Carrier Command: Gaea Mission | Campaign, first control at the crash site | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Cartoon Network: Punch Time Explosion XL | Story mode, the first level | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Champion Jockey: G1 Jockey & Gallop Racer | Free Race, Greenfield 3200 m | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Chaotic: Shadow Warriors | Story mode, first control in the Forest of Life | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Chikyuu Boueigun 4 (Earth Defense Force 4, Japan) | Mission 1, the city street as the giant ants advance | 45 <sup>a</sup> | 42 <sup>a</sup> | 30 <sup>b</sup> | 45 <sup>a</sup> | 60 <sup>k</sup> | Runs below its 60 limit in this scene, which draws far more than most |
+| Child of Eden | Stage 1, the Player Life tutorial card over the paused tunnel | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>k</sup> |  |
+| Chromehounds | First training sortie | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| The Chronicles of Narnia: Prince Caspian | Level 1, Defend Cair Paravel | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>k</sup> | Tested without saving: the game's save step still loops |
+| The Chronicles of Riddick: Assault on Dark Athena | Butcher Bay, the cell block | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Civil War: A Nation Divided | Fredericksburg, first control before the bridge | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Clash of the Titans: The Videogame | First control on the beach | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Clive Barker's Jericho | Opening scene in the transport | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Command & Conquer: Red Alert 3 | Tutorial, the first training map | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Conan | Chapter 1, first control in the temple hall | 30 <sup>a</sup> | 30 <sup>a</sup> | 21 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Condemned: Criminal Origins | First control in the opening alley | 44 <sup>a</sup> | 43 <sup>a</sup> | 44 <sup>a</sup> | 44 <sup>b</sup> | 44 <sup>k</sup> | Runs at about 44 everywhere, menus included, instead of 30 or 60 |
+| Conflict: Denied Ops | Campaign, first control at the monastery | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>k</sup> |  |
+| The Conveni 200X | Scenario 1, the store placement map | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> | Japanese release |
+| Crackdown | Campaign, first control in the Agency hangar | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>k</sup> | Runs a little under its 30 limit |
+| Crackdown 2 | The training room after the opening movie | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Crash Time 4: The Syndicate | Career, the first patrol in the city | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Crash Time 5: Undercover | Career, the first mission on an Alpine pass | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>k</sup> |  |
+| Crash Time: Autobahn Pursuit | The Cases, the first chase | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Crash: Mind over Mutant | First control in Crash's house | 30 <sup>k</sup> | 30 <sup>c</sup> | – | – | 30 <sup>k</sup> |  |
+| Create | The first-run tutorial stage | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Cross Channel: In Memory of All People | New game, the first story line | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> | Japanese release |
 | Crysis 2 | First mission | 31 <sup>i</sup> | 31 <sup>b</sup> | 31 <sup>i</sup> | 31 <sup>i</sup> | 31 <sup>j</sup> |  |
 | Crysis 3 | First mission, inside the Liberty Dome | 31 <sup>b</sup> | 31 <sup>a</sup> | 31 <sup>i</sup> | 31 <sup>a</sup> | – |  |
-| CSI: Deadly Intent | Case 1, the first conversation at the crime scene | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – |  |
-| CSI: Fatal Conspiracy | Episode 1, the first crime scene | 51 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| Dante's Inferno | First control in the Citadel of Acre | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – |  |
-| Dark | First control in the night club | 101 <sup>a</sup> | 184 <sup>a</sup> | 122 <sup>b</sup> | 323 <sup>a</sup> | – | Doesn't cap its own frame rate (see below). The club scene renders almost black |
-| Dark Messiah of Might and Magic: Elements | Prologue, first control on the canyon ledge | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | – |  |
-| Dark Sector | First control on the Lasria rooftop | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – |  |
+| CSI: Deadly Intent | Case 1, the first conversation at the crime scene | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| CSI: Fatal Conspiracy | Episode 1, the first crime scene | 51 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Dante's Inferno | First control in the Citadel of Acre | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Dark | First control in the night club | 101 <sup>a</sup> | 184 <sup>a</sup> | 122 <sup>b</sup> | 323 <sup>a</sup> | 159 <sup>k</sup> | Doesn't cap its own frame rate (see below). The club scene renders almost black |
+| Dark Messiah of Might and Magic: Elements | Prologue, first control on the canyon ledge | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>k</sup> |  |
+| Dark Sector | First control on the Lasria rooftop | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
 | Dark Souls | Undead Asylum | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | – | – |  |
 | Dark Souls II | Things Betwixt, the first glade | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>i</sup> | 60 <sup>b</sup> | 60 <sup>j</sup> |  |
-| Darkest of Days | Little Bighorn, first control on the hillside | 151 <sup>a</sup> | 233 <sup>a</sup> | 126 <sup>h</sup> | 182 <sup>h</sup> | – | Doesn't cap its own frame rate (see below) |
-| The Darkness | The opening car ride, the tunnel chase | 30 <sup>k</sup> | – | 30 <sup>h</sup> | 30 <sup>h</sup> | – | Fixed in 1.2: in 1.1 it could stay on a white screen at the start. Opening tunnel shows a horizontal bright/dark split across the middle of the screen |
+| Darkest of Days | Little Bighorn, first control on the hillside | 151 <sup>a</sup> | 233 <sup>a</sup> | 126 <sup>h</sup> | 182 <sup>h</sup> | 272 <sup>k</sup> | Doesn't cap its own frame rate (see below) |
+| The Darkness | The opening car ride, the tunnel chase | 30 <sup>k</sup> | – | 30 <sup>h</sup> | 30 <sup>h</sup> | 30 <sup>k</sup> | Fixed in 1.2: in 1.1 it could stay on a white screen at the start. Opening tunnel shows a horizontal bright/dark split across the middle of the screen |
 | The Darkness II | The opening restaurant scene | 32 <sup>a</sup> | 32 <sup>a</sup> | 31 <sup>a</sup> | 32 <sup>b</sup> | – |  |
-| Darksiders | The pause menu over the ruined city at first control | 144 <sup>b</sup> | 224 <sup>c</sup> | 115 <sup>h</sup> | 177 <sup>h</sup> | – | Doesn't cap its own frame rate (see below) |
-| Darksiders II | First control in the frozen Veil | 38 <sup>b</sup> | 38 <sup>a</sup> | 85 <sup>c</sup> | 39 <sup>a</sup> | – | Holds about 30-35 with the game's adaptive vsync; the 85 is from before a built-in game patch, when some starts ran uncapped |
+| Darksiders | The pause menu over the ruined city at first control | 144 <sup>b</sup> | 224 <sup>c</sup> | 115 <sup>h</sup> | 177 <sup>h</sup> | 226 <sup>k</sup> | Doesn't cap its own frame rate (see below) |
+| Darksiders II | First control in the frozen Veil | 38 <sup>b</sup> | 38 <sup>a</sup> | 37 <sup>k</sup> | 39 <sup>a</sup> | 33 <sup>k</sup> | Holds about 30-35 with the game's adaptive vsync; the 85 is from before a built-in game patch, when some starts ran uncapped |
 | Dead or Alive 4 | Fight (watch mode) | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>i</sup> | 60 <sup>d</sup> | 60 <sup>j</sup> |  |
 | Dead or Alive 5 | Training fight | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>i</sup> | 60 <sup>d</sup> | 60 <sup>j</sup> |  |
-| Dead or Alive Xtreme 2 | New Zack Island, the Day 1 map | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| Dead Rising | 72 Hour Mode, the mall heliport | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – | Once stayed on a loading screen after the roof-landing cutscene was skipped |
-| Dead Rising 2: Off the Record | The opening arena match | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | – |  |
+| Dead or Alive Xtreme 2 | New Zack Island, the Day 1 map | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Dead Rising | 72 Hour Mode, the mall heliport | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> | Once stayed on a loading screen after the roof-landing cutscene was skipped |
+| Dead Rising 2: Off the Record | The opening arena match | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>k</sup> |  |
 | Dead Space | Opening cutscene, the Kellion's cockpit | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
-| Dead Space 2 | The pause menu over the opening hospital scene | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| Dead Space 3 | Prologue, first control in the blizzard | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
+| Dead Space 2 | The pause menu over the opening hospital scene | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Dead Space 3 | Prologue, first control in the blizzard | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
 | Dead to Rights: Retribution | Prologue | 30 <sup>i</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | – | – |  |
 | Def Jam: Icon | Exhibition fight | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
 | Deus Ex: Human Revolution | Sarif Industries, Megan's lab | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
-| Devil May Cry 4 | Prologue | 30 <sup>a</sup> | 60 <sup>c</sup> | 30 <sup>b</sup> | 30 <sup>d</sup> | 30 <sup>j</sup> |  |
+| Devil May Cry 4 | Prologue | 30 <sup>a</sup> | 60 <sup>c</sup> | 30 <sup>k</sup> | 30 <sup>d</sup> | 30 <sup>j</sup> |  |
 | Diablo III | First area, the night road | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
 | Dishonored | New game opening | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | – | – |  |
 | Doom 3: BFG Edition | Mars City hangar | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>i</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
@@ -179,87 +179,87 @@ smoother.
 | Dragon Age: Origins - Awakening | The road to Vigil's Keep | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
 | Dynasty Warriors 6 | Challenge mode, Rampage | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
 | Dynasty Warriors 7 | Wei story, chapter 1 | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
-| Earth Defense Force 2017 | Mission 1, the city street under the mothership | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| Earth Defense Force 2025 | Mission 1, the city crossing | 45 <sup>a</sup> | 42 <sup>b</sup> | 30 <sup>a</sup> | 46 <sup>a</sup> | – | Runs below its 60 limit in this scene, which draws far more than most |
-| Earth Defense Force: Insect Armageddon | Chapter 1, the pause menu over the helicopter ride | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Eat Lead: The Return of Matt Hazard | Chapter 1, the warehouse yard | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
+| Earth Defense Force 2017 | Mission 1, the city street under the mothership | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Earth Defense Force 2025 | Mission 1, the city crossing | 45 <sup>a</sup> | 42 <sup>b</sup> | 30 <sup>a</sup> | 46 <sup>a</sup> | 60 <sup>k</sup> | Runs below its 60 limit in this scene, which draws far more than most |
+| Earth Defense Force: Insect Armageddon | Chapter 1, the pause menu over the helicopter ride | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Eat Lead: The Return of Matt Hazard | Chapter 1, the warehouse yard | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
 | The Elder Scrolls IV: Oblivion | Imperial Prison cell | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
 | The Elder Scrolls V: Skyrim | Opening cart ride to Helgen | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | Sometimes crashes or stops responding in play; being worked on |
-| Enchanted Arms | Opening battle | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Eragon | First level, the forest clearing | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
+| Enchanted Arms | Opening battle | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Eragon | First level, the forest clearing | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
 | F.E.A.R. | Instant Action, Distribution | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | 30 <sup>j</sup> |  |
-| F1 2011 | Time Trial, Melbourne | 30 <sup>b</sup> | – | 30 <sup>d</sup> | 30 <sup>a</sup> | – |  |
+| F1 2011 | Time Trial, Melbourne | 30 <sup>b</sup> | – | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
 | Fable II | Childhood, Bowerstone at night | 30 <sup>i</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>i</sup> | 30 <sup>k</sup> |  |
-| Fable III | New game, the Prince's bedroom | 30 <sup>i</sup> | 30 <sup>c</sup> | 30 <sup>i</sup> | 30 <sup>i</sup> | – | Fixed in 1.2: in 1.1 and earlier it could stop on a black screen loading after character select. Some textures (the rug and the books on the bookcase in the opening bedroom) can glow green or orange or go black, in about half of starts on the M5 Max; not seen on the M1 Max |
-| Family Games (demo disc) | The Kung Fu Panda demo, Po on the walkway above the river at first control | 60 <sup>f</sup> | – | – | – | – | Fixed in 1.2: in 1.1 no demo started from the menu. A rare crash in the Kung Fu Panda demo's opening (1 of 7 tests) is fixed with a built-in game patch |
+| Fable III | New game, the Prince's bedroom | 30 <sup>i</sup> | 30 <sup>c</sup> | 30 <sup>i</sup> | 30 <sup>i</sup> | 30 <sup>k</sup> | Fixed in 1.2: in 1.1 and earlier it could stop on a black screen loading after character select. Some textures (the rug and the books on the bookcase in the opening bedroom) can glow green or orange or go black, in about half of starts on the M5 Max; not seen on the M1 Max |
+| Family Games (demo disc) | The Kung Fu Panda demo, Po on the walkway above the river at first control | 60 <sup>f</sup> | – | – | – | 60 <sup>k</sup> | Fixed in 1.2: in 1.1 no demo started from the menu. A rare crash in the Kung Fu Panda demo's opening (1 of 7 tests) is fixed with a built-in game patch |
 | Fallout: New Vegas | Doc Mitchell's house | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
 | Far Cry 2 | Opening taxi ride | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
 | Far Cry 3 | Opening (the cage) | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | At 2x internal resolution a magenta band can smear down from the top of the picture |
-| Far Cry 4 | Opening, dinner with Pagan Min | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | – |  |
-| FIFA 06: Road to FIFA World Cup | Friendly, England v Germany | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| FIFA 07 | The practice arena | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – | Fixed in 1.2: in 1.1 loading a match could crash (the game ran out of memory). A second test plays a Kick-Off match, Arsenal v Tottenham: 60 <sup>f</sup> on the M4 mini, with goal replays at about 35 |
-| FIFA 09 | Exhibition, Arsenal v Tottenham | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| FIFA 10 | Exhibition, Arsenal v Tottenham | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
+| Far Cry 4 | Opening, dinner with Pagan Min | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>k</sup> |  |
+| FIFA 06: Road to FIFA World Cup | Friendly, England v Germany | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| FIFA 07 | The practice arena | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> | Fixed in 1.2: in 1.1 loading a match could crash (the game ran out of memory). A second test plays a Kick-Off match, Arsenal v Tottenham: 60 <sup>f</sup> on the M4 mini, with goal replays at about 35 |
+| FIFA 09 | Exhibition, Arsenal v Tottenham | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| FIFA 10 | Exhibition, Arsenal v Tottenham | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
 | FIFA 14 | Kick Off match, CPU vs CPU | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
 | FIFA 16 | Kick Off match, CPU vs CPU | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
 | FIFA Street 3 | Play Now match | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> | Can stall on the EA SPORTS BIG logo at start-up |
-| Fight Night Champion | Fight Now, Tyson vs Ali, CPU vs CPU | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – | Occasionally the ring ropes show wrong colours for a whole bout |
+| Fight Night Champion | Fight Now, Tyson vs Ali, CPU vs CPU | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> | Occasionally the ring ropes show wrong colours for a whole bout |
 | Fight Night Round 4 | Fight Now, Ali vs Tyson, round 1 | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> | Boxers' skin can show a foil-like sparkle for a whole session |
-| Final Fantasy XIII | The Hanging Edge, after the first battle | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – | After a Game Over and Retry in the first battle, Lightning's skin and the walkway can render wrongly |
-| Fist of the North Star: Ken's Rage | Legend Mode, first chapter fight | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| Football Manager 2007 | New game, the Manager Overview | 1620 <sup>k</sup> | – | 874 <sup>k</sup> | – | – | Runs; the test measures a 2D management screen, so no frame rate is listed |
-| Football Manager 2008 | New game, the Manager Overview | 3639 <sup>k</sup> | – | – | – | – | Runs; the test measures a 2D management screen, so no frame rate is listed |
+| Final Fantasy XIII | The Hanging Edge, after the first battle | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> | After a Game Over and Retry in the first battle, Lightning's skin and the walkway can render wrongly |
+| Fist of the North Star: Ken's Rage | Legend Mode, first chapter fight | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Football Manager 2007 | New game, the Manager Overview | 1620 <sup>k</sup> | – | 874 <sup>k</sup> | – | 3674 <sup>k</sup> | Runs; the test measures a 2D management screen, so no frame rate is listed |
+| Football Manager 2008 | New game, the Manager Overview | 3639 <sup>k</sup> | – | 5209 <sup>k</sup> | – | 8468 <sup>k</sup> | Runs; the test measures a 2D management screen, so no frame rate is listed |
 | Forza Horizon | Opening drive | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
 | Forza Horizon 2 | Drive to the Festival | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
-| Forza Motorsport 2 | Exhibition race, on the grid | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – | Some menu text is missing letters |
-| Forza Motorsport 3 | The opening race, the Audi R8 on the start straight | 60 <sup>a</sup> | 60 <sup>a</sup> | 58 <sup>a</sup> | 60 <sup>b</sup> | – |  |
+| Forza Motorsport 2 | Exhibition race, on the grid | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> | Some menu text is missing letters |
+| Forza Motorsport 3 | The opening race, the Audi R8 on the start straight | 60 <sup>a</sup> | 60 <sup>a</sup> | 58 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>k</sup> |  |
 | Forza Motorsport 4 | First race, cockpit view | 60 <sup>i</sup> | 60 <sup>b</sup> | 60 <sup>i</sup> | 60 <sup>i</sup> | 60 <sup>j</sup> | In cockpit view the windshield and side windows are flat grey. Fixed in 1.2.2: in 1.2 and 1.2.1 races fell to about 40 fps and the audio broke up |
-| Frontlines: Fuel of War | First mission, defending the crash site | 47 <sup>a</sup> | 46 <sup>b</sup> | 50 <sup>a</sup> | 47 <sup>a</sup> | – | The game paces itself at about 46-50, in menus and videos too |
-| Fuel | Career, The Leap of Faith | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| Full Auto | A Gauntlet race | 54 <sup>a</sup> | – | 30 <sup>a</sup> | 49 <sup>a</sup> | – |  |
-| Fuzion Frenzy 2 | Electric Rumble mini-game, paused | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| G.I. Joe: The Rise of Cobra | Mission 1, the pause menu over the snow canyon | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – | Drops to about 7 fps for a few seconds as each movie starts; rarely hangs at the first logo |
+| Frontlines: Fuel of War | First mission, defending the crash site | 47 <sup>a</sup> | 46 <sup>b</sup> | 50 <sup>a</sup> | 47 <sup>a</sup> | 50 <sup>k</sup> | The game paces itself at about 46-50, in menus and videos too |
+| Fuel | Career, The Leap of Faith | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Full Auto | A Gauntlet race | 54 <sup>a</sup> | – | 30 <sup>a</sup> | 49 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Fuzion Frenzy 2 | Electric Rumble mini-game, paused | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| G.I. Joe: The Rise of Cobra | Mission 1, the pause menu over the snow canyon | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> | Drops to about 7 fps for a few seconds as each movie starts; rarely hangs at the first logo |
 | Game of Thrones | Castle Black yard, the first dialogue choice | 30 <sup>k</sup> | – | – | 30 <sup>a</sup> | – |  |
 | Game of Thrones: A Telltale Games Series | Episode 1, the dark tent | – | 30 <sup>a</sup> | – | – | – |  |
 | Gears of War | Campaign, Ashes | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
 | Gears of War 2 | Campaign, Act I | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>d</sup> | 30 <sup>j</sup> |  |
 | Gears of War 3 | Campaign prologue | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | 30 <sup>k</sup> |  |
 | Gears of War: Judgment | Survival, Estate | 30 <sup>i</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>i</sup> | 30 <sup>j</sup> |  |
-| Generator Rex: Agent of Providence | Opening skydive, the pause menu over Rex in free fall | 60 <sup>k</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
+| Generator Rex: Agent of Providence | Opening skydive, the pause menu over Rex in free fall | 60 <sup>k</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
 | Ghost Recon Advanced Warfighter | Training mission, first street | 60 <sup>b</sup> | – | 60 <sup>i</sup> | 60 <sup>d</sup> | 60 <sup>j</sup> | Not measured on the M4 Pro: its test doesn't reach this scene |
-| The Godfather | The Little Italy alley tutorial | 25 <sup>a</sup> | 30 <sup>a</sup> | 25 <sup>a</sup> | 30 <sup>a</sup> | – |  |
+| The Godfather | The Little Italy alley tutorial | 25 <sup>a</sup> | 30 <sup>a</sup> | 25 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
 | The Godfather II | Havana rooftop party | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
-| Golden Axe: Beast Rider | The first tutorial card over the opening level | 60 <sup>k</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| The Golden Compass | New game, Iorek's first fight tutorial on the ice | 30 <sup>f</sup> | – | – | – | – | Fixed in 1.2: in 1.1 it usually froze on its first loading screen |
-| GoldenEye 007: Reloaded | First mission | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| Grand Slam Tennis 2 | Centre Court, waiting to serve | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – | Fixed in 1.2: in 1.1 it could stop on the "Loading..." controls screen |
+| Golden Axe: Beast Rider | The first tutorial card over the opening level | 60 <sup>k</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| The Golden Compass | New game, Iorek's first fight tutorial on the ice | 30 <sup>f</sup> | – | – | – | 30 <sup>k</sup> | Fixed in 1.2: in 1.1 it usually froze on its first loading screen |
+| GoldenEye 007: Reloaded | First mission | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Grand Slam Tennis 2 | Centre Court, waiting to serve | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> | Fixed in 1.2: in 1.1 it could stop on the "Loading..." controls screen |
 | Grand Theft Auto IV | Opening drive | 60 <sup>i</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> | 59 <sup>i</sup> | 60 <sup>j</sup> | Now holds the console's 60 refresh rate (54-55 in October) |
 | Grand Theft Auto V | Prologue, first control in the bank | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | Runs from Disc 2; Disc 1 is read from the image beside it. 2x/3x fixed in 1.2.1; thin seam lines can remain |
-| Gray Matter | New game, Sam's bedroom | 198 <sup>a</sup> | 294 <sup>a</sup> | 186 <sup>a</sup> | 299 <sup>a</sup> | – | Doesn't cap its own frame rate (see below) |
-| Green Lantern: Rise of the Manhunters | First control on the Oa plaza | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Greg Hastings Paintball 2 | The tutorial field | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| Grid 2 | First race, Chicago Riverside | 30 <sup>a</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Grid Autosport | Career, the first race | 30 <sup>a</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Guilty Gear 2: Overture | The tutorial chapter | 60 <sup>k</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| Guitar Hero II | Practice, a full song | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| Gun | First control in the forest | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Gundam Musou 3 | The first mission | 60 <sup>k</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| Gundam Musou International | Mission 1, the Odessa battle | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
+| Gray Matter | New game, Sam's bedroom | 198 <sup>a</sup> | 294 <sup>a</sup> | 186 <sup>a</sup> | 299 <sup>a</sup> | 370 <sup>k</sup> | Doesn't cap its own frame rate (see below) |
+| Green Lantern: Rise of the Manhunters | First control on the Oa plaza | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Greg Hastings Paintball 2 | The tutorial field | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Grid 2 | First race, Chicago Riverside | 30 <sup>a</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Grid Autosport | Career, the first race | 30 <sup>a</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Guilty Gear 2: Overture | The tutorial chapter | 60 <sup>k</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Guitar Hero II | Practice, a full song | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Gun | First control in the forest | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Gundam Musou 3 | The first mission | 60 <sup>k</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Gundam Musou International | Mission 1, the Odessa battle | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
 | Half-Life 2 (The Orange Box) | Main menu over its live map | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | Starting the first chapter can stop at the loading screen |
 | Halo 3 | Campaign, Arrival | 30 <sup>i</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | 30 <sup>i</sup> | 30 <sup>j</sup> |  |
 | Halo 3: ODST | Campaign, Prepare to Drop | 30 <sup>a</sup> | 29 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | 30 <sup>j</sup> |  |
 | Halo 4 | Main menu | 30 <sup>i</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>i</sup> | 30 <sup>j</sup> |  |
-| Halo 4 (campaign) | Mission Dawn, the cryo bay | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – | Cortana's face is black in the opening cutscene |
-| Halo Wars | Campaign mission 1, first control | 30 <sup>k</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | – | The minimap stays dark at the start of the first mission |
+| Halo 4 (campaign) | Mission Dawn, the cryo bay | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> | Cortana's face is black in the opening cutscene |
+| Halo Wars | Campaign mission 1, first control | 30 <sup>k</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> | The minimap stays dark at the start of the first mission |
 | Halo: Reach | Campaign, Winter Contingency | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | 30 <sup>k</sup> |  |
-| Handball 16 | Local match, PSG v Kiel | 115 <sup>a</sup> | – | 75 <sup>a</sup> | 112 <sup>a</sup> | – | Doesn't cap its own frame rate (see below) |
-| Hannah Montana: The Movie | Story mode, the "try again?" prompt over the 3D stage | 30 <sup>a</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | – | 3D scenes draw as stretched flat polygons with blocky texture noise (open) |
-| Happy Feet Two | Level 1, the first dialogue over the live level | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| Harry Potter and the Deathly Hallows – Part 1 | In the motorbike sidecar above the clouds | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Harry Potter and the Deathly Hallows – Part 2 | The Gringotts caverns ledge | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Harry Potter and the Half-Blood Prince | The first broom flight around the Burrow | 30 <sup>k</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Harry Potter and the Order of the Phoenix | Opening tutorial | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Hasbro Family Game Night | Battleship, "Press A to fire!" over the board | 30 <sup>a</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | – | The other board games show as trials or locked when run from the disc; Battleship's trial plays |
+| Handball 16 | Local match, PSG v Kiel | 115 <sup>a</sup> | – | 75 <sup>a</sup> | 112 <sup>a</sup> | 145 <sup>k</sup> | Doesn't cap its own frame rate (see below) |
+| Hannah Montana: The Movie | Story mode, the "try again?" prompt over the 3D stage | 30 <sup>a</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> | 3D scenes draw as stretched flat polygons with blocky texture noise (open) |
+| Happy Feet Two | Level 1, the first dialogue over the live level | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
+| Harry Potter and the Deathly Hallows – Part 1 | In the motorbike sidecar above the clouds | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Harry Potter and the Deathly Hallows – Part 2 | The Gringotts caverns ledge | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Harry Potter and the Half-Blood Prince | The first broom flight around the Burrow | 30 <sup>k</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Harry Potter and the Order of the Phoenix | Opening tutorial | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
+| Hasbro Family Game Night | Battleship, "Press A to fire!" over the board | 30 <sup>a</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> | The other board games show as trials or locked when run from the disc; Battleship's trial plays |
 | Hellboy: The Science of Evil | The dark forest, "Follow the Ravens" | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
 | Heroes over Europe | Phoney War, on the grass airfield runway | 28 <sup>k</sup> | – | 30 <sup>g</sup> | – | – |  |
 | The History Channel: Battle for the Pacific | The Wake Island trench | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
@@ -268,7 +268,7 @@ smoother.
 | History: Great Battles Medieval | Argentan battlefield, deployment view | 191 <sup>k</sup> | – | 153 <sup>g</sup> | – | – | Doesn't cap its own frame rate (see below) |
 | Hitman: Absolution | Prologue, the grounds of Diana's estate | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
 | Hitman: Blood Money | Training mission, the pier | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
-| Hitman HD Trilogy (Disc 1) | Hitman 2, the first mission, first control in the garden shed | 30 <sup>f</sup> | – | – | – | – | Fixed in 1.2: in 1.1 picking Hitman 2 or Hitman: Contracts left a black screen |
+| Hitman HD Trilogy (Disc 1) | Hitman 2, the first mission, first control in the garden shed | 30 <sup>f</sup> | – | 30 <sup>k</sup> | – | – | Fixed in 1.2: in 1.1 picking Hitman 2 or Hitman: Contracts left a black screen |
 | Homefront | The opening apartment at first control | 60 <sup>k</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
 | Hot Wheels: Beat That! | Quick race on the bedroom track, the idle car on the start line | 30 <sup>a</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
 | Hot Wheels: World's Best Driver | First event, the buggy idling on the desert lot | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
@@ -297,7 +297,7 @@ smoother.
 | Jurassic: The Hunted | First level, the jungle path | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – | In the opening walk, a vertical seam in the lighting runs down the right of the picture |
 | Just Cause | San Esperito bay, floating beside the boat | 30 <sup>k</sup> | – | 30 <sup>g</sup> | – | – |  |
 | Just Cause 2 | Open world | 28 <sup>i</sup> | 28 <sup>a</sup> | 30 <sup>i</sup> | 26 <sup>i</sup> | – |  |
-| Kameo: Elements of Power | Thorn's Castle | 30 <sup>k</sup> | – | 30 <sup>d</sup> | 30 <sup>d</sup> | 30 <sup>j</sup> |  |
+| Kameo: Elements of Power | Thorn's Castle | 30 <sup>k</sup> | – | 30 <sup>k</sup> | 30 <sup>d</sup> | 30 <sup>j</sup> |  |
 | Kane & Lynch 2: Dog Days | Shanghai opening | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – |  |
 | Kane & Lynch: Dead Men | The breakout, beside the van | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
 | Kengo: Legend of the 9 | Main Mode, Miyamoto Musashi stage 1 | 60 <sup>k</sup> | – | 60 <sup>g</sup> | – | – |  |
@@ -308,52 +308,52 @@ smoother.
 | Kingdoms of Amalur: Reckoning | First control in the Well of Souls | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
 | Knights Contract | New game, the prologue in the plague village | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
 | L.A. Noire | Upon Reflection, the patrol car | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| The Last Remnant | Disc 1, Yamarn Plains, first battle | 30 <sup>g</sup> | – | – | – | – |  |
-| Left 4 Dead 2 | Dead Center, chapter 1 rooftop | 30 <sup>g</sup> | – | – | – | – |  |
-| Legend of the Guardians: The Owls of Ga'Hoole | Mission 1, night flight | 30 <sup>g</sup> | – | – | – | – |  |
+| The Last Remnant | Disc 1, Yamarn Plains, first battle | 30 <sup>g</sup> | – | 30 <sup>k</sup> | – | – |  |
+| Left 4 Dead 2 | Dead Center, chapter 1 rooftop | 30 <sup>g</sup> | – | 30 <sup>k</sup> | – | – |  |
+| Legend of the Guardians: The Owls of Ga'Hoole | Mission 1, night flight | 30 <sup>g</sup> | – | 30 <sup>k</sup> | – | – |  |
 | The Legend of Spyro: Dawn of the Dragon | First control in the arena, the Basic moves tutorial | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – |  |
-| Legendary | Episode 1, museum hall | 30 <sup>g</sup> | – | – | – | – |  |
+| Legendary | Episode 1, museum hall | 30 <sup>g</sup> | – | 30 <sup>k</sup> | – | – |  |
 | LEGO Batman: The Videogame | Episode 1-1, Gotham street | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
 | LEGO Indiana Jones 2: The Adventure Continues | The college hub | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
 | LEGO Indiana Jones: The Original Adventures | The Lost Temple, first control | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – |  |
-| LEGO Marvel Super Heroes | Sand Central Station, first control on the street | 30 <sup>i</sup> | – | 30 <sup>i</sup> | 30 <sup>i</sup> | – | Fixed in 1.2.2: in 1.2 and 1.2.1 a checkerboard of shuffled tiles flashed over the picture |
-| LEGO Marvel's Avengers | Age of Ultron, first control in the Sokovia forest | 30 <sup>k</sup> | – | 30 <sup>i</sup> | – | – |  |
-| LEGO Pirates of the Caribbean | The Curse of the Black Pearl, the blacksmith's workshop | 30 <sup>k</sup> | – | 30 <sup>i</sup> | – | – |  |
+| LEGO Marvel Super Heroes | Sand Central Station, first control on the street | 30 <sup>i</sup> | – | 30 <sup>i</sup> | 30 <sup>i</sup> | 30 <sup>k</sup> | Fixed in 1.2.2: in 1.2 and 1.2.1 a checkerboard of shuffled tiles flashed over the picture |
+| LEGO Marvel's Avengers | Age of Ultron, first control in the Sokovia forest | 30 <sup>k</sup> | – | 30 <sup>i</sup> | – | 30 <sup>k</sup> |  |
+| LEGO Pirates of the Caribbean | The Curse of the Black Pearl, the blacksmith's workshop | 30 <sup>k</sup> | – | 30 <sup>i</sup> | – | 30 <sup>k</sup> |  |
 | LEGO Star Wars II | Mos Eisley Cantina | 60 <sup>i</sup> | 60 <sup>a</sup> | 60 <sup>i</sup> | 60 <sup>i</sup> | 60 <sup>j</sup> |  |
-| LEGO The Hobbit | Opening level, first control | 30 <sup>g</sup> | – | – | – | – | Stretched coloured polygon shards cover the 3D scene; menus and HUD are clean (open) |
-| LEGO The Lord of the Rings | Opening level, first control | 30 <sup>g</sup> | – | – | – | – | Stretched coloured polygon shards cover the 3D scene and the player portrait circle is black; menus and HUD are clean (open) |
-| Leisure Suit Larry: Box Office Bust | Laffer Studios, opening alley | 32 <sup>g</sup> | – | – | – | – |  |
-| Little League World Series Baseball 2010 | Exhibition game, top of the 1st | 60 <sup>g</sup> | – | – | – | – |  |
-| LMA Manager 2007 | Exhibition match | 60 <sup>g</sup> | – | – | – | – |  |
-| Lollipop Chainsaw | Prologue, San Romero High School gate | 30 <sup>g</sup> | – | – | – | – | Coloured texture corruption on the street, chainsaw, hair and zombies, plus a dark band across the road (open) |
-| London 2012 | Events Play, Men's 100m stadium flyover | 30 <sup>g</sup> | – | – | – | – | Played with a standard controller |
-| Looney Tunes: Acme Arsenal | ACME Lab tutorial | 60 <sup>g</sup> | – | – | – | – |  |
-| The Lord of the Rings: Conquest | Training, Last Alliance | 30 <sup>g</sup> | – | – | – | – |  |
-| The Lord of the Rings: The Battle for Middle-Earth II | Good Campaign, Rivendell | 30 <sup>k</sup> | 30 <sup>g</sup> | – | – | – |  |
-| The Lord of the Rings: War in the North | Bree, outside the Prancing Pony | 30 <sup>k</sup> | 30 <sup>g</sup> | – | – | – |  |
-| Lost Odyssey | Disc 1, Highlands of Wohl, first battle | 30 <sup>k</sup> | 30 <sup>g</sup> | – | – | – |  |
-| Lost Planet 2 | Episode 1-0, snowy plateau | 30 <sup>k</sup> | 30 <sup>g</sup> | – | – | – | Stretched polygons corrupt the dropship cutscene before the mission; gameplay renders cleanly (open) |
-| Lost Planet 3 | Opening blizzard on E.D.N. III | 30 <sup>k</sup> | 30 <sup>g</sup> | – | – | – | Blocky horizontal banding shows across the upper blizzard sky (open) |
-| Lost Planet: Colonies | Mission 1, the hangar | 52 <sup>h</sup> | 30 <sup>a</sup> | 49 <sup>d</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | A late beta of the game. Runs above 30 on the M4 mini and M1 Max, not yet explained. Rarely crashes in play |
-| Lost Planet: Extreme Condition | Mission 1, NEVEC hangar | 30 <sup>k</sup> | 30 <sup>g</sup> | – | – | – |  |
-| Lost: Via Domus | Episode 1, bamboo forest at the crash site | 30 <sup>k</sup> | 30 <sup>g</sup> | – | – | – |  |
+| LEGO The Hobbit | Opening level, first control | 30 <sup>g</sup> | – | 30 <sup>k</sup> | – | – | Stretched coloured polygon shards cover the 3D scene; menus and HUD are clean (open) |
+| LEGO The Lord of the Rings | Opening level, first control | 30 <sup>g</sup> | – | 30 <sup>k</sup> | – | – | Stretched coloured polygon shards cover the 3D scene and the player portrait circle is black; menus and HUD are clean (open) |
+| Leisure Suit Larry: Box Office Bust | Laffer Studios, opening alley | 32 <sup>g</sup> | – | 32 <sup>k</sup> | – | – |  |
+| Little League World Series Baseball 2010 | Exhibition game, top of the 1st | 60 <sup>g</sup> | – | 60 <sup>k</sup> | – | – |  |
+| LMA Manager 2007 | Exhibition match | 60 <sup>g</sup> | – | 52 <sup>k</sup> | – | – |  |
+| Lollipop Chainsaw | Prologue, San Romero High School gate | 30 <sup>g</sup> | – | 30 <sup>k</sup> | – | – | Coloured texture corruption on the street, chainsaw, hair and zombies, plus a dark band across the road (open) |
+| London 2012 | Events Play, Men's 100m stadium flyover | 30 <sup>g</sup> | – | 30 <sup>k</sup> | – | – | Played with a standard controller |
+| Looney Tunes: Acme Arsenal | ACME Lab tutorial | 60 <sup>g</sup> | – | 60 <sup>k</sup> | – | – |  |
+| The Lord of the Rings: Conquest | Training, Last Alliance | 30 <sup>g</sup> | – | 30 <sup>k</sup> | – | – |  |
+| The Lord of the Rings: The Battle for Middle-Earth II | Good Campaign, Rivendell | 30 <sup>k</sup> | 30 <sup>g</sup> | 30 <sup>k</sup> | – | – |  |
+| The Lord of the Rings: War in the North | Bree, outside the Prancing Pony | 30 <sup>k</sup> | 30 <sup>g</sup> | 30 <sup>k</sup> | – | – |  |
+| Lost Odyssey | Disc 1, Highlands of Wohl, first battle | 30 <sup>k</sup> | 30 <sup>g</sup> | 30 <sup>k</sup> | – | – |  |
+| Lost Planet 2 | Episode 1-0, snowy plateau | 30 <sup>k</sup> | 30 <sup>g</sup> | 30 <sup>k</sup> | – | – | Stretched polygons corrupt the dropship cutscene before the mission; gameplay renders cleanly (open) |
+| Lost Planet 3 | Opening blizzard on E.D.N. III | 30 <sup>k</sup> | 30 <sup>g</sup> | 30 <sup>k</sup> | – | – | Blocky horizontal banding shows across the upper blizzard sky (open) |
+| Lost Planet: Colonies | Mission 1, the hangar | 52 <sup>h</sup> | 30 <sup>a</sup> | 58 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | A late beta of the game. Runs above 30 on the M4 mini and M1 Max, not yet explained. Rarely crashes in play |
+| Lost Planet: Extreme Condition | Mission 1, NEVEC hangar | 30 <sup>k</sup> | 30 <sup>g</sup> | 30 <sup>k</sup> | – | – |  |
+| Lost: Via Domus | Episode 1, bamboo forest at the crash site | 30 <sup>k</sup> | 30 <sup>g</sup> | 30 <sup>k</sup> | – | – |  |
 | Lucha Libre AAA: Heroes del Ring | Pride Battle, 1v1 in the ring | – | 60 <sup>g</sup> | – | – | – |  |
-| Madden NFL 07 | Play Now, opening kickoff at Soldier Field | – | 35 <sup>g</sup> | – | – | – | Minor text overlap in the bottom score ticker (open) |
-| Madden NFL 08 | Play Now, opening kickoff at Soldier Field | – | 60 <sup>g</sup> | – | – | – |  |
-| Madden NFL 09 | Play Now, 1st quarter at Soldier Field | – | 60 <sup>g</sup> | – | – | – |  |
-| Madden NFL 10 | The coin toss, then the first play call or the kickoff | 60 <sup>b</sup> | 60 <sup>d</sup> | 60 <sup>d</sup> | 60 <sup>d</sup> | – | The test ends on the play call (30) or the kickoff (60), depending on the coin toss |
-| Madden NFL 11 | Play Now, 1st quarter at the Superdome | – | 45 <sup>g</sup> | – | – | – | Holds 60 on the field; broadcast camera cuts run at 30 |
-| Madden NFL 12 | Play Now, opening kickoff at Lambeau Field | – | 31 <sup>g</sup> | – | – | – | Runs at 30–60 depending on the camera angle |
-| Madden NFL 13 | Play Now, CPU vs CPU | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>d</sup> | 60 <sup>a</sup> | – |  |
+| Madden NFL 07 | Play Now, opening kickoff at Soldier Field | 35 <sup>k</sup> | 35 <sup>g</sup> | 35 <sup>k</sup> | – | – | Minor text overlap in the bottom score ticker (open) |
+| Madden NFL 08 | Play Now, opening kickoff at Soldier Field | 60 <sup>k</sup> | 60 <sup>g</sup> | 60 <sup>k</sup> | – | – |  |
+| Madden NFL 09 | Play Now, 1st quarter at Soldier Field | 60 <sup>k</sup> | 60 <sup>g</sup> | 60 <sup>k</sup> | – | – |  |
+| Madden NFL 10 | The coin toss, then the first play call or the kickoff | 60 <sup>b</sup> | 60 <sup>d</sup> | 60 <sup>k</sup> | 60 <sup>d</sup> | – | The test ends on the play call (30) or the kickoff (60), depending on the coin toss |
+| Madden NFL 11 | Play Now, 1st quarter at the Superdome | 60 <sup>k</sup> | 45 <sup>g</sup> | 60 <sup>k</sup> | – | – | Holds 60 on the field; broadcast camera cuts run at 30 |
+| Madden NFL 12 | Play Now, opening kickoff at Lambeau Field | 30 <sup>k</sup> | 31 <sup>g</sup> | 60 <sup>k</sup> | – | – | Runs at 30–60 depending on the camera angle |
+| Madden NFL 13 | Play Now, CPU vs CPU | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>k</sup> | 60 <sup>a</sup> | – |  |
 | Madden NFL 15 | Play Now, CPU vs CPU | 60 <sup>a</sup> | 30 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| Madden NFL 16 | Skills Trainer, passing practice | – | 60 <sup>g</sup> | – | – | – |  |
-| Madden NFL 17 | Play Now, CPU vs CPU | 60 <sup>a</sup> | 60 <sup>d</sup> | 60 <sup>d</sup> | 60 <sup>d</sup> | – |  |
+| Madden NFL 16 | Skills Trainer, passing practice | 60 <sup>k</sup> | 60 <sup>g</sup> | 60 <sup>k</sup> | – | – |  |
+| Madden NFL 17 | Play Now, CPU vs CPU | 60 <sup>a</sup> | 60 <sup>d</sup> | 57 <sup>k</sup> | 60 <sup>d</sup> | – |  |
 | Madden NFL 25 | Play Now, CPU vs CPU | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – |  |
 | Mafia II | Story opening | 138 <sup>h</sup> | 164 <sup>a</sup> | 120 <sup>j</sup> | 171 <sup>h</sup> | 200 <sup>j</sup> | Doesn't cap its own frame rate (see below). Rarely crashes in play |
 | Major League Baseball 2K13 | Demo game, CPU vs CPU | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – | Dips to about 30 in some camera shots |
 | Major League Baseball 2K7 | Demo game, CPU vs CPU | 60 <sup>a</sup> | 58 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – | Dips to 30 in the busiest camera shots |
 | Marvel: Ultimate Alliance | First mission, the Helicarrier deck | 31 <sup>a</sup> | 31 <sup>b</sup> | 31 <sup>a</sup> | 31 <sup>a</sup> | – |  |
-| Marvel: Ultimate Alliance 2 | First mission, the bridge fight in Latveria | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>d</sup> | 30 <sup>a</sup> | – |  |
+| Marvel: Ultimate Alliance 2 | First mission, the bridge fight in Latveria | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>k</sup> | 30 <sup>a</sup> | – |  |
 | Mass Effect | First conversation | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | 30 <sup>j</sup> |  |
 | Mass Effect 3 | Prologue, the Reapers reach Earth | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
 | Max Payne 3 | Chapter 1, the bullet-time tutorial | 33 <sup>a</sup> | 33 <sup>b</sup> | 33 <sup>a</sup> | 33 <sup>a</sup> | – |  |
@@ -361,7 +361,7 @@ smoother.
 | Mercenaries 2: World in Flames | New game, the speedboat off the coast | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – |  |
 | Metal Gear Solid HD Collection | Metal Gear Solid 3, Virtuous Mission, the jungle at first control | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | – | Disc 1 of the collection |
 | Metal Gear Solid HD Collection (Peace Walker) | Disc 2, Peace Walker's opening beach tutorial | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – | Disc 2 of the collection |
-| Metal Gear Solid V: Ground Zeroes | Camp Omega, the cliff at first control | 59 <sup>a</sup> | 56 <sup>a</sup> | 57 <sup>d</sup> | 60 <sup>a</sup> | – | Some textures show wrong colours or coloured noise, Snake's suit among them. Not yet measured on the M4 Macs: their tests stop short of this scene |
+| Metal Gear Solid V: Ground Zeroes | Camp Omega, the cliff at first control | 59 <sup>a</sup> | 56 <sup>a</sup> | 60 <sup>k</sup> | 60 <sup>a</sup> | – | Some textures show wrong colours or coloured noise, Snake's suit among them. Not yet measured on the M4 Macs: their tests stop short of this scene |
 | Metal Gear Solid V: The Phantom Pain | Prologue, the hospital ward at first control | 60 <sup>a</sup> | 58 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – | Runs from Disc 2; Disc 1 is read from the image beside it |
 | Metro 2033 | Prologue, first control | 30 <sup>b</sup> | 30 <sup>a</sup> | 29 <sup>a</sup> | 30 <sup>a</sup> | – |  |
 | Midnight Club: Los Angeles | Free roam | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
@@ -372,7 +372,7 @@ smoother.
 | MX vs. ATV Reflex | Career, the first race start | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
 | MX vs. ATV Supercross | Single race, Anaheim | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
 | NASCAR 09 | On the grid | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| NBA 2K11 | The Jordan intro game, Lakers at Bulls | 60 <sup>b</sup> | 60 <sup>a</sup> | 17 <sup>d</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
+| NBA 2K11 | The Jordan intro game, Lakers at Bulls | 60 <sup>b</sup> | 60 <sup>a</sup> | 17 <sup>k</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
 | NBA 2K14 | Quick Game, CPU vs CPU | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> | 60 <sup>j</sup> |  |
 | NBA 2K18 | CPU vs CPU game | 60 <sup>b</sup> | 60 <sup>a</sup> | 52 <sup>a</sup> | 60 <sup>a</sup> | 31 <sup>j</sup> |  |
 | NBA Ballers: Chosen One | 1-on-1 game | 60 <sup>a</sup> | 60 <sup>b</sup> | 59 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> | A built-in game patch fixes the game's own loading hang |
@@ -383,7 +383,7 @@ smoother.
 | Need for Speed: Most Wanted | Quick Race, Ironwood Estates, on the start line | 60 <sup>a</sup> | 60 <sup>c</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – |  |
 | Need for Speed: ProStreet | Race Day, Portland, on the grid | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> | – |  |
 | Need for Speed: The Run | Stage 1, the car-crusher escape | 30 <sup>i</sup> | 30 <sup>d</sup> | 30 <sup>i</sup> | 30 <sup>a</sup> | – | Sometimes stops in this opening scene. Fixed in 1.2.2: in 1.2 and 1.2.1 a checkerboard of shuffled tiles flashed over the picture. New in 1.2.2: on the M5 Max it stops in this scene in about two of three starts (1.2.1 ran it cleanly 7 times out of 7); being worked on |
-| NHL 10 | Play Now, CPU vs CPU | – | – | 60 <sup>d</sup> | 60 <sup>d</sup> | 60 <sup>j</sup> |  |
+| NHL 10 | Play Now, CPU vs CPU | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>d</sup> | 60 <sup>j</sup> |  |
 | NHL 15 | Play Now, CPU vs CPU | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> | 60 <sup>j</sup> | Replays and goal cut-ins run at 30 |
 | Ninja Gaiden II | First fight, the shop balcony in Tokyo | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
 | The Outfit | Mission 1, the Allied base | 29 <sup>b</sup> | 29 <sup>a</sup> | 29 <sup>a</sup> | 29 <sup>a</sup> | – |  |
@@ -396,7 +396,7 @@ smoother.
 | Portal 2 | Relaxation Vault | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
 | Prince of Persia: The Forgotten Sands | Opening | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
 | Project Gotham Racing 3 | Street race in Tokyo, on the grid | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| Project Sylpheed: Arc of Deception | Stage 1, the asteroid field | – | – | 60 <sup>a</sup> | 60 <sup>b</sup> | – |  |
+| Project Sylpheed: Arc of Deception | Stage 1, the asteroid field | 60 <sup>k</sup> | – | 60 <sup>a</sup> | 60 <sup>b</sup> | – |  |
 | Pure | Tutorial ride | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
 | Quantum Theory | First control in the Tower | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
 | Rage | Campaign opening | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>i</sup> | 60 <sup>d</sup> | 60 <sup>j</sup> |  |
@@ -438,7 +438,7 @@ smoother.
 | Tekken Tag Tournament 2 | Practice mode | 60 <sup>i</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> | 60 <sup>i</sup> | 60 <sup>j</sup> | VS screens show one name over all four portraits. Can stop during a load (rare). Fixed in 1.2.2: music and sound effects cut out and stuttered |
 | Test Drive Unlimited | O'ahu, the first rental car | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
 | Tetris Evolution | Marathon game | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
-| Thrillville: Off the Rails | New game, the first park | 60 <sup>f</sup> | – | – | – | – | Fixed in 1.2: in 1.1 it usually closed before showing a picture |
+| Thrillville: Off the Rails | New game, the first park | 60 <sup>f</sup> | – | 60 <sup>k</sup> | – | – | Fixed in 1.2: in 1.1 it usually closed before showing a picture |
 | Tiger Woods PGA Tour 06 | Play Now, the 1st tee | 53 <sup>a</sup> | 52 <sup>a</sup> | 54 <sup>b</sup> | 50 <sup>a</sup> | 56 <sup>j</sup> |  |
 | Tiger Woods PGA Tour 08 | Play Now, the 1st tee | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
 | Tiger Woods PGA Tour 13 | Augusta, the 1st tee | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
@@ -470,177 +470,177 @@ columns and the same build letters.
 
 | Game | Test reaches | M4 mini | M4 Pro | M1 Max | M5 Max | M6 | Notes |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| 0 Day Attack on Earth | Single player, New York Day 1 | – | 60 <sup>j</sup> | 60 <sup>i</sup> | – | – |  |
-| 1942: Joint Strike | Stage 1 over the Pacific islands | – | 60 <sup>j</sup> | 60 <sup>i</sup> | – | – |  |
-| 3D Ultra Minigolf Adventures | Tournament, Traveler Course hole 1 | – | 60 <sup>j</sup> | 60 <sup>i</sup> | – | – |  |
-| 3D Ultra Minigolf Adventures 2 | Tournament, Haunted Manor hole 1 | – | 60 <sup>j</sup> | 60 <sup>i</sup> | – | – |  |
-| A Kingdom for Keflings | New game, the village from above | – | 60 <sup>j</sup> | 60 <sup>i</sup> | – | – |  |
-| Abyss Odyssey | Katrien, the night camp above the Abyss | – | 30 <sup>j</sup> | 30 <sup>i</sup> | – | – |  |
-| Aces of the Galaxy | Solo game, the Destroyed card after the idle ship is lost | – | 189 <sup>j</sup> | 95 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
-| After Burner Climax | Stage 1, pause menu over the ocean | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Age of Booty | Tutorial, the hex map at the Pirate Lair | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Alan Wake's American Nightmare | First control, the motel hillside at night | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
-| Alien Breed 2: Assault | "Ignition", the deck beside burning wreckage | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
-| Alien Breed 3: Descent | "Subversion", the engine-deck corridor | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
-| Alien Breed Evolution | Episode 1, the dark crew quarters | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
-| Alien Hominid HD | Level 1, the street by the FBI building | – | 54 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Alien Spidy | Training 1, the forest hillside | – | 323 <sup>k</sup> | 200 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
-| All Zombies Must Die! | First control, the town square at night | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
-| Altered Beast | Pause menu over stage 1 | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Amy | First control, the dark train corridor | – | 85 <sup>k</sup> | 69 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
-| Ancients of Ooga | "The Last Chief", the opening scene | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
-| Anna - Extended Edition | First person, in front of the old sawmill | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Anomaly: Warzone Earth | Mission 1, the tactical map | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – | The 3D battlefield is washed out pink and white |
-| Apples to Apples | Single-player puzzle, the letter board | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Aqua | Prologue, the sea between snowy islands | – | 317 <sup>k</sup> | 197 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
+| 0 Day Attack on Earth | Single player, New York Day 1 | 60 <sup>k</sup> | 60 <sup>j</sup> | 60 <sup>i</sup> | – | – |  |
+| 1942: Joint Strike | Stage 1 over the Pacific islands | 60 <sup>k</sup> | 60 <sup>j</sup> | 60 <sup>i</sup> | – | – |  |
+| 3D Ultra Minigolf Adventures | Tournament, Traveler Course hole 1 | 60 <sup>k</sup> | 60 <sup>j</sup> | 60 <sup>i</sup> | – | – |  |
+| 3D Ultra Minigolf Adventures 2 | Tournament, Haunted Manor hole 1 | 60 <sup>k</sup> | 60 <sup>j</sup> | 60 <sup>i</sup> | – | – |  |
+| A Kingdom for Keflings | New game, the village from above | 60 <sup>k</sup> | 60 <sup>j</sup> | 60 <sup>i</sup> | – | – |  |
+| Abyss Odyssey | Katrien, the night camp above the Abyss | 30 <sup>k</sup> | 30 <sup>j</sup> | 30 <sup>i</sup> | – | – |  |
+| Aces of the Galaxy | Solo game, the Destroyed card after the idle ship is lost | 106 <sup>k</sup> | 189 <sup>j</sup> | 95 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
+| After Burner Climax | Stage 1, pause menu over the ocean | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Age of Booty | Tutorial, the hex map at the Pirate Lair | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Alan Wake's American Nightmare | First control, the motel hillside at night | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
+| Alien Breed 2: Assault | "Ignition", the deck beside burning wreckage | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
+| Alien Breed 3: Descent | "Subversion", the engine-deck corridor | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
+| Alien Breed Evolution | Episode 1, the dark crew quarters | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
+| Alien Hominid HD | Level 1, the street by the FBI building | 55 <sup>k</sup> | 54 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Alien Spidy | Training 1, the forest hillside | 244 <sup>k</sup> | 323 <sup>k</sup> | 200 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
+| All Zombies Must Die! | First control, the town square at night | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
+| Altered Beast | Pause menu over stage 1 | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Amy | First control, the dark train corridor | 84 <sup>k</sup> | 85 <sup>k</sup> | 69 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
+| Ancients of Ooga | "The Last Chief", the opening scene | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
+| Anna - Extended Edition | First person, in front of the old sawmill | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Anomaly: Warzone Earth | Mission 1, the tactical map | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – | The 3D battlefield is washed out pink and white |
+| Apples to Apples | Single-player puzzle, the letter board | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Aqua | Prologue, the sea between snowy islands | 198 <sup>k</sup> | 317 <sup>k</sup> | 197 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
 | Are You Smarter Than a 5th Grader? Make the Grade | Single player, choosing a classmate | – | 60 <sup>j</sup> | 32 <sup>i</sup> | – | – | Runs at about 32 fps rather than 30 |
-| Arkadian Warriors | The town square by the oracle | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Arkanoid Live! | Pause menu over round 1 | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Assassin's Creed Liberation HD | New Orleans 1735, "Catch the chicken!" | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Assault Heroes | Area 1, the jeep on the beach | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Assault Heroes 2 | Area 1 at night, by the burning wreck | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Asteroids & Asteroids Deluxe | Pause menu over the playfield | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| AstroPop Deluxe | Classic mode, level 1 board | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Arkadian Warriors | The town square by the oracle | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Arkanoid Live! | Pause menu over round 1 | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Assassin's Creed Liberation HD | New Orleans 1735, "Catch the chicken!" | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Assault Heroes | Area 1, the jeep on the beach | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Assault Heroes 2 | Area 1 at night, by the burning wreck | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Asteroids & Asteroids Deluxe | Pause menu over the playfield | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| AstroPop Deluxe | Classic mode, level 1 board | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
 | Awesomenauts | First-run tutorial, Lonestar at his base | 60 <sup>a</sup> | 60 <sup>j</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – |  |
-| Axel & Pixel | Spring chapter 1, the dream valley | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Babel Rising | Level 1, the tutorial prompt | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Band of Bugs | Tutorial 1, the first dialog | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Bang Bang Racing | The first race | – | 55 <sup>k</sup> | 59 <sup>i</sup> | – | – |  |
-| Bangai-O HD: Missile Fury | Tutorial, Basic Controls | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Banjo-Kazooie | Spiral Mountain | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
-| Banjo-Tooie | Spiral Mountain | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
-| Bankshot Billiards 2 | 8-Ball, the table | – | 60 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
-| Batman: Arkham Origins Blackgate - Deluxe Edition | The rooftop tutorial | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
-| Batman: The Telltale Series - Episode 1 | Episode 1, the gauntlet prompt | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
-| Battle Academy | Tutorial, the help card over the map | – | 216 <sup>k</sup> | 150 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
-| Battle: Los Angeles | Level 1, first control | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – | Some surfaces draw as rainbow or green noise, different ones each run (3 of 4 runs) |
-| Battlestar Galactica | Mission "33", in flight | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Battlezone | Pause menu over the first battle | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Bejeweled 2 Deluxe | Classic mode, the board | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Bejeweled 3 | Classic mode, the board | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Bejeweled Blitz LIVE | Pause menu over a Classic game | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Bellator: MMA Onslaught | Pause menu over a Super Fight | – | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
-| Ben 10: The Rise of Hex | Level 1, at first control | – | – | 356 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
-| Beyond Good & Evil HD | The first fight | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
-| Bionic Commando Rearmed 2 | The Puerto Calao pier | – | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
-| Black Knight Sword | The first stage | – | 30 <sup>k</sup> | 29 <sup>j</sup> | – | – |  |
+| Axel & Pixel | Spring chapter 1, the dream valley | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Babel Rising | Level 1, the tutorial prompt | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Band of Bugs | Tutorial 1, the first dialog | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Bang Bang Racing | The first race | 52 <sup>k</sup> | 55 <sup>k</sup> | 59 <sup>i</sup> | – | – |  |
+| Bangai-O HD: Missile Fury | Tutorial, Basic Controls | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Banjo-Kazooie | Spiral Mountain | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
+| Banjo-Tooie | Spiral Mountain | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
+| Bankshot Billiards 2 | 8-Ball, the table | 60 <sup>k</sup> | 60 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
+| Batman: Arkham Origins Blackgate - Deluxe Edition | The rooftop tutorial | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
+| Batman: The Telltale Series - Episode 1 | Episode 1, the gauntlet prompt | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>i</sup> | – | – |  |
+| Battle Academy | Tutorial, the help card over the map | 258 <sup>k</sup> | 216 <sup>k</sup> | 150 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
+| Battle: Los Angeles | Level 1, first control | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – | Some surfaces draw as rainbow or green noise, different ones each run (3 of 4 runs) |
+| Battlestar Galactica | Mission "33", in flight | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Battlezone | Pause menu over the first battle | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Bejeweled 2 Deluxe | Classic mode, the board | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Bejeweled 3 | Classic mode, the board | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Bejeweled Blitz LIVE | Pause menu over a Classic game | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Bellator: MMA Onslaught | Pause menu over a Super Fight | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
+| Ben 10: The Rise of Hex | Level 1, at first control | 420 <sup>k</sup> | – | 356 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
+| Beyond Good & Evil HD | The first fight | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>i</sup> | – | – |  |
+| Bionic Commando Rearmed 2 | The Puerto Calao pier | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
+| Black Knight Sword | The first stage | 29 <sup>k</sup> | 30 <sup>k</sup> | 29 <sup>j</sup> | – | – |  |
 | Blade Kitten | First control, after the opening cutscene | 30 <sup>a</sup> | 30 <sup>j</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – | Half the screen can flash white in the opening cutscene |
 | Bliss Island | Adventure game, the Fruit Smoothie mini-game | 60 <sup>b</sup> | 60 <sup>j</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – | Tested as the trial |
-| Blood Knights | Chapter 1, at first control | – | 35 <sup>k</sup> | 33 <sup>j</sup> | – | – |  |
-| Blood of the Werewolf | Level 1, the first room | – | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
-| Bloodforge | At first control, after the intro | – | 30 <sup>k</sup> | 30 <sup>j</sup> | – | – |  |
-| BloodRayne: Betrayal | Chapter 1, the graveyard | – | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
-| Bloody Good Time | Arcade Mode, round 1 | – | 30 <sup>k</sup> | 30 <sup>j</sup> | – | – |  |
-| The Bluecoats: North vs South | The 1861 campaign map | – | 710 <sup>i</sup> | 698 <sup>k</sup> | – | – | Doesn't cap its own frame rate (see below) |
-| Bomberman Battlefest | Pause menu over Battle round 1 | – | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
-| Bomberman LIVE | Pause menu over a Classic round | – | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
-| Boogie Bunnies | The level 1 tutorial hint | – | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
-| Boom Boom Rocket | The Visualizer city fly-around | – | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
-| Braid | World 2, Tim by the entry door | – | – | 60 <sup>j</sup> | – | – |  |
+| Blood Knights | Chapter 1, at first control | 35 <sup>k</sup> | 35 <sup>k</sup> | 33 <sup>j</sup> | – | – |  |
+| Blood of the Werewolf | Level 1, the first room | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
+| Bloodforge | At first control, after the intro | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>j</sup> | – | – |  |
+| BloodRayne: Betrayal | Chapter 1, the graveyard | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
+| Bloody Good Time | Arcade Mode, round 1 | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>j</sup> | – | – |  |
+| The Bluecoats: North vs South | The 1861 campaign map | 702 <sup>k</sup> | 710 <sup>i</sup> | 698 <sup>k</sup> | – | – | Doesn't cap its own frame rate (see below) |
+| Bomberman Battlefest | Pause menu over Battle round 1 | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
+| Bomberman LIVE | Pause menu over a Classic round | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
+| Boogie Bunnies | The level 1 tutorial hint | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
+| Boom Boom Rocket | The Visualizer city fly-around | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>j</sup> | – | – |  |
+| Braid | World 2, Tim by the entry door | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
 | Brain Challenge | Brain Test, the Balance rule demo | 60 <sup>b</sup> | 60 <sup>j</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – | Tested as the trial |
 | Brothers: A Tale of Two Sons | The village lane at dusk | 30 <sup>a</sup> | 30 <sup>j</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| Bubble Bobble Neo! | Pause menu over round 1 | – | – | 60 <sup>i</sup> | – | – |  |
-| Buku Numeros | A Casual puzzle board | – | – | 60 <sup>j</sup> | – | – |  |
-| Buku Sudoku | A Casual puzzle board | – | – | 60 <sup>j</sup> | – | – |  |
-| BurgerTime World Tour | Level 1, the chef idle | – | – | 30 <sup>j</sup> | – | – |  |
+| Bubble Bobble Neo! | Pause menu over round 1 | 60 <sup>k</sup> | – | 60 <sup>i</sup> | – | – |  |
+| Buku Numeros | A Casual puzzle board | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Buku Sudoku | A Casual puzzle board | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| BurgerTime World Tour | Level 1, the chef idle | 30 <sup>k</sup> | – | 30 <sup>j</sup> | – | – |  |
 | Call of Duty Classic | Camp Toccoa, the training ground | 60 <sup>a</sup> | 60 <sup>j</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | – |  |
 | Call of Juarez: Gunslinger | Episode 1, the road by the ruined barn | 30 <sup>a</sup> | 30 <sup>j</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | – |  |
-| Capcom Arcade Cabinet | The Black Tiger attract loop | – | – | 60 <sup>j</sup> | – | – |  |
-| Carcassonne | The first turn of a Basic Game | – | – | 60 <sup>j</sup> | – | – |  |
+| Capcom Arcade Cabinet | The Black Tiger attract loop | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Carcassonne | The first turn of a Basic Game | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
 | Castle Crashers | The castle bar, after the opening cutscene | 55 <sup>b</sup> | 55 <sup>j</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> | – | Runs a little under its 60 limit, not yet explained |
-| Castle of Illusion | Level 1, Mickey by the gate | – | – | 30 <sup>j</sup> | – | – |  |
-| CastleStorm | The first mission's ballista tutorial | – | – | 60 <sup>j</sup> | – | – |  |
-| Castlevania: Harmony of Despair | Chapter 1, the castle view | – | – | 60 <sup>j</sup> | – | – |  |
-| Castlevania: Lords of Shadow – Mirror of Fate HD | The prologue's first encounter | – | – | 30 <sup>j</sup> | – | – | Runs at about 32 fps rather than 30 |
-| Catan | Board setup, placing the first settlement | – | – | 256 <sup>j</sup> | – | – | Doesn't cap its own frame rate (see below) |
-| CellFactor: Psychokinetic Wars | The tutorial arena | – | – | 60 <sup>j</sup> | – | – |  |
-| Centipede & Millipede | The Centipede Evolved attract loop | – | – | 60 <sup>j</sup> | – | – |  |
-| Chessmaster LIVE | An Instant Game on the 3D board | – | – | 60 <sup>j</sup> | – | – |  |
-| Child of Light | Chapter 1, Aurora in the dark forest | – | – | 60 <sup>j</sup> | – | – |  |
-| Choplifter HD | The Training Day mission, on the rooftop pad | – | – | 30 <sup>j</sup> | – | – |  |
-| Cloning Clyde | Level 1, the cloning facility | – | – | 30 <sup>j</sup> | – | – |  |
-| Coffeetime Crosswords | The first Normal Challenge puzzle | – | – | 60 <sup>j</sup> | – | – |  |
+| Castle of Illusion | Level 1, Mickey by the gate | 30 <sup>k</sup> | – | 30 <sup>j</sup> | – | – |  |
+| CastleStorm | The first mission's ballista tutorial | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Castlevania: Harmony of Despair | Chapter 1, the castle view | 32 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Castlevania: Lords of Shadow – Mirror of Fate HD | The prologue's first encounter | 30 <sup>k</sup> | – | 30 <sup>j</sup> | – | – | Runs at about 32 fps rather than 30 |
+| Catan | Board setup, placing the first settlement | 378 <sup>k</sup> | – | 256 <sup>j</sup> | – | – | Doesn't cap its own frame rate (see below) |
+| CellFactor: Psychokinetic Wars | The tutorial arena | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Centipede & Millipede | The Centipede Evolved attract loop | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Chessmaster LIVE | An Instant Game on the 3D board | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Child of Light | Chapter 1, Aurora in the dark forest | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Choplifter HD | The Training Day mission, on the rooftop pad | 30 <sup>k</sup> | – | 30 <sup>j</sup> | – | – |  |
+| Cloning Clyde | Level 1, the cloning facility | 30 <sup>k</sup> | – | 30 <sup>j</sup> | – | – |  |
+| Coffeetime Crosswords | The first Normal Challenge puzzle | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
 | Comic Jumper: The Adventures of Captain Smiley | Level 1, the bank hall | – | – | 30 <sup>i</sup> | – | – |  |
-| Comix Zone | Episode 1, the first panel | – | – | 60 <sup>j</sup> | – | – |  |
-| Commanders: Attack of the Genos | Mission 1, the first turn | – | – | 30 <sup>j</sup> | – | – |  |
-| Contra | Pause menu over stage 1 | – | – | 60 <sup>j</sup> | – | – |  |
-| Contrast | Chapter 1, Didi's attic | – | – | 30 <sup>j</sup> | – | – |  |
-| Counter-Strike: Global Offensive | The Weapons Course range | – | – | 30 <sup>j</sup> | – | – |  |
-| Crazy Machines Elements | The first Rigid Basics puzzle | – | – | 30 <sup>j</sup> | – | – |  |
-| Crazy Taxi | A 10-minute shift, the first street | – | – | 60 <sup>j</sup> | – | – |  |
-| CrazyMouse | Pause menu over Story stage 1 | – | – | 60 <sup>j</sup> | – | – |  |
-| Crimson Alliance | Fall of Byzan, the first hall | – | – | 27 <sup>j</sup> | – | – |  |
-| Crystal Defenders | The first tutorial card | – | – | 60 <sup>j</sup> | – | – |  |
-| Crystal Quest | Wave 1 | – | – | 60 <sup>j</sup> | – | – | One of two test runs averaged 56 fps |
-| Cyberball 2072 | A Rookie League match | – | – | 60 <sup>j</sup> | – | – |  |
-| Dance! It's Your Stage | Pause menu over the rooftop stage | – | – | 60 <sup>j</sup> | – | – |  |
-| Darkstalkers Resurrection | Training Mode, Romania stage | – | – | 60 <sup>j</sup> | – | – |  |
-| Darwinia | The Garden island introduction | – | – | 60 <sup>j</sup> | – | – |  |
-| Dash of Destruction | T-Rex level 1, Borderville | – | – | 30 <sup>j</sup> | – | – |  |
-| Days of Thunder Arcade | A Free Race at Las Vegas | – | – | 60 <sup>j</sup> | – | – | Menu backgrounds draw as flat grey shapes on black |
-| Daytona USA | Pause menu over a Beginner race | – | – | 60 <sup>j</sup> | – | – |  |
-| Dead Rising 2: Case West | Pause menu over the first fight | – | – | 30 <sup>j</sup> | – | – |  |
-| Dead Rising 2: Case Zero | The Still Creek safehouse | – | – | 30 <sup>j</sup> | – | – |  |
-| Dead Space Ignition | Pause menu over the first hack | – | – | 60 <sup>j</sup> | – | – |  |
-| Deadlight | The first warehouse | – | – | 29 <sup>j</sup> | – | – |  |
-| Death Tank | The tutorial round | – | – | 60 <sup>j</sup> | – | – |  |
-| DeathSpank | The first forest clearing | – | – | 30 <sup>j</sup> | – | – |  |
-| DeathSpank: The Baconing | The throne-room hub | – | 30 <sup>i</sup> | 30 <sup>j</sup> | – | – |  |
+| Comix Zone | Episode 1, the first panel | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Commanders: Attack of the Genos | Mission 1, the first turn | 30 <sup>k</sup> | – | 30 <sup>j</sup> | – | – |  |
+| Contra | Pause menu over stage 1 | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Contrast | Chapter 1, Didi's attic | 30 <sup>k</sup> | – | 30 <sup>j</sup> | – | – |  |
+| Counter-Strike: Global Offensive | The Weapons Course range | 30 <sup>k</sup> | – | 30 <sup>j</sup> | – | – |  |
+| Crazy Machines Elements | The first Rigid Basics puzzle | 30 <sup>k</sup> | – | 30 <sup>j</sup> | – | – |  |
+| Crazy Taxi | A 10-minute shift, the first street | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| CrazyMouse | Pause menu over Story stage 1 | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Crimson Alliance | Fall of Byzan, the first hall | 27 <sup>k</sup> | – | 27 <sup>j</sup> | – | – |  |
+| Crystal Defenders | The first tutorial card | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Crystal Quest | Wave 1 | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – | One of two test runs averaged 56 fps |
+| Cyberball 2072 | A Rookie League match | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Dance! It's Your Stage | Pause menu over the rooftop stage | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Darkstalkers Resurrection | Training Mode, Romania stage | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Darwinia | The Garden island introduction | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Dash of Destruction | T-Rex level 1, Borderville | 30 <sup>k</sup> | – | 30 <sup>j</sup> | – | – |  |
+| Days of Thunder Arcade | A Free Race at Las Vegas | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – | Menu backgrounds draw as flat grey shapes on black |
+| Daytona USA | Pause menu over a Beginner race | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Dead Rising 2: Case West | Pause menu over the first fight | 30 <sup>k</sup> | – | 30 <sup>j</sup> | – | – |  |
+| Dead Rising 2: Case Zero | The Still Creek safehouse | 30 <sup>k</sup> | – | 30 <sup>j</sup> | – | – |  |
+| Dead Space Ignition | Pause menu over the first hack | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Deadlight | The first warehouse | 30 <sup>k</sup> | – | 29 <sup>j</sup> | – | – |  |
+| Death Tank | The tutorial round | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| DeathSpank | The first forest clearing | 30 <sup>k</sup> | – | 30 <sup>j</sup> | – | – |  |
+| DeathSpank: The Baconing | The throne-room hub | 30 <sup>k</sup> | 30 <sup>i</sup> | 30 <sup>j</sup> | – | – |  |
 | DeathSpank: Thongs of Virtue | The prison camp kitchen | 30 <sup>a</sup> | 30 <sup>j</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| Deep Black: Episode 1 | The tutorial docks | – | – | 183 <sup>j</sup> | – | – | Doesn't cap its own frame rate (see below) |
-| Defender | Pause menu over wave 1 | – | – | 60 <sup>j</sup> | – | – |  |
-| Defenders of Ardania | The tutorial map | – | – | 179 <sup>j</sup> | – | – | Doesn't cap its own frame rate (see below) |
-| Defense Grid: The Awakening | The first map | – | – | 57 <sup>i</sup> | – | – | Runs at 52-60 fps rather than 60 |
-| Defense Technica | Stage 01, the tutorial | – | – | 30 <sup>i</sup> | – | – |  |
-| Dig Dug | Pause menu over round 1 | – | – | 60 <sup>j</sup> | – | – |  |
-| Discs of Tron | Pause menu over the first round | – | – | 60 <sup>i</sup> | – | – |  |
+| Deep Black: Episode 1 | The tutorial docks | 179 <sup>k</sup> | – | 183 <sup>j</sup> | – | – | Doesn't cap its own frame rate (see below) |
+| Defender | Pause menu over wave 1 | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Defenders of Ardania | The tutorial map | 190 <sup>k</sup> | – | 179 <sup>j</sup> | – | – | Doesn't cap its own frame rate (see below) |
+| Defense Grid: The Awakening | The first map | 60 <sup>k</sup> | – | 57 <sup>i</sup> | – | – | Runs at 52-60 fps rather than 60 |
+| Defense Technica | Stage 01, the tutorial | 30 <sup>k</sup> | – | 30 <sup>i</sup> | – | – |  |
+| Dig Dug | Pause menu over round 1 | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Discs of Tron | Pause menu over the first round | 60 <sup>k</sup> | – | 60 <sup>i</sup> | – | – |  |
 | Dogfight 1942 | The Midway runway tutorial | – | – | 200 <sup>i</sup> | – | – | Doesn't cap its own frame rate (see below) |
-| Dollar Dash | The Boot Camp tutorial | – | – | 30 <sup>i</sup> | – | – |  |
-| Domino Master | A Straight game, the player's turn | – | – | 60 <sup>i</sup> | – | – |  |
-| Doom | E1M1, the start | – | – | 60 <sup>i</sup> | – | – |  |
-| Doom II | MAP01, Entryway | – | – | 60 <sup>j</sup> | – | – |  |
-| Doritos Crash Course | USA 1, Safety First | – | – | 60 <sup>i</sup> | – | – | The player's avatar is never drawn in a level |
-| Dragon's Lair | Pause menu over the game | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| Dream Chronicles | The first dream room, under the tutorial dialog | – | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – |  |
-| Droplitz | Pause menu over the board | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| DuckTales: Remastered | The Money Bin hallway, Scrooge idle | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| Duke Nukem 3D | Hollywood Holocaust, the rooftop | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| Duke Nukem: Manhattan Project | Pause menu over the first alley | – | – | 356 <sup>k</sup> | 600 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
-| Dungeon Defenders | The Tavern hub | – | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – |  |
-| Dungeon Fighter LIVE: Fall of Hendon Myre | The tutorial forest | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| Dungeons & Dragons: Chronicles of Mystara | Pause menu over the first stage | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| Dungeons & Dragons: Daggerdale | The first level, the mine yard | – | – | 30 <sup>j</sup> | – | – | Says no save device is selected; plays on without saving |
-| Dustforce | The Nexus hub at the Tutorial door | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| E4: Every Extend Extra Extreme | The first stage in play | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| Dollar Dash | The Boot Camp tutorial | 30 <sup>k</sup> | – | 30 <sup>i</sup> | – | – |  |
+| Domino Master | A Straight game, the player's turn | 60 <sup>k</sup> | – | 60 <sup>i</sup> | – | – |  |
+| Doom | E1M1, the start | 60 <sup>k</sup> | – | 60 <sup>i</sup> | – | – |  |
+| Doom II | MAP01, Entryway | 60 <sup>k</sup> | – | 60 <sup>j</sup> | – | – |  |
+| Doritos Crash Course | USA 1, Safety First | 60 <sup>k</sup> | – | 60 <sup>i</sup> | – | – | The player's avatar is never drawn in a level |
+| Dragon's Lair | Pause menu over the game | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| Dream Chronicles | The first dream room, under the tutorial dialog | 30 <sup>k</sup> | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – |  |
+| Droplitz | Pause menu over the board | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| DuckTales: Remastered | The Money Bin hallway, Scrooge idle | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| Duke Nukem 3D | Hollywood Holocaust, the rooftop | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| Duke Nukem: Manhattan Project | Pause menu over the first alley | 590 <sup>k</sup> | – | 356 <sup>k</sup> | 600 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| Dungeon Defenders | The Tavern hub | 30 <sup>k</sup> | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – |  |
+| Dungeon Fighter LIVE: Fall of Hendon Myre | The tutorial forest | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| Dungeons & Dragons: Chronicles of Mystara | Pause menu over the first stage | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| Dungeons & Dragons: Daggerdale | The first level, the mine yard | 30 <sup>k</sup> | – | 30 <sup>j</sup> | – | – | Says no save device is selected; plays on without saving |
+| Dustforce | The Nexus hub at the Tutorial door | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| E4: Every Extend Extra Extreme | The first stage in play | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
 | Earthworm Jim HD | New Junk City, the start of the level | 57 <sup>b</sup> | 56 <sup>j</sup> | 60 <sup>a</sup> | 60 <sup>d</sup> | – |  |
 | Ecco the Dolphin | Home Bay, the first level | 60 <sup>a</sup> | 60 <sup>j</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
-| Eets: Chowdown | Tutorial level 1 | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| Elements of Destruction | Sunny Day Farm | – | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – |  |
-| Enclevement Experiment | Round 1 instructions | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| EXIT | The training stage | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| EXIT 2 | The training stage | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| The Expendables 2 Videogame | Chapter 1, after the helicopter insertion | – | 30 <sup>i</sup> | 30 <sup>k</sup> | – | – |  |
-| Fable II Pub Games | The Fortune's Tower tutorial betting step | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| The Fancy Pants Adventures | A Local Game, the opening room | – | 60 <sup>i</sup> | 60 <sup>j</sup> | – | – |  |
-| Far Cry 3: Blood Dragon | After the landing, under the first tutorial box | – | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – |  |
-| Far Cry Classic | Training, in the dark bunker tunnel | – | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – | The Training load hung once in 4 runs |
-| Feeding Frenzy | Stage 1, the angelfish idle | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | A black box covers the HUD left of the score |
-| Feeding Frenzy 2 | Story Mode level 1, the butterfly fish idle | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | A black box covers the HUD left of the score |
-| Fighting Vipers | Pause menu over the stage 1 fight | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| Final Exam | The tutorial street | – | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – |  |
-| Final Fight: Double Impact | Final Fight stage 1, Guy idle at the start | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| Eets: Chowdown | Tutorial level 1 | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| Elements of Destruction | Sunny Day Farm | 30 <sup>k</sup> | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – |  |
+| Enclevement Experiment | Round 1 instructions | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| EXIT | The training stage | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| EXIT 2 | The training stage | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| The Expendables 2 Videogame | Chapter 1, after the helicopter insertion | 30 <sup>k</sup> | 30 <sup>i</sup> | 30 <sup>k</sup> | – | – |  |
+| Fable II Pub Games | The Fortune's Tower tutorial betting step | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| The Fancy Pants Adventures | A Local Game, the opening room | 60 <sup>k</sup> | 60 <sup>i</sup> | 60 <sup>j</sup> | – | – |  |
+| Far Cry 3: Blood Dragon | After the landing, under the first tutorial box | 30 <sup>k</sup> | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – |  |
+| Far Cry Classic | Training, in the dark bunker tunnel | 30 <sup>k</sup> | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – | The Training load hung once in 4 runs |
+| Feeding Frenzy | Stage 1, the angelfish idle | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | A black box covers the HUD left of the score |
+| Feeding Frenzy 2 | Story Mode level 1, the butterfly fish idle | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – | A black box covers the HUD left of the score |
+| Fighting Vipers | Pause menu over the stage 1 fight | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| Final Exam | The tutorial street | 30 <sup>k</sup> | – | 30 <sup>k</sup> | 30 <sup>i</sup> | – |  |
+| Final Fight: Double Impact | Final Fight stage 1, Guy idle at the start | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
 | Flashback | The Titan jungle, by the waterfall | 30 <sup>b</sup> | 30 <sup>j</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – |  |
-| Flock! | The level-select hub over the island | – | – | 31 <sup>k</sup> | 31 <sup>i</sup> | – | Runs at about 31 fps rather than 30 |
-| Foul Play | The prologue stage set, under the opening dialog | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| Flock! | The level-select hub over the island | 31 <sup>k</sup> | – | 31 <sup>k</sup> | 31 <sup>i</sup> | – | Runs at about 31 fps rather than 30 |
+| Foul Play | The prologue stage set, under the opening dialog | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
 | Frogger | The arcade game, the frog waiting on the bank | 60 <sup>b</sup> | 60 <sup>j</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – | Tested as the trial |
 | Frogger 2 | Story mode, the first jungle island | 60 <sup>a</sup> | 60 <sup>j</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | – | Tested as the trial |
 | Frogger: Hyper Arcade Edition | Tile Capture, a party game against three CPU frogs | 247 <sup>a</sup> | 239 <sup>j</sup> | 167 <sup>b</sup> | 256 <sup>a</sup> | – | Tested as the trial. Doesn't cap its own frame rate (see below) |
 | From Dust | The first scene, the tribe on the night shore | 31 <sup>a</sup> | 32 <sup>j</sup> | 30 <sup>a</sup> | 41 <sup>a</sup> | – |  |
-| FunTown Mahjong | The first hand, behind the rules panel | – | – | 197 <sup>k</sup> | 358 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
-| Galaga | Pause menu over stage 1 | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| Galaga Legions | Adventure area 1 gameplay | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| Galaga Legions DX | Pause menu over the first wave | – | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
-| Gatling Gears | The Bootcamp prologue, the mech idle | – | – | 129 <sup>j</sup> | 120 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| FunTown Mahjong | The first hand, behind the rules panel | 328 <sup>k</sup> | – | 197 <sup>k</sup> | 358 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
+| Galaga | Pause menu over stage 1 | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| Galaga Legions | Adventure area 1 gameplay | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| Galaga Legions DX | Pause menu over the first wave | 60 <sup>k</sup> | – | 60 <sup>k</sup> | 60 <sup>i</sup> | – |  |
+| Gatling Gears | The Bootcamp prologue, the mech idle | 138 <sup>k</sup> | – | 129 <sup>j</sup> | 120 <sup>i</sup> | – | Doesn't cap its own frame rate (see below) |
 | Gauntlet | Level 1, the player idle | – | – | 60 <sup>j</sup> | 60 <sup>i</sup> | – |  |
 | Gel: Set & Match | The Action Mode tutorial board | – | – | 60 <sup>j</sup> | 60 <sup>i</sup> | – |  |
 | Geometry Wars 3: Dimensions | Level 1, the ship idle on the sphere | – | – | 60 <sup>j</sup> | 60 <sup>i</sup> | – |  |
@@ -834,14 +834,20 @@ the same way, but the Worms menu the test measures holds 60.
 
 ## Intel Macs (Mac Pro 2019, x86_64 + AMD RX 6900 XT)
 
-Intel Macs use the `x86_64` JIT and discrete AMD Metal drivers, so compatibility and scaling are tracked separately from Apple Silicon. Measured December 18–19, 2026 on a 2019 Mac Pro (16-core Xeon W-3245M, AMD Radeon RX 6900 XT, 192 GB RAM) with **macXenos 1.3 (`release/1.3` `642f09fdf` and final `1.3` tag `12e1092dd`, key j)**: 102 titles at 1x plus 71 flagship titles at 2x (1440p) and 3x (4K).
+Intel Macs use the `x86_64` JIT and discrete AMD Metal drivers, so compatibility and scaling are tracked separately from Apple Silicon. Measured December 18–19, 2026 on a 2019 Mac Pro (16-core Xeon W-3245M, AMD Radeon RX 6900 XT, 192 GB RAM) with **macXenos 1.3 (`release/1.3` `642f09fdf` and final `1.3` tag `12e1092dd`, key j)**: 187 titles at 1x plus 80 flagship titles at 2x (1440p) and 3x (4K).
 
 - `*` Scripted controller did not reach the scene draw floor before measurement (measured on menu/intro with 0 GPU faults).
 - `†` Hit AMD Metal GPU timeout/fault during gameplay load (see Notes).
 
 | Game | 1x | 2x | 3x | Notes |
 | --- | ---: | ---: | ---: | --- |
+| 007 Legends | 60 <sup>j</sup> | – | – |  |
+| 007: Blood Stone | 30 <sup>j</sup> | – | – |  |
+| 007: Quantum of Solace | 30 <sup>j</sup> | – | – |  |
 | 50 Cent: Blood on the Sand | 125 <sup>j</sup> | 122 <sup>j</sup> | 81 <sup>j</sup> | Doesn't cap its own frame rate |
+| Ace Combat 6: Fires of Liberation | 30 <sup>j</sup> | – | – |  |
+| Ace Combat: Assault Horizon | 30 <sup>j</sup> | – | – |  |
+| Afro Samurai | 30 <sup>j</sup> | – | – |  |
 | Alan Wake | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Assassin's Creed | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Assassin's Creed II | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
@@ -850,21 +856,33 @@ Intel Macs use the `x86_64` JIT and discrete AMD Metal drivers, so compatibility
 | Batman: Arkham Asylum | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Batman: Arkham Origins | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Battlefield 3 | † <sup>j</sup> | † <sup>j</sup> | † <sup>j</sup> | Hit AMD Metal GPU timeout fault during gameplay load (guest stopped presenting) |
+| Battlefield: Bad Company | 30 <sup>j</sup> | – | – |  |
 | Bayonetta | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
+| Beautiful Katamari | 60 <sup>j</sup> | – | – |  |
+| Bionic Commando | 60 <sup>j</sup> | – | – |  |
 | BioShock | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | BioShock 2 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Blitz: The League II | 60 <sup>j</sup> | – | – |  |
 | Blood Bowl | 86 <sup>j</sup> | 94 <sup>j</sup> | 86 <sup>j</sup> | Doesn't cap its own frame rate |
 | Blur | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Brothers in Arms: Hell's Highway | 30 <sup>j</sup> | – | – |  |
 | Bully: Scholarship Edition | 60 <sup>j</sup> | 60 <sup>j</sup> | 55 <sup>j</sup> |  |
 | Burnout Paradise | 30 <sup>j</sup> | 50 <sup>j</sup> | 36 <sup>j</sup> |  |
 | Burnout Revenge | 60 <sup>j</sup> | – | – |  |
+| Cabela's Big Game Hunter 2010 | 30 <sup>j</sup> | – | – |  |
 | Call of Duty 2 | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
+| Call of Duty 3 | 60 <sup>j</sup> | – | – |  |
 | Call of Duty 4: Modern Warfare | 45 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
 | Call of Duty: Black Ops | 60 <sup>j</sup> | 57 <sup>j</sup> | 59 <sup>j</sup> |  |
 | Call of Duty: Black Ops II | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
 | Call of Duty: Ghosts | 60 <sup>j</sup> | – | – |  |
 | Call of Duty: Modern Warfare 2 | 44 <sup>j</sup> | 40 <sup>j</sup> | 44 <sup>j</sup> |  |
 | Call of Duty: Modern Warfare 3 | 53 <sup>j</sup> | 53 <sup>j</sup> | 57 <sup>j</sup> |  |
+| Call of Juarez: Bound in Blood | 60 <sup>j</sup> | – | – |  |
+| Captain America: Super Soldier | 60 <sup>j</sup> | – | – |  |
+| Chromehounds | 60 <sup>j</sup> | – | – |  |
+| Clash of the Titans: The Videogame | 30 <sup>j</sup> | – | – |  |
+| Clive Barker's Jericho | 60 <sup>j</sup> | – | – |  |
 | Crysis 2 | 31 <sup>j</sup> | 31 <sup>j</sup> | 31 <sup>j</sup> | 1x, 2x, and 3x clean (0 faults after >=3x discrete resolve-split fix) |
 | Crysis 3 | 31 <sup>j</sup> | 31 <sup>j</sup> | 31 <sup>j</sup> |  |
 | Dante's Inferno | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
@@ -878,17 +896,27 @@ Intel Macs use the `x86_64` JIT and discrete AMD Metal drivers, so compatibility
 | Dead Space | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Dead Space 2 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Dead to Rights: Retribution | 30* <sup>j</sup> | 30* <sup>j</sup> | 30* <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Def Jam: Icon | 30 <sup>j</sup> | – | – |  |
 | Deus Ex: Human Revolution | 30 <sup>j</sup> | 30* <sup>j</sup> | 30* <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
 | Devil May Cry 4 | 60* <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
 | Diablo III | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
 | Dishonored | 30 <sup>j</sup> | 30* <sup>j</sup> | 30* <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
 | Doom 3: BFG Edition | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
+| Dragon Age II | 30 <sup>j</sup> | – | – |  |
+| Dragon Age: Origins | 30 <sup>j</sup> | – | – |  |
+| Dragon Age: Origins - Awakening | 30 <sup>j</sup> | – | – |  |
+| Dynasty Warriors 6 | 60 <sup>j</sup> | – | – |  |
+| Dynasty Warriors 7 | 60 <sup>j</sup> | – | – |  |
+| Enchanted Arms | 30 <sup>j</sup> | – | – |  |
 | F.E.A.R. | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Fable II | 30 <sup>j</sup> | 29 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Fable III | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Fallout: New Vegas | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Far Cry 2 | 29 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Far Cry 3 | 29 <sup>j</sup> | 24 <sup>j</sup> | 24 <sup>j</sup> |  |
+| FIFA 14 | 60 <sup>j</sup> | – | – |  |
+| FIFA 16 | 60 <sup>j</sup> | – | – |  |
+| FIFA Street 3 | 60 <sup>j</sup> | – | – |  |
 | Fight Night Round 4 | 60 <sup>j</sup> | – | – |  |
 | Final Fantasy XIII | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Forza Horizon | 30 <sup>j</sup> | 30* <sup>j</sup> | 30* <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
@@ -900,49 +928,106 @@ Intel Macs use the `x86_64` JIT and discrete AMD Metal drivers, so compatibility
 | Gears of War 3 | 30 <sup>j</sup> | 30* <sup>j</sup> | 30* <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
 | Gears of War: Judgment | 30 <sup>j</sup> | – | – | 2x/3x reached 30 fps with 0 GPU faults before guest stopped presenting prior to measurement |
 | Ghost Recon Advanced Warfighter | 60 <sup>j</sup> | – | – |  |
+| GoldenEye 007: Reloaded | 60 <sup>j</sup> | – | – |  |
 | Grand Theft Auto IV | 56 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
 | Grand Theft Auto V | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> | Fixed AMD GFX10 `SIGBUS` at 1x/2x via vertex-shader rectangle-list expansion (`545408A7.config.toml`) |
+| Half-Life 2 (The Orange Box) | 30 <sup>j</sup> | – | – |  |
 | Halo 3 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Halo 3: ODST | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Halo 4 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Halo 4 (campaign) | 30 <sup>j</sup> | – | – |  |
 | Halo: Reach | 30* <sup>j</sup> | 30* <sup>j</sup> | 30* <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Harry Potter and the Order of the Phoenix | 30 <sup>j</sup> | – | – |  |
+| Hitman: Absolution | 30 <sup>j</sup> | – | – |  |
+| Hitman: Blood Money | 30 <sup>j</sup> | – | – |  |
+| Iron Man | 60† <sup>j</sup> | – | – | Hit 1 transient AMD Metal GPU timeout during load, then recovered and held 60 fps |
 | Juiced 2: Hot Import Nights | 75 <sup>j</sup> | 75 <sup>j</sup> | 74 <sup>j</sup> | Doesn't cap its own frame rate |
+| Jumper: Griffin's Story | 59 <sup>j</sup> | – | – |  |
+| Jurassic Park: The Game | 60 <sup>j</sup> | – | – |  |
+| Jurassic: The Hunted | 30 <sup>j</sup> | – | – |  |
 | Just Cause 2 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Kameo: Elements of Power | 30 <sup>j</sup> | – | – |  |
+| Kane & Lynch 2: Dog Days | 60 <sup>j</sup> | – | – |  |
+| Kane & Lynch: Dead Men | 30 <sup>j</sup> | – | – |  |
 | L.A. Noire | 30* <sup>j</sup> | 28 <sup>j</sup> | 28 <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
 | LEGO Batman: The Videogame | 60 <sup>j</sup> | – | – |  |
 | LEGO Marvel Super Heroes | 30 <sup>j</sup> | – | – |  |
 | LEGO Marvel's Avengers | 30* <sup>j</sup> | – | – | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
 | LEGO Pirates of the Caribbean | 30 <sup>j</sup> | – | – |  |
 | LEGO Star Wars II | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
-| Mafia II | 116 <sup>j</sup> | 109 <sup>j</sup> | 82 <sup>j</sup> |  |
+| Lost Planet: Colonies | 30* <sup>j</sup> | – | – | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Mafia II | 116 <sup>j</sup> | 109 <sup>j</sup> | 82 <sup>j</sup> | Doesn't cap its own frame rate |
+| Marvel: Ultimate Alliance 2 | 30 <sup>j</sup> | – | – |  |
 | Mass Effect | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Mass Effect 3 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
-| Max Payne 3 | 33 <sup>j</sup> | – | – |  |
-| Metal Gear Solid V: The Phantom Pain | 58 <sup>j</sup> | – | – |  |
+| Max Payne 3 | 33 <sup>j</sup> | 33 <sup>j</sup> | 33 <sup>j</sup> |  |
+| Mercenaries 2: World in Flames | 60 <sup>j</sup> | – | – |  |
+| Metal Gear Solid V: Ground Zeroes | 45 <sup>j</sup> | – | – |  |
+| Metal Gear Solid V: The Phantom Pain | 58 <sup>j</sup> | 58 <sup>j</sup> | 48 <sup>j</sup> |  |
 | Mirror's Edge | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
-| Need for Speed: Most Wanted | 56 <sup>j</sup> | – | – |  |
+| MotoGP 08 | 30 <sup>j</sup> | – | – |  |
+| NASCAR 09 | 30 <sup>j</sup> | – | – |  |
+| NBA 2K11 | 9 <sup>j</sup> | – | – |  |
+| NBA 2K14 | 12 <sup>j</sup> | – | – |  |
+| NBA 2K18 | 12 <sup>j</sup> | – | – |  |
+| NBA Ballers: Chosen One | 59 <sup>j</sup> | – | – |  |
+| NBA Live 09 | 60 <sup>j</sup> | – | – |  |
+| NBA Street Homecourt | 60 <sup>j</sup> | – | – |  |
+| Need for Speed: Most Wanted | 56 <sup>j</sup> | 54 <sup>j</sup> | 55 <sup>j</sup> |  |
+| Need for Speed: ProStreet | 30 <sup>j</sup> | – | – |  |
 | Need for Speed: The Run | † <sup>j</sup> | – | – | Hit AMD Metal GPU faults during gameplay load (17,730 faults, ~7 fps) |
+| NHL 10 | 32 <sup>j</sup> | – | – |  |
+| NHL 15 | 60 <sup>j</sup> | – | – |  |
+| Overlord | 30 <sup>j</sup> | – | – |  |
+| Perfect Dark Zero | 30 <sup>j</sup> | – | – |  |
+| Persona 4 Arena | 60 <sup>j</sup> | – | – |  |
 | Portal 2 | 30 <sup>j</sup> | – | – |  |
 | Prince of Persia: The Forgotten Sands | 30 <sup>j</sup> | – | – |  |
-| Project Gotham Racing 3 | 30 <sup>j</sup> | – | – |  |
+| Project Gotham Racing 3 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Quake Arena Arcade | 60 <sup>j</sup> | – | – |  |
 | Rage | 60 <sup>j</sup> | – | – |  |
-| Rayman Legends | 60 <sup>j</sup> | – | – |  |
+| Rayman Legends | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
+| Rayman Origins | 60 <sup>j</sup> | – | – |  |
 | Red Dead Redemption | 29 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Red Dead Redemption: Undead Nightmare | 30 <sup>j</sup> | – | – |  |
 | Resident Evil 5 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Ridge Racer 6 | 60 <sup>j</sup> | – | – |  |
 | Ridge Racer Unbounded | 30 <sup>j</sup> | – | – |  |
 | Rise of the Tomb Raider | 12 <sup>j</sup> | – | – | Heavy discrete-GPU lazy-publish readback churn (~12 fps in gameplay, ~16–20 fps with eager readback; 0 GPU faults) |
 | Saints Row | 30 <sup>j</sup> | – | – |  |
-| Saints Row 2 | 30 <sup>j</sup> | – | – |  |
-| Saints Row IV | 73* <sup>j</sup> | – | – | Doesn't cap its own frame rate; `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
-| Skate 2 | 30 <sup>j</sup> | – | – |  |
+| Saints Row 2 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Saints Row IV | 73* <sup>j</sup> | 50 <sup>j</sup> | 35 <sup>j</sup> | Doesn't cap its own frame rate; `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Silent Hill: Homecoming | 29 <sup>j</sup> | – | – |  |
+| Skate 2 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Skate. | 60 <sup>j</sup> | – | – |  |
 | Sonic Generations | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
-| Tales of Vesperia | 30 <sup>j</sup> | – | – |  |
+| Spider-Man: Friend or Foe | 60 <sup>j</sup> | – | – |  |
+| Spider-Man: Web of Shadows | 30 <sup>j</sup> | – | – |  |
+| Stranglehold | 32 <sup>j</sup> | – | – |  |
+| Tales of Vesperia | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Tekken Tag Tournament 2 | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
+| Test Drive Unlimited | 24 <sup>j</sup> | – | – |  |
+| Tetris Evolution | 60 <sup>j</sup> | – | – |  |
+| The Chronicles of Riddick: Assault on Dark Athena | 30 <sup>j</sup> | – | – |  |
 | The Elder Scrolls IV: Oblivion | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | The Elder Scrolls V: Skyrim | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| The Godfather II | 30 <sup>j</sup> | – | – |  |
+| The Incredible Hulk | 30 <sup>j</sup> | – | – |  |
+| The King of Fighters XII | 60 <sup>j</sup> | – | – |  |
+| Tiger Woods PGA Tour 06 | 33 <sup>j</sup> | – | – |  |
+| Tiger Woods PGA Tour 08 | 30 <sup>j</sup> | – | – |  |
+| Tiger Woods PGA Tour 14 | 30 <sup>j</sup> | – | – |  |
+| TMNT | 60 <sup>j</sup> | – | – |  |
+| Tomb Raider: Anniversary | 30 <sup>j</sup> | – | – |  |
+| Tomb Raider: Legend | 30 <sup>j</sup> | – | – |  |
+| Tony Hawk's American Wasteland | 60 <sup>j</sup> | – | – |  |
+| Tony Hawk's Project 8 | 30 <sup>j</sup> | – | – |  |
 | Ultra Street Fighter IV | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
+| Virtua Tennis 4 | 60 <sup>j</sup> | – | – |  |
 | Viva Piñata | 30 <sup>j</sup> | – | – |  |
+| WALL-E | 60 <sup>j</sup> | – | – |  |
+| WWE SmackDown vs. Raw 2007 | 60 <sup>j</sup> | – | – |  |
+| WWE SmackDown vs. Raw 2011 | 60 <sup>j</sup> | – | – |  |
 
 ## Games that don't work yet
 
