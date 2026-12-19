@@ -21,7 +21,7 @@ build it was measured with:
 | Key | Build | Tested |
 | --- | --- | --- |
 | **k** | macXenos 1.3.1 (release/1.3 4022bb74b) | December 18, 2026 |
-| **j** | macXenos 1.3 (release/1.3 642f09fdf) | December 18, 2026 |
+| **j** | macXenos 1.3 (release/1.3 642f09fdf, final tag 12e1092dd) | December 18, 2026 |
 | **i** | macXenos 1.2.2 (build 202612110850, release/1.2.2 f0719d656) | December 11, 2026 |
 | **h** | macXenos 1.2 (release/1.2 99525222e) | December 8, 2026 |
 | **g** | macXenos 1.2 development build (release/1.2 c191ee435) | December 3–4, 2026 |
@@ -189,7 +189,7 @@ smoother.
 | Eragon | First level, the forest clearing | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
 | F.E.A.R. | Instant Action, Distribution | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | 30 <sup>j</sup> |  |
 | F1 2011 | Time Trial, Melbourne | 30 <sup>b</sup> | – | 30 <sup>d</sup> | 30 <sup>a</sup> | – |  |
-| Fable II | Childhood, Bowerstone at night | 30 <sup>i</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>i</sup> | – |  |
+| Fable II | Childhood, Bowerstone at night | 30 <sup>i</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>i</sup> | 30 <sup>k</sup> |  |
 | Fable III | New game, the Prince's bedroom | 30 <sup>i</sup> | 30 <sup>c</sup> | 30 <sup>i</sup> | 30 <sup>i</sup> | – | Fixed in 1.2: in 1.1 and earlier it could stop on a black screen loading after character select. Some textures (the rug and the books on the bookcase in the opening bedroom) can glow green or orange or go black, in about half of starts on the M5 Max; not seen on the M1 Max |
 | Family Games (demo disc) | The Kung Fu Panda demo, Po on the walkway above the river at first control | 60 <sup>f</sup> | – | – | – | – | Fixed in 1.2: in 1.1 no demo started from the menu. A rare crash in the Kung Fu Panda demo's opening (1 of 7 tests) is fixed with a built-in game patch |
 | Fallout: New Vegas | Doc Mitchell's house | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
@@ -207,7 +207,7 @@ smoother.
 | Fight Night Round 4 | Fight Now, Ali vs Tyson, round 1 | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> | Boxers' skin can show a foil-like sparkle for a whole session |
 | Final Fantasy XIII | The Hanging Edge, after the first battle | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | – | After a Game Over and Retry in the first battle, Lightning's skin and the walkway can render wrongly |
 | Fist of the North Star: Ken's Rage | Legend Mode, first chapter fight | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – |  |
-| Football Manager 2007 | New game, the Manager Overview | 1620 <sup>k</sup> | – | – | – | – | Runs; the test measures a 2D management screen, so no frame rate is listed |
+| Football Manager 2007 | New game, the Manager Overview | 1620 <sup>k</sup> | – | 874 <sup>k</sup> | – | – | Runs; the test measures a 2D management screen, so no frame rate is listed |
 | Football Manager 2008 | New game, the Manager Overview | 3639 <sup>k</sup> | – | – | – | – | Runs; the test measures a 2D management screen, so no frame rate is listed |
 | Forza Horizon | Opening drive | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
 | Forza Horizon 2 | Drive to the Festival | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
@@ -223,7 +223,7 @@ smoother.
 | Game of Thrones: A Telltale Games Series | Episode 1, the dark tent | – | 30 <sup>a</sup> | – | – | – |  |
 | Gears of War | Campaign, Ashes | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
 | Gears of War 2 | Campaign, Act I | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>d</sup> | 30 <sup>j</sup> |  |
-| Gears of War 3 | Campaign prologue | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | – |  |
+| Gears of War 3 | Campaign prologue | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | 30 <sup>k</sup> |  |
 | Gears of War: Judgment | Survival, Estate | 30 <sup>i</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>i</sup> | 30 <sup>j</sup> |  |
 | Generator Rex: Agent of Providence | Opening skydive, the pause menu over Rex in free fall | 60 <sup>k</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
 | Ghost Recon Advanced Warfighter | Training mission, first street | 60 <sup>b</sup> | – | 60 <sup>i</sup> | 60 <sup>d</sup> | 60 <sup>j</sup> | Not measured on the M4 Pro: its test doesn't reach this scene |
@@ -251,7 +251,7 @@ smoother.
 | Halo 4 | Main menu | 30 <sup>i</sup> | 30 <sup>a</sup> | 30 <sup>i</sup> | 30 <sup>i</sup> | 30 <sup>j</sup> |  |
 | Halo 4 (campaign) | Mission Dawn, the cryo bay | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | – | Cortana's face is black in the opening cutscene |
 | Halo Wars | Campaign mission 1, first control | 30 <sup>k</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | – | The minimap stays dark at the start of the first mission |
-| Halo: Reach | Campaign, Winter Contingency | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | – |  |
+| Halo: Reach | Campaign, Winter Contingency | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | 30 <sup>k</sup> |  |
 | Handball 16 | Local match, PSG v Kiel | 115 <sup>a</sup> | – | 75 <sup>a</sup> | 112 <sup>a</sup> | – | Doesn't cap its own frame rate (see below) |
 | Hannah Montana: The Movie | Story mode, the "try again?" prompt over the 3D stage | 30 <sup>a</sup> | – | 30 <sup>a</sup> | 30 <sup>a</sup> | – | 3D scenes draw as stretched flat polygons with blocky texture noise (open) |
 | Happy Feet Two | Level 1, the first dialogue over the live level | 60 <sup>a</sup> | – | 60 <sup>a</sup> | 60 <sup>a</sup> | – |  |
@@ -331,12 +331,12 @@ smoother.
 | The Lord of the Rings: Conquest | Training, Last Alliance | 30 <sup>g</sup> | – | – | – | – |  |
 | The Lord of the Rings: The Battle for Middle-Earth II | Good Campaign, Rivendell | 30 <sup>k</sup> | 30 <sup>g</sup> | – | – | – |  |
 | The Lord of the Rings: War in the North | Bree, outside the Prancing Pony | 30 <sup>k</sup> | 30 <sup>g</sup> | – | – | – |  |
-| Lost Odyssey | Disc 1, Highlands of Wohl, first battle | – | 30 <sup>g</sup> | – | – | – |  |
-| Lost Planet 2 | Episode 1-0, snowy plateau | – | 30 <sup>g</sup> | – | – | – | Stretched polygons corrupt the dropship cutscene before the mission; gameplay renders cleanly (open) |
-| Lost Planet 3 | Opening blizzard on E.D.N. III | – | 30 <sup>g</sup> | – | – | – | Blocky horizontal banding shows across the upper blizzard sky (open) |
+| Lost Odyssey | Disc 1, Highlands of Wohl, first battle | 30 <sup>k</sup> | 30 <sup>g</sup> | – | – | – |  |
+| Lost Planet 2 | Episode 1-0, snowy plateau | 30 <sup>k</sup> | 30 <sup>g</sup> | – | – | – | Stretched polygons corrupt the dropship cutscene before the mission; gameplay renders cleanly (open) |
+| Lost Planet 3 | Opening blizzard on E.D.N. III | 30 <sup>k</sup> | 30 <sup>g</sup> | – | – | – | Blocky horizontal banding shows across the upper blizzard sky (open) |
 | Lost Planet: Colonies | Mission 1, the hangar | 52 <sup>h</sup> | 30 <sup>a</sup> | 49 <sup>d</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | A late beta of the game. Runs above 30 on the M4 mini and M1 Max, not yet explained. Rarely crashes in play |
-| Lost Planet: Extreme Condition | Mission 1, NEVEC hangar | – | 30 <sup>g</sup> | – | – | – |  |
-| Lost: Via Domus | Episode 1, bamboo forest at the crash site | – | 30 <sup>g</sup> | – | – | – |  |
+| Lost Planet: Extreme Condition | Mission 1, NEVEC hangar | 30 <sup>k</sup> | 30 <sup>g</sup> | – | – | – |  |
+| Lost: Via Domus | Episode 1, bamboo forest at the crash site | 30 <sup>k</sup> | 30 <sup>g</sup> | – | – | – |  |
 | Lucha Libre AAA: Heroes del Ring | Pride Battle, 1v1 in the ring | – | 60 <sup>g</sup> | – | – | – |  |
 | Madden NFL 07 | Play Now, opening kickoff at Soldier Field | – | 35 <sup>g</sup> | – | – | – | Minor text overlap in the bottom score ticker (open) |
 | Madden NFL 08 | Play Now, opening kickoff at Soldier Field | – | 60 <sup>g</sup> | – | – | – |  |
@@ -834,39 +834,63 @@ the same way, but the Worms menu the test measures holds 60.
 
 ## Intel Macs (Mac Pro 2019, x86_64 + AMD RX 6900 XT)
 
-Intel Macs use the `x86_64` JIT and discrete AMD Metal drivers, so compatibility and scaling are tracked separately from Apple Silicon. Measured December 18, 2026 on a 2019 Mac Pro (16-core Xeon W-3245M, AMD Radeon RX 6900 XT, 192 GB RAM) with **macXenos 1.3 (`release/1.3 642f09fdf`, key j)**: 63 titles at 1x plus 30 flagship titles at 2x (1440p) and 3x (4K).
+Intel Macs use the `x86_64` JIT and discrete AMD Metal drivers, so compatibility and scaling are tracked separately from Apple Silicon. Measured December 18–19, 2026 on a 2019 Mac Pro (16-core Xeon W-3245M, AMD Radeon RX 6900 XT, 192 GB RAM) with **macXenos 1.3 (`release/1.3` `642f09fdf` and final `1.3` tag `12e1092dd`, key j)**: 102 titles at 1x plus 71 flagship titles at 2x (1440p) and 3x (4K).
 
 - `*` Scripted controller did not reach the scene draw floor before measurement (measured on menu/intro with 0 GPU faults).
-- `†` Hit AMD Metal GPU timeout fault during scene load (see Notes).
-- `Timeout*` Exceeded the overnight runner's 480 s per-title cap during long intros while actively rendering with 0 GPU faults.
+- `†` Hit AMD Metal GPU timeout/fault during gameplay load (see Notes).
 
 | Game | 1x | 2x | 3x | Notes |
 | --- | ---: | ---: | ---: | --- |
-| Alan Wake | 30 <sup>j</sup> | – | – |  |
+| 50 Cent: Blood on the Sand | 125 <sup>j</sup> | 122 <sup>j</sup> | 81 <sup>j</sup> | Doesn't cap its own frame rate |
+| Alan Wake | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Assassin's Creed | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Assassin's Creed II | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Assassin's Creed III | 60 <sup>j</sup> | 60 <sup>j</sup> | 50 <sup>j</sup> |  |
 | Banjo-Kazooie: Nuts & Bolts | 30 <sup>j</sup> | – | – |  |
 | Batman: Arkham Asylum | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Batman: Arkham Origins | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
-| Battlefield 3 | Timeout* <sup>j</sup> | – | – | 1x hit 480 s sweep cap while running cleanly (0 GPU faults) |
-| Blur | 30 <sup>j</sup> | – | – |  |
+| Battlefield 3 | † <sup>j</sup> | † <sup>j</sup> | † <sup>j</sup> | Hit AMD Metal GPU timeout fault during gameplay load (guest stopped presenting) |
+| Bayonetta | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
+| BioShock | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| BioShock 2 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Blood Bowl | 86 <sup>j</sup> | 94 <sup>j</sup> | 86 <sup>j</sup> | Doesn't cap its own frame rate |
+| Blur | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Bully: Scholarship Edition | 60 <sup>j</sup> | 60 <sup>j</sup> | 55 <sup>j</sup> |  |
 | Burnout Paradise | 30 <sup>j</sup> | 50 <sup>j</sup> | 36 <sup>j</sup> |  |
 | Burnout Revenge | 60 <sup>j</sup> | – | – |  |
-| Call of Duty 2 | 60 <sup>j</sup> | – | – |  |
-| Call of Duty 4: Modern Warfare | 45 <sup>j</sup> | – | – |  |
+| Call of Duty 2 | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
+| Call of Duty 4: Modern Warfare | 45 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
+| Call of Duty: Black Ops | 60 <sup>j</sup> | 57 <sup>j</sup> | 59 <sup>j</sup> |  |
+| Call of Duty: Black Ops II | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
+| Call of Duty: Ghosts | 60 <sup>j</sup> | – | – |  |
+| Call of Duty: Modern Warfare 2 | 44 <sup>j</sup> | 40 <sup>j</sup> | 44 <sup>j</sup> |  |
+| Call of Duty: Modern Warfare 3 | 53 <sup>j</sup> | 53 <sup>j</sup> | 57 <sup>j</sup> |  |
 | Crysis 2 | 31 <sup>j</sup> | 31 <sup>j</sup> | 31 <sup>j</sup> | 1x, 2x, and 3x clean (0 faults after >=3x discrete resolve-split fix) |
-| Crysis 3 | Timeout* <sup>j</sup> | – | – | 1x hit 480 s sweep cap while running cleanly (0 GPU faults) |
+| Crysis 3 | 31 <sup>j</sup> | 31 <sup>j</sup> | 31 <sup>j</sup> |  |
+| Dante's Inferno | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
 | Dark Souls | 30* <sup>j</sup> | 30* <sup>j</sup> | 30* <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
-| Dark Souls II | 60 <sup>j</sup> | – | – |  |
+| Dark Souls II | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
+| Darkest of Days | 70 <sup>j</sup> | 142 <sup>j</sup> | 81 <sup>j</sup> | Doesn't cap its own frame rate |
+| Darksiders | 117 <sup>j</sup> | 100 <sup>j</sup> | 76 <sup>j</sup> | Doesn't cap its own frame rate |
 | Dead or Alive 4 | 60 <sup>j</sup> | – | – |  |
+| Dead or Alive 5 | 60 <sup>j</sup> | – | – |  |
+| Dead Rising | 30* <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
 | Dead Space | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
-| Dead to Rights: Retribution | 30* <sup>j</sup> | – | – | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Dead Space 2 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Dead to Rights: Retribution | 30* <sup>j</sup> | 30* <sup>j</sup> | 30* <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Deus Ex: Human Revolution | 30 <sup>j</sup> | 30* <sup>j</sup> | 30* <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
 | Devil May Cry 4 | 60* <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Diablo III | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
 | Dishonored | 30 <sup>j</sup> | 30* <sup>j</sup> | 30* <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
-| Fable II | Timeout* <sup>j</sup> | Timeout* <sup>j</sup> | Timeout* <sup>j</sup> | 1x hit 480 s sweep cap while running cleanly (0 GPU faults); 2x hit 480 s sweep cap while running cleanly (0 GPU faults); 3x hit 480 s sweep cap while running cleanly (0 GPU faults) |
-| Fable III | 30 <sup>j</sup> | – | – |  |
-| Far Cry 2 | 29 <sup>j</sup> | – | – |  |
-| Far Cry 3 | 29 <sup>j</sup> | Timeout* <sup>j</sup> | Timeout* <sup>j</sup> | 2x hit 480 s sweep cap while running cleanly (0 GPU faults); 3x hit 480 s sweep cap while running cleanly (0 GPU faults) |
+| Doom 3: BFG Edition | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
+| F.E.A.R. | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Fable II | 30 <sup>j</sup> | 29 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Fable III | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Fallout: New Vegas | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Far Cry 2 | 29 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Far Cry 3 | 29 <sup>j</sup> | 24 <sup>j</sup> | 24 <sup>j</sup> |  |
 | Fight Night Round 4 | 60 <sup>j</sup> | – | – |  |
-| Final Fantasy XIII | Timeout* <sup>j</sup> | – | – | 1x hit 480 s sweep cap while running cleanly (0 GPU faults) |
+| Final Fantasy XIII | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Forza Horizon | 30 <sup>j</sup> | 30* <sup>j</sup> | 30* <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
 | Forza Horizon 2 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Forza Motorsport 3 | 60 <sup>j</sup> | – | – |  |
@@ -874,37 +898,51 @@ Intel Macs use the `x86_64` JIT and discrete AMD Metal drivers, so compatibility
 | Gears of War | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Gears of War 2 | 30 <sup>j</sup> | 30* <sup>j</sup> | 30* <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
 | Gears of War 3 | 30 <sup>j</sup> | 30* <sup>j</sup> | 30* <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
-| Gears of War: Judgment | 30 <sup>j</sup> | – | – |  |
+| Gears of War: Judgment | 30 <sup>j</sup> | – | – | 2x/3x reached 30 fps with 0 GPU faults before guest stopped presenting prior to measurement |
+| Ghost Recon Advanced Warfighter | 60 <sup>j</sup> | – | – |  |
 | Grand Theft Auto IV | 56 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
 | Grand Theft Auto V | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> | Fixed AMD GFX10 `SIGBUS` at 1x/2x via vertex-shader rectangle-list expansion (`545408A7.config.toml`) |
 | Halo 3 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
-| Halo 3: ODST | 30 <sup>j</sup> | – | – |  |
+| Halo 3: ODST | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Halo 4 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Halo: Reach | 30* <sup>j</sup> | 30* <sup>j</sup> | 30* <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Juiced 2: Hot Import Nights | 75 <sup>j</sup> | 75 <sup>j</sup> | 74 <sup>j</sup> | Doesn't cap its own frame rate |
 | Just Cause 2 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| L.A. Noire | 30* <sup>j</sup> | 28 <sup>j</sup> | 28 <sup>j</sup> | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
 | LEGO Batman: The Videogame | 60 <sup>j</sup> | – | – |  |
 | LEGO Marvel Super Heroes | 30 <sup>j</sup> | – | – |  |
-| LEGO Star Wars II | 60 <sup>j</sup> | – | – |  |
+| LEGO Marvel's Avengers | 30* <sup>j</sup> | – | – | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| LEGO Pirates of the Caribbean | 30 <sup>j</sup> | – | – |  |
+| LEGO Star Wars II | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
 | Mafia II | 116 <sup>j</sup> | 109 <sup>j</sup> | 82 <sup>j</sup> |  |
-| Mass Effect | 30 <sup>j</sup> | – | – |  |
+| Mass Effect | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Mass Effect 3 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Max Payne 3 | 33 <sup>j</sup> | – | – |  |
+| Metal Gear Solid V: The Phantom Pain | 58 <sup>j</sup> | – | – |  |
 | Mirror's Edge | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Need for Speed: Most Wanted | 56 <sup>j</sup> | – | – |  |
-| Need for Speed: The Run | Timeout* <sup>j</sup> | – | – | 1x hit 480 s sweep cap while running cleanly (0 GPU faults) |
+| Need for Speed: The Run | † <sup>j</sup> | – | – | Hit AMD Metal GPU faults during gameplay load (17,730 faults, ~7 fps) |
 | Portal 2 | 30 <sup>j</sup> | – | – |  |
+| Prince of Persia: The Forgotten Sands | 30 <sup>j</sup> | – | – |  |
 | Project Gotham Racing 3 | 30 <sup>j</sup> | – | – |  |
 | Quake Arena Arcade | 60 <sup>j</sup> | – | – |  |
+| Rage | 60 <sup>j</sup> | – | – |  |
 | Rayman Legends | 60 <sup>j</sup> | – | – |  |
 | Red Dead Redemption | 29 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Resident Evil 5 | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Ridge Racer Unbounded | 30 <sup>j</sup> | – | – |  |
 | Rise of the Tomb Raider | 12 <sup>j</sup> | – | – | Heavy discrete-GPU lazy-publish readback churn (~12 fps in gameplay, ~16–20 fps with eager readback; 0 GPU faults) |
 | Saints Row | 30 <sup>j</sup> | – | – |  |
 | Saints Row 2 | 30 <sup>j</sup> | – | – |  |
+| Saints Row IV | 73* <sup>j</sup> | – | – | Doesn't cap its own frame rate; `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
 | Skate 2 | 30 <sup>j</sup> | – | – |  |
 | Sonic Generations | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
+| Tales of Vesperia | 30 <sup>j</sup> | – | – |  |
 | Tekken Tag Tournament 2 | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
-| The Elder Scrolls IV: Oblivion | 30 <sup>j</sup> | – | – |  |
+| The Elder Scrolls IV: Oblivion | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | The Elder Scrolls V: Skyrim | 30 <sup>j</sup> | 30 <sup>j</sup> | 30 <sup>j</sup> |  |
 | Ultra Street Fighter IV | 60 <sup>j</sup> | 60 <sup>j</sup> | 60 <sup>j</sup> |  |
+| Viva Piñata | 30 <sup>j</sup> | – | – |  |
 
 ## Games that don't work yet
 

@@ -100,37 +100,78 @@ The internal resolution scale (Graphics > Resolution scale) renders the game at 
 
 ## Intel Mac (Mac Pro 2019, x86_64 + AMD RX 6900 XT) — macXenos 1.3
 
-Measured December 18, 2026 on a 2019 Mac Pro (16-core Xeon W-3245M, AMD Radeon RX 6900 XT, 192 GB RAM) with macXenos 1.3 (`release/1.3 642f09fdf`).
+Measured December 18–19, 2026 on a 2019 Mac Pro (16-core Xeon W-3245M, AMD Radeon RX 6900 XT, 192 GB RAM) with macXenos 1.3 (`release/1.3` `642f09fdf` and final `1.3` tag `12e1092dd`): 71 flagship titles at 1x, 2x (1440p), and 3x (4K).
 
 | Game | 1x | 2x | 3x | Notes |
 | --- | ---: | ---: | ---: | --- |
-| Grand Theft Auto IV | 56 | 60 | 60 |  |
-| Grand Theft Auto V | 30 | 30 | 30 | Fixed AMD GFX10 crash via `545408A7.config.toml` |
-| Gears of War | 30 | 30 | 30 |  |
-| Gears of War 2 | 30 | 30* | 30* | `*` menu/intro reading (0 GPU faults) |
-| Gears of War 3 | 30 | 30* | 30* | `*` menu/intro reading (0 GPU faults) |
-| Mafia II | 116 | 109 | 82 |  |
-| Red Dead Redemption | 29 | 30 | 30 |  |
-| Forza Motorsport 4 | 60 | 60 | 60 |  |
-| Forza Horizon | 30 | 30* | 30* | `*` menu/intro reading (0 GPU faults) |
-| Forza Horizon 2 | 30 | 30 | 30 |  |
-| Halo 3 | 30 | 30 | 30 |  |
-| Halo: Reach | 30* | 30* | 30* | `*` menu/intro reading (0 GPU faults) |
-| Halo 4 | 30 | 30 | 30 |  |
+| 50 Cent: Blood on the Sand | 125 | 122 | 81 | Doesn't cap its own frame rate |
+| Alan Wake | 30 | 30 | 30 |  |
+| Assassin's Creed | 30 | 30 | 30 |  |
+| Assassin's Creed II | 30 | 30 | 30 |  |
+| Assassin's Creed III | 60 | 60 | 50 |  |
 | Batman: Arkham Asylum | 30 | 30 | 30 |  |
 | Batman: Arkham Origins | 30 | 30 | 30 |  |
-| Far Cry 3 | 29 | Timeout* | Timeout* | Hit 480 s sweep cap during intro (0 GPU faults) |
-| Fable II | Timeout* | Timeout* | Timeout* | Hit 480 s sweep cap during intro (0 GPU faults) |
-| Just Cause 2 | 30 | 30 | 30 |  |
-| Ultra Street Fighter IV | 60 | 60 | 60 |  |
+| Battlefield 3 | † | † | † | Hit AMD Metal GPU timeout fault during gameplay load (guest stopped presenting) |
+| Bayonetta | 60 | 60 | 60 |  |
+| BioShock | 30 | 30 | 30 |  |
+| BioShock 2 | 30 | 30 | 30 |  |
+| Blood Bowl | 86 | 94 | 86 | Doesn't cap its own frame rate |
+| Blur | 30 | 30 | 30 |  |
+| Bully: Scholarship Edition | 60 | 60 | 55 |  |
 | Burnout Paradise | 30 | 50 | 36 |  |
-| Sonic Generations | 30 | 30 | 30 |  |
-| Resident Evil 5 | 30 | 30 | 30 |  |
-| Dark Souls | 30* | 30* | 30* | `*` menu/intro reading (0 GPU faults) |
-| The Elder Scrolls V: Skyrim | 30 | 30 | 30 |  |
-| Crysis 2 | 31 | 31 | 31 | Fixed 3x AMD watchdog timeout via >=3x resolve splits |
+| Call of Duty 2 | 60 | 60 | 60 |  |
+| Call of Duty 4: Modern Warfare | 45 | 60 | 60 |  |
+| Call of Duty: Black Ops | 60 | 57 | 59 |  |
+| Call of Duty: Black Ops II | 60 | 60 | 60 |  |
+| Call of Duty: Modern Warfare 2 | 44 | 40 | 44 |  |
+| Call of Duty: Modern Warfare 3 | 53 | 53 | 57 |  |
+| Crysis 2 | 31 | 31 | 31 | 1x, 2x, and 3x clean (0 faults after >=3x discrete resolve-split fix) |
+| Crysis 3 | 31 | 31 | 31 |  |
+| Dante's Inferno | 60 | 60 | 60 |  |
+| Dark Souls | 30* | 30* | 30* | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Dark Souls II | 60 | 60 | 60 |  |
+| Darkest of Days | 70 | 142 | 81 | Doesn't cap its own frame rate |
+| Darksiders | 117 | 100 | 76 | Doesn't cap its own frame rate |
+| Dead Rising | 30* | 30 | 30 | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
 | Dead Space | 30 | 30 | 30 |  |
-| Tekken Tag Tournament 2 | 60 | 60 | 60 |  |
-| Devil May Cry 4 | 60* | 30 | 30 | `*` menu/intro reading (0 GPU faults) |
+| Dead Space 2 | 30 | 30 | 30 |  |
+| Dead to Rights: Retribution | 30* | 30* | 30* | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Deus Ex: Human Revolution | 30 | 30* | 30* | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Devil May Cry 4 | 60* | 30 | 30 | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Diablo III | 60 | 60 | 60 |  |
+| Dishonored | 30 | 30* | 30* | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Doom 3: BFG Edition | 60 | 60 | 60 |  |
+| F.E.A.R. | 30 | 30 | 30 |  |
+| Fable II | 30 | 29 | 30 |  |
+| Fable III | 30 | 30 | 30 |  |
+| Fallout: New Vegas | 30 | 30 | 30 |  |
+| Far Cry 2 | 29 | 30 | 30 |  |
+| Far Cry 3 | 29 | 24 | 24 |  |
+| Final Fantasy XIII | 30 | 30 | 30 |  |
+| Forza Horizon | 30 | 30* | 30* | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Forza Horizon 2 | 30 | 30 | 30 |  |
+| Forza Motorsport 4 | 60 | 60 | 60 |  |
+| Gears of War | 30 | 30 | 30 |  |
+| Gears of War 2 | 30 | 30* | 30* | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Gears of War 3 | 30 | 30* | 30* | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Grand Theft Auto IV | 56 | 60 | 60 |  |
+| Grand Theft Auto V | 30 | 30 | 30 | Fixed AMD GFX10 `SIGBUS` at 1x/2x via vertex-shader rectangle-list expansion (`545408A7.config.toml`) |
+| Halo 3 | 30 | 30 | 30 |  |
+| Halo 3: ODST | 30 | 30 | 30 |  |
+| Halo 4 | 30 | 30 | 30 |  |
+| Halo: Reach | 30* | 30* | 30* | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| Juiced 2: Hot Import Nights | 75 | 75 | 74 | Doesn't cap its own frame rate |
+| Just Cause 2 | 30 | 30 | 30 |  |
+| L.A. Noire | 30* | 28 | 28 | `*` scripted route did not reach draw floor before measurement (menu/intro reading, 0 GPU faults) |
+| LEGO Star Wars II | 60 | 60 | 60 |  |
+| Mafia II | 116 | 109 | 82 |  |
+| Mass Effect | 30 | 30 | 30 |  |
+| Mass Effect 3 | 30 | 30 | 30 |  |
 | Mirror's Edge | 30 | 30 | 30 |  |
-| Dishonored | 30 | 30* | 30* | `*` menu/intro reading (0 GPU faults) |
+| Red Dead Redemption | 29 | 30 | 30 |  |
+| Resident Evil 5 | 30 | 30 | 30 |  |
+| Sonic Generations | 30 | 30 | 30 |  |
+| Tekken Tag Tournament 2 | 60 | 60 | 60 |  |
+| The Elder Scrolls IV: Oblivion | 30 | 30 | 30 |  |
+| The Elder Scrolls V: Skyrim | 30 | 30 | 30 |  |
+| Ultra Street Fighter IV | 60 | 60 | 60 |  |
