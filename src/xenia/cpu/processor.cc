@@ -186,20 +186,22 @@ void Processor::RemoveModule(const std::string_view name) {
   auto global_lock = global_critical_region_.Acquire();
 
   auto itr =
-      std::find_if(modules_.cbegin(), modules_.cend(),
+      std::find_if(modules_.begin(), modules_.end(),
                    [name](std::unique_ptr<xe::cpu::Module> const& module) {
                      return module->name() == name;
                    });
 
-  if (itr != modules_.cend()) {
+  if (itr != modules_.end()) {
     const std::vector<uint32_t> addressed_functions =
         (*itr)->GetAddressedFunctions();
-
-    modules_.erase(itr);
 
     for (const uint32_t entry : addressed_functions) {
       RemoveFunctionByAddress(entry);
     }
+
+    auto removed = std::move(*itr);
+    modules_.erase(itr);
+    retired_modules_.push_back(std::move(removed));
   }
 }
 

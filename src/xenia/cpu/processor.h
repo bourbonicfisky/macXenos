@@ -299,6 +299,10 @@ class Processor {
   xe::global_critical_region global_critical_region_;
   ExecutionState execution_state_ = ExecutionState::kPaused;
   std::vector<std::unique_ptr<Module>> modules_;
+  // Unloaded modules kept alive until Processor teardown so concurrent threads
+  // holding Function*/Module* pointers obtained just before RemoveModule do not
+  // hit a use-after-free.
+  std::vector<std::unique_ptr<Module>> retired_modules_;
   Module* builtin_module_ = nullptr;
 
   std::atomic<CodeFaultHook> code_fault_hook_{nullptr};
