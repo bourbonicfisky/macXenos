@@ -43,16 +43,18 @@ const STATES = {
   "all-games-alpha": ["#all-games", "x"],
   "game-folders": ["#game-folders"],
   "game-folders-armed": ["#game-folders", "ArrowDown", "a"],
-  // The first-run offer: the mock's state with the question unanswered.
-  "sound-offer": [
+  // The unified first-launch setup modal: all three pending questions in one box.
+  "first-launch-offer": [
     "#home",
     `eval:import("/src/mock.ts").then(({ mockState }) => {
       const state = mockState();
       state.dashSounds.asked = false;
+      state.updater.asked = false;
+      state.localNetwork.asked = false;
       window.__xeniaReceive(JSON.stringify(state));
     })`
   ],
-  // The first-launch update question, its second choice focused.
+  // Single-item upgrade prompt when only one question remains unanswered.
   "update-offer": [
     "#home",
     `eval:import("/src/mock.ts").then(({ mockState }) => {
@@ -60,7 +62,8 @@ const STATES = {
       state.updater.asked = false;
       window.__xeniaReceive(JSON.stringify(state));
     })`,
-    "ArrowDown"
+    "ArrowUp",
+    "ArrowRight"
   ]
 };
 

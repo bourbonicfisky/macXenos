@@ -48,6 +48,66 @@
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
+.offer--setup {
+  font-size: clamp(0.88rem, 2dvh, 1.08rem);
+}
+
+.offer-section {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  outline: none;
+}
+
+.offer-section[data-focused] {
+  border-color: rgba(185, 236, 133, 0.65);
+  background: rgba(108, 194, 58, 0.09);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.offer-section-title {
+  font-size: 1.02em;
+  font-weight: 600;
+  color: #fff;
+}
+
+.offer-section-detail {
+  font-size: 0.88em;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.offer-choice {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.02) 100%);
+  color: rgba(255, 255, 255, 0.82);
+  font: inherit;
+  font-size: 0.88em;
+  font-weight: 600;
+  outline: none;
+}
+
+.offer-choice[data-selected] {
+  border-color: #b9ec85;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, transparent 55%),
+    linear-gradient(180deg, #62b633 0%, #377e16 100%);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 0 12px rgba(120, 220, 60, 0.32);
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.offer-tag {
+  padding: 0.06em 0.48em;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.22);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 0.7em;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
 @keyframes offer-fade {
   from {
     opacity: 0;

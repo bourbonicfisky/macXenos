@@ -7,9 +7,7 @@ import { useLanguage } from "./i18n";
 import { BladeDeck } from "./ui/blade-deck";
 import { DashboardField } from "./ui/dashboard-field";
 import { startGamepad } from "./ui/gamepad";
-import { SoundOffer } from "./ui/sound-offer";
-import { UpdateOffer } from "./ui/update-offer";
-import { LocalNetworkOffer } from "./ui/local-network-offer";
+import { FirstLaunchOffer } from "./ui/first-launch-offer";
 
 function App() {
   const state = useNative();
@@ -22,9 +20,7 @@ function App() {
     <>
       <DashboardField />
       <BladeDeck blades={blades} />
-      <SoundOffer />
-      <UpdateOffer />
-      <LocalNetworkOffer />
+      <FirstLaunchOffer />
     </>
   );
 }
