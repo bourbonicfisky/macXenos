@@ -3499,11 +3499,10 @@ void MetalRenderTargetCache::PerformResolveClear(
   }
 }
 
-void* MetalRenderTargetCache::EnsureResolveSnapshot(uint32_t dest_base,
-                                                    uint32_t width,
-                                                    uint32_t height,
-                                                    uint64_t pixel_format,
-                                                    bool full_overwrite) {
+void* MetalRenderTargetCache::EnsureResolveSnapshot(
+    uint32_t dest_base, uint32_t width, uint32_t height, uint64_t pixel_format,
+    bool full_overwrite, uint32_t observed_max_fetch_height,
+    const std::function<bool(uint32_t)>& strip_base_was_fetched) {
   // Some Xenos resolve destinations (for example 4:4:4:4) have no compatible
   // Metal render-target container in the snapshot bridge. Canonical writeback
   // still packs them exactly into guest RAM; fail closed here instead of
@@ -3529,6 +3528,29 @@ void* MetalRenderTargetCache::EnsureResolveSnapshot(uint32_t dest_base,
   const uint64_t key =
       (uint64_t(dest_base) << 1) |
       (pixel_format == uint64_t(MTLPixelFormatR32Float) ? 1 : 0);
+  // Promote a pending strip-continuation candidate once fetch evidence proves
+  // the parent base is sampled taller than its own resolve height and the
+  // candidate strip base is not sampled independently.
+  auto cand = snapshot_strip_candidates_.find(key);
+  if (cand != snapshot_strip_candidates_.end()) {
+    if (strip_base_was_fetched &&
+        strip_base_was_fetched(cand->second.strip_base)) {
+      snapshot_strip_candidates_.erase(cand);
+    } else if (cand->second.width == width &&
+               cand->second.full_height > height &&
+               observed_max_fetch_height > height) {
+      auto& strips = snapshot_strip_heights_[key];
+      if (strips.first != width || strips.second < cand->second.full_height) {
+        strips = {width, cand->second.full_height};
+        XELOGI(
+            "MetalResolve: strip {:08X} continues {:08X} ({}x{}, fetched {} "
+            "rows); allocating {} rows",
+            cand->second.strip_base, dest_base, width, height,
+            observed_max_fetch_height, cand->second.full_height);
+      }
+      snapshot_strip_candidates_.erase(cand);
+    }
+  }
   // Other widths: the height later strips were seen to continue to.
   auto strips = snapshot_strip_heights_.find(key);
   if (strips != snapshot_strip_heights_.end() &&
@@ -3563,10 +3585,21 @@ uint32_t SnapshotGuestBytesPerTexel(uint64_t pixel_format) {
 }  // namespace
 
 void MetalRenderTargetCache::NoteSnapshotStripContinuation(
-    uint32_t dest_base, uint32_t width, uint32_t height,
-    uint64_t pixel_format) {
+    uint32_t dest_base, uint32_t width, uint32_t height, uint64_t pixel_format,
+    bool dest_fetched_directly,
+    const std::function<uint32_t(uint32_t)>& parent_max_fetch_height) {
+  // A destination that shaders fetch directly as its own texture (e.g.
+  // Jeremy McGrath's Offroad's adjacent 1024x1024 shadow cascades at
+  // 1E0FD000 and 1E4FD000) must not be absorbed into a preceding snapshot.
+  if (dest_fetched_directly) {
+    return;
+  }
   const uint64_t format_bit =
       pixel_format == uint64_t(MTLPixelFormatR32Float) ? 1 : 0;
+  bool have_unfetched_candidate = false;
+  uint64_t best_cand_key = 0;
+  uint32_t best_cand_base = 0;
+  uint32_t best_cand_full_height = 0;
   for (const auto& pair : resolve_snapshots_) {
     const Snapshot& snap = pair.second;
     if ((pair.first & (kAssemblySnapshotKeyFlag | kRawDepthSnapshotKeyFlag)) ||
@@ -3592,7 +3625,31 @@ void MetalRenderTargetCache::NoteSnapshotStripContinuation(
     }
     const uint32_t full_height = uint32_t(row) + height;
     if (full_height > 2048) {
-      return;
+      continue;
+    }
+    if (parent_max_fetch_height) {
+      const uint32_t fetched_height = parent_max_fetch_height(snap_base);
+      if (fetched_height > snap.height) {
+        auto& strips = snapshot_strip_heights_[pair.first];
+        if (strips.first != width || strips.second < full_height) {
+          strips = {width, full_height};
+          XELOGI(
+              "MetalResolve: strip {:08X} {}x{} continues the {}x{} snapshot "
+              "at {:08X} (fetched {} rows); its next resolve allocates {} rows",
+              dest_base, width, height, snap.width, snap.height, snap_base,
+              fetched_height, full_height);
+        }
+        snapshot_strip_candidates_.erase(pair.first);
+        return;
+      }
+      if (fetched_height == 0 &&
+          (!have_unfetched_candidate || snap_base < best_cand_base)) {
+        have_unfetched_candidate = true;
+        best_cand_key = pair.first;
+        best_cand_base = snap_base;
+        best_cand_full_height = full_height;
+      }
+      continue;
     }
     auto& strips = snapshot_strip_heights_[pair.first];
     if (strips.first != width || strips.second < full_height) {
@@ -3604,6 +3661,12 @@ void MetalRenderTargetCache::NoteSnapshotStripContinuation(
           full_height);
     }
     return;
+  }
+  if (have_unfetched_candidate) {
+    auto& cand = snapshot_strip_candidates_[best_cand_key];
+    if (cand.width != width || cand.full_height < best_cand_full_height) {
+      cand = {width, best_cand_full_height, dest_base};
+    }
   }
 }
 
@@ -5142,6 +5205,8 @@ uint32_t MetalRenderTargetCache::ReleaseAllResolveSnapshots() {
   }
   resolve_snapshots_.clear();
   snapshot_key_by_texture_.clear();
+  snapshot_strip_heights_.clear();
+  snapshot_strip_candidates_.clear();
   return released;
 }
 

@@ -3002,7 +3002,7 @@ inline float xe_direct_depth_sample_1x(depth2d<float, access::read> dtex,
   if (p.surface.is_depth == 2u) {
     return xe_f20e4_to_f32(xe_f32_to_f20e4(d * 2.0));
   }
-  return round(saturate(d) * 16777215.0) * (1.0 / 16777215.0);
+  return xe_unorm24_to_f32(xe_f32_to_unorm24(d));
 }
 inline float xe_direct_depth_sample_ms(depth2d_ms<float, access::read> dtex,
                                        constant CanonicalResolveParams& p,
@@ -3014,7 +3014,7 @@ inline float xe_direct_depth_sample_ms(depth2d_ms<float, access::read> dtex,
   if (p.surface.is_depth == 2u) {
     return xe_f20e4_to_f32(xe_f32_to_f20e4(d * 2.0));
   }
-  return round(saturate(d) * 16777215.0) * (1.0 / 16777215.0);
+  return xe_unorm24_to_f32(xe_f32_to_unorm24(d));
 }
 inline uint xe_direct_depth_word_1x(depth2d<float, access::read> dtex,
                                     texture2d<uint, access::read> stex,
@@ -3555,7 +3555,7 @@ fragment float4 resolve_direct_depth_fast_1x_fs(
   if (p.surface.is_depth == 2u) {
     out_d = xe_f20e4_to_f32(xe_f32_to_f20e4(d * 2.0));
   } else {
-    out_d = round(saturate(d) * 16777215.0) * (1.0 / 16777215.0);
+    out_d = xe_unorm24_to_f32(xe_f32_to_unorm24(d));
   }
   return float4(out_d, 0.0, 0.0, 0.0);
 }

@@ -548,9 +548,11 @@ class MetalRenderTargetCache final : public RenderTargetCache {
 
   // --- RT-as-texture snapshot bridge (kept from bring-up; stage 3 replaces
   // it with direct guest-memory resolves) ---
-  void* EnsureResolveSnapshot(uint32_t dest_base, uint32_t width,
-                              uint32_t height, uint64_t pixel_format,
-                              bool full_overwrite = false);
+  void* EnsureResolveSnapshot(
+      uint32_t dest_base, uint32_t width, uint32_t height,
+      uint64_t pixel_format, bool full_overwrite = false,
+      uint32_t observed_max_fetch_height = 0,
+      const std::function<bool(uint32_t)>& strip_base_was_fetched = nullptr);
   // Draw resolution scaling: the snapshot assembling the columns of a
   // destination wider than its resolves (SF4 resolves a 1280-pitch scene as
   // 544-wide columns at adjusted bases), keyed apart from the per-resolve
@@ -593,8 +595,11 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // Remembers the combined height so the parent's next resolve allocates it
   // and later strips land inside; EnsureResolveSnapshot only assumes the full
   // 720 rows for 1280-wide scenes.
-  void NoteSnapshotStripContinuation(uint32_t dest_base, uint32_t width,
-                                     uint32_t height, uint64_t pixel_format);
+  void NoteSnapshotStripContinuation(
+      uint32_t dest_base, uint32_t width, uint32_t height,
+      uint64_t pixel_format, bool dest_fetched_directly = false,
+      const std::function<uint32_t(uint32_t)>& parent_max_fetch_height =
+          nullptr);
   // The R32F (depth) snapshot, `pitch` texels wide, that holds a
   // width x height piece whose base is a 32x32 tile of that 32bpp surface:
   // returns it and the tile's texel position, or nullptr.
@@ -1737,9 +1742,20 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // swizzle-state updates inside ResolveCanonicalToSnapshot.
   std::unordered_map<void*, uint64_t> snapshot_key_by_texture_;
   void* EnsureSnapshotBgraView(Snapshot& slot);
-  // NoteSnapshotStripContinuation: snapshot key -> {width, full height}.
+  // NoteSnapshotStripContinuation: confirmed snapshot key -> {width, full height}.
   std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>>
       snapshot_strip_heights_;
+  // Unconfirmed strip-continuation candidates observed before the parent base
+  // has been fetched; promoted in EnsureResolveSnapshot only once fetch
+  // evidence proves the parent is sampled taller than its own resolve height
+  // and the strip base is not sampled independently.
+  struct SnapshotStripCandidate {
+    uint32_t width = 0;
+    uint32_t full_height = 0;
+    uint32_t strip_base = 0;
+  };
+  std::unordered_map<uint64_t, SnapshotStripCandidate>
+      snapshot_strip_candidates_;
   static constexpr uint64_t kAssemblySnapshotKeyFlag = uint64_t(1) << 40;
   static constexpr uint64_t kRawDepthSnapshotKeyFlag = uint64_t(1) << 41;
   // The snapshot texture at `snap_key`, created or replaced (exact-size reuse,

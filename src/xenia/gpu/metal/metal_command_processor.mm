@@ -4527,6 +4527,15 @@ void MetalCommandProcessor::PrepareDeferredWritebacksForOverwrite(
       }
     }
   }
+  auto snapshot_storage_root = [](void* tex_ptr) -> void* {
+    if (!tex_ptr) {
+      return nullptr;
+    }
+    id<MTLTexture> tex = (__bridge id<MTLTexture>)tex_ptr;
+    id<MTLTexture> parent = tex.parentTexture;
+    return (__bridge void*)(parent ? parent : tex);
+  };
+  void* const snapshot_root = snapshot_storage_root(snapshot);
   static const bool s_exact_retire = metal::ParseMetalEnvironmentFlag(
       std::getenv("XE_METAL_LAZY_WB_EXACT_RETIRE"), true);
   std::vector<uint64_t> retired_seqs;
@@ -4599,7 +4608,7 @@ void MetalCommandProcessor::PrepareDeferredWritebacksForOverwrite(
       continue;
     }
     const bool same_snap_overlap =
-        snapshot && d.snapshot == snapshot &&
+        snapshot_root && snapshot_storage_root(d.snapshot) == snapshot_root &&
         !(strip_x_offset + width <= d.strip_x_offset ||
           strip_x_offset >= d.strip_x_offset + d.width ||
           strip_y_offset + height <= d.strip_y_offset ||
@@ -4845,10 +4854,20 @@ void MetalCommandProcessor::MaterializeDeferredWritebacksForSnapshot(
       materializing_deferred_writebacks_) {
     return;
   }
+  auto snapshot_storage_root = [](void* tex_ptr) -> void* {
+    if (!tex_ptr) {
+      return nullptr;
+    }
+    id<MTLTexture> tex = (__bridge id<MTLTexture>)tex_ptr;
+    id<MTLTexture> parent = tex.parentTexture;
+    return (__bridge void*)(parent ? parent : tex);
+  };
+  void* const snapshot_root = snapshot_storage_root(snapshot);
   std::vector<DeferredSnapshotWriteback> to_mat;
   std::vector<uint64_t> removed_seqs;
   for (size_t i = 0; i < deferred_writebacks_.size();) {
-    if (deferred_writebacks_[i].snapshot == snapshot) {
+    if (snapshot_storage_root(deferred_writebacks_[i].snapshot) ==
+        snapshot_root) {
       removed_seqs.push_back(deferred_writebacks_[i].authority_sequence);
       to_mat.push_back(deferred_writebacks_[i]);
       deferred_writebacks_.erase(deferred_writebacks_.begin() + ptrdiff_t(i));
