@@ -973,6 +973,250 @@ TEST_CASE("Direct depth and fused depth resolves match canonical at scale",
   }
 }
 
+TEST_CASE("Direct kD24S8 depth resolves match canonical bit-for-bit in [0.75, 1.0]",
+          "[l1][metal][draw_resolution_scale][direct_depth][unorm24]") {
+  // Regression test for 02e2ecd9d: multiplying round(d * 16777215.0) by
+  // float32(1.0 / 16777215.0) (= 0x33800001) biased 100% of depth values in
+  // [0.75, 1.0) upward by +1 ULP (and clamped 0xFFFFFE to 1.0), breaking
+  // LessEqual depth-tested composite passes in Madden NFL 13/15/16/17/25 and
+  // NCAA Football 14.
+  for (uint32_t scale : {1u, 2u}) {
+    ScaledMsl msl;
+    REQUIRE(msl.Init(scale, scale));
+    const uint32_t gw = 16, gh = 8;
+    const uint32_t hw = gw * scale, hh = gh * scale;
+    const uint32_t edram_words = 80 * 16 * scale * scale;
+
+    MTLTextureDescriptor* dd = [MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
+                                     width:hw
+                                    height:hh
+                                 mipmapped:NO];
+    dd.storageMode = MTLStorageModePrivate;
+    dd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead |
+               MTLTextureUsagePixelFormatView;
+    id<MTLTexture> depth_tex = [msl.device newTextureWithDescriptor:dd];
+    REQUIRE(depth_tex != nil);
+    id<MTLTexture> stencil_view =
+        [depth_tex newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
+    REQUIRE(stencil_view != nil);
+
+    // Populate canonical EDRAM with kD24S8 words spanning [0, 1], heavily
+    // exercising [0.75, 1.0] (0xC00000..0xFFFFFF including 0xFFFFFE).
+    static constexpr uint32_t kEdgeD24[] = {
+        0x000000u, 0x000001u, 0x7FFFFFu, 0x800000u,
+        0xBFFFFFu, 0xC00000u, 0xC00001u, 0xE00000u,
+        0xF80000u, 0xFFFFFDu, 0xFFFFFEu, 0xFFFFFFu,
+    };
+    std::vector<uint32_t> init_edram(edram_words, 0u);
+    for (uint32_t y = 0; y < hh; ++y) {
+      for (uint32_t x = 0; x < hw; ++x) {
+        uint32_t i = y * hw + x;
+        uint32_t d24 =
+            i < std::size(kEdgeD24)
+                ? kEdgeD24[i]
+                : (0xC00000u + ((i * 32749u) & 0x3FFFFFu));
+        uint32_t sten = (i * 29u + 7u) & 0xFFu;
+        uint32_t off = ScaledEdramOffsetBytes(x, y, 0, 1, 0, true, 0, 0, scale,
+                                              scale) /
+                       4u;
+        init_edram[off] = (d24 << 8u) | sten;
+      }
+    }
+    id<MTLBuffer> canonical =
+        [msl.device newBufferWithBytes:init_edram.data()
+                                length:init_edram.size() * 4u
+                               options:MTLResourceStorageModeShared];
+
+    MTLRenderPipelineDescriptor* rpd =
+        [[MTLRenderPipelineDescriptor alloc] init];
+    rpd.vertexFunction = [msl.library newFunctionWithName:@"xe_depth_vs"];
+    rpd.fragmentFunction =
+        [msl.library newFunctionWithName:@"materialize_depth_sten_ms_range_fs"];
+    rpd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    rpd.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    rpd.rasterSampleCount = 1;
+    NSError* rpe = nil;
+    id<MTLRenderPipelineState> mat_pso =
+        [msl.device newRenderPipelineStateWithDescriptor:rpd error:&rpe];
+    REQUIRE(mat_pso != nil);
+
+    MTLDepthStencilDescriptor* dsd = [[MTLDepthStencilDescriptor alloc] init];
+    dsd.depthCompareFunction = MTLCompareFunctionAlways;
+    dsd.depthWriteEnabled = YES;
+    MTLStencilDescriptor* sd_s = [[MTLStencilDescriptor alloc] init];
+    sd_s.stencilCompareFunction = MTLCompareFunctionAlways;
+    sd_s.depthStencilPassOperation = MTLStencilOperationReplace;
+    sd_s.writeMask = 0xFF;
+    dsd.frontFaceStencil = sd_s;
+    dsd.backFaceStencil = sd_s;
+    id<MTLDepthStencilState> dss =
+        [msl.device newDepthStencilStateWithDescriptor:dsd];
+
+    {
+      MTLRenderPassDescriptor* rp =
+          [MTLRenderPassDescriptor renderPassDescriptor];
+      rp.depthAttachment.texture = depth_tex;
+      rp.depthAttachment.loadAction = MTLLoadActionDontCare;
+      rp.depthAttachment.storeAction = MTLStoreActionStore;
+      rp.stencilAttachment.texture = depth_tex;
+      rp.stencilAttachment.loadAction = MTLLoadActionDontCare;
+      rp.stencilAttachment.storeAction = MTLStoreActionStore;
+      id<MTLCommandBuffer> cb0 = [msl.queue commandBuffer];
+      id<MTLRenderCommandEncoder> renc =
+          [cb0 renderCommandEncoderWithDescriptor:rp];
+      uint32_t sp[6] = {0, 1, 0, 1, 0, edram_words};  // is_depth = 1 (kD24S8)
+      uint32_t rng[2] = {0, 2048};
+      uint32_t hl = 0;
+      id<MTLBuffer> dummy_lane =
+          [msl.device newBufferWithLength:16
+                                  options:MTLResourceStorageModeShared];
+      [renc setRenderPipelineState:mat_pso];
+      [renc setDepthStencilState:dss];
+      [renc setFragmentBuffer:canonical offset:0 atIndex:0];
+      [renc setFragmentBytes:sp length:sizeof(sp) atIndex:1];
+      [renc setFragmentBytes:rng length:sizeof(rng) atIndex:2];
+      [renc setFragmentBytes:&hl length:sizeof(hl) atIndex:3];
+      [renc setFragmentBuffer:dummy_lane offset:0 atIndex:4];
+      [renc drawPrimitives:MTLPrimitiveTypeTriangle
+               vertexStart:0
+               vertexCount:3];
+      [renc endEncoding];
+      [cb0 commit];
+      [cb0 waitUntilCompleted];
+      REQUIRE(cb0.error == nil);
+    }
+
+    auto make_snap_cs = [&]() {
+      MTLTextureDescriptor* sd = [[MTLTextureDescriptor alloc] init];
+      sd.textureType = MTLTextureType2DArray;
+      sd.pixelFormat = MTLPixelFormatR32Float;
+      sd.width = hw;
+      sd.height = hh;
+      sd.arrayLength = 1;
+      sd.storageMode = MTLStorageModeShared;
+      sd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+      return [msl.device newTextureWithDescriptor:sd];
+    };
+    auto make_snap_fs = [&]() {
+      MTLTextureDescriptor* sd = [MTLTextureDescriptor
+          texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float
+                                       width:hw
+                                      height:hh
+                                   mipmapped:NO];
+      sd.storageMode = MTLStorageModeShared;
+      sd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      return [msl.device newTextureWithDescriptor:sd];
+    };
+    id<MTLTexture> snap_ref = make_snap_cs();
+    id<MTLTexture> snap_dir_cs = make_snap_cs();
+    id<MTLTexture> snap_dir_fs = make_snap_fs();
+    id<MTLTexture> snap_fast_fs = make_snap_fs();
+
+    auto make_fs_pso = [&](NSString* fn) {
+      MTLRenderPipelineDescriptor* d =
+          [[MTLRenderPipelineDescriptor alloc] init];
+      d.vertexFunction = [msl.library newFunctionWithName:@"xe_color_vs"];
+      d.fragmentFunction = [msl.library newFunctionWithName:fn];
+      d.colorAttachments[0].pixelFormat = MTLPixelFormatR32Float;
+      NSError* e = nil;
+      id<MTLRenderPipelineState> pso =
+          [msl.device newRenderPipelineStateWithDescriptor:d error:&e];
+      REQUIRE(pso != nil);
+      return pso;
+    };
+    id<MTLRenderPipelineState> dir_fs_pso =
+        make_fs_pso(@"resolve_direct_depth_fs_1x");
+    id<MTLRenderPipelineState> fast_fs_pso =
+        make_fs_pso(@"resolve_direct_depth_fast_1x_fs");
+
+    uint32_t params[30] = {};
+    params[0] = 0;  // base
+    params[1] = 1;  // pitch
+    params[2] = 0;  // msaa 1x
+    params[3] = 1;  // is_depth = kD24S8 (unorm24)
+    params[4] = 0;
+    params[5] = edram_words;
+    float bias = 1.0f;
+    std::memcpy(&params[13], &bias, 4);
+    params[14] = gw;
+    params[15] = gh;
+    uint32_t origin[2] = {0, 0};
+
+    id<MTLCommandBuffer> cb = [msl.queue commandBuffer];
+    {
+      auto enc = [cb computeCommandEncoder];
+      [enc setComputePipelineState:msl.Pipeline("resolve_canonical_depth_cs")];
+      [enc setBuffer:canonical offset:0 atIndex:0];
+      [enc setBytes:params length:sizeof(params) atIndex:1];
+      [enc setBytes:origin length:sizeof(origin) atIndex:2];
+      [enc setTexture:snap_ref atIndex:0];
+      [enc dispatchThreads:MTLSizeMake(hw, hh, 1)
+          threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+      [enc endEncoding];
+    }
+    {
+      auto enc = [cb computeCommandEncoder];
+      [enc setComputePipelineState:msl.Pipeline("resolve_direct_depth_cs_1x")];
+      [enc setTexture:depth_tex atIndex:1];
+      [enc setBytes:params length:sizeof(params) atIndex:1];
+      [enc setBytes:origin length:sizeof(origin) atIndex:2];
+      [enc setTexture:snap_dir_cs atIndex:0];
+      [enc dispatchThreads:MTLSizeMake(hw, hh, 1)
+          threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+      [enc endEncoding];
+    }
+    auto run_fs = [&](id<MTLRenderPipelineState> pso, id<MTLTexture> dst) {
+      MTLRenderPassDescriptor* rp =
+          [MTLRenderPassDescriptor renderPassDescriptor];
+      rp.colorAttachments[0].texture = dst;
+      rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+      rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+      id<MTLRenderCommandEncoder> renc =
+          [cb renderCommandEncoderWithDescriptor:rp];
+      [renc setRenderPipelineState:pso];
+      [renc setFragmentTexture:depth_tex atIndex:1];
+      [renc setFragmentBytes:params length:sizeof(params) atIndex:1];
+      [renc drawPrimitives:MTLPrimitiveTypeTriangle
+               vertexStart:0
+               vertexCount:3];
+      [renc endEncoding];
+    };
+    run_fs(dir_fs_pso, snap_dir_fs);
+    run_fs(fast_fs_pso, snap_fast_fs);
+    [cb commit];
+    [cb waitUntilCompleted];
+    REQUIRE(cb.error == nil);
+
+    std::vector<uint32_t> s_ref(hw * hh), s_cs(hw * hh), s_fs(hw * hh),
+        s_fast(hw * hh);
+    [snap_ref getBytes:s_ref.data()
+           bytesPerRow:hw * 4
+         bytesPerImage:hw * hh * 4
+            fromRegion:MTLRegionMake2D(0, 0, hw, hh)
+           mipmapLevel:0
+                 slice:0];
+    [snap_dir_cs getBytes:s_cs.data()
+              bytesPerRow:hw * 4
+            bytesPerImage:hw * hh * 4
+               fromRegion:MTLRegionMake2D(0, 0, hw, hh)
+              mipmapLevel:0
+                    slice:0];
+    [snap_dir_fs getBytes:s_fs.data()
+              bytesPerRow:hw * 4
+               fromRegion:MTLRegionMake2D(0, 0, hw, hh)
+              mipmapLevel:0];
+    [snap_fast_fs getBytes:s_fast.data()
+               bytesPerRow:hw * 4
+                fromRegion:MTLRegionMake2D(0, 0, hw, hh)
+               mipmapLevel:0];
+    INFO("scale=" << scale);
+    CHECK(s_cs == s_ref);
+    CHECK(s_fs == s_ref);
+    CHECK(s_fast == s_ref);
+  }
+}
+
 TEST_CASE("Tight materialize pass preserves rows below misaligned work_height",
           "[l1][metal][tight_materialize]") {
   // Unit contract: MTLLoadActionDontCare is only allowed when the pass covers

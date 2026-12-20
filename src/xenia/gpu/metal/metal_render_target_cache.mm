@@ -440,6 +440,8 @@ void MetalRenderTargetCache::Shutdown() {
   }
   resolve_snapshots_.clear();
   snapshot_key_by_texture_.clear();
+  snapshot_strip_heights_.clear();
+  snapshot_strip_candidates_.clear();
   auto release_render_pipeline = [](void*& opaque) {
     if (opaque) {
       id<MTLRenderPipelineState> released =

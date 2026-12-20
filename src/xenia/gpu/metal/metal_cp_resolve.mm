@@ -2053,7 +2053,11 @@ void MetalCommandProcessor::IssueCopyDepth(
     }
     if (!parent_snap) {
       render_target_cache_->NoteSnapshotStripContinuation(
-          resolve_info.copy_dest_base, rw, rh, MTLPixelFormatR32Float);
+          resolve_info.copy_dest_base, rw, rh, MTLPixelFormatR32Float,
+          texture_cache_->WasDepthTargetFetched(resolve_info.copy_dest_base),
+          [this](uint32_t snap_base) {
+            return texture_cache_->GetMaxDepthFetchHeight(snap_base);
+          });
     }
     void* snap = parent_snap;
     bool is_new_snapshot = false;
@@ -2194,7 +2198,11 @@ void MetalCommandProcessor::IssueCopyDepth(
     if (!snap) {
       snap = render_target_cache_->EnsureResolveSnapshot(
           resolve_info.copy_dest_base, rw, rh, MTLPixelFormatR32Float,
-          /*full_overwrite=*/true);
+          /*full_overwrite=*/true,
+          texture_cache_->GetMaxDepthFetchHeight(resolve_info.copy_dest_base),
+          [this](uint32_t strip_base) {
+            return texture_cache_->WasDepthTargetFetched(strip_base);
+          });
       is_new_snapshot = snap != nullptr;
       strip_y_offset = 0;
       if (is_new_snapshot) {
@@ -2341,6 +2349,13 @@ void MetalCommandProcessor::IssueCopyDepth(
                                              /*requires_fetch_swizzle=*/true,
                                              resolve_info.copy_dest_extent_start,
                                              resolve_info.copy_dest_extent_length);
+    } else if (resolved && snap) {
+      // Joined a parent snapshot (vertical strip, narrow piece, or
+      // column/quadrant): retire any stale standalone bridge registered at this
+      // strip's base on an earlier frame so it neither serves frozen depth nor
+      // falsely keeps DepthFetchIsComposite true on the parent.
+      texture_cache_->RetireResolvedTargetAtBase(resolve_info.copy_dest_base,
+                                                 snap);
     }
     DepthResolveWritebackContext wb_ctx;
     wb_ctx.rw = rw;

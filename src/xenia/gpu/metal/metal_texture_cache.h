@@ -169,6 +169,12 @@ class MetalTextureCache {
   // `pitch` is the fetch pitch in texels (0: the width, 32-aligned).
   bool BridgeServes(uint32_t base, uint32_t width, uint32_t height,
                     uint32_t pitch = 0) const;
+  // Observed 2D depth-fetch state for a registered resolved depth target, used
+  // by strip-continuation promotion so adjacent independent depth targets
+  // (e.g. separate shadow cascades) are not falsely merged into one taller
+  // snapshot.
+  bool WasDepthTargetFetched(uint32_t base) const;
+  uint32_t GetMaxDepthFetchHeight(uint32_t base) const;
 
   // Host textures (id<MTLTexture>) referenced since the last ResetActive, to be
   // made resident on the encoder.
@@ -352,6 +358,12 @@ class MetalTextureCache {
   // leave the bridge (and its bindless slot) naming freed memory. Returns
   // whether any bridge named it.
   bool RetireResolvedTargetsNaming(void* texture);
+  // Retires the resolved-target bridge at `base` unless it already names
+  // `unless_texture`. Used when a strip/column resolve joins a parent snapshot
+  // so any stale standalone bridge registered at the strip's base on an earlier
+  // frame neither serves frozen depth nor keeps DepthFetchIsComposite true.
+  void RetireResolvedTargetAtBase(uint32_t base,
+                                  void* unless_texture = nullptr);
   // Post-clear consistency evidence (a clear must return these toward their
   // post-initialization baseline, and leave nothing queued).
   uint32_t cached_texture_count() const { return uint32_t(cache_.size()); }
@@ -832,6 +844,9 @@ class MetalTextureCache {
     mutable uint32_t composite_height = 0;
     mutable uint32_t composite_pitch = 0;
     mutable bool composite = false;
+    // Observed 2D depth fetches against this resolved target base.
+    mutable bool depth_fetched = false;
+    mutable uint32_t max_depth_fetch_height = 0;
   };
   // Keyed by guest resolve destination base (fetch.base_address << 12).
   std::unordered_map<uint32_t, ResolvedTarget> resolved_targets_;

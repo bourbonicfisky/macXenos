@@ -105,6 +105,93 @@ TEST_CASE("A depth snapshot does not bridge a fetch other resolves fill",
   CHECK(cache.BridgeServes(kAtlas, kAtlasSide, kAtlasSide, kAtlasSide));
 }
 
+TEST_CASE(
+    "Depth fetch observation distinguishes independent cascades from stacked "
+    "strips and retires stale joined strip bridges",
+    "[l1][metal][reader][service][strip_continuation]") {
+  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+  Memory* memory = conformance::TestPhysicalMemory();
+  if (!device || !memory) {
+    SUCCEED("no Metal device");
+    return;
+  }
+  id<MTLBuffer> heap = [device newBufferWithLength:16 * 1024
+                                           options:MTLResourceStorageModeShared];
+  REQUIRE(heap != nil);
+  MetalTextureCache cache((__bridge void*)device, memory, nullptr,
+                          (__bridge void*)heap, 64);
+  cache.SetSubmissionProvider([]() { return uint64_t(1); });
+
+  constexpr uint32_t kCascade1 = 0x1E0FD000;
+  constexpr uint32_t kCascade0 = 0x1E4FD000;  // contiguous: +1024*1024*4
+  constexpr uint32_t kSide = 1024;
+  constexpr uint32_t kBytes = kSide * kSide * 4;
+
+  id<MTLTexture> tex_c1 = MakeSnapshot(device, kSide);
+  id<MTLTexture> tex_c0 = MakeSnapshot(device, kSide);
+  REQUIRE(tex_c1 != nil);
+  REQUIRE(tex_c0 != nil);
+
+  cache.RegisterResolvedTarget(kCascade1, (__bridge void*)tex_c1, kSide, kSide,
+                               /*is_depth=*/true,
+                               /*requires_fetch_swizzle=*/true, kCascade1,
+                               kBytes);
+  cache.RegisterResolvedTarget(kCascade0, (__bridge void*)tex_c0, kSide, kSide,
+                               /*is_depth=*/true,
+                               /*requires_fetch_swizzle=*/true, kCascade0,
+                               kBytes);
+
+  CHECK_FALSE(cache.WasDepthTargetFetched(kCascade1));
+  CHECK_FALSE(cache.WasDepthTargetFetched(kCascade0));
+  CHECK(cache.GetMaxDepthFetchHeight(kCascade1) == 0);
+
+  // Independent 1024x1024 fetches (Jeremy McGrath's Offroad): both bases are
+  // fetched directly at their own height, never taller.
+  CHECK(cache.BridgeServes(kCascade1, kSide, kSide, kSide));
+  CHECK(cache.BridgeServes(kCascade0, kSide, kSide, kSide));
+  CHECK(cache.WasDepthTargetFetched(kCascade1));
+  CHECK(cache.WasDepthTargetFetched(kCascade0));
+  CHECK(cache.GetMaxDepthFetchHeight(kCascade1) == kSide);
+  CHECK(cache.GetMaxDepthFetchHeight(kCascade0) == kSide);
+
+  // Stacked composite fetch (MW2 / Burnout Paradise / Ridge Racer Unbounded):
+  // the parent base is fetched taller while the continuation strip base is not.
+  constexpr uint32_t kParent = 0x1F000000;
+  constexpr uint32_t kStrip = 0x1F400000;
+  id<MTLTexture> tex_parent = MakeSnapshot(device, kSide);
+  id<MTLTexture> tex_strip = MakeSnapshot(device, kSide);
+  id<MTLTexture> tex_parent_tall = MakeSnapshot(device, kSide);
+  REQUIRE(tex_parent != nil);
+  REQUIRE(tex_strip != nil);
+  REQUIRE(tex_parent_tall != nil);
+
+  cache.RegisterResolvedTarget(kParent, (__bridge void*)tex_parent, kSide,
+                               kSide, /*is_depth=*/true,
+                               /*requires_fetch_swizzle=*/true, kParent,
+                               kBytes);
+  cache.RegisterResolvedTarget(kStrip, (__bridge void*)tex_strip, kSide, kSide,
+                               /*is_depth=*/true,
+                               /*requires_fetch_swizzle=*/true, kStrip, kBytes);
+
+  // Frame 1 composite fetch sees the separate strip and falls back to RAM,
+  // while recording the 2048-row fetch height on the parent.
+  CHECK_FALSE(cache.BridgeServes(kParent, kSide, kSide * 2, kSide));
+  CHECK(cache.GetMaxDepthFetchHeight(kParent) == kSide * 2);
+  CHECK_FALSE(cache.WasDepthTargetFetched(kStrip));
+
+  // Frame 2: parent grows to tex_parent_tall and strip joins it; retiring the
+  // stale standalone bridge at kStrip removes the blocker while preserving
+  // kParent (which already names tex_parent_tall).
+  cache.RegisterResolvedTarget(kParent, (__bridge void*)tex_parent_tall, kSide,
+                               kSide * 2, /*is_depth=*/true,
+                               /*requires_fetch_swizzle=*/true, kParent,
+                               kBytes);
+  cache.RetireResolvedTargetAtBase(kParent, (__bridge void*)tex_parent_tall);
+  cache.RetireResolvedTargetAtBase(kStrip, (__bridge void*)tex_parent_tall);
+  CHECK(cache.BridgeServes(kParent, kSide, kSide * 2, kSide));
+  CHECK_FALSE(cache.WasDepthTargetFetched(kStrip));
+}
+
 }  // namespace metal
 }  // namespace gpu
 }  // namespace xe

@@ -615,6 +615,19 @@ void MetalTextureCache::RetireAllResolvedTargets() {
   scaled_assemblies_.clear();
 }
 
+void MetalTextureCache::RetireResolvedTargetAtBase(uint32_t base,
+                                                   void* unless_texture) {
+  auto it = resolved_targets_.find(base);
+  if (it == resolved_targets_.end() ||
+      (unless_texture && it->second.texture == unless_texture)) {
+    return;
+  }
+  RetireResolvedTarget(it->second);
+  resolved_targets_.erase(it);
+  ++registry_epoch_;
+  RebuildResolvedTargetBloom();
+}
+
 bool MetalTextureCache::RetireResolvedTargetsNaming(void* texture) {
   if (!texture) {
     return false;
@@ -1022,6 +1035,13 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
   const ResolvedTarget& rt = rit->second;
   uint32_t fetch_w = fetch.size_2d.width + 1;
   uint32_t fetch_h = fetch.size_2d.height + 1;
+  if (rt.is_depth && fetch.dimension == xenos::DataDimension::k2DOrStacked &&
+      !fetch.stacked) {
+    rt.depth_fetched = true;
+    if (fetch_h > rt.max_depth_fetch_height) {
+      rt.max_depth_fetch_height = fetch_h;
+    }
+  }
   // A RAM-backed R32 resolve must use RAM unless the full texture-fetch layout
   // is proven equivalent (format, tiling, pitch, mips, extent, endian). The
   // former dimensions-only shortcut could bypass partial/offset writebacks.
@@ -3348,9 +3368,26 @@ bool MetalTextureCache::BridgeServes(uint32_t base, uint32_t width,
   }
   const ResolvedTarget& rt = it->second;
   if (rt.is_depth) {
+    rt.depth_fetched = true;
+    if (height > rt.max_depth_fetch_height) {
+      rt.max_depth_fetch_height = height;
+    }
     return !DepthFetchIsComposite(rt, base, width, height, pitch);
   }
   return !rt.ram_backed;
+}
+
+bool MetalTextureCache::WasDepthTargetFetched(uint32_t base) const {
+  auto it = resolved_targets_.find(base);
+  return it != resolved_targets_.end() && it->second.is_depth &&
+         it->second.depth_fetched;
+}
+
+uint32_t MetalTextureCache::GetMaxDepthFetchHeight(uint32_t base) const {
+  auto it = resolved_targets_.find(base);
+  return (it != resolved_targets_.end() && it->second.is_depth)
+             ? it->second.max_depth_fetch_height
+             : 0u;
 }
 
 void MetalTextureCache::ExtendResolvedTargetCoverage(void* texture,
