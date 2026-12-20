@@ -1021,16 +1021,19 @@ void KernelState::UnloadUserModule(const object_ref<UserModule>& module,
   auto global_lock = global_critical_region_.Acquire();
 
   if (module->is_dll_module() && module->entry_point() && call_entry) {
-    // Call DllMain(DLL_PROCESS_DETACH):
-    // https://msdn.microsoft.com/en-us/library/windows/desktop/ms682583%28v=vs.85%29.aspx
+    // Call DllMain(DLL_PROCESS_DETACH) outside the global lock (matching
+    // DLL_PROCESS_ATTACH in RunPendingProcessAttaches) so worker threads
+    // torn down during detach are not deadlocked on global_critical_region_.
     uint64_t args[] = {
         module->handle(),
         0,  // DLL_PROCESS_DETACH
         0,  // 0 for now, assume XexUnloadImage is like FreeLibrary
     };
     auto thread_state = XThread::GetCurrentThread()->thread_state();
+    global_lock.unlock();
     processor()->Execute(thread_state, module->entry_point(), args,
                          xe::countof(args));
+    global_lock.lock();
   }
 
   auto iter = std::find_if(
