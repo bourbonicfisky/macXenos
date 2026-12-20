@@ -55,44 +55,44 @@ The internal resolution scale (Graphics > Resolution scale) renders the game at 
 | The Elder Scrolls V: Skyrim | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
 | F.E.A.R. | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
 | Fable II | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 29 | 29 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 29 <sup>1.3.1</sup> |
-| Fable III | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | – | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
-| Fallout: New Vegas | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| Fable III | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | – | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| Fallout: New Vegas | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
 | Far Cry 2 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
 | Far Cry 3 | 30 | 26 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 28 <sup>1.3.1</sup> | 6 | 30 <sup>1.3.1</sup> | 23 <sup>1.3.1</sup> |
-| Final Fantasy XIII | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| Final Fantasy XIII | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
 | Forza Horizon | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
 | Forza Horizon 2 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
 | Forza Motorsport 4 | 60 | 60 <sup>1.3.1</sup> | 60 | 60 <sup>1.3.1</sup> | 60 | 60 <sup>1.3.1</sup> | 60 | 60 <sup>1.3.1</sup> | 60 <sup>1.3.1</sup> |
-| Gears of War | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| Gears of War | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
 | Gears of War 2 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | – | – |
-| Gears of War 3 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | 30 <sup>1.3.1</sup> | 27 <sup>1.3.1</sup> |
+| Gears of War 3 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 27 <sup>1.3.1</sup> |
 | Gears of War: Judgment | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | 30 | 30 | 30 <sup>1.3.1</sup> | – |
-| Grand Theft Auto IV *(uncapped)* | 60 | 35 <sup>1.3.1</sup> | 60 | 60 | 60 | 36 | 57 | 57 <sup>1.3.1</sup> | 27 <sup>1.3.1</sup> |
+| Grand Theft Auto IV *(uncapped)* | 60 | 35 <sup>1.3.1</sup> | 60 | 60 | 60 | 45 <sup>1.3.1</sup> | 57 | 57 <sup>1.3.1</sup> | 27 <sup>1.3.1</sup> |
 | Grand Theft Auto V | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 29 | 30 | 30 <sup>1.3.1</sup> | 29 <sup>1.3.1</sup> |
-| Halo 3 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | – | – |
-| Halo 3: ODST | 30 | 30 <sup>1.3.1</sup> | 28 | 29 <sup>1.3.1</sup> | 30 | 30 | 30 | – | – |
-| Halo 4 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | – | – |
-| Halo: Reach | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | – | – |
-| Juiced 2: Hot Import Nights *(uncapped)* | 108 | 70 <sup>1.3.1</sup> | 135 | 137 <sup>1.3.1</sup> | 83 | 57 | 79 | 126 <sup>1.3.1</sup> | 67 <sup>1.3.1</sup> |
+| Halo 3 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 28 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| Halo 3: ODST | 30 | 30 <sup>1.3.1</sup> | 28 | 29 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| Halo 4 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| Halo: Reach | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | 30 <sup>1.3.1</sup> | 28 <sup>1.3.1</sup> |
+| Juiced 2: Hot Import Nights *(uncapped)* | 108 | 70 <sup>1.3.1</sup> | 135 | 137 <sup>1.3.1</sup> | 83 | 99 <sup>1.3.1</sup> | 79 | 126 <sup>1.3.1</sup> | 67 <sup>1.3.1</sup> |
 | Just Cause 2 | 28 | 27 | 27 | 27 <sup>1.3.1</sup> | 30 | 30 | 26 | – | – |
-| L.A. Noire | 30 | 30 <sup>1.3.1</sup> | 30 | – | 30 | 30 <sup>1.3.1</sup> | 30 | – | – |
-| LEGO Star Wars II | 60 | 60 <sup>1.3.1</sup> | 60 | 60 <sup>1.3.1</sup> | 60 | 59 | 60 | – | – |
-| Mafia II *(uncapped)* | 143 | 64 <sup>1.3.1</sup> | 163 | 113 <sup>1.3.1</sup> | 101 | 67 | 109 | 111 <sup>1.3.1</sup> | 56 <sup>1.3.1</sup> |
-| Mass Effect | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | – | – |
-| Mass Effect 3 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | – | – |
-| Max Payne 3 | 33 | 30 <sup>1.3.1</sup> | 33 | 33 <sup>1.3.1</sup> | 33 | 33 <sup>1.3.1</sup> | 33 | – | – |
-| Metal Gear Solid V: The Phantom Pain | 60 | 37 <sup>1.3.1</sup> | 58 | 60 <sup>1.3.1</sup> | 60 | – | 52 | – | – |
-| Mirror's Edge | 30 | 30 <sup>1.3.1</sup> | 30 | – | 30 | – | 30 | – | – |
-| Need for Speed: Most Wanted | 60 | 60 <sup>1.3.1</sup> | 60 | 60 <sup>1.3.1</sup> | 60 | 60 <sup>1.3.1</sup> | 60 | – | – |
-| Project Gotham Racing 3 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | – | – |
-| Rayman Legends | 60 | 60 <sup>1.3.1</sup> | 60 | 60 <sup>1.3.1</sup> | 60 | 60 | 60 | – | – |
-| Red Dead Redemption | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 29 | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
-| Resident Evil 5 | 29 | 28 <sup>1.3.1</sup> | 27 | 28 | 30 | 30 | 28 | – | – |
-| Saints Row 2 | 29 | 28 <sup>1.3.1</sup> | 28 | 28 <sup>1.3.1</sup> | 30 | 28 <sup>1.3.1</sup> | 12 | – | – |
-| Saints Row IV *(uncapped)* | 63 | 25 <sup>1.3.1</sup> | 111 | 49 <sup>1.3.1</sup> | 40 | 27 | 39 | 44 <sup>1.3.1</sup> | 20 <sup>1.3.1</sup> |
-| Skate 2 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | – | – |
+| L.A. Noire | 30 | 30 <sup>1.3.1</sup> | 30 | – | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| LEGO Star Wars II | 60 | 60 <sup>1.3.1</sup> | 60 | 60 <sup>1.3.1</sup> | 60 | 60 <sup>1.3.1</sup> | 60 | 60 <sup>1.3.1</sup> | 60 <sup>1.3.1</sup> |
+| Mafia II *(uncapped)* | 143 | 64 <sup>1.3.1</sup> | 163 | 113 <sup>1.3.1</sup> | 101 | 85 <sup>1.3.1</sup> | 109 | 111 <sup>1.3.1</sup> | 56 <sup>1.3.1</sup> |
+| Mass Effect | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| Mass Effect 3 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| Max Payne 3 | 33 | 30 <sup>1.3.1</sup> | 33 | 33 <sup>1.3.1</sup> | 33 | 33 <sup>1.3.1</sup> | 33 | 33 <sup>1.3.1</sup> | 26 <sup>1.3.1</sup> |
+| Metal Gear Solid V: The Phantom Pain | 60 | 37 <sup>1.3.1</sup> | 58 | 60 <sup>1.3.1</sup> | 60 | – | 52 | 60 <sup>1.3.1</sup> | 32 <sup>1.3.1</sup> |
+| Mirror's Edge | 30 | 30 <sup>1.3.1</sup> | 30 | – | 30 | – | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| Need for Speed: Most Wanted | 60 | 60 <sup>1.3.1</sup> | 60 | 60 <sup>1.3.1</sup> | 60 | 60 <sup>1.3.1</sup> | 60 | 60 <sup>1.3.1</sup> | 60 <sup>1.3.1</sup> |
+| Project Gotham Racing 3 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| Rayman Legends | 60 | 60 <sup>1.3.1</sup> | 60 | 60 <sup>1.3.1</sup> | 60 | 60 | 60 | 60 <sup>1.3.1</sup> | 60 <sup>1.3.1</sup> |
+| Red Dead Redemption | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| Resident Evil 5 | 29 | 28 <sup>1.3.1</sup> | 27 | 28 | 30 | 28 <sup>1.3.1</sup> | 28 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| Saints Row 2 | 29 | 28 <sup>1.3.1</sup> | 28 | 28 <sup>1.3.1</sup> | 30 | 28 <sup>1.3.1</sup> | 12 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
+| Saints Row IV *(uncapped)* | 63 | 25 <sup>1.3.1</sup> | 111 | 49 <sup>1.3.1</sup> | 40 | 32 <sup>1.3.1</sup> | 39 | 44 <sup>1.3.1</sup> | 20 <sup>1.3.1</sup> |
+| Skate 2 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
 | Sonic Generations | 30 | 30 | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | – | – |
-| Tales of Vesperia | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 | 30 | – | – |
+| Tales of Vesperia | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 | 30 <sup>1.3.1</sup> | 30 <sup>1.3.1</sup> |
 | Ultra Street Fighter IV | 60 | 40 | 60 | 60 <sup>1.3.1</sup> | 60 | 60 | 60 | – | – |
 
 > [!NOTE]
