@@ -484,6 +484,7 @@ function emptyState(): NativeState {
     musicPlayer: { available: false, state: "idle", volume: 1 },
     audioOutputs: [],
     audioInputs: [],
+    speakerTest: { running: false, channel: -1, mode: "", requestedAc3: false },
     kinect: { connected: false, audioPresent: false, motorPresent: false, model: "" },
     profiles: [],
     dashSounds: { status: "unavailable", error: "", asked: true },
