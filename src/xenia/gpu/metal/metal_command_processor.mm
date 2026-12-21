@@ -3638,10 +3638,12 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   double depth_clear_value = 0.0;
   uint32_t stencil_clear_value = 0;
   bool depth_is_overwrite = false;
+  bool depth_clear_stencil_zero = false;
   const bool depth_clear_load =
       depth && bind_depth_plane && bind_stencil_plane &&
       render_target_cache_->TakePendingDepthClearLoad(
-          &depth_clear_value, &stencil_clear_value, &depth_is_overwrite);
+          &depth_clear_value, &stencil_clear_value, &depth_is_overwrite,
+          &depth_clear_stencil_zero);
   const bool depth_inpass_dontcare =
       depth && bind_depth_plane && bind_stencil_plane && !depth_clear_load &&
       render_target_cache_->PendingInPassMaterializeAllowsDontCare(
@@ -3680,11 +3682,12 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
     pass.stencilAttachment.texture = (__bridge id<MTLTexture>)depth;
     pass.stencilAttachment.loadAction = MTLLoadActionLoad;
     if (depth_clear_load) {
-      if (depth_is_overwrite) {
+      if (depth_is_overwrite && !depth_clear_stencil_zero) {
         pass.stencilAttachment.loadAction = MTLLoadActionDontCare;
       } else {
         pass.stencilAttachment.loadAction = MTLLoadActionClear;
-        pass.stencilAttachment.clearStencil = stencil_clear_value;
+        pass.stencilAttachment.clearStencil =
+            depth_clear_stencil_zero ? 0u : stencil_clear_value;
       }
     } else if (depth_inpass_dontcare || depth_first_draw_overwrite) {
       pass.stencilAttachment.loadAction = MTLLoadActionDontCare;

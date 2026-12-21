@@ -352,6 +352,11 @@ constexpr uint32_t kIntegerScalePointSampledBit = UINT32_C(1) << 26;
 // --dxbc_implicit_lod, to point sampled constants with more than one usable
 // mip level, the only snapped fetches whose LOD needs explicit gradients.
 constexpr uint32_t kIntegerScaleSnapMipsBit = UINT32_C(1) << 27;
+// Set in FetchStaticInfo::integer_scale_bits under --dxbc_implicit_lod when a
+// fetch constant carries non-zero per-axis gradient exponent biases
+// (grad_exp_adjust_h/v != 0) or non-zero fetch-constant lod_bias, respectively.
+constexpr uint32_t kIntegerScaleGradExpBiasBit = UINT32_C(1) << 28;
+constexpr uint32_t kIntegerScaleLodBiasBit = UINT32_C(1) << 29;
 
 // Returns the packed conversion the translator applies to normalized host
 // samples of fixed formats, after signs/gamma and before exp_adjust. Zero means

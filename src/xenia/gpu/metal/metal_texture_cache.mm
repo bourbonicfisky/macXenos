@@ -1611,8 +1611,15 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
     desc.height = fetch_h * sy;
     desc.arrayLength = 1;
     desc.mipmapLevelCount = 1;
+    const bool src_has_swizzle =
+        src.swizzle.red != MTLTextureSwizzleRed ||
+        src.swizzle.green != MTLTextureSwizzleGreen ||
+        src.swizzle.blue != MTLTextureSwizzleBlue ||
+        src.swizzle.alpha != MTLTextureSwizzleAlpha;
     desc.usage = MTLTextureUsageShaderRead |
-                 (may_prefilter ? MTLTextureUsageShaderWrite : 0);
+                 ((may_prefilter || src_has_swizzle)
+                      ? MTLTextureUsageShaderWrite
+                      : 0);
     // The texels the snapshot does not cover are zeroed once at creation
     // (deterministic stand-in for guest RAM the game does not sample); the
     // GPU blit below writes the covered rect. Discrete GPUs (texture heaps):

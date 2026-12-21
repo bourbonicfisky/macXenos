@@ -1454,6 +1454,7 @@ enum class Opcode : uint32_t {
   kRoundPI = 66,
   kRoundZ = 67,
   kRSq = 68,
+  kSample = 69,
   kSampleL = 72,
   kSampleD = 73,
   kSampleB = 74,
@@ -1909,6 +1910,23 @@ class Assembler {
   void OpRSq(const Dest& dest, const Src& src, bool saturate = false) {
     EmitAluOp(Opcode::kRSq, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
+  }
+  void OpSample(const Dest& dest, const Src& address,
+                uint32_t address_components, const Src& resource,
+                const Src& sampler) {
+    uint32_t dest_write_mask = dest.GetMask();
+    uint32_t address_mask = (1 << address_components) - 1;
+    uint32_t operands_length =
+        dest.GetLength() + address.GetLength(address_mask) +
+        resource.GetLength(dest_write_mask, true) + sampler.GetLength(0b0000);
+    code_.reserve(code_.size() + 1 + operands_length);
+    code_.push_back(OpcodeToken(Opcode::kSample, operands_length));
+    dest.Write(code_);
+    address.Write(code_, false, address_mask);
+    resource.Write(code_, false, dest_write_mask, true);
+    sampler.Write(code_, false, 0b0000);
+    ++stat_.instruction_count;
+    ++stat_.texture_normal_instructions;
   }
   void OpSampleL(const Dest& dest, const Src& address,
                  uint32_t address_components, const Src& resource,

@@ -449,11 +449,11 @@ DEFINE_bool(texture_point_snap, false,
             "e.g. idTech 5, but may cause rendering issues in other titles.",
             "GPU");
 
-DEFINE_bool(dxbc_implicit_lod, false,
-            "Experimental: sample computed-LOD 1D, 2D and cube texture fetches "
-            "with the hardware's implicit LOD plus the LOD bias (sample_b) "
-            "instead of explicit coarse gradients scaled by 2^bias "
-            "(sample_d). The LOD is the same up to derivative precision. "
-            "Fetches snapped to texel centers (texture_point_snap) from "
-            "mipmapped textures keep sample_d.",
+DEFINE_bool(dxbc_implicit_lod, true,
+            "Sample computed-LOD 1D, 2D and cube texture fetches with the "
+            "hardware's implicit LOD (sample / sample_b) instead of explicit "
+            "coarse gradients scaled by 2^bias (sample_d). Fetches snapped to "
+            "texel centers (texture_point_snap) from mipmapped textures or "
+            "carrying per-axis gradient exponent biases keep sample_d.",
             "GPU");
+UPDATE_from_bool(dxbc_implicit_lod, 2026, 12, 21, 3, false);

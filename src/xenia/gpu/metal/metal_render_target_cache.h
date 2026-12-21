@@ -171,7 +171,8 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // The depth / stencil clear for the depth attachment (both planes must be
   // bound by the pass), or false when none is pending.
   bool TakePendingDepthClearLoad(double* clear_depth, uint32_t* clear_stencil,
-                                 bool* is_overwrite_out = nullptr);
+                                 bool* is_overwrite_out = nullptr,
+                                 bool* clear_stencil_zero_out = nullptr);
   // Encodes the deferred materializes of every pending slot the pass does not
   // bind: colour slot i unless bit i of `bound_color_mask`, depth unless
   // `depth_bound` (both planes).
@@ -1314,6 +1315,10 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   CanonicalSyncRequester sync_requester_ = CanonicalSyncRequester::kOther;
   uint32_t draw_overwrite_slots_ = 0;
   float draw_overwrite_rect_[4] = {};
+  bool draw_stencil_clear_zero_ = false;
+  float draw_stencil_clear_rect_[4] = {};
+  uint32_t draw_uniform_clear_slots_ = 0;
+  float draw_uniform_clear_rect_[4] = {};
   std::unordered_map<uint64_t, std::vector<uint8_t>> pack_dirty_tiles_;
   struct PackCensus {
     uint64_t pack_ops[4] = {}, pack_tiles[4] = {}, pack_tiles_redundant[4] = {};
@@ -1383,6 +1388,23 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // set to 1 by stencil-enabled depth draws, non-zero stencil clears, any color
   // write/clear (which aliases stencil bits in EDRAM), or unknown resets.
   std::array<uint8_t, xenos::kEdramTileCount> tile_stencil_nonzero_{};
+  // Per-EDRAM-tile flag: 1 when the latest writer to the tile was a
+  // texture-free fullscreen uniform clear draw (all samples identical, so
+  // aliasing at a higher MSAA count cannot merge distinct lower-MSAA samples).
+  std::array<uint8_t, xenos::kEdramTileCount> tile_uniform_clear_{};
+  void SetTileUniformClear(uint32_t start_tiles, uint32_t end_tiles,
+                           bool uniform_clear) {
+    if (end_tiles <= start_tiles) {
+      return;
+    }
+    const uint32_t length =
+        std::min(end_tiles - start_tiles, uint32_t(xenos::kEdramTileCount));
+    const uint8_t value = uniform_clear ? 1u : 0u;
+    for (uint32_t i = 0; i < length; ++i) {
+      tile_uniform_clear_[(start_tiles + i) & (xenos::kEdramTileCount - 1u)] =
+          value;
+    }
+  }
   void SetTileClear(uint32_t start_tiles, uint32_t end_tiles, bool uniform,
                     uint32_t lo, uint32_t hi, bool canonical_dirty = false);
   void SetTileStencilNonZero(uint32_t start_tiles, uint32_t end_tiles,
@@ -1390,6 +1412,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   void ResetTileClears() {
     tile_clear_.fill(TileClear{});
     tile_stencil_nonzero_.fill(1u);
+    tile_uniform_clear_.fill(0u);
   }
   bool HasLazyCanonicalClears(uint32_t start_tiles, uint32_t end_tiles) const;
   bool FlushLazyCanonicalClears(const void* command_buffer,
@@ -1401,6 +1424,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   struct PendingClearLoad {
     bool valid = false;
     bool is_overwrite = false;
+    bool clear_stencil_zero = false;
     uint64_t attachment = 0;
     uint32_t start_tiles = 0;
     uint32_t end_tiles = 0;
@@ -1553,12 +1577,14 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   void* vrs_library_ = nullptr;
   void* vrs_resolve_color_cs_pipeline_ = nullptr;
   std::unordered_map<uint64_t, void*> vrs_resolve_color_fs_pipelines_;
+  std::unordered_map<uint64_t, void*> vrs_resolve_depth_fs_pipelines_;
   void* vrs_expand_color_cs_pipeline_ = nullptr;
   void* vrs_expand_depth_fs_pipeline_ = nullptr;
   void* vrs_expand_stencil_fs_pipeline_ = nullptr;
   void* vrs_expand_depth_dss_ = nullptr;
   bool EnsureVrsPipelines();
   void* GetOrCreateVrsResolveColorFsPipeline(uint64_t pixel_format);
+  void* GetOrCreateVrsResolveDepthFsPipeline(uint64_t pixel_format);
   const VrsMapEntry* GetOrCreateVrsMap(uint32_t logical_w, uint32_t logical_h,
                                        uint32_t mode);
   // Its compute form for single-sample attachments (one generic kernel).

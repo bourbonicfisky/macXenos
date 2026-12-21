@@ -1326,9 +1326,9 @@
 "name": "dxbc_implicit_lod",
 "category": "GPU",
 "type": "bool",
-"value": false,
-"defaultValue": false,
-"description": "Experimental: sample computed-LOD 1D, 2D and cube texture fetches with the hardware's implicit LOD plus the LOD bias (sample_b) instead of explicit coarse gradients scaled by 2^bias (sample_d). The LOD is the same up to derivative precision. Fetches snapped to texel centers (texture_point_snap) from mipmapped textures keep sample_d.",
+"value": true,
+"defaultValue": true,
+"description": "Sample computed-LOD 1D, 2D and cube texture fetches with the hardware's implicit LOD (sample / sample_b) instead of explicit coarse gradients scaled by 2^bias (sample_d). Fetches snapped to texel centers (texture_point_snap) from mipmapped textures or carrying per-axis gradient exponent biases keep sample_d.",
 "changed": false
 },
 "point_sampling_extra_offset": {
