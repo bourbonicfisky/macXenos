@@ -4825,7 +4825,8 @@ bool MetalCommandProcessor::MaterializeSingleDeferredWriteback(
         rec.dest_endian,
         (rec.dest_offset_x == 0 && rec.dest_offset_y == 0)
             ? rec.dest_pitch_aligned
-            : 0u);
+            : 0u,
+        rec.dest_format);
   }
   return true;
 }

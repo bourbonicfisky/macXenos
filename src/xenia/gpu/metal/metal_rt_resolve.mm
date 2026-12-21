@@ -3648,7 +3648,8 @@ void MetalRenderTargetCache::PerformResolveClear(
 void* MetalRenderTargetCache::EnsureResolveSnapshot(
     uint32_t dest_base, uint32_t width, uint32_t height, uint64_t pixel_format,
     bool full_overwrite, uint32_t observed_max_fetch_height,
-    const std::function<bool(uint32_t)>& strip_base_was_fetched) {
+    const std::function<bool(uint32_t)>& strip_base_was_fetched,
+    uint32_t guest_bytes_per_texel) {
   // Some Xenos resolve destinations (for example 4:4:4:4) have no compatible
   // Metal render-target container in the snapshot bridge. Canonical writeback
   // still packs them exactly into guest RAM; fail closed here instead of
@@ -3705,7 +3706,7 @@ void* MetalRenderTargetCache::EnsureResolveSnapshot(
   }
   const bool skip_initial_clear = full_overwrite && height == orig_height;
   return EnsureSnapshotTexture(key, width, height, pixel_format,
-                               skip_initial_clear);
+                               skip_initial_clear, guest_bytes_per_texel);
 }
 
 namespace {
@@ -3760,8 +3761,11 @@ void MetalRenderTargetCache::NoteSnapshotStripContinuation(
     // put the second at row 640 of the first's 720-row snapshot, where it
     // did not fit and became its own snapshot; the fetch saw 720 rows.
     const uint32_t snap_base = uint32_t(pair.first >> 1);
-    const uint64_t row_bytes =
-        uint64_t(snap.width) * SnapshotGuestBytesPerTexel(snap.pixel_format);
+    const uint32_t snap_bpt =
+        snap.guest_bytes_per_texel
+            ? snap.guest_bytes_per_texel
+            : SnapshotGuestBytesPerTexel(snap.pixel_format);
+    const uint64_t row_bytes = uint64_t(snap.width) * snap_bpt;
     if (dest_base <= snap_base || (dest_base - snap_base) % row_bytes) {
       continue;
     }
@@ -4983,11 +4987,9 @@ void* MetalRenderTargetCache::GetActiveSnapshotConsumerView(
   return backing_snapshot;
 }
 
-void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
-                                                    uint32_t width,
-                                                    uint32_t height,
-                                                    uint64_t pixel_format,
-                                                    bool skip_initial_clear) {
+void* MetalRenderTargetCache::EnsureSnapshotTexture(
+    uint64_t snap_key, uint32_t width, uint32_t height, uint64_t pixel_format,
+    bool skip_initial_clear, uint32_t guest_bytes_per_texel) {
   // Key by (base, format): JC2 resolves color (BGRA8) and depth (R32F) to
   // the same guest base — a single-slot map destroyed/recreated the snapshot
   // EVERY resolve, and each new texture burned a bindless view slot until
@@ -4999,6 +5001,9 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
   if (it != resolve_snapshots_.end() && it->second.texture &&
       it->second.pixel_format == pixel_format &&
       it->second.width == width && it->second.height == height) {
+    if (guest_bytes_per_texel) {
+      it->second.guest_bytes_per_texel = guest_bytes_per_texel;
+    }
     return it->second.texture;
   }
   // Check per-base spare variants before allocating/retiring: transient EDRAM
@@ -5028,6 +5033,7 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
         it->second.width = hit.width;
         it->second.height = hit.height;
         it->second.pixel_format = hit.pixel_format;
+        it->second.guest_bytes_per_texel = guest_bytes_per_texel;
         snapshot_key_by_texture_[hit.texture] = snap_key;
         return it->second.texture;
       }
@@ -5173,6 +5179,7 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
   slot.width = width;
   slot.height = height;
   slot.pixel_format = pixel_format;
+  slot.guest_bytes_per_texel = guest_bytes_per_texel;
   slot.spares = std::move(preserved_spares);
   snapshot_key_by_texture_[slot.texture] = snap_key;
   if (s_reuse_pool && !slot.spares.empty()) {
@@ -5505,9 +5512,12 @@ void* MetalRenderTargetCache::FindContainingSnapshot(
       continue;
     }
     const uint32_t snap_base = uint32_t(pair.first >> 1);
-    metal::StripParentCandidate candidate{
-        snap_base, snap.width, snap.height, snap.pixel_format,
-        SnapshotGuestBytesPerTexel(snap.pixel_format)};
+    const uint32_t snap_bpt =
+        snap.guest_bytes_per_texel
+            ? snap.guest_bytes_per_texel
+            : SnapshotGuestBytesPerTexel(snap.pixel_format);
+    metal::StripParentCandidate candidate{snap_base, snap.width, snap.height,
+                                          snap.pixel_format, snap_bpt};
     uint32_t strip_y = 0;
     if (!metal::StripParentMatches(candidate, dest_base, pixel_format,
                                    strip_width, strip_height,

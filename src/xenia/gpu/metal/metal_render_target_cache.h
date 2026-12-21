@@ -562,7 +562,8 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       uint32_t dest_base, uint32_t width, uint32_t height,
       uint64_t pixel_format, bool full_overwrite = false,
       uint32_t observed_max_fetch_height = 0,
-      const std::function<bool(uint32_t)>& strip_base_was_fetched = nullptr);
+      const std::function<bool(uint32_t)>& strip_base_was_fetched = nullptr,
+      uint32_t guest_bytes_per_texel = 0);
   // Draw resolution scaling: the snapshot assembling the columns of a
   // destination wider than its resolves (SF4 resolves a 1280-pitch scene as
   // 544-wide columns at adjusted bases), keyed apart from the per-resolve
@@ -1780,6 +1781,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint32_t width = 0;
     uint32_t height = 0;
     uint64_t pixel_format = 0;
+    uint32_t guest_bytes_per_texel = 0;
     // Bounded spare textures at different (width, height, format) for this
     // guest base so transient EDRAM resolve pools that alternate sizes do not
     // allocate/clear/retire textures every frame.
@@ -1819,7 +1821,8 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   uint64_t snapshot_spare_use_seq_ = 0;
   void* EnsureSnapshotTexture(uint64_t snap_key, uint32_t width,
                               uint32_t height, uint64_t pixel_format,
-                              bool skip_initial_clear = false);
+                              bool skip_initial_clear = false,
+                              uint32_t guest_bytes_per_texel = 0);
 
   // Same-frame c2d->d2c ping-pong detection (Sonic's DoF bit-transport: a
   // color key lends tiles to a depth key, one depth pass writes a packed

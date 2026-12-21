@@ -465,10 +465,11 @@ TEST_CASE("Packed color snapshots retain every scaled subpixel",
     params[14] = 2;  // guest width
     params[15] = 2;  // guest height
     params[16] = 7;  // destination packed 10:10:10:2
-    uint32_t origin[2] = {}, rt_format = 2;
+    uint32_t origin[2] = {};
+    uint32_t src_info[6] = {2u, 0u, 0u, 0u, 0u, 0u};
     for (uint32_t source_kind : {0u, 1u, 2u}) {
       bool direct = source_kind != 0;
-      rt_format = source_kind == 2 ? 3 : 2;
+      src_info[0] = source_kind == 2 ? 3u : 2u;
       auto pipeline = msl.Pipeline(direct ? "resolve_direct_color_cs_1x"
                                          : "resolve_canonical_color_cs");
       auto command = [msl.queue commandBuffer];
@@ -477,7 +478,7 @@ TEST_CASE("Packed color snapshots retain every scaled subpixel",
       [encoder setBuffer:source offset:0 atIndex:0];
       [encoder setBytes:params length:sizeof(params) atIndex:1];
       [encoder setBytes:origin length:sizeof(origin) atIndex:2];
-      [encoder setBytes:&rt_format length:sizeof(rt_format) atIndex:3];
+      [encoder setBytes:src_info length:sizeof(src_info) atIndex:3];
       [encoder setTexture:output atIndex:0];
       if (direct) {
         [encoder setTexture:source_kind == 2 ? hdr_source : direct_source
@@ -609,7 +610,7 @@ TEST_CASE("Direct extended color and fused resolves match canonical at scale",
     params[22] = 32;  // dest_pitch_aligned
     params[25] = dest_extent;
     uint32_t origin[2] = {0, 0};
-    uint32_t rt_format = 7;
+    uint32_t src_info[6] = {7u, 0u, 0u, 0u, 0u, 0u};
     uint32_t snap_pack_1010102 = 0;
     uint32_t fwd_params[5] = {2u, 2u, gw, gh, 0u};
 
@@ -647,7 +648,7 @@ TEST_CASE("Direct extended color and fused resolves match canonical at scale",
       [enc setTexture:direct_tex atIndex:1];
       [enc setBytes:params length:sizeof(params) atIndex:1];
       [enc setBytes:origin length:sizeof(origin) atIndex:2];
-      [enc setBytes:&rt_format length:sizeof(rt_format) atIndex:3];
+      [enc setBytes:src_info length:sizeof(src_info) atIndex:3];
       [enc setTexture:snap_dir atIndex:0];
       [enc dispatchThreads:MTLSizeMake(hw, hh, 1)
           threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
@@ -660,7 +661,7 @@ TEST_CASE("Direct extended color and fused resolves match canonical at scale",
       [enc setTexture:direct_tex atIndex:0];
       [enc setBuffer:buf_dir offset:0 atIndex:1];
       [enc setBytes:params length:sizeof(params) atIndex:2];
-      [enc setBytes:&rt_format length:sizeof(rt_format) atIndex:3];
+      [enc setBytes:src_info length:sizeof(src_info) atIndex:3];
       [enc dispatchThreads:MTLSizeMake(gw, gh, 1)
           threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
       [enc endEncoding];
@@ -673,7 +674,7 @@ TEST_CASE("Direct extended color and fused resolves match canonical at scale",
       [enc setTexture:direct_tex atIndex:1];
       [enc setBytes:params length:sizeof(params) atIndex:1];
       [enc setBytes:origin length:sizeof(origin) atIndex:2];
-      [enc setBytes:&rt_format length:sizeof(rt_format) atIndex:3];
+      [enc setBytes:src_info length:sizeof(src_info) atIndex:3];
       [enc setBuffer:buf_fused offset:0 atIndex:4];
       [enc setBytes:fwd_params length:sizeof(fwd_params) atIndex:5];
       [enc setBytes:&snap_pack_1010102
@@ -1984,6 +1985,8 @@ TEST_CASE("Scaled snapshot-fit DoF prefilter predicate and GPU kernel",
   // the scale-matched 9-tap Gaussian prefilter while 1x, depth, and full-res
   // targets stay raw blits.
   CHECK(metal::MetalScaledSnapshotFitWantsPrefilter(false, 320, 180, 2, 2));
+  CHECK(metal::MetalScaledSnapshotFitWantsPrefilter(false, 288, 160, 3, 3));
+  CHECK(metal::MetalScaledSnapshotFitWantsPrefilter(false, 72, 40, 3, 3));
   CHECK(metal::MetalScaledSnapshotFitWantsPrefilter(false, 160, 90, 3, 3));
   CHECK(metal::MetalScaledSnapshotFitWantsPrefilter(false, 320, 256, 2, 2));
   CHECK_FALSE(
