@@ -869,6 +869,7 @@ export const en = {
   "native.app.about": "About {app}",
   "native.app.checkForUpdates": "Check for Updates…",
   "native.app.settings": "Settings…",
+  "native.app.showAdvancedTab": "Show Advanced tab",
   "native.app.hide": "Hide {app}",
   "native.app.hideOthers": "Hide Others",
   "native.app.showAll": "Show All",

@@ -22,8 +22,20 @@ import { PicturePicker } from "./picture-picker";
  */
 export function BladeDeck({ blades }: { blades: BladeDef[] }) {
   const [active, setActive] = useState(0);
+  const current = Math.min(active, Math.max(0, blades.length - 1));
   const activeRef = useRef(0);
-  activeRef.current = active;
+  activeRef.current = current;
+
+  // If the open blade was removed (e.g. "Show Advanced tab" turned off while
+  // viewing Advanced), fall back cleanly to the last remaining blade.
+  useEffect(() => {
+    if (active !== current) {
+      setActive(current);
+      if (blades[current]) {
+        history.replaceState(null, "", `#${blades[current].id}`);
+      }
+    }
+  }, [active, current, blades]);
 
   const open = useCallback(
     (index: number, updateHash = true) => {
@@ -78,8 +90,8 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
 
   // The open blade's hue washes the background field behind the deck.
   useEffect(() => {
-    document.documentElement.dataset.tone = blades[active].tone;
-  }, [active, blades]);
+    document.documentElement.dataset.tone = blades[current].tone;
+  }, [current, blades]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -97,10 +109,10 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
       if (inSubmenu && (event.key === "ArrowLeft" || event.key === "ArrowRight")) return;
       if (event.key === "ArrowLeft") {
         event.preventDefault();
-        open(active - 1);
+        open(current - 1);
       } else if (event.key === "ArrowRight") {
         event.preventDefault();
-        open(active + 1);
+        open(current + 1);
       } else if (event.key === "Escape" && !inSubmenu && !event.repeat) {
         // The keyboard has no Guide button: Escape at the top hides the
         // dashboard (in a sub-menu it goes back, like B).
@@ -111,7 +123,7 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
         // B at the top of a blade goes back to Home; on Home there is nowhere
         // further back.
         event.preventDefault();
-        if (active === 0) playSound("bump");
+        if (current === 0) playSound("bump");
         else open(0);
       } else if ((event.key === "y" || event.key === "Y") && !event.repeat) {
         // Y on the legend is day/night, so the Y key is too. Holding it
@@ -121,7 +133,7 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active, open]);
+  }, [current, open]);
 
   return (
     <>
@@ -129,18 +141,18 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
       <Toast />
 
       {/* Below the rails' breakpoint the blades are a hamburger menu. */}
-      <MobileMenu blades={blades} active={active} onOpen={open} />
+      <MobileMenu blades={blades} active={current} onOpen={open} />
 
       <div className="deck relative z-1 flex h-dvh items-stretch px-[var(--field-inset)] py-0">
         {blades.map((blade, index) => (
           <Blade
             key={blade.id}
             blade={blade}
-            state={index === active ? "open" : "tab"}
+            state={index === current ? "open" : "tab"}
             side={
-              index === active ? "center" : index < active ? "left" : "right"
+              index === current ? "center" : index < current ? "left" : "right"
             }
-            depth={Math.abs(index - active)}
+            depth={Math.abs(index - current)}
             onOpen={() => open(index)}
           />
         ))}

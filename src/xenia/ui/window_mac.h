@@ -55,6 +55,18 @@ class MacWindow : public Window {
     }
   }
 
+  // What the application menu's "Show Advanced tab" toggle does.
+  void SetShowAdvancedTabHandler(std::function<void()> handler) {
+    show_advanced_tab_handler_ = std::move(handler);
+  }
+  void HandleShowAdvancedTabRequested() {
+    if (show_advanced_tab_handler_) {
+      auto handler = show_advanced_tab_handler_;
+      handler();
+    }
+  }
+  void SetShowAdvancedTabChecked(bool checked);
+
   // Called by the Cocoa window delegate (defined in the .mm).
   void HandleResize();
   void HandleNativeClose();
@@ -123,6 +135,9 @@ class MacWindow : public Window {
   void* metal_view_ = nullptr; // NSView* hosting a CAMetalLayer
   void* container_view_ = nullptr;  // NSView*, the window's content view
   std::function<void()> settings_handler_;
+  std::function<void()> show_advanced_tab_handler_;
+  bool show_advanced_tab_checked_ = false;
+  void* show_advanced_tab_item_ = nullptr;  // NSMenuItem* (retained)
   void* delegate_ = nullptr;           // XeniaWindowDelegate*
   void* cursor_hide_timer_ = nullptr;  // NSTimer* for kAutoHidden idle delay
 };

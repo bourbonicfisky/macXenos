@@ -777,6 +777,7 @@ export default {
   "native.app.about": "О программе {app}",
   "native.app.checkForUpdates": "Проверить обновления…",
   "native.app.settings": "Настройки…",
+  "native.app.showAdvancedTab": "Показать вкладку «Дополнительно»",
   "native.app.hide": "Скрыть {app}",
   "native.app.hideOthers": "Скрыть остальные",
   "native.app.showAll": "Показать все",

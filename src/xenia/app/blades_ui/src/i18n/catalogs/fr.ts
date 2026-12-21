@@ -799,6 +799,7 @@ export default {
   "native.app.about": "À propos de {app}",
   "native.app.checkForUpdates": "Rechercher les mises à jour…",
   "native.app.settings": "Réglages…",
+  "native.app.showAdvancedTab": "Afficher l’onglet Avancé",
   "native.app.hide": "Masquer {app}",
   "native.app.hideOthers": "Masquer les autres",
   "native.app.showAll": "Tout afficher",

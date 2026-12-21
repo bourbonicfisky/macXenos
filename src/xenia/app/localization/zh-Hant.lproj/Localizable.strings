@@ -10,6 +10,9 @@
 /* native.app.settings */
 "Settings…" = "設定⋯";
 
+/* native.app.showAdvancedTab */
+"Show Advanced tab" = "顯示「進階」標籤頁";
+
 /* native.app.hide */
 "Hide %@" = "隱藏 %@";
 

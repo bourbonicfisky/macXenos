@@ -140,6 +140,8 @@ class EmulatorWindow {
   void SetFullscreen(bool fullscreen);
   void ToggleFullscreen();
   void TogglePreserveAspectRatio();
+  void ToggleShowAdvancedTab();
+  void SyncShowAdvancedTabMenuItem();
   void SetInitializingShaderStorage(bool initializing);
   void ShowSlowDiskNotification(double mb_per_sec,
                                 const std::string& storage_location);

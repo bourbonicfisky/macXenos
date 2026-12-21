@@ -10,6 +10,9 @@
 /* native.app.settings */
 "Settings…" = "설정…";
 
+/* native.app.showAdvancedTab */
+"Show Advanced tab" = "고급 탭 보기";
+
 /* native.app.hide */
 "Hide %@" = "%@ 가리기";
 

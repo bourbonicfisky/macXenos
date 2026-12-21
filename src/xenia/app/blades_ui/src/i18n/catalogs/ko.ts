@@ -799,6 +799,7 @@ export default {
   "native.app.about": "{app}에 관하여",
   "native.app.checkForUpdates": "업데이트 확인…",
   "native.app.settings": "설정…",
+  "native.app.showAdvancedTab": "고급 탭 보기",
   "native.app.hide": "{app} 가리기",
   "native.app.hideOthers": "기타 가리기",
   "native.app.showAll": "모두 보기",

@@ -117,6 +117,15 @@ await withBlades(async (page, base) => {
     };
     for (const blade of BLADES) {
       await setLanguage(`#${blade}`);
+      if (blade === "advanced") {
+        await page.eval(`import('/src/mock.ts').then(({ mockState }) => {
+          const state = mockState();
+          state.cvars.show_advanced_tab.value = true;
+          window.__xeniaReceive(JSON.stringify(state));
+        })`);
+        await page.eval("window.location.hash = '#advanced'");
+        await page.eval("new Promise((r) => setTimeout(r, 100))");
+      }
       const rows = await page.eval("document.querySelectorAll('.blade[data-state=open] .menu-row').length");
       if (outDir) {
         mkdirSync(join(outDir, code), { recursive: true });

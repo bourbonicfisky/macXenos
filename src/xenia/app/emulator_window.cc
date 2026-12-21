@@ -125,6 +125,9 @@ DEFINE_bool(dashboard_freezes_game, true,
             "Freeze the running game while the dashboard is open, so nothing "
             "happens in it until you go back.",
             "UI");
+DEFINE_bool(show_advanced_tab, false,
+            "Show the Advanced tab in the Preferences dashboard.",
+            "UI");
 DEFINE_bool(show_fps, false,
             "Show the frame rate in a corner of the window while a game runs.",
             "Display");
@@ -831,8 +834,10 @@ bool EmulatorWindow::Initialize() {
 
 #if XE_PLATFORM_MAC
   // The application menu's Settings… (⌘,) opens the Preferences blades.
-  static_cast<ui::MacWindow*>(window_.get())
-      ->SetSettingsHandler([this]() { TogglePreferences(""); });
+  auto* mac_window = static_cast<ui::MacWindow*>(window_.get());
+  mac_window->SetSettingsHandler([this]() { TogglePreferences(""); });
+  mac_window->SetShowAdvancedTabHandler([this]() { ToggleShowAdvancedTab(); });
+  SyncShowAdvancedTabMenuItem();
   // The controller's Home button opens the dashboard rather than macOS's
   // Games overlay, while the dashboard is set to use it.
   SetControllerHomeButtonHandler([this]() { TogglePreferences(""); });
@@ -2225,6 +2230,36 @@ void EmulatorWindow::TogglePreserveAspectRatio() {
 #if XE_PLATFORM_MAC
   if (blades_overlay_ && blades_overlay_->visible() && blades_model_) {
     blades_overlay_->PushState(blades_model_->BuildStateJson());
+  }
+#endif
+}
+
+void EmulatorWindow::ToggleShowAdvancedTab() {
+  const bool next = !cvars::show_advanced_tab;
+  if (cvar::ConfigVars) {
+    auto it = cvar::ConfigVars->find("show_advanced_tab");
+    if (it != cvar::ConfigVars->end()) {
+      if (auto* var = dynamic_cast<cvar::ConfigVar<bool>*>(it->second)) {
+        var->OverrideConfigValue(next);
+      }
+    }
+  } else {
+    cvars::show_advanced_tab = next;
+  }
+  config::SaveConfig();
+  SyncShowAdvancedTabMenuItem();
+#if XE_PLATFORM_MAC
+  if (blades_overlay_ && blades_overlay_->visible() && blades_model_) {
+    blades_overlay_->PushState(blades_model_->BuildStateJson());
+  }
+#endif
+}
+
+void EmulatorWindow::SyncShowAdvancedTabMenuItem() {
+#if XE_PLATFORM_MAC
+  if (window_) {
+    static_cast<ui::MacWindow*>(window_.get())
+        ->SetShowAdvancedTabChecked(cvars::show_advanced_tab);
   }
 #endif
 }

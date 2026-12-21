@@ -45,7 +45,7 @@ export function buildBlades(state: NativeState): BladeDef[] {
     audioAndCpu(state),
     profiles(state),
     system(state),
-    advanced(state)
+    ...(state.cvars.show_advanced_tab?.value === true ? [advanced(state)] : [])
   ];
 
   // A change that only applies at the next launch, made while a game runs:

@@ -10,6 +10,9 @@
 /* native.app.settings */
 "Settings…" = "Ustawienia…";
 
+/* native.app.showAdvancedTab */
+"Show Advanced tab" = "Pokaż kartę Zaawansowane";
+
 /* native.app.hide */
 "Hide %@" = "Ukryj %@";
 

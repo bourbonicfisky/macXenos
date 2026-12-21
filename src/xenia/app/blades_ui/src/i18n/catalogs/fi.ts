@@ -799,6 +799,7 @@ export default {
   "native.app.about": "Tietoja: {app}",
   "native.app.checkForUpdates": "Tarkista päivitykset…",
   "native.app.settings": "Asetukset…",
+  "native.app.showAdvancedTab": "Näytä Lisäasetukset-välilehti",
   "native.app.hide": "Kätke {app}",
   "native.app.hideOthers": "Kätke muut",
   "native.app.showAll": "Näytä kaikki",

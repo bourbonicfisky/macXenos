@@ -10,6 +10,9 @@
 /* native.app.settings */
 "Settings…" = "Instellingen…";
 
+/* native.app.showAdvancedTab */
+"Show Advanced tab" = "Toon tabblad Geavanceerd";
+
 /* native.app.hide */
 "Hide %@" = "Verberg %@";
 
