@@ -76,7 +76,12 @@ MetalPipelineStorageIdentity IdentityWithSchema(uint32_t fetch_abi_revision,
     uint32_t msc_bindless_resources_used : 1;
     uint32_t fetch_abi_revision : 8;
     uint32_t dxilconv_generation : 4;
-    uint32_t reserved : 15;
+    uint32_t draw_resolution_scale_x_minus_1 : 2;
+    uint32_t draw_resolution_scale_y_minus_1 : 2;
+    uint32_t mulsc_round_toward_zero : 1;
+    uint32_t deferred_kill : 1;
+    uint32_t implicit_lod : 2;
+    uint32_t reserved : 7;
   } schema = {};
   schema.vendor_apple = 1;
   schema.bindless_resources_used = MetalTranslatorConfig::kBindlessResourcesUsed;
@@ -86,6 +91,7 @@ MetalPipelineStorageIdentity IdentityWithSchema(uint32_t fetch_abi_revision,
       MetalTranslatorConfig::kMscBindlessResourcesUsed;
   schema.fetch_abi_revision = fetch_abi_revision;
   schema.dxilconv_generation = dxilconv_generation;
+  schema.implicit_lod = 3;
 
   MetalPipelineStorageIdentity identity;
   std::memcpy(&identity.translator_schema, &schema, sizeof(schema));
@@ -186,7 +192,9 @@ TEST_CASE("The production fetch ABI revision is the current one",
   // 13 = PixelShaderModification::depth_stencil_mode widened to 3 bits for
   //      host-RT shader polygon offset (Canary cde5d85ec + 7247cf881, #48).
   // 14 = wide 1D textures used by Kinect NUI.
-  CHECK(MetalTranslatorConfig::kFetchAbiRevision == 14);
+  // 15 = implicit-LOD OpSample fast path, static grad-exp guard, and
+  //      static-unsigned dead signed-branch elision.
+  CHECK(MetalTranslatorConfig::kFetchAbiRevision == 15);
 }
 
 TEST_CASE("The revision-3 to revision-4 boundary discards, not filters",

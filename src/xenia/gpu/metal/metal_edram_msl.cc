@@ -106,7 +106,13 @@ inline uint xe_authority_offset_bytes(uint px, uint py,
   uint off = xe_edram_offset_bytes(px, py, sp.base, sp.pitch, sp.msaa, is_depth,
                                    fmt_log2, sample);
   uint limit = sp.words << 2u;
-  return off >= limit ? (off % limit) : off;
+  if (off >= limit) {
+    off -= limit;
+    if (off >= limit) {
+      off %= limit;
+    }
+  }
+  return off;
 }
 
 inline float4 xe_unpack_8888(uint word) {
@@ -2423,6 +2429,19 @@ inline float4 xe_direct_read_color_1x(texture2d<float, access::read> t,
       uint guest_sample;
       return t.read(xe_direct_slot(p, pixel, sample, guest_sample));
     }
+    if (rt_format == 3u) {
+      uint guest_sample;
+      float4 v = t.read(xe_direct_slot(p, pixel, sample, guest_sample));
+      return float4(clamp(select(v.rgb, float3(0.0), isnan(v.rgb)), 0.0, 31.875),
+                    round(saturate(v.a) * 3.0) * (1.0 / 3.0));
+    }
+    if (rt_format == 4u) {
+      uint guest_sample;
+      float2 rg = t.read(xe_direct_slot(p, pixel, sample, guest_sample)).rg;
+      return float4(floor(clamp(rg, -32.0, 32767.0 / 1024.0) * 1024.0 + 0.5) *
+                        (1.0 / 1024.0),
+                    0.0, 1.0);
+    }
     if (rt_format == 14u) {
       uint guest_sample;
       return float4(t.read(xe_direct_slot(p, pixel, sample, guest_sample)).r,
@@ -2442,6 +2461,23 @@ inline float4 xe_direct_read_color_ms(texture2d_ms<float, access::read> t,
       uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
       return t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample));
     }
+    if (rt_format == 3u) {
+      uint guest_sample;
+      uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+      float4 v =
+          t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample));
+      return float4(clamp(select(v.rgb, float3(0.0), isnan(v.rgb)), 0.0, 31.875),
+                    round(saturate(v.a) * 3.0) * (1.0 / 3.0));
+    }
+    if (rt_format == 4u) {
+      uint guest_sample;
+      uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+      float2 rg =
+          t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample)).rg;
+      return float4(floor(clamp(rg, -32.0, 32767.0 / 1024.0) * 1024.0 + 0.5) *
+                        (1.0 / 1024.0),
+                    0.0, 1.0);
+    }
     if (rt_format == 14u) {
       uint guest_sample;
       uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
@@ -2457,10 +2493,18 @@ inline float4 xe_direct_read_color_64_1x(texture2d<float, access::read> t,
                                          constant CanonicalResolveParams& p,
                                          uint rt_format, uint2 pixel,
                                          uint sample) {
-  if (rt_format == p.color_format && rt_format == 15u) {
-    uint guest_sample;
-    return float4(t.read(xe_direct_slot(p, pixel, sample, guest_sample)).rg,
-                  0.0, 0.0);
+  if (rt_format == p.color_format) {
+    if (rt_format == 5u) {
+      uint guest_sample;
+      float4 v = t.read(xe_direct_slot(p, pixel, sample, guest_sample));
+      return floor(clamp(v, -32.0, 32767.0 / 1024.0) * 1024.0 + 0.5) *
+             (1.0 / 1024.0);
+    }
+    if (rt_format == 15u) {
+      uint guest_sample;
+      return float4(t.read(xe_direct_slot(p, pixel, sample, guest_sample)).rg,
+                    0.0, 0.0);
+    }
   }
   return xe_direct_unpack_words(
       xe_direct_words_64_1x(t, p, rt_format, pixel, sample), p);
@@ -2469,12 +2513,22 @@ inline float4 xe_direct_read_color_64_ms(texture2d_ms<float, access::read> t,
                                          constant CanonicalResolveParams& p,
                                          uint rt_format, uint2 pixel,
                                          uint sample) {
-  if (rt_format == p.color_format && rt_format == 15u) {
-    uint guest_sample;
-    uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
-    return float4(
-        t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample)).rg,
-        0.0, 0.0);
+  if (rt_format == p.color_format) {
+    if (rt_format == 5u) {
+      uint guest_sample;
+      uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+      float4 v =
+          t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample));
+      return floor(clamp(v, -32.0, 32767.0 / 1024.0) * 1024.0 + 0.5) *
+             (1.0 / 1024.0);
+    }
+    if (rt_format == 15u) {
+      uint guest_sample;
+      uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+      return float4(
+          t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample)).rg,
+          0.0, 0.0);
+    }
   }
   return xe_direct_unpack_words(
       xe_direct_words_64_ms(t, p, rt_format, pixel, sample), p);
@@ -3529,6 +3583,89 @@ fragment float4 resolve_direct_color_fast_4x_8888_fs(
   half4 sum_q4 = (b0 + b1 + b2 + b3) + floor(q * half(0.25));
   v = float4(floor(sum_q4 * half(0.25))) * (1.0 / 255.0);
 #endif
+  return p.dest_swap != 0u ? v.bgra : v;
+}
+inline uint2 xe_fast_direct_src(float2 pos_xy, constant CanonicalResolveParams& p) {
+  uint2 host_dest = uint2(pos_xy);
+  uint2 scale = xe_resolution_scale();
+  uint sx_px = p.source_x * scale.x + host_dest.x;
+  uint local_y = host_dest.y - p.dest_y * scale.y;
+  if (p.fill_half_pixel_offset != 0u) {
+    if ((p.fill_half_pixel_offset & 1u) != 0u) {
+      sx_px = max(sx_px, scale.x >> 1u);
+    }
+    if ((p.fill_half_pixel_offset & 2u) != 0u) {
+      local_y = max(local_y, scale.y >> 1u);
+    }
+  }
+  return uint2(sx_px, p.source_y * scale.y + local_y);
+}
+fragment float4 resolve_direct_color_fast_1x_bias_fs(
+    ColorVOut in [[stage_in]],
+    texture2d<float, access::read> source_texture [[texture(1)]],
+    constant CanonicalResolveParams& p [[buffer(1)]]) {
+  float4 v = source_texture.read(xe_fast_direct_src(in.pos.xy, p));
+  v *= p.exp_bias_scale;
+  return p.dest_swap != 0u ? v.bgra : v;
+}
+fragment float4 resolve_direct_color_fast_1x_7e3_fs(
+    ColorVOut in [[stage_in]],
+    texture2d<float, access::read> source_texture [[texture(1)]],
+    constant CanonicalResolveParams& p [[buffer(1)]]) {
+  float4 v = source_texture.read(xe_fast_direct_src(in.pos.xy, p));
+  v.rgb = clamp(select(v.rgb, float3(0.0), isnan(v.rgb)), 0.0, 31.875);
+  v.a = round(saturate(v.a) * 3.0) * (1.0 / 3.0);
+  v *= p.exp_bias_scale;
+  return p.dest_swap != 0u ? v.bgra : v;
+}
+fragment float4 resolve_direct_color_fast_1x_fixed16_fs(
+    ColorVOut in [[stage_in]],
+    texture2d<float, access::read> source_texture [[texture(1)]],
+    constant CanonicalResolveParams& p [[buffer(1)]]) {
+  float4 v = source_texture.read(xe_fast_direct_src(in.pos.xy, p));
+  v = floor(clamp(v, -32.0, 32767.0 / 1024.0) * 1024.0 + 0.5) *
+      (p.exp_bias_scale * (1.0 / 1024.0));
+  if (p.color_format == 4u) {
+    v.zw = float2(0.0, p.exp_bias_scale);
+  }
+  return p.dest_swap != 0u ? v.bgra : v;
+}
+fragment float4 resolve_direct_color_fast_2x_fs(
+    ColorVOut in [[stage_in]],
+    texture2d_ms<float, access::read> source_texture [[texture(1)]],
+    constant CanonicalResolveParams& p [[buffer(1)]]) {
+  uint2 src = xe_fast_direct_src(in.pos.xy, p);
+  float4 v = (source_texture.read(src, 0u) + source_texture.read(src, 1u)) *
+             (0.5 * p.exp_bias_scale);
+  return p.dest_swap != 0u ? v.bgra : v;
+}
+fragment float4 resolve_direct_color_fast_2x_7e3_fs(
+    ColorVOut in [[stage_in]],
+    texture2d_ms<float, access::read> source_texture [[texture(1)]],
+    constant CanonicalResolveParams& p [[buffer(1)]]) {
+  uint2 src = xe_fast_direct_src(in.pos.xy, p);
+  float4 c0 = source_texture.read(src, 0u);
+  float4 c1 = source_texture.read(src, 1u);
+  c0.rgb = clamp(select(c0.rgb, float3(0.0), isnan(c0.rgb)), 0.0, 31.875);
+  c0.a = round(saturate(c0.a) * 3.0) * (1.0 / 3.0);
+  c1.rgb = clamp(select(c1.rgb, float3(0.0), isnan(c1.rgb)), 0.0, 31.875);
+  c1.a = round(saturate(c1.a) * 3.0) * (1.0 / 3.0);
+  float4 v = (c0 + c1) * (0.5 * p.exp_bias_scale);
+  return p.dest_swap != 0u ? v.bgra : v;
+}
+fragment float4 resolve_direct_color_fast_4x_7e3_fs(
+    ColorVOut in [[stage_in]],
+    texture2d_ms<float, access::read> source_texture [[texture(1)]],
+    constant CanonicalResolveParams& p [[buffer(1)]]) {
+  uint2 src = xe_fast_direct_src(in.pos.xy, p);
+  float4 sum = float4(0.0);
+  for (uint s = 0u; s < 4u; ++s) {
+    float4 c = source_texture.read(src, s);
+    c.rgb = clamp(select(c.rgb, float3(0.0), isnan(c.rgb)), 0.0, 31.875);
+    c.a = round(saturate(c.a) * 3.0) * (1.0 / 3.0);
+    sum += c;
+  }
+  float4 v = sum * (0.25 * p.exp_bias_scale);
   return p.dest_swap != 0u ? v.bgra : v;
 }
 // Specialized low-register 1x direct depth resolve fragment shader

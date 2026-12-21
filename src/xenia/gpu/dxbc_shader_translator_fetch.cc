@@ -14,6 +14,7 @@
 #include "xenia/base/math.h"
 #include "xenia/base/string.h"
 #include "xenia/gpu/dxbc_shader_translator.h"
+#include "xenia/gpu/texture_util.h"
 
 #include <cstdlib>
 #include "xenia/gpu/gpu_flags.h"
@@ -1783,11 +1784,18 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
       // Will be allocated for computed LOD only, and if not using basemap mip
       // filter.
       uint32_t grad_v_temp = UINT32_MAX;
-      // Implicit LOD with the bias in lod_src (sample_b) rather than explicit
-      // gradients. Stacked textures need the layer gradient for the lerp
-      // between layers, and register gradients are not the coordinates'.
+      // Implicit LOD with the bias in lod_src (sample_b, or plain sample when
+      // bias is statically zero) rather than explicit gradients. Stacked
+      // textures need the layer gradient for the lerp between layers, register
+      // gradients are not the coordinates', and fetches with per-axis gradient
+      // exponent biases (Canary 0f2980de4) keep sample_d.
+      const bool has_static_grad_exp =
+          fetch_static &&
+          (static_info.integer_scale_bits &
+           texture_util::kIntegerScaleGradExpBiasBit) != 0;
       bool implicit_lod_bias =
           cvars::dxbc_implicit_lod && use_computed_lod &&
+          !has_static_grad_exp &&
           !instr.attributes.use_register_gradients &&
           instr.dimension != xenos::FetchOpDimension::k3DOrStacked &&
           instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap;
@@ -1798,7 +1806,14 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
       // explicit gradients of the unsnapped coordinates instead (the bit is
       // per draw, so the branch is uniform). grad_v_temp.w holds the bit.
       bool implicit_lod_snap = implicit_lod_bias && point_snap;
-      if (instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap) {
+      bool implicit_lod_zero_bias =
+          implicit_lod_bias && !implicit_lod_snap && fetch_static &&
+          (static_info.integer_scale_bits &
+           texture_util::kIntegerScaleLodBiasBit) == 0 &&
+          !instr.attributes.use_register_lod &&
+          instr.attributes.lod_bias == 0.0f;
+      if (instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap &&
+          !implicit_lod_zero_bias) {
         grad_h_lod_temp = PushSystemTemp();
         lod_src = dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kWWWW);
         // Accumulate the explicit LOD sources (in D3D11.3 specification order:
@@ -2309,7 +2324,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
           }
           // Always 3 coordinate components (1D and 2D are padded to 2D arrays,
           // 3D and cube have 3 coordinate dimensions).
-          a_.OpIf(false, is_all_signed_src);
+          const bool static_unsigned = FetchIsStaticUnsigned(tfetch_index);
+          if (!static_unsigned) {
+            a_.OpIf(false, is_all_signed_src);
+          }
           {
             // Sample the unsigned texture.
             if (bindless_resources_used_) {
@@ -2348,6 +2366,11 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                            dxbc::Src::R(coord_and_sampler_temp), 3,
                            srv_unsigned, sampler, dxbc::Src::R(grad_h_lod_temp),
                            dxbc::Src::R(grad_v_temp), srv_grad_component_count);
+            } else if (implicit_lod_zero_bias) {
+              a_.OpSample(dxbc::Dest::R(layer_value_temp,
+                                        used_result_nonzero_components),
+                          dxbc::Src::R(coord_and_sampler_temp), 3, srv_unsigned,
+                          sampler);
             } else if (implicit_lod_bias) {
               a_.OpSampleB(dxbc::Dest::R(layer_value_temp,
                                          used_result_nonzero_components),
@@ -2360,66 +2383,74 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                            srv_unsigned, sampler, lod_src);
             }
           }
-          a_.OpEndIf();
-          a_.OpIf(true, is_any_signed_src);
-          {
-            // Sample the signed texture.
-            uint32_t signed_temp = PushSystemTemp();
-            if (bindless_resources_used_) {
-              // Load the signed texture descriptor index.
-              assert_true(srv_selection_temp != UINT32_MAX);
-              if (cbuffer_index_descriptor_indices_ ==
-                  kBindingIndexUnallocated) {
-                cbuffer_index_descriptor_indices_ = cbuffer_count_++;
+          if (!static_unsigned) {
+            a_.OpEndIf();
+            a_.OpIf(true, is_any_signed_src);
+            {
+              // Sample the signed texture.
+              uint32_t signed_temp = PushSystemTemp();
+              if (bindless_resources_used_) {
+                // Load the signed texture descriptor index.
+                assert_true(srv_selection_temp != UINT32_MAX);
+                if (cbuffer_index_descriptor_indices_ ==
+                    kBindingIndexUnallocated) {
+                  cbuffer_index_descriptor_indices_ = cbuffer_count_++;
+                }
+                uint32_t texture_bindless_descriptor_index =
+                    texture_binding_signed.bindless_descriptor_index;
+                a_.OpMov(
+                    dxbc::Dest::R(srv_selection_temp, 0b1000),
+                    dxbc::Src::CB(cbuffer_index_descriptor_indices_,
+                                  uint32_t(CbufferRegister::kDescriptorIndices),
+                                  texture_bindless_descriptor_index >> 2)
+                        .Select(texture_bindless_descriptor_index & 3));
               }
-              uint32_t texture_bindless_descriptor_index =
-                  texture_binding_signed.bindless_descriptor_index;
-              a_.OpMov(
-                  dxbc::Dest::R(srv_selection_temp, 0b1000),
-                  dxbc::Src::CB(cbuffer_index_descriptor_indices_,
-                                uint32_t(CbufferRegister::kDescriptorIndices),
-                                texture_bindless_descriptor_index >> 2)
-                      .Select(texture_bindless_descriptor_index & 3));
+              if (implicit_lod_snap) {
+                a_.OpIf(true, dxbc::Src::R(grad_v_temp, dxbc::Src::kWWWW));
+                a_.OpSampleD(
+                    dxbc::Dest::R(signed_temp, used_result_nonzero_components),
+                    dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed,
+                    sampler, dxbc::Src::R(grad_h_lod_temp),
+                    dxbc::Src::R(grad_v_temp), srv_grad_component_count);
+                a_.OpElse();
+                a_.OpSampleB(
+                    dxbc::Dest::R(signed_temp, used_result_nonzero_components),
+                    dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed,
+                    sampler, lod_src);
+                a_.OpEndIf();
+              } else if (grad_v_temp != UINT32_MAX) {
+                assert_not_zero(grad_component_count);
+                a_.OpSampleD(
+                    dxbc::Dest::R(signed_temp, used_result_nonzero_components),
+                    dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed,
+                    sampler, dxbc::Src::R(grad_h_lod_temp),
+                    dxbc::Src::R(grad_v_temp), srv_grad_component_count);
+              } else if (implicit_lod_zero_bias) {
+                a_.OpSample(
+                    dxbc::Dest::R(signed_temp, used_result_nonzero_components),
+                    dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed,
+                    sampler);
+              } else if (implicit_lod_bias) {
+                a_.OpSampleB(
+                    dxbc::Dest::R(signed_temp, used_result_nonzero_components),
+                    dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed,
+                    sampler, lod_src);
+              } else {
+                a_.OpSampleL(
+                    dxbc::Dest::R(signed_temp, used_result_nonzero_components),
+                    dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed,
+                    sampler, lod_src);
+              }
+              a_.OpMovC(
+                  dxbc::Dest::R(layer_value_temp,
+                                used_result_nonzero_components),
+                  dxbc::Src::R(is_signed_temp), dxbc::Src::R(signed_temp),
+                  dxbc::Src::R(layer_value_temp));
+              // Release signed_temp.
+              PopSystemTemp();
             }
-            if (implicit_lod_snap) {
-              a_.OpIf(true, dxbc::Src::R(grad_v_temp, dxbc::Src::kWWWW));
-              a_.OpSampleD(
-                  dxbc::Dest::R(signed_temp, used_result_nonzero_components),
-                  dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed, sampler,
-                  dxbc::Src::R(grad_h_lod_temp), dxbc::Src::R(grad_v_temp),
-                  srv_grad_component_count);
-              a_.OpElse();
-              a_.OpSampleB(
-                  dxbc::Dest::R(signed_temp, used_result_nonzero_components),
-                  dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed, sampler,
-                  lod_src);
-              a_.OpEndIf();
-            } else if (grad_v_temp != UINT32_MAX) {
-              assert_not_zero(grad_component_count);
-              a_.OpSampleD(
-                  dxbc::Dest::R(signed_temp, used_result_nonzero_components),
-                  dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed, sampler,
-                  dxbc::Src::R(grad_h_lod_temp), dxbc::Src::R(grad_v_temp),
-                  srv_grad_component_count);
-            } else if (implicit_lod_bias) {
-              a_.OpSampleB(
-                  dxbc::Dest::R(signed_temp, used_result_nonzero_components),
-                  dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed, sampler,
-                  lod_src);
-            } else {
-              a_.OpSampleL(
-                  dxbc::Dest::R(signed_temp, used_result_nonzero_components),
-                  dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed, sampler,
-                  lod_src);
-            }
-            a_.OpMovC(
-                dxbc::Dest::R(layer_value_temp, used_result_nonzero_components),
-                dxbc::Src::R(is_signed_temp), dxbc::Src::R(signed_temp),
-                dxbc::Src::R(layer_value_temp));
-            // Release signed_temp.
-            PopSystemTemp();
+            a_.OpEndIf();
           }
-          a_.OpEndIf();
           if (layer) {
             assert_true(layer_value_temp != system_temp_result_);
             // Interpolate between the two layers.

@@ -146,7 +146,9 @@ struct MetalTranslatorConfig {
   //       to carry host-RT shader polygon offset modes (Canary cde5d85ec +
   //       7247cf881, fixes #48 Gears of War decal Z-fighting on float32 depth).
   //  14 - Wide 1D textures used by Kinect NUI.
-  static constexpr uint32_t kFetchAbiRevision = 14;
+  //  15 - Implicit-LOD plain OpSample zero-bias fast path, static grad-exp
+  //       bias guard, and dead signed-branch elision for static-unsigned fetches.
+  static constexpr uint32_t kFetchAbiRevision = 15;
 
   // Generation of the DXBC->DXIL conversion WRAPPER — how conversions are
   // produced, as distinct from which libdxilconv is loaded (that is

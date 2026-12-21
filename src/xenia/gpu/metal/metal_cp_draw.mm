@@ -704,15 +704,29 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
     return func == xenos::CompareFunction::kAlways &&
            op == xenos::StencilOp::kReplace && mask.stencilwritemask == 0xFF;
   };
-  if (depth.z_enable && depth.z_write_enable &&
-      depth.zfunc == xenos::CompareFunction::kAlways && depth.stencil_enable &&
-      stencil_replaces(depth.stencilfunc, depth.stencilzpass,
-                       regs.Get<reg::RB_STENCILREFMASK>()) &&
+  const auto stencil_mask_ff = regs.Get<reg::RB_STENCILREFMASK>();
+  const auto stencil_mask_bf =
+      regs.Get<reg::RB_STENCILREFMASK>(XE_GPU_REG_RB_STENCILREFMASK_BF);
+  const bool stencil_replaces_all =
+      depth.stencil_enable &&
+      stencil_replaces(depth.stencilfunc, depth.stencilzpass, stencil_mask_ff) &&
       (!depth.backface_enable ||
        stencil_replaces(depth.stencilfunc_bf, depth.stencilzpass_bf,
-                        regs.Get<reg::RB_STENCILREFMASK>(
-                            XE_GPU_REG_RB_STENCILREFMASK_BF)))) {
+                        stencil_mask_bf));
+  const bool depth_writes_all =
+      depth.z_enable && depth.z_write_enable &&
+      depth.zfunc == xenos::CompareFunction::kAlways;
+  if (depth_writes_all && stencil_replaces_all) {
     slots |= 1u;
+  } else if (depth_writes_all && !depth.stencil_enable) {
+    // Bit 5: depth-only fullscreen overwrite (stencil untouched).
+    slots |= (1u << 5u);
+  }
+  if (stencil_replaces_all && stencil_mask_ff.stencilref == 0u &&
+      (!depth.backface_enable || stencil_mask_bf.stencilref == 0u) &&
+      (!depth.z_enable || depth.zfunc == xenos::CompareFunction::kAlways)) {
+    // Bit 6: fullscreen stencil clear to 0 (clears tile_stencil_nonzero_).
+    slots |= (1u << 6u);
   }
   static const bool s_expand_v2 = ParseMetalEnvironmentFlag(
       std::getenv("XE_METAL_OVERWRITE_EXPAND_V2"), true);
@@ -804,6 +818,14 @@ uint32_t MetalCommandProcessor::ComputeDrawOverwrite(
   if (!slots || !ShaderInterpreter::CanInterpretShader(*vertex_shader)) {
     return reject("no-full-write", float(slots), float(depth.value & 0xFFFF),
                   float(depth.value >> 16), float(normalized_color_mask));
+  }
+  // Bit 7: texture-free fullscreen overwrite (uniform clear draw). Every
+  // sample in the covered span receives an identical clear value, so aliasing
+  // the span at a higher MSAA count cannot merge distinct lower-MSAA samples.
+  if (!pixel_shader ||
+      static_cast<const DxbcShader*>(pixel_shader)
+              ->GetUsedTextureMaskAfterTranslation() == 0u) {
+    slots |= (1u << 7u);
   }
   // The window position as DrawExtentEstimator derives it: xy divided by w
   // unless pre-transformed, then the enabled viewport scale and offset.
@@ -3658,6 +3680,14 @@ bool MetalCommandProcessor::IssueDrawPrepareRenderTargetsAndPipeline(
       if (cvars::dxbc_implicit_lod) {
         next_info.integer_scale_bits |=
             SnapMipsBit(f, next_info.integer_scale_bits);
+        if (f.grad_exp_adjust_h != 0 || f.grad_exp_adjust_v != 0) {
+          next_info.integer_scale_bits |=
+              texture_util::kIntegerScaleGradExpBiasBit;
+        }
+        if (f.lod_bias != 0) {
+          next_info.integer_scale_bits |=
+              texture_util::kIntegerScaleLodBiasBit;
+        }
       }
       next_info.exp_adjust = int8_t(f.exp_adjust);
       Shader::FetchStaticInfo& info = fetch_static_info_[slot];

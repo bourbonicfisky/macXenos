@@ -155,6 +155,36 @@ void* MetalRenderTargetCache::GetOrCreateVrsResolveColorFsPipeline(
   return retained;
 }
 
+void* MetalRenderTargetCache::GetOrCreateVrsResolveDepthFsPipeline(
+    uint64_t pixel_format) {
+  auto it = vrs_resolve_depth_fs_pipelines_.find(pixel_format);
+  if (it != vrs_resolve_depth_fs_pipelines_.end()) {
+    return it->second;
+  }
+  if (!EnsureVrsPipelines() || !vrs_library_) {
+    return nullptr;
+  }
+  id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+  id<MTLLibrary> lib = (__bridge id<MTLLibrary>)vrs_library_;
+  MTLRenderPipelineDescriptor* desc =
+      [[MTLRenderPipelineDescriptor alloc] init];
+  desc.vertexFunction = [lib newFunctionWithName:@"expand_vrs_depth_vs"];
+  desc.fragmentFunction = [lib newFunctionWithName:@"resolve_vrs_depth_fs"];
+  desc.colorAttachments[0].pixelFormat = (MTLPixelFormat)pixel_format;
+  NSError* error = nil;
+  id<MTLRenderPipelineState> pso =
+      [device newRenderPipelineStateWithDescriptor:desc error:&error];
+  if (!pso) {
+    XELOGE("MetalVRS: depth fragment resolve PSO failed for format {}: {}",
+           pixel_format, error ? error.localizedDescription.UTF8String : "?");
+    vrs_resolve_depth_fs_pipelines_[pixel_format] = nullptr;
+    return nullptr;
+  }
+  void* retained = (__bridge_retained void*)pso;
+  vrs_resolve_depth_fs_pipelines_[pixel_format] = retained;
+  return retained;
+}
+
 const MetalRenderTargetCache::VrsMapEntry*
 MetalRenderTargetCache::GetOrCreateVrsMap(uint32_t logical_w,
                                           uint32_t logical_h, uint32_t mode) {
@@ -316,7 +346,10 @@ bool MetalRenderTargetCache::ExpandVrsRenderTarget(
     }
     struct VrsResolveParams {
       uint32_t src_x, src_y, dst_x, dst_y, w, h, logical_w, logical_h;
-    } vp{0u, 0u, 0u, 0u, w, h, logical_w, logical_h};
+      uint32_t flags;
+      float exp_bias_scale;
+      uint32_t hpo_min_x, hpo_min_y;
+    } vp{0u, 0u, 0u, 0u, w, h, logical_w, logical_h, 0u, 1.0f, 0u, 0u};
     id<MTLComputePipelineState> cs =
         (__bridge id<MTLComputePipelineState>)vrs_expand_color_cs_pipeline_;
     id<MTLComputeCommandEncoder> compute = [command computeCommandEncoder];
@@ -373,7 +406,19 @@ bool MetalRenderTargetCache::ExpandVrsRenderTarget(
   [enc setFragmentBuffer:vrs_params offset:0 atIndex:0];
   [enc setFragmentBytes:logical_size length:sizeof(logical_size) atIndex:1];
   [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-  if (tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 &&
+  const uint32_t pitch_tiles = target->key().GetPitchTiles();
+  const uint32_t tile_h_host =
+      (xenos::kEdramTileHeightSamples >>
+       uint32_t(target->key().msaa_samples >= xenos::MsaaSamples::k2X)) *
+      std::max<uint32_t>(draw_resolution_scale_y(), 1u);
+  const uint32_t tile_rows =
+      tile_h_host ? ((h + tile_h_host - 1u) / tile_h_host) : 0u;
+  const bool need_stencil_expand =
+      !pitch_tiles || !tile_rows ||
+      SpanMayHaveNonZeroStencil(target->key().base_tiles, pitch_tiles,
+                                tile_rows, pitch_tiles);
+  if (need_stencil_expand &&
+      tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 &&
       vrs_expand_stencil_fs_pipeline_) {
     EnsureStencilBitStates();
     id<MTLTexture> stencil_view =
@@ -574,11 +619,18 @@ void MetalRenderTargetCache::PrepareRenderPassVrs(
   // Fresh pass (all bound attachments Clear or DontCare): decide if mode wants
   // VRS on this pass.
   const uint32_t guest_w = pass_min_width / std::max<uint32_t>(sx, 1u);
+  const uint32_t guest_h = pass_min_height / std::max<uint32_t>(sy, 1u);
   bool want_vrs = false;
   if (mode == 1u) {
-    // offscreen ("Smart 2x"): color-only offscreen post-FX passes <= 640px wide
-    // (half/quarter-res bloom/blur/DoF), keeping main 3D & HUD 100% native 2x.
-    want_vrs = !has_depth && guest_w <= 640u && guest_w >= 160u;
+    // offscreen ("Smart 2x/3x"): color-only offscreen post-FX passes <= 640px
+    // wide (bloom/blur/DoF) and depth-only square shadow maps (512/1024/1280),
+    // keeping main 3D & HUD 100% native 2x/3x.
+    const bool is_offscreen_postfx =
+        !has_depth && guest_w <= 640u && guest_w >= 160u;
+    const bool is_shadow_map =
+        bound_color_mask == 0u && has_depth && guest_w >= 256u &&
+        guest_w <= 1024u && (guest_w & (guest_w - 1u)) == 0u;
+    want_vrs = is_offscreen_postfx || is_shadow_map;
   } else {
     // foveated-wide / foveated / 1.5x / half: apply to all >= 320px guest passes.
     want_vrs = guest_w >= 320u;

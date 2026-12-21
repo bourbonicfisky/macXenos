@@ -569,9 +569,12 @@ bool MetalRenderTargetCache::TrySwapDirectColorResolveSnapshot(
     // k_8_8_8_8_GAMMA resolves decode PWL gamma -> linear and cannot raw-swap.
     return false;
   }
-  if (dest_swap &&
-      (storage_format != xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
-       dest_pixel_format != uint64_t(MTLPixelFormatRGBA8Unorm))) {
+  const bool swap_swizzle_fmt_ok =
+      (storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
+       dest_pixel_format == uint64_t(MTLPixelFormatRGBA8Unorm)) ||
+      (storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 &&
+       dest_pixel_format == uint64_t(MTLPixelFormatRGB10A2Unorm));
+  if (dest_swap && !swap_swizzle_fmt_ok) {
     return false;
   }
   const bool swap_fmt_ok =
@@ -893,7 +896,7 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
   }
   id<MTLCommandBuffer> command =
       (__bridge id<MTLCommandBuffer>)command_buffer;
-  // Hardware VRS (MTLRasterizationRateMap) direct color resolve fast path:
+  // Hardware VRS (MTLRasterizationRateMap) direct color/depth resolve fast path:
   // decode physical VRS coordinates straight into the linear 2x/3x snapshot
   // texture using Metal's built-in rasterization_rate_map_decoder.
   if (!is_depth && direct_color_source_) {
@@ -907,11 +910,23 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
             destination.pixelFormat == MTLPixelFormatRGBA8Unorm) ||
            (src_tex.pixelFormat == MTLPixelFormatRGBA8Unorm &&
             destination.pixelFormat == MTLPixelFormatBGRA8Unorm));
+      const bool vrs_dest_fmt_ok =
+          params.dest_format == 0u ||
+          (params.dest_format == uint32_t(xenos::ColorFormat::k_2_10_10_10) &&
+           storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10);
+      const bool vrs_fmt_supported =
+          storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
+          storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
+          storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT ||
+          storage_format == xenos::ColorRenderTargetFormat::k_16_16_FLOAT ||
+          storage_format ==
+              xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT ||
+          storage_format == xenos::ColorRenderTargetFormat::k_32_FLOAT ||
+          storage_format == xenos::ColorRenderTargetFormat::k_32_32_FLOAT;
       const bool vrs_common_ok =
-          !direct_color_ms_ && !dest_swap && fill_hpo == 0u &&
-          exp_bias_scale == 1.0f && dest_int_bits == 0u &&
-          effective_sample_select == 0u && params.dest_format == 0u &&
-          storage_format != xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
+          !direct_color_ms_ && (fill_hpo & ~3u) == 0u && dest_int_bits == 0u &&
+          effective_sample_select == 0u && vrs_dest_fmt_ok &&
+          !params.dest_red_only && vrs_fmt_supported &&
           direct_color_rt_format_ == uint32_t(storage_format) && fmt_compat &&
           destination.textureType == MTLTextureType2DArray &&
           EnsureVrsPipelines();
@@ -932,10 +947,22 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
             destination.sampleCount == 1 &&
             dst_x_px + w_px <= destination.width &&
             dst_y_px + h_px <= destination.height) {
+          const uint32_t vrs_flags =
+              (dest_swap ? 1u : 0u) |
+              (storage_format ==
+                       xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT
+                   ? 2u
+                   : 0u);
+          const uint32_t hpo_min_x = (fill_hpo & 1u) ? (sx >> 1u) : 0u;
+          const uint32_t hpo_min_y = (fill_hpo & 2u) ? (sy >> 1u) : 0u;
           struct VrsResolveParams {
             uint32_t src_x, src_y, dst_x, dst_y, w, h, logical_w, logical_h;
+            uint32_t flags;
+            float exp_bias_scale;
+            uint32_t hpo_min_x, hpo_min_y;
           } vp{src_x_px, src_y_px, dst_x_px, dst_y_px, w_px, h_px,
-               vrs_rt->vrs_logical_width(), vrs_rt->vrs_logical_height()};
+               vrs_rt->vrs_logical_width(), vrs_rt->vrs_logical_height(),
+               vrs_flags, exp_bias_scale, hpo_min_x, hpo_min_y};
           if (vrs_compute_ok) {
             id<MTLComputePipelineState> cs =
                 (__bridge id<MTLComputePipelineState>)
@@ -1005,6 +1032,68 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
   } else if (is_depth && direct_depth_source_) {
     auto* vrs_rt = static_cast<MetalRenderTarget*>(direct_depth_source_);
     if (vrs_rt->active_vrs_map()) {
+      id<MTLTexture> src_tex = (__bridge id<MTLTexture>)vrs_rt->texture();
+      if (!direct_depth_ms_ && (fill_hpo & ~3u) == 0u &&
+          effective_sample_select == 0u && src_tex && src_tex.sampleCount == 1 &&
+          destination.sampleCount == 1 &&
+          (destination.usage & MTLTextureUsageRenderTarget) &&
+          EnsureVrsPipelines()) {
+        const uint32_t src_x_px = source_x * sx;
+        const uint32_t src_y_px = source_y * sy;
+        const uint32_t dst_x_px = dest_x_offset * sx;
+        const uint32_t dst_y_px = dest_y_offset * sy;
+        const uint32_t w_px = clipped_width * sx;
+        const uint32_t h_px = clipped_height * sy;
+        void* fs_pso = GetOrCreateVrsResolveDepthFsPipeline(
+            uint64_t(destination.pixelFormat));
+        if (fs_pso && dst_x_px + w_px <= destination.width &&
+            dst_y_px + h_px <= destination.height) {
+          const uint32_t vrs_flags = (surface.is_depth == 2u) ? 4u : 0u;
+          const uint32_t hpo_min_x = (fill_hpo & 1u) ? (sx >> 1u) : 0u;
+          const uint32_t hpo_min_y = (fill_hpo & 2u) ? (sy >> 1u) : 0u;
+          struct VrsResolveParams {
+            uint32_t src_x, src_y, dst_x, dst_y, w, h, logical_w, logical_h;
+            uint32_t flags;
+            float exp_bias_scale;
+            uint32_t hpo_min_x, hpo_min_y;
+          } vp{src_x_px, src_y_px, dst_x_px, dst_y_px, w_px, h_px,
+               vrs_rt->vrs_logical_width(), vrs_rt->vrs_logical_height(),
+               vrs_flags, 1.0f, hpo_min_x, hpo_min_y};
+          const bool full_cover =
+              dst_x_px == 0u && dst_y_px == 0u &&
+              w_px == destination.width && h_px == destination.height;
+          MTLRenderPassDescriptor* rpd =
+              [MTLRenderPassDescriptor renderPassDescriptor];
+          rpd.colorAttachments[0].texture = destination;
+          rpd.colorAttachments[0].slice = 0;
+          rpd.colorAttachments[0].level = 0;
+          rpd.colorAttachments[0].loadAction =
+              full_cover ? MTLLoadActionDontCare : MTLLoadActionLoad;
+          rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+          id<MTLRenderCommandEncoder> enc =
+              [command renderCommandEncoderWithDescriptor:rpd];
+          enc.label = @"rtcache:vrs-direct-depth-resolve-fs";
+          MTLViewport viewport = {double(dst_x_px), double(dst_y_px),
+                                  double(w_px),     double(h_px),
+                                  0.0,              1.0};
+          [enc setViewport:viewport];
+          MTLScissorRect scissor = {dst_x_px, dst_y_px, w_px, h_px};
+          [enc setScissorRect:scissor];
+          [enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)
+                                          fs_pso];
+          [enc setFragmentTexture:src_tex atIndex:0];
+          [enc setFragmentBuffer:(__bridge id<MTLBuffer>)
+                                     vrs_rt->active_vrs_params()
+                          offset:0
+                         atIndex:0];
+          [enc setFragmentBytes:&vp length:sizeof(vp) atIndex:1];
+          [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                  vertexStart:0
+                  vertexCount:3];
+          [enc endEncoding];
+          return true;
+        }
+      }
       ExpandVrsRenderTarget(command_buffer, vrs_rt);
     }
   }
@@ -1044,13 +1133,16 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
        (storage_format == xenos::ColorRenderTargetFormat::k_16_16_FLOAT ||
         storage_format ==
             xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT));
+  const bool blit_swizzle_fmt_ok =
+      (storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
+       dest_pixel_format == uint64_t(MTLPixelFormatRGBA8Unorm)) ||
+      (storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 &&
+       dest_pixel_format == uint64_t(MTLPixelFormatRGB10A2Unorm));
   const bool blit_swizzle_ok =
       !dest_swap
           ? (!snap_entry || full_snapshot_cover ||
              !snap_entry->active_bgra_swizzle)
-          : (s_swap_swizzle && snap_entry != nullptr &&
-             storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 &&
-             dest_pixel_format == uint64_t(MTLPixelFormatRGBA8Unorm) &&
+          : (s_swap_swizzle && snap_entry != nullptr && blit_swizzle_fmt_ok &&
              (full_snapshot_cover || snap_entry->active_bgra_swizzle));
   const bool blit_hpo_ok =
       fill_hpo == 0u || (s_direct_resolve_blit_hpo && (fill_hpo & ~3u) == 0u);
@@ -1235,27 +1327,56 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
     bool using_fast_fs = false;
     if (direct_color) {
       if (s_resolve_fast_fs && (fill_hpo & ~3u) == 0u &&
-          exp_bias_scale == 1.0f && dest_int_bits == 0u &&
-          params.dest_format == 0u && !params.dest_red_only &&
+          dest_int_bits == 0u && blit_dest_fmt_ok && !params.dest_red_only &&
           direct_color_rt_format_ == uint32_t(storage_format)) {
-        if (direct_color_variant_ == 0u && effective_sample_select == 0u &&
-            (storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
-             storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10)) {
-          fs_variant = 8u;
-          using_fast_fs = true;
+        if ((direct_color_variant_ == 0u || direct_color_variant_ == 2u) &&
+            effective_sample_select == 0u) {
+          if (storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
+              storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10) {
+            fs_variant = (exp_bias_scale == 1.0f) ? 8u : 10u;
+            using_fast_fs = true;
+          } else if (storage_format ==
+                     xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT) {
+            fs_variant = 11u;
+            using_fast_fs = true;
+          } else if (storage_format ==
+                         xenos::ColorRenderTargetFormat::k_16_16 ||
+                     storage_format ==
+                         xenos::ColorRenderTargetFormat::k_16_16_16_16) {
+            fs_variant = 12u;
+            using_fast_fs = true;
+          }
+        } else if (direct_color_variant_ == 1u &&
+                   msaa_samples == uint32_t(xenos::MsaaSamples::k2X) &&
+                   effective_sample_select == 4u) {
+          if (storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
+              storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10) {
+            fs_variant = 13u;
+            using_fast_fs = true;
+          } else if (storage_format ==
+                     xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT) {
+            fs_variant = 14u;
+            using_fast_fs = true;
+          }
         } else if (direct_color_variant_ == 1u &&
                    msaa_samples == uint32_t(xenos::MsaaSamples::k4X) &&
-                   effective_sample_select == 6u &&
-                   storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8) {
-          fs_variant = 9u;
-          using_fast_fs = true;
+                   effective_sample_select == 6u) {
+          if (exp_bias_scale == 1.0f &&
+              storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8) {
+            fs_variant = 9u;
+            using_fast_fs = true;
+          } else if (storage_format ==
+                     xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT) {
+            fs_variant = 15u;
+            using_fast_fs = true;
+          }
         }
       }
       const uint64_t fs_key =
           (uint64_t(fs_variant) << 32u) | dest_pixel_format;
       auto fit = direct_color_fs_pipelines_.find(fs_key);
       if (fit == direct_color_fs_pipelines_.end()) {
-        static constexpr const char* kDirectFsNames[10] = {
+        static constexpr const char* kDirectFsNames[16] = {
             "resolve_direct_color_fs_1x",
             "resolve_direct_color_fs_ms",
             "resolve_direct_color_fs_64_1x",
@@ -1266,6 +1387,12 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
             "resolve_direct_color_fs_64_raw_ms",
             "resolve_direct_color_fast_1x_fs",
             "resolve_direct_color_fast_4x_8888_fs",
+            "resolve_direct_color_fast_1x_bias_fs",
+            "resolve_direct_color_fast_1x_7e3_fs",
+            "resolve_direct_color_fast_1x_fixed16_fs",
+            "resolve_direct_color_fast_2x_fs",
+            "resolve_direct_color_fast_2x_7e3_fs",
+            "resolve_direct_color_fast_4x_7e3_fs",
         };
         id<MTLLibrary> library =
             (__bridge id<MTLLibrary>)canonical_materialize_library_;
@@ -2546,7 +2673,8 @@ bool MetalRenderTargetCache::TakePendingClearLoad(uint32_t color_index,
 }
 
 bool MetalRenderTargetCache::TakePendingDepthClearLoad(
-    double* clear_depth, uint32_t* clear_stencil, bool* is_overwrite_out) {
+    double* clear_depth, uint32_t* clear_stencil, bool* is_overwrite_out,
+    bool* clear_stencil_zero_out) {
   PendingClearLoad& pending = pending_clear_load_[0];
   if (!pending.valid) {
     return false;
@@ -2559,6 +2687,9 @@ bool MetalRenderTargetCache::TakePendingDepthClearLoad(
   *clear_stencil = pending.stencil;
   if (is_overwrite_out) {
     *is_overwrite_out = pending.is_overwrite;
+  }
+  if (clear_stencil_zero_out) {
+    *clear_stencil_zero_out = pending.clear_stencil_zero;
   }
   if (pending.is_overwrite && pending.end_tiles > pending.start_tiles) {
     canonical_authority_.MarkAttachment(pending.attachment, pending.start_tiles,
@@ -4859,8 +4990,14 @@ void* MetalRenderTargetCache::EnsureSnapshotTexture(uint64_t snap_key,
         const bool discrete_large_vram =
             s_discrete_snapshot_pool && dev && !dev.hasUnifiedMemory &&
             uint64_t(dev.recommendedMaxWorkingSetSize) >= (8ull << 30);
+        const bool unified_large_ram =
+            s_discrete_snapshot_pool && dev && dev.hasUnifiedMemory &&
+            uint64_t(dev.recommendedMaxWorkingSetSize) >= (10ull << 30);
         const size_t max_spares =
-            discrete_large_vram ? 4u : (host_pixels >= 2000000u ? 1u : 2u);
+            discrete_large_vram
+                ? 4u
+                : (host_pixels >= 2000000u ? (unified_large_ram ? 3u : 1u)
+                                           : 2u);
         while (preserved_spares.size() > max_spares) {
           SnapshotVariant evicted = preserved_spares.front();
           preserved_spares.erase(preserved_spares.begin());
