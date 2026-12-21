@@ -2726,6 +2726,15 @@
 "description": "Optional custom 5.1 speaker-to-CoreAudio output channel map on macOS.\nUse: [auto, <FL,FR,C,LFE,BL,BR>]\n auto: Route channels automatically from the device's speaker layout.\n <FL,FR,C,LFE,BL,BR>: Six comma-separated 1-based CoreAudio hardware output channel numbers (0 mutes that speaker), e.g. \"1,2,3,4,5,6\" or \"3,4,5,6,7,8\".",
 "changed": false
 },
+"audio_dialogue_enhance": {
+"name": "audio_dialogue_enhance",
+"category": "APU",
+"type": "string",
+"value": "off",
+"defaultValue": "off",
+"description": "Dialogue enhancement for CoreAudio on macOS (centre-channel boost plus 1-4 kHz vocal presence EQ with soft limiting).\nUse: [off, low, medium, high]\n off: Unmodified game mix (default).\n low: Gentle boost (+3 dB centre, +1.5 dB vocal presence).\n medium: Moderate boost (+6 dB centre, +3 dB vocal presence).\n high: Strong boost (+9 dB centre, +4.5 dB vocal presence).",
+"changed": false
+},
 "mic_input_device": {
 "name": "mic_input_device",
 "category": "APU",

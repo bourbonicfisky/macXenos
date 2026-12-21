@@ -191,7 +191,8 @@ bool Ac3SpdifEncoder::EncodeCurrentFrame(
 
 bool Ac3SpdifEncoder::PushGuestFrameBE(
     const float* guest_frame_be, float gain, bool muted,
-    std::array<uint8_t, kSpdifBurstBytes>* out_burst) {
+    std::array<uint8_t, kSpdifBurstBytes>* out_burst,
+    DialogueEnhancer* dialogue_enhancer, DialogueEnhanceLevel dialogue_level) {
   if (!codec_ctx_ || !frame_ || !guest_frame_be || !out_burst) {
     return false;
   }
@@ -201,15 +202,30 @@ bool Ac3SpdifEncoder::PushGuestFrameBE(
 
   const uint32_t dst_offset = accumulated_samples_;
   if (muted || gain <= 0.0f) {
+    if (dialogue_enhancer && dialogue_level != DialogueEnhanceLevel::kOff) {
+      dialogue_enhancer->Reset();
+    }
     for (uint32_t ch = 0; ch < kChannels; ++ch) {
       auto* dst = reinterpret_cast<float*>(frame_->extended_data[ch]) + dst_offset;
       std::memset(dst, 0, kGuestFrameSamples * sizeof(float));
     }
   } else {
+    const bool enhance_centre =
+        dialogue_enhancer != nullptr &&
+        dialogue_level != DialogueEnhanceLevel::kOff;
+    if (dialogue_enhancer && !enhance_centre) {
+      dialogue_enhancer->Reset();
+    }
     for (uint32_t ch = 0; ch < kChannels; ++ch) {
       const float* src = guest_frame_be + size_t(ch) * kGuestFrameSamples;
       auto* dst = reinterpret_cast<float*>(frame_->extended_data[ch]) + dst_offset;
-      if (gain == 1.0f) {
+      if (ch == 2 && enhance_centre) {
+        for (uint32_t s = 0; s < kGuestFrameSamples; ++s) {
+          const float enhanced = dialogue_enhancer->ProcessCentreSample(
+              xe::byte_swap(src[s]), dialogue_level);
+          dst[s] = std::clamp(enhanced * gain, -1.0f, 1.0f);
+        }
+      } else if (gain == 1.0f) {
         for (uint32_t s = 0; s < kGuestFrameSamples; ++s) {
           dst[s] = std::clamp(xe::byte_swap(src[s]), -1.0f, 1.0f);
         }

@@ -321,6 +321,19 @@ export function audio(state: NativeState): BladeDef {
   const apuRaw = String(state.cvars.apu?.value ?? "any").toLowerCase();
   const output = apuRaw === "nop" ? "nop" : apuRaw === "sdl" ? "sdl" : "any";
   const usingCoreAudio = output === "any";
+  const dialogueRaw = String(state.cvars.audio_dialogue_enhance?.value ?? "off").toLowerCase();
+  const dialogueCurrent =
+    dialogueRaw === "low" || dialogueRaw === "medium" || dialogueRaw === "high"
+      ? dialogueRaw
+      : "off";
+  const dialogueOptions: Option[] = [
+    { value: "off", label: t("common.off"), short: t("common.off"), recommended: true },
+    { value: "low", label: t("audio.dialogue.low"), short: t("audio.dialogue.low") },
+    { value: "medium", label: t("audio.dialogue.medium"), short: t("audio.dialogue.medium") },
+    { value: "high", label: t("audio.dialogue.high"), short: t("audio.dialogue.high") }
+  ];
+  const dialogueRowValue =
+    dialogueOptions.find((o) => o.value === dialogueCurrent)?.short ?? t("common.off");
   const outputDevRaw = String(state.cvars.audio_output_device?.value ?? "default");
   const outputDevLower = outputDevRaw.toLowerCase();
   const outputDevCurrent =
@@ -459,6 +472,25 @@ export function audio(state: NativeState): BladeDef {
           <>
             <p>{t("audio.sound.detail")}</p>
             <Toggle name="mute" title={t("audio.gameSound")} off={t("graphics.unsetInputs.on")} on={t("audio.muted")} />
+          </>
+        )
+      },
+      {
+        id: "dialogue",
+        label: t("audio.dialogue"),
+        glyph: "sound",
+        value: dialogueRowValue,
+        heading: t("audio.dialogue"),
+        detail: (
+          <>
+            <p>{t("audio.dialogue.detail")}</p>
+            <Options
+              name="audio_dialogue_enhance"
+              title={t("audio.dialogue")}
+              options={dialogueOptions}
+              current={dialogueCurrent}
+            />
+            {!usingCoreAudio ? <Aside>{t("audio.dialogue.coreaudioOnly")}</Aside> : null}
           </>
         )
       },
