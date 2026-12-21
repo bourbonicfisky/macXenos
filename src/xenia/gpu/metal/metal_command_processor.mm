@@ -7053,6 +7053,27 @@ static MetalAutoTraceConfig ParseAutoTraceConfigFromEnv() {
 // swap_count_ does not advance on suppressed frames.
 void MetalCommandProcessor::FinalizeSwapFrame() {
   playback_gpu_written_.clear();
+  frame_depth_candidates_.clear();
+  // Advance 8-sample Halton(2, 3) sub-pixel jitter sequence for next frame
+  // when 3D temporal jitter injection is enabled.
+  frame_temporal_jitter_applied_ = false;
+  if (temporal_jitter_enabled_.load(std::memory_order_relaxed)) {
+    static constexpr float kHalton2[8] = {
+        0.0f, -0.25f, 0.25f, -0.375f, 0.125f, -0.125f, 0.375f, -0.4375f,
+    };
+    static constexpr float kHalton3[8] = {
+        1.0f / 3.0f - 0.5f, 2.0f / 3.0f - 0.5f, 1.0f / 9.0f - 0.5f,
+        4.0f / 9.0f - 0.5f, 7.0f / 9.0f - 0.5f, 2.0f / 9.0f - 0.5f,
+        5.0f / 9.0f - 0.5f, 8.0f / 9.0f - 0.5f,
+    };
+    const uint32_t idx = temporal_jitter_index_ & 7u;
+    temporal_jitter_index_ = (temporal_jitter_index_ + 1u) & 7u;
+    frame_temporal_jitter_x_ = kHalton2[idx];
+    frame_temporal_jitter_y_ = kHalton3[idx];
+  } else {
+    frame_temporal_jitter_x_ = 0.0f;
+    frame_temporal_jitter_y_ = 0.0f;
+  }
   uint64_t finalize_index = ++swap_finalize_index_;
   // Seam-timing per-frame emission FROM THE LIFECYCLE BOUNDARY: this runs for
   // suppressed and early-return swaps too, so boundary attribution can never

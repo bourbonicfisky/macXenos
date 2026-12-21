@@ -205,7 +205,16 @@ class Presenter {
       // SupportsGuestOutputPaintEffect implement it; the paint flow for it is
       // bilinear, which the others paint as is.
       kMetalFxSpatial,
+      // Apple MetalFX temporal upscaling (with GPU optical-flow motion vectors,
+      // optional real guest scene depth, reactive mask, and optional 3D jitter).
+      kMetalFxTemporal,
     };
+
+    static constexpr float kMetalFxSharpnessMin = 0.0f;
+    static constexpr float kMetalFxSharpnessMax = 1.0f;
+    static constexpr float kMetalFxSharpnessDefault = 0.25f;
+    static_assert(kMetalFxSharpnessDefault >= kMetalFxSharpnessMin &&
+                  kMetalFxSharpnessDefault <= kMetalFxSharpnessMax);
 
     // This value is used as a lerp factor.
     static constexpr float kCasAdditionalSharpnessMin = 0.0f;
@@ -267,6 +276,14 @@ class Presenter {
           std::max(kFsrSharpnessReductionMin, new_fsr_sharpness_reduction));
     }
 
+    // Post-MetalFX RCAS sharpening strength in [0, 1] (0 disables RCAS).
+    float GetMetalFxSharpness() const { return metalfx_sharpness_; }
+    void SetMetalFxSharpness(float new_metalfx_sharpness) {
+      metalfx_sharpness_ = std::min(
+          kMetalFxSharpnessMax,
+          std::max(kMetalFxSharpnessMin, new_metalfx_sharpness));
+    }
+
     // Very tiny effect, but highly noticeable, for instance, on the sky in the
     // 4D5307E6 main menu (prominently in Custom Games, especially with FSR -
     // banding around the clouds can be clearly seen without dithering with 8bpc
@@ -287,6 +304,7 @@ class Presenter {
     float cas_additional_sharpness_ = kCasAdditionalSharpnessDefault;
     uint32_t fsr_max_upsampling_passes_ = kFsrMaxUpscalingPassesMax;
     float fsr_sharpness_reduction_ = kFsrSharpnessReductionDefault;
+    float metalfx_sharpness_ = kMetalFxSharpnessDefault;
     bool dither_ = false;
   };
 
@@ -336,7 +354,8 @@ class Presenter {
   // bilinear).
   virtual bool SupportsGuestOutputPaintEffect(
       GuestOutputPaintConfig::Effect effect) const {
-    return effect != GuestOutputPaintConfig::Effect::kMetalFxSpatial;
+    return effect != GuestOutputPaintConfig::Effect::kMetalFxSpatial &&
+           effect != GuestOutputPaintConfig::Effect::kMetalFxTemporal;
   }
 
   const GuestOutputPaintConfig& GetGuestOutputPaintConfigFromUIThread() const {
@@ -629,6 +648,11 @@ class Presenter {
   // are held by it. Call through DisconnectPaintingFromSurfaceFromUIThread to
   // ensure the implementation is only called while the connection is active.
   virtual void DisconnectPaintingFromSurfaceFromUIThreadImpl() = 0;
+
+  // Optional hook notified on the UI thread whenever the guest output paint
+  // configuration changes (called after updating guest_output_paint_config_).
+  virtual void OnGuestOutputPaintConfigUpdatedFromUIThread(
+      const GuestOutputPaintConfig& /*new_config*/) {}
 
   // The returned lock interlocks multiple consumers (but not the producer and
   // the consumer) and must be held while accessing implementation-specific

@@ -2342,6 +2342,17 @@ void MetalCommandProcessor::IssueCopyDepth(
       // provenance even when it reuses an existing snapshot so any prior
       // color layout at this base is rejected.
       ++resolve_snapshot_generation_[resolve_info.copy_dest_base];
+      if (snap && last_depth_pass_direction_ != 0) {
+        const uint32_t base = resolve_info.copy_dest_base;
+        frame_depth_candidates_.erase(
+            std::remove_if(frame_depth_candidates_.begin(),
+                           frame_depth_candidates_.end(),
+                           [base](const FrameSceneDepthCandidate& c) {
+                             return c.copy_dest_base == base;
+                           }),
+            frame_depth_candidates_.end());
+        frame_depth_candidates_.push_back({base, last_depth_pass_direction_});
+      }
     }
     if (resolved && is_new_snapshot) {
       texture_cache_->RegisterResolvedTarget(resolve_info.copy_dest_base,

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <string>
 
@@ -21,6 +22,8 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
+#include "xenia/ui/metal/metal_fx_temporal_scaler.h"
+#include "xenia/ui/metal/metal_motion_estimator.h"
 #include "xenia/ui/surface_mac.h"
 
 #include "xenia/ui/shaders/bytecode/metal/guest_output_bilinear_dither_ps.h"
@@ -43,12 +46,105 @@ DEFINE_bool(
     "the Metal renderer: 11-12% less GPU time at 4K and 5K output on an M4, "
     "with no visible difference. Takes effect on the next launch.",
     "Display");
+DEFINE_bool(
+    metal_lanczos_downscale, true,
+    "Use an anti-ringing Lanczos-2 filter instead of plain bilinear when "
+    "downscaling supersampled internal resolutions (such as 2x/3x into a "
+    "1080p or 1440p window) on Metal.",
+    "Display");
 
 namespace xe {
 namespace ui {
 namespace metal {
 
 namespace {
+
+// Embedded 4x4 separable Lanczos-2 supersampling downscaler with local
+// neighborhood anti-ringing clamp and optional 8bpc triangular dithering.
+NSString* const kLanczosDownscaleMSL = @R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct LanczosConstants {
+  int2 output_offset;
+  float2 output_size_inv;
+  float2 input_size;
+  float2 inv_input_size;
+  float2 filter_scale;
+  uint dither;
+  uint _pad;
+};
+
+static inline float lanczos2(float x) {
+  float ax = fabs(x);
+  if (ax < 1e-5f) return 1.0f;
+  if (ax >= 2.0f) return 0.0f;
+  float pix = 3.14159265f * ax;
+  return (sin(pix) / pix) * (sin(0.5f * pix) / (0.5f * pix));
+}
+
+static inline float dither_tri_8bpc(uint2 p) {
+  float n = fract(sin(dot(float2(p), float2(12.9898f, 78.233f))) * 43758.5453f);
+  float tri = (n < 0.5f) ? (sqrt(2.0f * n) - 1.0f)
+                         : (1.0f - sqrt(2.0f * (1.0f - n)));
+  return tri / 255.0f;
+}
+
+fragment float4 xe_lanczos_downscale_ps(
+    float4 position [[position]],
+    constant LanczosConstants& c [[buffer(0)]],
+    texture2d<float, access::sample> src [[texture(0)]]) {
+  constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::nearest);
+  int2 out_px = int2(position.xy) - c.output_offset;
+  float2 uv = (float2(out_px) + 0.5f) * c.output_size_inv;
+  float2 src_pos = uv * c.input_size - 0.5f;
+  float2 base = floor(src_pos);
+  float2 f = src_pos - base;
+
+  // Scale kernel support slightly when downscaling strongly (>2x) so we avoid
+  // aliasing while staying within a 4x4 tap window.
+  float2 step_px = max(float2(1.0f), c.filter_scale * 0.5f);
+  float3 sum = float3(0.0f);
+  float wsum = 0.0f;
+  float3 min_c = float3(1.0f);
+  float3 max_c = float3(0.0f);
+
+  for (int dy = -1; dy <= 2; ++dy) {
+    float wy = lanczos2((float(dy) - f.y) / step_px.y);
+    for (int dx = -1; dx <= 2; ++dx) {
+      float wx = lanczos2((float(dx) - f.x) / step_px.x);
+      float w = wx * wy;
+      float2 tap_uv = (base + float2(float(dx), float(dy)) + 0.5f) * c.inv_input_size;
+      float3 col = src.sample(s, tap_uv).rgb;
+      sum += col * w;
+      wsum += w;
+      if (dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1) {
+        min_c = min(min_c, col);
+        max_c = max(max_c, col);
+      }
+    }
+  }
+  float3 rgb = (wsum > 1e-5f) ? (sum / wsum) : src.sample(s, uv).rgb;
+  // Soft anti-ringing clamp toward the 2x2 neighborhood bounds so high-contrast
+  // HUD text and specular highlights never halo.
+  float3 clamped = clamp(rgb, min_c, max_c);
+  rgb = mix(rgb, clamped, 0.75f);
+  if (c.dither != 0) {
+    rgb = saturate(rgb + dither_tri_8bpc(uint2(max(out_px, int2(0)))));
+  }
+  return float4(saturate(rgb), 1.0f);
+}
+)MSL";
+
+struct LanczosConstants {
+  int32_t output_offset[2];
+  float output_size_inv[2];
+  float input_size[2];
+  float inv_input_size[2];
+  float filter_scale[2];
+  uint32_t dither;
+  uint32_t pad;
+};
 
 // The CAMetalLayer drawable format.
 constexpr MTLPixelFormat kDrawablePixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -80,6 +176,12 @@ id<MTLFunction> LoadEntryFunction(id<MTLDevice> device, const uint8_t* metallib,
 
 }  // namespace
 
+MetalPresenter::MetalPresenter(HostGpuLossCallback host_gpu_loss_callback,
+                               void* device, void* command_queue)
+    : Presenter(host_gpu_loss_callback),
+      device_(device),
+      command_queue_(command_queue) {}
+
 MetalPresenter::~MetalPresenter() {
   // device_/command_queue_ are owned by the provider; metal_layer_ by the
   // window. Release the objects we retained: mailbox and intermediate textures,
@@ -90,6 +192,9 @@ MetalPresenter::~MetalPresenter() {
     }
   };
   for (void* texture : guest_output_textures_) {
+    release(texture);
+  }
+  for (void* texture : guest_output_depth_textures_) {
     release(texture);
   }
   for (void* texture : guest_output_intermediate_textures_) {
@@ -108,6 +213,19 @@ MetalPresenter::~MetalPresenter() {
   release(guest_output_paint_sampler_);
   release(metalfx_scaler_);
   release(metalfx_output_texture_);
+  release(lanczos_downscale_pipelines_[0]);
+  release(lanczos_downscale_pipelines_[1]);
+  temporal_scaler_.reset();
+  motion_estimator_.reset();
+}
+
+void* MetalGuestOutputRefreshContext::AcquireDepthTexture(uint32_t width,
+                                                          uint32_t height) {
+  if (!presenter_ || !want_scene_depth_) {
+    return nullptr;
+  }
+  return presenter_->EnsureGuestOutputDepthTexture(mailbox_index_, width,
+                                                   height);
 }
 
 std::unique_ptr<MetalPresenter> MetalPresenter::Create(
@@ -136,7 +254,29 @@ bool MetalPresenter::SupportsGuestOutputPaintEffect(
         supportsDevice:(__bridge id<MTLDevice>)device_];
     return metalfx_spatial_supported;
   }
+  if (effect == GuestOutputPaintConfig::Effect::kMetalFxTemporal) {
+    static const bool metalfx_temporal_supported =
+        MetalFxTemporalScaler::IsSupported(device_);
+    return metalfx_temporal_supported;
+  }
   return true;
+}
+
+MetalMotionEstimator* MetalPresenter::EnsureMotionEstimator() {
+  if (!motion_estimator_ && device_) {
+    motion_estimator_ = std::make_unique<MetalMotionEstimator>(device_);
+  }
+  return motion_estimator_.get();
+}
+
+void MetalPresenter::OnGuestOutputPaintConfigUpdatedFromUIThread(
+    const GuestOutputPaintConfig& new_config) {
+  const bool temporal =
+      new_config.GetEffect() ==
+          GuestOutputPaintConfig::Effect::kMetalFxTemporal &&
+      SupportsGuestOutputPaintEffect(
+          GuestOutputPaintConfig::Effect::kMetalFxTemporal);
+  want_scene_depth_.store(temporal, std::memory_order_relaxed);
 }
 
 bool MetalPresenter::CaptureGuestOutput(RawImage& image_out) {
@@ -279,6 +419,46 @@ void* MetalPresenter::EnsureGuestOutputTexture(uint32_t index, uint32_t width,
   guest_output_texture_widths_[index] = width;
   guest_output_texture_heights_[index] = height;
   return guest_output_textures_[index];
+}
+
+void* MetalPresenter::EnsureGuestOutputDepthTexture(uint32_t index,
+                                                    uint32_t width,
+                                                    uint32_t height) {
+  if (index >= guest_output_depth_textures_.size() || width < 64 ||
+      height < 64 || width > kMaxRenderTargetSize ||
+      height > kMaxRenderTargetSize) {
+    return nullptr;
+  }
+  if (guest_output_depth_textures_[index] &&
+      guest_output_depth_widths_[index] == width &&
+      guest_output_depth_heights_[index] == height) {
+    return guest_output_depth_textures_[index];
+  }
+  if (guest_output_depth_textures_[index]) {
+    id<MTLTexture> old =
+        (__bridge_transfer id<MTLTexture>)guest_output_depth_textures_[index];
+    (void)old;
+    guest_output_depth_textures_[index] = nullptr;
+  }
+  id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+  MTLTextureDescriptor* desc = [MTLTextureDescriptor
+      texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float
+                                   width:width
+                                  height:height
+                               mipmapped:NO];
+  desc.usage = MTLTextureUsageShaderRead;
+  desc.storageMode = MTLStorageModePrivate;
+  id<MTLTexture> texture = [device newTextureWithDescriptor:desc];
+  if (!texture) {
+    XELOGW("MetalPresenter: failed to create {}x{} guest depth texture", width,
+           height);
+    return nullptr;
+  }
+  texture.label = @"presenter:guest-depth";
+  guest_output_depth_textures_[index] = (__bridge_retained void*)texture;
+  guest_output_depth_widths_[index] = width;
+  guest_output_depth_heights_[index] = height;
+  return guest_output_depth_textures_[index];
 }
 
 const char* MetalPresenter::GetGuestOutputPaintEffectName(
@@ -553,6 +733,151 @@ void* MetalPresenter::EnsureMetalFxScaler(uint32_t input_width,
   return metalfx_scaler_;
 }
 
+bool MetalPresenter::EncodeMetalFxRcasPass(void* render_encoder,
+                                           const GuestOutputPaintFlow& flow,
+                                           size_t effect_index, float sharpness,
+                                           bool dither, void* source_texture,
+                                           uint32_t target_width,
+                                           uint32_t target_height) {
+  GuestOutputPaintEffect rcas_effect =
+      dither ? GuestOutputPaintEffect::kFsrRcasDither
+             : GuestOutputPaintEffect::kFsrRcas;
+  void* pipeline = GetGuestOutputPaintPipeline(rcas_effect, true);
+  if (!pipeline) {
+    return false;
+  }
+  id<MTLRenderCommandEncoder> encoder =
+      (__bridge id<MTLRenderCommandEncoder>)render_encoder;
+  [encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)
+                                      pipeline];
+
+  int32_t output_x, output_y;
+  flow.GetEffectOutputOffset(effect_index, output_x, output_y);
+  const std::pair<uint32_t, uint32_t>& output_size =
+      flow.effect_output_sizes[effect_index];
+  float x_to_ndc = 2.0f / float(target_width);
+  float y_to_ndc = 2.0f / float(target_height);
+  float rect[4] = {
+      -1.0f + float(output_x) * x_to_ndc,
+      1.0f - float(output_y) * y_to_ndc,
+      float(output_size.first) * x_to_ndc,
+      -float(output_size.second) * y_to_ndc,
+  };
+  [encoder setVertexBytes:rect length:sizeof(rect) atIndex:0];
+
+  // Map sharpness in (0, 1] to RCAS sharpness reduction stops in [2.0, 0.0].
+  union {
+    FsrRcasConstants fsr_rcas;
+    uint8_t padded[32];
+  } constants = {};
+  constants.fsr_rcas.output_offset[0] = output_x;
+  constants.fsr_rcas.output_offset[1] = output_y;
+  const float clamped = std::clamp(sharpness, 0.0f, 1.0f);
+  const float stops = 2.0f * (1.0f - clamped);
+  constants.fsr_rcas.sharpness_post_setup =
+      FsrRcasConstants::CalculatePostSetupSharpness(stops);
+  [encoder setFragmentBytes:&constants length:sizeof(constants) atIndex:0];
+  [encoder setFragmentTexture:(__bridge id<MTLTexture>)source_texture
+                      atIndex:0];
+  [encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)
+                                       guest_output_paint_sampler_
+                           atIndex:0];
+  [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip
+              vertexStart:0
+              vertexCount:4];
+  return true;
+}
+
+void* MetalPresenter::GetLanczosDownscalePipeline(bool dither) {
+  const size_t idx = dither ? 1 : 0;
+  if (lanczos_downscale_pipelines_[idx]) {
+    return lanczos_downscale_pipelines_[idx];
+  }
+  if (lanczos_downscale_failed_ || !guest_output_paint_vs_) {
+    return nullptr;
+  }
+  id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
+  NSError* err = nil;
+  MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+  id<MTLLibrary> lib = [device newLibraryWithSource:kLanczosDownscaleMSL
+                                            options:opts
+                                              error:&err];
+  if (!lib) {
+    XELOGW("MetalPresenter: failed to compile Lanczos downscale MSL: {}",
+           err ? [[err localizedDescription] UTF8String] : "unknown");
+    lanczos_downscale_failed_ = true;
+    return nullptr;
+  }
+  id<MTLFunction> ps = [lib newFunctionWithName:@"xe_lanczos_downscale_ps"];
+  if (!ps) {
+    lanczos_downscale_failed_ = true;
+    return nullptr;
+  }
+  MTLRenderPipelineDescriptor* desc =
+      [[MTLRenderPipelineDescriptor alloc] init];
+  desc.vertexFunction = (__bridge id<MTLFunction>)guest_output_paint_vs_;
+  desc.fragmentFunction = ps;
+  desc.colorAttachments[0].pixelFormat = kDrawablePixelFormat;
+  id<MTLRenderPipelineState> pso =
+      [device newRenderPipelineStateWithDescriptor:desc error:&err];
+  if (!pso) {
+    XELOGW("MetalPresenter: failed to create Lanczos downscale pipeline: {}",
+           err ? [[err localizedDescription] UTF8String] : "unknown");
+    lanczos_downscale_failed_ = true;
+    return nullptr;
+  }
+  lanczos_downscale_pipelines_[idx] = (__bridge_retained void*)pso;
+  return lanczos_downscale_pipelines_[idx];
+}
+
+bool MetalPresenter::EncodeLanczosDownscalePass(
+    void* render_encoder, const GuestOutputPaintFlow& flow, size_t effect_index,
+    bool dither, void* source_texture, uint32_t source_width,
+    uint32_t source_height, uint32_t target_width, uint32_t target_height) {
+  void* pipeline = GetLanczosDownscalePipeline(dither);
+  if (!pipeline || !source_width || !source_height) {
+    return false;
+  }
+  id<MTLRenderCommandEncoder> encoder =
+      (__bridge id<MTLRenderCommandEncoder>)render_encoder;
+  [encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)
+                                      pipeline];
+
+  int32_t output_x, output_y;
+  flow.GetEffectOutputOffset(effect_index, output_x, output_y);
+  const std::pair<uint32_t, uint32_t>& output_size =
+      flow.effect_output_sizes[effect_index];
+  float x_to_ndc = 2.0f / float(target_width);
+  float y_to_ndc = 2.0f / float(target_height);
+  float rect[4] = {
+      -1.0f + float(output_x) * x_to_ndc,
+      1.0f - float(output_y) * y_to_ndc,
+      float(output_size.first) * x_to_ndc,
+      -float(output_size.second) * y_to_ndc,
+  };
+  [encoder setVertexBytes:rect length:sizeof(rect) atIndex:0];
+
+  LanczosConstants lc = {};
+  lc.output_offset[0] = output_x;
+  lc.output_offset[1] = output_y;
+  lc.output_size_inv[0] = 1.0f / float(output_size.first);
+  lc.output_size_inv[1] = 1.0f / float(output_size.second);
+  lc.input_size[0] = float(source_width);
+  lc.input_size[1] = float(source_height);
+  lc.inv_input_size[0] = 1.0f / float(source_width);
+  lc.inv_input_size[1] = 1.0f / float(source_height);
+  lc.filter_scale[0] = float(source_width) / float(output_size.first);
+  lc.filter_scale[1] = float(source_height) / float(output_size.second);
+  lc.dither = dither ? 1u : 0u;
+  [encoder setFragmentBytes:&lc length:sizeof(lc) atIndex:0];
+  [encoder setFragmentTexture:(__bridge id<MTLTexture>)source_texture
+                      atIndex:0];
+  [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip
+              vertexStart:0
+              vertexCount:4];
+  return true;
+}
+
 bool MetalPresenter::EncodeGuestOutputPaintEffect(
     void* render_encoder, const GuestOutputPaintFlow& flow,
     size_t effect_index, const GuestOutputPaintConfig& config,
@@ -642,11 +967,29 @@ bool MetalPresenter::RefreshGuestOutputImpl(
   }
   // Hand the mailbox texture to the producer (IssueSwap) to fill with the
   // current frontbuffer; it records + submits its own Metal work.
-  MetalGuestOutputRefreshContext context(is_8bpc_out_ref, texture);
+  if (mailbox_index < guest_output_depth_valid_.size()) {
+    guest_output_depth_valid_[mailbox_index] = false;
+    guest_output_jitter_x_[mailbox_index] = 0.0f;
+    guest_output_jitter_y_[mailbox_index] = 0.0f;
+  }
+  const bool want_depth = want_scene_depth_.load(std::memory_order_relaxed);
+  MetalGuestOutputRefreshContext context(is_8bpc_out_ref, texture, this,
+                                         mailbox_index, want_depth);
   // The mailbox texture is RGBA8, so whatever the guest format, the image has
   // no more than 8 bits per channel and needs no dithering at 1:1.
   context.SetIs8bpc(true);
-  return refresher(context);
+  const bool ok = refresher(context);
+  if (ok) {
+    if (mailbox_index < guest_output_depth_valid_.size()) {
+      guest_output_depth_valid_[mailbox_index] = context.scene_depth_provided();
+      guest_output_depth_reversed_[mailbox_index] =
+          context.scene_depth_reversed();
+      guest_output_jitter_x_[mailbox_index] = context.temporal_jitter_x();
+      guest_output_jitter_y_[mailbox_index] = context.temporal_jitter_y();
+    }
+    guest_frame_seq_.fetch_add(1, std::memory_order_release);
+  }
+  return ok;
 }
 
 void MetalPresenter::LogGuestOutputPaintFlowIfChanged(
@@ -721,12 +1064,25 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(
     std::unique_lock<std::mutex> consumer_lock = ConsumeGuestOutput(
         mailbox_index, &guest_output_properties, &guest_output_paint_config);
     id<MTLTexture> guest_output_texture = nil;
+    void* guest_depth_texture = nullptr;
+    bool guest_depth_reversed = true;
+    float guest_jitter_x = 0.0f;
+    float guest_jitter_y = 0.0f;
     if (mailbox_index != UINT32_MAX &&
         mailbox_index < guest_output_textures_.size() &&
         guest_output_textures_[mailbox_index]) {
       guest_output_texture =
           (__bridge id<MTLTexture>)guest_output_textures_[mailbox_index];
+      if (guest_output_depth_valid_[mailbox_index] &&
+          guest_output_depth_textures_[mailbox_index]) {
+        guest_depth_texture = guest_output_depth_textures_[mailbox_index];
+        guest_depth_reversed = guest_output_depth_reversed_[mailbox_index];
+      }
+      guest_jitter_x = guest_output_jitter_x_[mailbox_index];
+      guest_jitter_y = guest_output_jitter_y_[mailbox_index];
     }
+    const uint64_t cur_frame_seq =
+        guest_frame_seq_.load(std::memory_order_acquire);
 
     uint32_t drawable_width = uint32_t(drawable.texture.width);
     uint32_t drawable_height = uint32_t(drawable.texture.height);
@@ -772,23 +1128,83 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(
       effect_source = intermediate;
     }
 
-    // MetalFX spatial scaling: the flow painted for it is a bilinear stretch
-    // (with dithering) to the output size. MetalFX upscales to that size
-    // instead, and the bilinear pass then copies its output 1:1.
-    if (flow.effect_count == 1 &&
-        guest_output_paint_config.GetEffect() ==
-            GuestOutputPaintConfig::Effect::kMetalFxSpatial) {
+    // MetalFX Spatial / Temporal scaling + optional post-MetalFX RCAS
+    // sharpening + Lanczos-2 supersampling downscale.
+    bool use_metalfx_rcas = false;
+    bool use_lanczos_downscale = false;
+    uint32_t final_source_width = guest_output_properties.frontbuffer_width;
+    uint32_t final_source_height = guest_output_properties.frontbuffer_height;
+    const GuestOutputPaintConfig::Effect paint_effect =
+        guest_output_paint_config.GetEffect();
+    const bool temporal_requested =
+        paint_effect == GuestOutputPaintConfig::Effect::kMetalFxTemporal &&
+        SupportsGuestOutputPaintEffect(
+            GuestOutputPaintConfig::Effect::kMetalFxTemporal);
+    want_scene_depth_.store(temporal_requested, std::memory_order_relaxed);
+    if (!temporal_requested && temporal_was_active_) {
+      temporal_was_active_ = false;
+      temporal_last_frame_seq_ = UINT64_MAX;
+      if (temporal_scaler_) {
+        temporal_scaler_->ResetHistory();
+      }
+    }
+
+    if (flow.effect_count == 1) {
       uint32_t input_width = guest_output_properties.frontbuffer_width;
       uint32_t input_height = guest_output_properties.frontbuffer_height;
       const std::pair<uint32_t, uint32_t>& output_size =
           flow.effect_output_sizes[0];
-      // Upscaling only.
-      if (output_size.first >= input_width &&
+      const bool is_downscale =
+          output_size.first < input_width || output_size.second < input_height;
+      const bool is_upscale =
+          output_size.first >= input_width &&
           output_size.second >= input_height &&
           (output_size.first > input_width ||
-           output_size.second > input_height) &&
-          SupportsGuestOutputPaintEffect(
-              GuestOutputPaintConfig::Effect::kMetalFxSpatial)) {
+           output_size.second > input_height);
+      const bool is_upscale_or_native =
+          output_size.first >= input_width &&
+          output_size.second >= input_height;
+
+      if (temporal_requested && is_upscale_or_native) {
+        if (!temporal_scaler_) {
+          temporal_scaler_ = std::make_unique<MetalFxTemporalScaler>(
+              device_, EnsureMotionEstimator());
+        }
+        void* temporal_out = nullptr;
+        uint32_t temporal_w = 0, temporal_h = 0;
+        bool ok = false;
+        if (temporal_was_active_ && cur_frame_seq == temporal_last_frame_seq_) {
+          ok = temporal_scaler_->GetCachedOutput(
+              input_width, input_height, output_size.first, output_size.second,
+              temporal_out, temporal_w, temporal_h);
+        }
+        if (!ok) {
+          ok = temporal_scaler_->EncodeStep(
+              (__bridge void*)command_buffer,
+              (__bridge void*)guest_output_texture, input_width, input_height,
+              output_size.first, output_size.second, guest_depth_texture,
+              guest_depth_reversed, guest_jitter_x, guest_jitter_y,
+              !temporal_was_active_, temporal_out, temporal_w, temporal_h);
+          if (ok) {
+            temporal_last_frame_seq_ = cur_frame_seq;
+            temporal_was_active_ = true;
+          }
+        }
+        if (ok && temporal_out) {
+          effect_source = temporal_out;
+          final_source_width = temporal_w;
+          final_source_height = temporal_h;
+          if (temporal_w == output_size.first &&
+              temporal_h == output_size.second &&
+              guest_output_paint_config.GetMetalFxSharpness() > 0.0f) {
+            use_metalfx_rcas = true;
+          }
+        }
+      } else if (paint_effect ==
+                     GuestOutputPaintConfig::Effect::kMetalFxSpatial &&
+                 is_upscale &&
+                 SupportsGuestOutputPaintEffect(
+                     GuestOutputPaintConfig::Effect::kMetalFxSpatial)) {
         void* metalfx_output = nullptr;
         void* scaler_ptr =
             EnsureMetalFxScaler(input_width, input_height, output_size.first,
@@ -802,7 +1218,19 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(
           scaler.inputContentHeight = input_height;
           [scaler encodeToCommandBuffer:command_buffer];
           effect_source = metalfx_output;
+          final_source_width = output_size.first;
+          final_source_height = output_size.second;
+          if (guest_output_paint_config.GetMetalFxSharpness() > 0.0f) {
+            use_metalfx_rcas = true;
+          }
         }
+      } else if (is_downscale && cvars::metal_lanczos_downscale &&
+                 (paint_effect ==
+                      GuestOutputPaintConfig::Effect::kMetalFxSpatial ||
+                  paint_effect ==
+                      GuestOutputPaintConfig::Effect::kMetalFxTemporal ||
+                  paint_effect == GuestOutputPaintConfig::Effect::kBilinear)) {
+        use_lanczos_downscale = true;
       }
     }
 
@@ -817,10 +1245,26 @@ Presenter::PaintResult MetalPresenter::PaintAndPresentImpl(
     id<MTLRenderCommandEncoder> encoder =
         [command_buffer renderCommandEncoderWithDescriptor:pass];
     if (flow.effect_count) {
-      EncodeGuestOutputPaintEffect(
-          (__bridge void*)encoder, flow, flow.effect_count - 1,
-          guest_output_paint_config, effect_source, true, drawable_width,
-          drawable_height);
+      bool painted = false;
+      if (use_metalfx_rcas) {
+        painted = EncodeMetalFxRcasPass(
+            (__bridge void*)encoder, flow, flow.effect_count - 1,
+            guest_output_paint_config.GetMetalFxSharpness(),
+            guest_output_paint_config.GetDither(), effect_source,
+            drawable_width, drawable_height);
+      } else if (use_lanczos_downscale) {
+        painted = EncodeLanczosDownscalePass(
+            (__bridge void*)encoder, flow, flow.effect_count - 1,
+            guest_output_paint_config.GetDither(), effect_source,
+            final_source_width, final_source_height, drawable_width,
+            drawable_height);
+      }
+      if (!painted) {
+        EncodeGuestOutputPaintEffect(
+            (__bridge void*)encoder, flow, flow.effect_count - 1,
+            guest_output_paint_config, effect_source, true, drawable_width,
+            drawable_height);
+      }
     }
 
     // UI overlays (ImGui: emulator dialogs AND guest system dialogs) draw into

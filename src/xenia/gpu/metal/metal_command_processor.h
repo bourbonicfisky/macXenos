@@ -219,6 +219,9 @@ class MetalCommandProcessor : public CommandProcessor {
 
   void IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                  uint32_t frontbuffer_height) override;
+  void SetTemporalJitterEnabled(bool enabled) override {
+    temporal_jitter_enabled_.store(enabled, std::memory_order_relaxed);
+  }
   struct SwapPresentSelection;
   void RunSwapStaleScanAndGpuTrace();
   void LogSwapTelemetryAndCensuses(uint32_t count);
@@ -517,6 +520,20 @@ class MetalCommandProcessor : public CommandProcessor {
   // GREATER/GEQUAL; 2: smaller, LESS/LEQUAL; 0: none yet), for the scaled
   // depth snapshots of multisampled surfaces (xe_resolve_snapshot_depth).
   uint32_t last_depth_pass_direction_ = 0;
+  // Resolved R32Float depth bases seen during the current frame (cleared at
+  // FinalizeSwapFrame) so SelectSwapPresentSource can hand a matching
+  // full-frame scene depth snapshot to MetalFX Temporal / Frame Generation.
+  struct FrameSceneDepthCandidate {
+    uint32_t copy_dest_base = 0;
+    uint32_t direction = 0;  // 1: reversed-Z (GREATER), 2: standard-Z (LESS)
+  };
+  std::vector<FrameSceneDepthCandidate> frame_depth_candidates_;
+  // Optional 3D sub-pixel Halton(2, 3) jitter injection for MetalFX Temporal.
+  std::atomic<bool> temporal_jitter_enabled_{false};
+  uint32_t temporal_jitter_index_ = 0;
+  float frame_temporal_jitter_x_ = 0.0f;
+  float frame_temporal_jitter_y_ = 0.0f;
+  bool frame_temporal_jitter_applied_ = false;
   // Draw resolution scaling: column assemblies by x = 0 base -> dest pitch.
   std::unordered_map<uint32_t, uint32_t> scaled_assembly_pitches_;
   // Depth column strips: x = 0 base -> dest pitch of a depth destination the

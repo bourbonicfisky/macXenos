@@ -4115,6 +4115,8 @@ struct MetalCommandProcessor::SwapPresentSelection {
   uint32_t present_height = 720;
   const char* present_source_path = "test-pattern";
   uint32_t present_guest_swizzle = 0x688u;  // X,Y,Z,W
+  id<MTLTexture> scene_depth_rt = nil;
+  bool scene_depth_reversed = true;
 };
 
 void MetalCommandProcessor::RunSwapStaleScanAndGpuTrace() {
@@ -5049,6 +5051,49 @@ void MetalCommandProcessor::SelectSwapPresentSource(
   out->present_height = present_height;
   out->present_source_path = present_source_path;
   out->present_guest_swizzle = present_guest_swizzle;
+  out->scene_depth_rt = nil;
+  out->scene_depth_reversed = true;
+  if (render_target_cache_ && !frame_depth_candidates_.empty() &&
+      present_width >= 64 && present_height >= 64) {
+    // Select the best full-frame R32Float scene depth snapshot resolved this
+    // frame (rejecting shadow maps and low-res depth passes by size & aspect).
+    const double target_aspect = double(present_width) / double(present_height);
+    id<MTLTexture> best_depth = nil;
+    uint32_t best_dir = 0;
+    bool best_exact = false;
+    for (auto it = frame_depth_candidates_.rbegin();
+         it != frame_depth_candidates_.rend(); ++it) {
+      void* snap_ptr =
+          render_target_cache_->GetResolveSnapshot(it->copy_dest_base);
+      if (!snap_ptr) continue;
+      id<MTLTexture> snap = (__bridge id<MTLTexture>)snap_ptr;
+      if (snap.textureType != MTLTextureType2D ||
+          snap.pixelFormat != MTLPixelFormatR32Float) {
+        continue;
+      }
+      const uint32_t sw = uint32_t(snap.width);
+      const uint32_t sh = uint32_t(snap.height);
+      if (sw < (present_width * 3u) / 4u || sh < (present_height * 3u) / 4u ||
+          sw > present_width * 2u || sh > present_height * 2u) {
+        continue;
+      }
+      const double aspect = double(sw) / double(sh);
+      if (std::fabs(aspect - target_aspect) > target_aspect * 0.15) {
+        continue;
+      }
+      const bool exact = (sw == present_width && sh == present_height);
+      if (!best_depth || (exact && !best_exact)) {
+        best_depth = snap;
+        best_dir = it->direction;
+        best_exact = exact;
+        if (best_exact) break;
+      }
+    }
+    if (best_depth && best_dir != 0) {
+      out->scene_depth_rt = best_depth;
+      out->scene_depth_reversed = (best_dir == 1u);
+    }
+  }
 }
 
 void MetalCommandProcessor::RunSwapPresentRefresher(
@@ -5607,6 +5652,40 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
     if (source_rt && swap_post_effect != SwapPostEffect::kNone) {
       EncodeSwapFxaa((__bridge void*)command_buffer, (__bridge void*)mailbox,
                      swap_post_effect == SwapPostEffect::kFxaaExtreme);
+    }
+    // Optional full-frame R32Float scene depth blit into the presenter's lazy
+    // depth mailbox (only encoded when a temporal consumer requests depth and a
+    // full-frame 3D scene depth resolve was captured this frame).
+    if (sel.scene_depth_rt && metal_context.want_scene_depth()) {
+      const uint32_t dw = uint32_t(sel.scene_depth_rt.width);
+      const uint32_t dh = uint32_t(sel.scene_depth_rt.height);
+      id<MTLTexture> depth_mailbox =
+          (__bridge id<MTLTexture>)metal_context.AcquireDepthTexture(dw, dh);
+      if (depth_mailbox && depth_mailbox.width == dw &&
+          depth_mailbox.height == dh &&
+          depth_mailbox.pixelFormat == sel.scene_depth_rt.pixelFormat) {
+        id<MTLBlitCommandEncoder> dblit = [command_buffer blitCommandEncoder];
+        dblit.label = @"cp:swap-scene-depth";
+        [dblit copyFromTexture:sel.scene_depth_rt
+                   sourceSlice:0
+                   sourceLevel:0
+                  sourceOrigin:MTLOriginMake(0, 0, 0)
+                    sourceSize:MTLSizeMake(dw, dh, 1)
+                     toTexture:depth_mailbox
+              destinationSlice:0
+              destinationLevel:0
+             destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [dblit endEncoding];
+        metal_context.MarkSceneDepthWritten(sel.scene_depth_reversed);
+      }
+    }
+    if (frame_temporal_jitter_applied_) {
+      // Geometry shifted by (+jx, +jy) pixels in render-target space; Apple
+      // MTLFXTemporalScaler expects the negated pixel offset (-jx, -jy) to
+      // align back to the unjittered reference grid (verified in
+      // metal_fx_temporal_test.mm).
+      metal_context.SetTemporalJitter(-frame_temporal_jitter_x_,
+                                      -frame_temporal_jitter_y_);
     }
     if (GpuBusyTimingEnabled()) {
       [command_buffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {

@@ -6263,6 +6263,23 @@ bool MetalCommandProcessor::IssueDrawMarshalConstants(DrawContext& d) {
             (i ? -shift : shift) * 2.0f / float(viewport_info.xy_extent[i]);
       }
     }
+    // Optional 3D sub-pixel Halton jitter for MetalFX Temporal super-resolution.
+    // Strictly gated to depth-tested 3D widescreen scene viewports so 2D HUDs,
+    // menus, post-process quads, and square shadow maps stay pixel-exact.
+    if (!is_color_depth_restore &&
+        (frame_temporal_jitter_x_ != 0.0f ||
+         frame_temporal_jitter_y_ != 0.0f) &&
+        norm_depth.z_enable &&
+        norm_depth.zfunc != xenos::CompareFunction::kAlways &&
+        viewport_info.xy_extent[0] >= 640u * draw_resolution_scale_x_ &&
+        viewport_info.xy_extent[1] >= 360u * draw_resolution_scale_y_ &&
+        viewport_info.xy_extent[0] > viewport_info.xy_extent[1]) {
+      system_constants.ndc_offset[0] +=
+          frame_temporal_jitter_x_ * 2.0f / float(viewport_info.xy_extent[0]);
+      system_constants.ndc_offset[1] +=
+          -frame_temporal_jitter_y_ * 2.0f / float(viewport_info.xy_extent[1]);
+      frame_temporal_jitter_applied_ = true;
+    }
     if (msaa_fold_pin_depth) {
       // Constant depth = the canonical transfer's result (see the fold).
       system_constants.ndc_scale[2] = 0.0f;
