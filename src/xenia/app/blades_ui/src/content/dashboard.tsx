@@ -194,6 +194,19 @@ export function dashboard(state: NativeState): BladeDef {
         )
       },
       {
+        id: "smart-scroll",
+        label: t("pref.smartScroll"),
+        glyph: "speed",
+        value: <PreferenceValue pref="smartScroll" />,
+        heading: t("pref.smartScroll"),
+        detail: (
+          <>
+            <p>{t("dashboard.smartScroll.detail")}</p>
+            <PreferenceOptions pref="smartScroll" />
+          </>
+        )
+      },
+      {
         id: "color-vision",
         label: t("pref.colorVision"),
         glyph: "theme",

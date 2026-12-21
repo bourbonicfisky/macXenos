@@ -142,6 +142,17 @@ type SubBladeProps = {
   grid?: boolean;
   /** B, before the sub-blade closes: true when handled (a level back). */
   onBack?: () => boolean;
+  /** Optional custom vertical navigation (e.g. All Games smart large-library
+      letter jumping). Return a target index to jump there (caller plays its
+      own sound), "suppress" to pace/absorb a held repeat, or null for normal
+      single-step movement. */
+  onVerticalStep?: (dir: -1 | 1, focus: number, step: number, repeat: boolean) => number | "suppress" | null;
+  /** Called when ArrowUp / ArrowDown (or controller up/down) is released. */
+  onVerticalRelease?: () => void;
+  /** Extra right inset inside the scroll container to clear a right-edge rail. */
+  reserveRightRail?: boolean;
+  /** Non-scrolling overlay anchored to the list viewport (e.g. Smart Scroll HUD & rail). */
+  overlay?: (jumpTo: (index: number, align?: ScrollLogicalPosition) => void, focus: number) => ReactNode;
   legend: (focus: number) => { left: LegendEntry[]; right: LegendEntry[] };
   empty?: ReactNode;
   children: (rowProps: (index: number) => RowProps, focus: number) => ReactNode;
@@ -162,6 +173,10 @@ export function SubBlade({
   resetFocus = 0,
   grid = false,
   onBack,
+  onVerticalStep,
+  onVerticalRelease,
+  reserveRightRail = false,
+  overlay,
   legend,
   empty,
   children
@@ -177,6 +192,7 @@ export function SubBlade({
   const scrollRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const pendingScrollAlign = useRef<ScrollLogicalPosition>("nearest");
   const player = profiles.find((profile) => profile.slot === 0);
 
   const clamped = Math.min(focus, Math.max(count - 1, 0));
@@ -217,7 +233,9 @@ export function SubBlade({
     if (!open || !shown) return;
     const row = rowRefs.current[clamped];
     row?.focus({ preventScroll: true });
-    row?.scrollIntoView({ block: "nearest" });
+    const align = pendingScrollAlign.current;
+    pendingScrollAlign.current = "nearest";
+    row?.scrollIntoView({ block: align });
   }, [open, shown, clamped, resetKey, count]);
 
   // Showing the dashboard again puts focus back on this list, not the blade.
@@ -247,6 +265,17 @@ export function SubBlade({
     playSound(next === clamped ? "bump" : "focus");
     setFocus(next);
   };
+  const jumpTo = (to: number, align: ScrollLogicalPosition = "start") => {
+    if (!count) return;
+    const next = Math.max(0, Math.min(to, count - 1));
+    pendingScrollAlign.current = align;
+    setFocus(next);
+    // If already focused on this exact index, still align it into view.
+    if (next === clamped) {
+      pendingScrollAlign.current = "nearest";
+      rowRefs.current[next]?.scrollIntoView({ block: align });
+    }
+  };
 
   // While it is open the list has the keys (and the pad, which arrives as
   // keys): ← and → don't change blade underneath it.
@@ -257,9 +286,17 @@ export function SubBlade({
       const key = event.key;
       let handled = true;
       const step = columns();
-      if (key === "ArrowUp") move(clamped - step);
-      else if (key === "ArrowDown") move(clamped + step);
-      else if (grid && key === "ArrowLeft") move(clamped - 1);
+      if (key === "ArrowUp" || key === "ArrowDown") {
+        const dir: -1 | 1 = key === "ArrowUp" ? -1 : 1;
+        const custom = onVerticalStep?.(dir, clamped, step, event.repeat);
+        if (custom === "suppress") {
+          // Paced letter mode: absorb rapid repeats without moving or playing sound.
+        } else if (typeof custom === "number") {
+          jumpTo(custom, "start");
+        } else {
+          move(clamped + dir * step);
+        }
+      } else if (grid && key === "ArrowLeft") move(clamped - 1);
       else if (grid && key === "ArrowRight") move(clamped + 1);
       else if (key === "PageUp") move(clamped - 6 * step);
       else if (key === "PageDown") move(clamped + 6 * step);
@@ -284,8 +321,17 @@ export function SubBlade({
         event.stopImmediatePropagation();
       }
     };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        onVerticalRelease?.();
+      }
+    };
     window.addEventListener("keydown", onKey, { capture: true });
-    return () => window.removeEventListener("keydown", onKey, { capture: true });
+    window.addEventListener("keyup", onKeyUp, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", onKey, { capture: true });
+      window.removeEventListener("keyup", onKeyUp, { capture: true });
+    };
   });
 
   const updateMore = () => {
@@ -325,6 +371,10 @@ export function SubBlade({
     side === "left"
       ? "pr-[calc(var(--pad)+var(--bow))] pl-[calc(var(--pad)+var(--field-inset))]"
       : "pl-[calc(var(--pad)+var(--bow))] pr-[calc(var(--pad)+var(--field-inset))]";
+  const scrollInset =
+    reserveRightRail && side === "left"
+      ? "pr-[calc(var(--pad)+var(--bow)+2.4em)] pl-[calc(var(--pad)+var(--field-inset))]"
+      : inset;
 
   return (
     <div className="subblade-layer fixed inset-0 z-40" data-entered={entered || undefined}>
@@ -351,13 +401,16 @@ export function SubBlade({
             <span className="subblade-clock text-[clamp(1rem,2.8dvh,1.6rem)] leading-none">{clock}</span>
           </header>
 
-          <div
-            ref={scrollRef}
-            onScroll={updateMore}
-            className={`subblade-scroll relative overflow-y-auto pt-[clamp(8px,1.4dvh,14px)] pb-[clamp(8px,1.6dvh,16px)] text-[clamp(1.02rem,3dvh,1.7rem)] leading-[1.25] [overscroll-behavior:contain] ${inset}`}
-          >
-            {count === 0 && empty ? <p className="subblade-empty m-0 py-[1em]">{empty}</p> : null}
-            {children(rowProps, clamped)}
+          <div className="subblade-body relative min-h-0">
+            <div
+              ref={scrollRef}
+              onScroll={updateMore}
+              className={`subblade-scroll relative h-full overflow-y-auto pt-[clamp(8px,1.4dvh,14px)] pb-[clamp(8px,1.6dvh,16px)] text-[clamp(1.02rem,3dvh,1.7rem)] leading-[1.25] [overscroll-behavior:contain] ${scrollInset}`}
+            >
+              {count === 0 && empty ? <p className="subblade-empty m-0 py-[1em]">{empty}</p> : null}
+              {children(rowProps, clamped)}
+            </div>
+            {overlay?.(jumpTo, clamped)}
           </div>
 
           <footer

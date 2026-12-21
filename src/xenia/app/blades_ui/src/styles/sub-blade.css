@@ -641,4 +641,185 @@
   box-shadow: 0 0 6px rgba(130, 230, 40, 0.55);
 }
 
+/* --- Smart large library scrolling (all-games.tsx, > 100 games) ----------
+   A slim right-edge letter index rail and a centered iPod-style QuickScroll
+   letter HUD that appears while holding Up/Down in large libraries. */
+.smart-scroll-rail {
+  position: absolute;
+  top: 50%;
+  right: calc(var(--pad) * 0.45 + var(--bow));
+  transform: translateY(-50%);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5px;
+  max-height: calc(100% - 12px);
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 4px 2.5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--b-lo) 42%, rgba(0, 0, 0, 0.34));
+  border: 1px solid color-mix(in srgb, var(--b-rim) 30%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 14px rgba(0, 0, 0, 0.25);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0.72;
+  transition: opacity 180ms ease, background 180ms ease, border-color 180ms ease;
+}
+
+.smart-scroll-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.smart-scroll-rail:hover,
+.smart-scroll-rail[data-engaged="true"] {
+  opacity: 1;
+  background: color-mix(in srgb, var(--b-lo) 55%, rgba(0, 0, 0, 0.55));
+  border-color: color-mix(in srgb, var(--b-rim) 55%, transparent);
+}
+
+.smart-scroll-rail-btn {
+  display: grid;
+  place-items: center;
+  min-width: 1.5em;
+  min-height: 0;
+  flex: 0 1 auto;
+  padding: 0.5px 3px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.68);
+  font-size: clamp(8.5px, 1.25dvh, 11.5px);
+  font-weight: 600;
+  line-height: 1.1;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, transform 120ms ease;
+}
+
+.smart-scroll-rail-btn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.smart-scroll-rail-btn[data-active="true"] {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--b-hi) 80%, #ffffff) 0%, var(--b-base) 100%);
+  color: #111518;
+  font-weight: 700;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.5), 0 1px 4px rgba(0, 0, 0, 0.4);
+  transform: scale(1.12);
+}
+
+.smart-scroll-hud {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 8;
+  pointer-events: none;
+  display: grid;
+  justify-items: center;
+  gap: 0.25em;
+  min-width: min(17em, 76%);
+  max-width: min(24em, 84%);
+  padding: 0.9em 1.35em 0.85em;
+  border-radius: 16px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.02) 44%, transparent 45%),
+    color-mix(in srgb, var(--b-lo) 34%, rgba(12, 16, 22, 0.88));
+  border: 1px solid color-mix(in srgb, var(--b-rim) 55%, rgba(255, 255, 255, 0.28));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    0 18px 42px rgba(0, 0, 0, 0.58),
+    0 0 0 1px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+  opacity: 0.9;
+  transition: opacity 220ms ease, transform 180ms ease;
+}
+
+.smart-scroll-hud[data-engaged="true"] {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1.02);
+}
+
+.smart-scroll-hud-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--b-rim) 85%, #ffffff);
+  opacity: 0.88;
+}
+
+.smart-scroll-hud-letters {
+  display: grid;
+  grid-template-columns: 2.2em auto 2.2em;
+  align-items: center;
+  justify-items: center;
+  gap: 0.5em;
+  margin-block: 0.1em;
+}
+
+.smart-scroll-hud-neighbor {
+  font-size: clamp(1.1rem, 2.5dvh, 1.55rem);
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.36);
+  text-align: center;
+}
+
+.smart-scroll-hud-current {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.55em;
+  padding: 0.08em 0.32em;
+  border-radius: 12px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--b-hi) 68%, #ffffff) 0%,
+    var(--b-base) 58%,
+    var(--b-lo) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.65),
+    0 6px 18px rgba(0, 0, 0, 0.45);
+  color: #ffffff;
+  font-size: clamp(2.1rem, 5.4dvh, 3.2rem);
+  font-weight: 700;
+  line-height: 1.05;
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.45);
+}
+
+.smart-scroll-hud-title {
+  max-width: 100%;
+  font-size: clamp(0.88rem, 2.1dvh, 1.12rem);
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.96);
+}
+
+.smart-scroll-hud-meta {
+  font-size: clamp(0.72rem, 1.65dvh, 0.88rem);
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+:root[data-motion="reduced"] .smart-scroll-rail,
+:root[data-motion="reduced"] .smart-scroll-rail-btn,
+:root[data-motion="reduced"] .smart-scroll-hud {
+  transition: none;
+}
+
+@media (max-height: 460px) {
+  .smart-scroll-rail {
+    display: none;
+  }
+  .subblade-scroll--smart-rail {
+    padding-right: calc(var(--pad) + var(--bow));
+  }
+}
+
 } /* @layer components */
