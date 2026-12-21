@@ -799,6 +799,7 @@ export default {
   "native.app.about": "{app}について",
   "native.app.checkForUpdates": "アップデートを確認…",
   "native.app.settings": "設定…",
+  "native.app.showAdvancedTab": "「詳細設定」タブを表示",
   "native.app.hide": "{app}を非表示",
   "native.app.hideOthers": "ほかを非表示",
   "native.app.showAll": "すべてを表示",

@@ -799,6 +799,7 @@ export default {
   "native.app.about": "Over {app}",
   "native.app.checkForUpdates": "Zoek naar updates…",
   "native.app.settings": "Instellingen…",
+  "native.app.showAdvancedTab": "Toon tabblad Geavanceerd",
   "native.app.hide": "Verberg {app}",
   "native.app.hideOthers": "Verberg andere",
   "native.app.showAll": "Toon alle",

@@ -799,6 +799,7 @@ export default {
   "native.app.about": "关于 {app}",
   "native.app.checkForUpdates": "检查更新…",
   "native.app.settings": "设置…",
+  "native.app.showAdvancedTab": "显示“高级”标签页",
   "native.app.hide": "隐藏 {app}",
   "native.app.hideOthers": "隐藏其他",
   "native.app.showAll": "全部显示",

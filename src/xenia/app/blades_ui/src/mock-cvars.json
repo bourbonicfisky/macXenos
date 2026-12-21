@@ -1745,6 +1745,15 @@
 "description": "Freeze the running game while the dashboard is open, so nothing happens in it until you go back.",
 "changed": false
 },
+"show_advanced_tab": {
+"name": "show_advanced_tab",
+"category": "UI",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Show the Advanced tab in the Preferences dashboard.",
+"changed": false
+},
 "show_fps": {
 "name": "show_fps",
 "category": "Display",

@@ -799,6 +799,7 @@ export default {
   "native.app.about": "{app} – informacje",
   "native.app.checkForUpdates": "Sprawdź uaktualnienia…",
   "native.app.settings": "Ustawienia…",
+  "native.app.showAdvancedTab": "Pokaż kartę Zaawansowane",
   "native.app.hide": "Ukryj {app}",
   "native.app.hideOthers": "Ukryj pozostałe",
   "native.app.showAll": "Pokaż wszystkie",

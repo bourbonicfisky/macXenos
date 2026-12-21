@@ -78,6 +78,7 @@ static void ShowMacAboutPanel() {
 - (void)quit:(id)sender;
 - (void)openAbout:(id)sender;
 - (void)openSettings:(id)sender;
+- (void)toggleShowAdvancedTab:(id)sender;
 - (void)checkForUpdates:(id)sender;
 @end
 
@@ -100,6 +101,11 @@ static void ShowMacAboutPanel() {
 - (void)openSettings:(id)sender {
   if (window_) {
     window_->HandleSettingsRequested();
+  }
+}
+- (void)toggleShowAdvancedTab:(id)sender {
+  if (window_) {
+    window_->HandleShowAdvancedTabRequested();
   }
 }
 - (void)windowDidResize:(NSNotification*)notification {
@@ -377,7 +383,8 @@ NSString* MakeNativeMenuTitle(const std::string& text) {
 // Builds the standard macOS application menu (the first, app-named menu) with
 // About / Hide / Quit. Quit and About route through the window delegate; the
 // Hide/Show items use the standard NSApplication responder-chain selectors.
-NSMenuItem* CreateApplicationMenuItem(XeniaWindowDelegate* delegate) {
+NSMenuItem* CreateApplicationMenuItem(
+    XeniaWindowDelegate* delegate, NSMenuItem** out_show_advanced_tab_item) {
   NSMenuItem* app_item = [[NSMenuItem alloc] init];
   NSMenu* app_menu = [[NSMenu alloc] initWithTitle:@""];
   app_menu.autoenablesItems = NO;
@@ -414,6 +421,15 @@ NSMenuItem* CreateApplicationMenuItem(XeniaWindowDelegate* delegate) {
                                              keyEquivalent:@","];
   settings.target = delegate;
   [app_menu addItem:settings];
+  NSMenuItem* show_advanced = [[NSMenuItem alloc]
+      initWithTitle:NSLocalizedString(@"Show Advanced tab", @"app menu")
+             action:@selector(toggleShowAdvancedTab:)
+      keyEquivalent:@""];
+  show_advanced.target = delegate;
+  [app_menu addItem:show_advanced];
+  if (out_show_advanced_tab_item) {
+    *out_show_advanced_tab_item = show_advanced;
+  }
   [app_menu addItem:[NSMenuItem separatorItem]];
 
   NSMenuItem* hide =
@@ -628,6 +644,9 @@ MacWindow::~MacWindow() {
     XeniaWindowDelegate* delegate =
         (__bridge_transfer XeniaWindowDelegate*)delegate_;
     delegate_ = nullptr;
+    NSMenuItem* show_advanced_item =
+        (__bridge_transfer NSMenuItem*)show_advanced_tab_item_;
+    show_advanced_tab_item_ = nullptr;
     metal_view_ = nullptr;
     container_view_ = nullptr;
     if (window) {
@@ -635,6 +654,7 @@ MacWindow::~MacWindow() {
       [window close];
     }
     (void)delegate;
+    (void)show_advanced_item;
   }
 }
 
@@ -898,12 +918,35 @@ void MacWindow::ApplyNewMainMenu(MenuItem* old_main_menu) {
     // (e.g. via CompleteMainMenuItemsUpdate) don't insert duplicates.
     static const NSInteger kAppMenuTag = 0x58454E49;  // 'XENI'
     if (bar.numberOfItems == 0 || [bar itemAtIndex:0].tag != kAppMenuTag) {
-      NSMenuItem* app_item =
-          CreateApplicationMenuItem((__bridge XeniaWindowDelegate*)delegate_);
+      if (show_advanced_tab_item_) {
+        NSMenuItem* old_item =
+            (__bridge_transfer NSMenuItem*)show_advanced_tab_item_;
+        show_advanced_tab_item_ = nullptr;
+        (void)old_item;
+      }
+      NSMenuItem* show_advanced_item = nil;
+      NSMenuItem* app_item = CreateApplicationMenuItem(
+          (__bridge XeniaWindowDelegate*)delegate_, &show_advanced_item);
+      if (show_advanced_item) {
+        show_advanced_item.state = show_advanced_tab_checked_
+                                       ? NSControlStateValueOn
+                                       : NSControlStateValueOff;
+        show_advanced_tab_item_ = (__bridge_retained void*)show_advanced_item;
+      }
       app_item.tag = kAppMenuTag;
       [bar insertItem:app_item atIndex:0];
     }
     [NSApp setMainMenu:bar];
+  }
+}
+
+void MacWindow::SetShowAdvancedTabChecked(bool checked) {
+  show_advanced_tab_checked_ = checked;
+  @autoreleasepool {
+    NSMenuItem* item = (__bridge NSMenuItem*)show_advanced_tab_item_;
+    if (item) {
+      item.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
+    }
   }
 }
 

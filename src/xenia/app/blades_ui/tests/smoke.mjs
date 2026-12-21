@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withBlades } from "./harness.mjs";
 
-const BLADES = ["home", "graphics", "controller", "audio", "profiles", "system", "advanced"];
+const BLADES = ["home", "graphics", "controller", "audio", "profiles", "system"];
 const focusedRow = "document.querySelector('.blade[data-state=open] .menu-row[data-focused=true] span')?.textContent";
 const focusedSubRow =
   "document.querySelector('.subblade-row[data-focused=true] :is(.subblade-name, .subblade-label)')?.textContent";
@@ -140,6 +140,39 @@ const tests = {
       const title = await page.eval("document.querySelector('.blade[data-state=open] h2')?.textContent");
       expect(title, `#${id} has no title`);
     }
+  },
+
+  async "Advanced tab is hidden by default and follows show_advanced_tab"(page, base) {
+    await page.open(base, "#advanced");
+    expect((await page.eval("document.querySelectorAll('.blade').length")) === BLADES.length,
+      "Advanced tab was rendered while show_advanced_tab is false");
+    expect((await page.eval("document.querySelector('#advanced')")) === null,
+      "#advanced exists when hidden");
+    expect((await page.eval("document.querySelector('.blade[data-state=open]')?.id")) === "home",
+      "#advanced opened while hidden");
+    await page.eval(`import('/src/mock.ts').then(({ mockState }) => {
+      const state = mockState();
+      state.cvars.show_advanced_tab.value = true;
+      window.__xeniaReceive(JSON.stringify(state));
+    })`);
+    await page.eval("new Promise((r) => setTimeout(r, 100))");
+    expect((await page.eval("document.querySelectorAll('.blade').length")) === BLADES.length + 1,
+      "Advanced tab did not appear when show_advanced_tab became true");
+    await page.eval("window.location.hash = '#advanced'");
+    await page.eval("new Promise((r) => setTimeout(r, 100))");
+    expect((await page.eval("document.querySelector('.blade[data-state=open]')?.id")) === "advanced",
+      "#advanced did not open when enabled");
+    // Turning it back off while viewing Advanced clamps cleanly to System.
+    await page.eval(`import('/src/mock.ts').then(({ mockState }) => {
+      const state = mockState();
+      state.cvars.show_advanced_tab.value = false;
+      window.__xeniaReceive(JSON.stringify(state));
+    })`);
+    await page.eval("new Promise((r) => setTimeout(r, 100))");
+    expect((await page.eval("document.querySelector('#advanced')")) === null,
+      "#advanced remained visible after turning off");
+    expect((await page.eval("document.querySelector('.blade[data-state=open]')?.id")) === "system",
+      "hiding active Advanced blade did not fall back to system");
   },
 
   async "B on a blade goes back to Home"(page, base) {
@@ -302,12 +335,20 @@ const tests = {
     expect((await page.eval("document.documentElement.lang")) === "ru", "Russian did not activate");
     expect((await page.eval("document.title")) === "Настройки", "page title stayed English");
     expect((await page.eval("localStorage.getItem('macxenos-language')")) === "ru", "Russian was not saved");
-    const titles = { home: "macXenos", graphics: "Графика", controller: "Контроллер", audio: "Звук и ЦП", profiles: "Профили", system: "Система", advanced: "Дополнительно" };
+    const titles = { home: "macXenos", graphics: "Графика", controller: "Контроллер", audio: "Звук и ЦП", profiles: "Профили", system: "Система" };
     for (const [id, expected] of Object.entries(titles)) {
       await page.open(base, `#${id}`);
       const title = await page.eval("document.querySelector('.blade[data-state=open] h2')?.textContent");
       expect(title === expected, `#${id}: ${title}`);
     }
+    await page.eval(`import('/src/mock.ts').then(({ mockState }) => {
+      const state = mockState();
+      state.cvars.show_advanced_tab.value = true;
+      window.__xeniaReceive(JSON.stringify(state));
+    })`);
+    await page.eval("window.location.hash = '#advanced'");
+    await page.eval("new Promise((r) => setTimeout(r, 100))");
+    expect((await page.eval("document.querySelector('.blade[data-state=open] h2')?.textContent")) === "Дополнительно", "#advanced Russian title mismatch");
     const pane = "document.querySelector('.blade[data-state=open] .menu-detail:not([hidden])')";
     await page.open(base, "#graphics/upscaling");
     expect((await page.eval(`${pane}.textContent`)).includes("Билинейная"), "static renderer options stayed English");

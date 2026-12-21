@@ -10,6 +10,9 @@
 /* native.app.settings */
 "Settings…" = "Impostazioni…";
 
+/* native.app.showAdvancedTab */
+"Show Advanced tab" = "Mostra scheda Avanzate";
+
 /* native.app.hide */
 "Hide %@" = "Nascondi %@";
 

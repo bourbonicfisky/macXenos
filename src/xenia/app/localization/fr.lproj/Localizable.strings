@@ -10,6 +10,9 @@
 /* native.app.settings */
 "Settings…" = "Réglages…";
 
+/* native.app.showAdvancedTab */
+"Show Advanced tab" = "Afficher l’onglet Avancé";
+
 /* native.app.hide */
 "Hide %@" = "Masquer %@";
 

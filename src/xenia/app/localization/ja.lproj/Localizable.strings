@@ -10,6 +10,9 @@
 /* native.app.settings */
 "Settings…" = "設定…";
 
+/* native.app.showAdvancedTab */
+"Show Advanced tab" = "「詳細設定」タブを表示";
+
 /* native.app.hide */
 "Hide %@" = "%@を非表示";
 

@@ -235,7 +235,7 @@ bool KeptByResetAll(const cvar::IConfigVar* var) {
   return category == "Profiles" || category == "Config" ||
          name == "storage_root" || name == "content_root" ||
          name == "cache_root" || name == "install_root" ||
-         name == "save_root";
+         name == "save_root" || name == "show_advanced_tab";
 }
 
 // Folder settings a pane may set through the system folder picker.
@@ -1908,6 +1908,9 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
     if (name == "preferences_button") {
       SetControllerHomeButtonClaimed(cvars::preferences_button == "guide");
     }
+    if (name == "show_advanced_tab") {
+      window_.SyncShowAdvancedTabMenuItem();
+    }
     if (name == "check_for_updates") {
       ui::ApplyMacUpdaterSettings();
     }
@@ -1932,6 +1935,7 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
     }
     XELOGI("Blades: reset {} settings to their defaults", reset);
     window_.ApplyDisplayConfigForCvars();
+    window_.SyncShowAdvancedTabMenuItem();
 #if XE_PLATFORM_MAC
     apu::coreaudio::CoreAudioSpeakerTest::Get().Stop();
     if (emulator && emulator->audio_system() &&

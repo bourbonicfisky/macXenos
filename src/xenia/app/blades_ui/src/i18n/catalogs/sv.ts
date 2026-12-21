@@ -799,6 +799,7 @@ export default {
   "native.app.about": "Om {app}",
   "native.app.checkForUpdates": "Sök efter uppdateringar…",
   "native.app.settings": "Inställningar…",
+  "native.app.showAdvancedTab": "Visa fliken Avancerat",
   "native.app.hide": "Göm {app}",
   "native.app.hideOthers": "Göm övriga",
   "native.app.showAll": "Visa alla",

@@ -10,6 +10,9 @@
 /* native.app.settings */
 "Settings…" = "Asetukset…";
 
+/* native.app.showAdvancedTab */
+"Show Advanced tab" = "Näytä Lisäasetukset-välilehti";
+
 /* native.app.hide */
 "Hide %@" = "Kätke %@";
 
