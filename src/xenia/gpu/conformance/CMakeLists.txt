@@ -211,6 +211,12 @@ if(APPLE)
     # already in this target, so the subclass source is the only addition.
     ${PROJECT_SOURCE_DIR}/src/xenia/gpu/metal/metal_shared_texture_cache.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/metal_shared_texture_cache_lifecycle_test.mm
+    # MetalFX Temporal Scaler + shared MetalMotionEstimator (1.4): tests the
+    # real GPU optical flow, guest depth fusion, reactive mask, scene-cut reset,
+    # and empirical Halton jitter sign directly on Metal.
+    ${PROJECT_SOURCE_DIR}/src/xenia/ui/metal/metal_motion_estimator.mm
+    ${PROJECT_SOURCE_DIR}/src/xenia/ui/metal/metal_fx_temporal_scaler.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/metal_fx_temporal_test.mm
     # MetalProvider::SelectedDevice (metal_pipeline_storage.mm) and
     # GuestRamWatchOverlaps (metal_lazy_publication.h) are defined in units
     # this target does not link; the stubs keep the closure lean.
@@ -221,7 +227,7 @@ if(APPLE)
     ${PROJECT_SOURCE_DIR}/third_party/metal-shader-converter/include
     ${PROJECT_SOURCE_DIR}/third_party/metal-shader-converter/include/metal_irconverter_runtime)
   target_link_libraries(xenia-gpu-conformance PRIVATE
-    "-framework Metal" "-framework Foundation" xxhash)
+    "-framework Metal" "-framework MetalFX" "-framework Foundation" xxhash)
 
   # Shader-ABI translation gate: like the PP3 target below, this needs the
   # monolithic GPU closure (DxbcShaderTranslator and the ucode front end), so it

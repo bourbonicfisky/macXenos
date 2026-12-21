@@ -11,6 +11,7 @@
 #define XENIA_UI_METAL_METAL_PRESENTER_H_
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -23,21 +24,61 @@ namespace xe {
 namespace ui {
 namespace metal {
 
+class MetalFxTemporalScaler;
+class MetalMotionEstimator;
+class MetalPresenter;
+
 // Refresh context handed to the guest-output refresher (the command processor's
 // IssueSwap). Exposes the mailbox MTLTexture the producer must fill with the
-// current frontbuffer. Derives from the base context so the refresher can
-// static_cast to reach target_texture(). Metal objects stay opaque (void*).
+// current frontbuffer, plus optional scene-depth and temporal-jitter plumbing
+// for MetalFX Temporal Upscaling / Frame Interpolation. Metal objects stay
+// opaque (void*).
 class MetalGuestOutputRefreshContext : public Presenter::GuestOutputRefreshContext {
  public:
-  MetalGuestOutputRefreshContext(bool& is_8bpc_out_ref, void* target_texture)
+  MetalGuestOutputRefreshContext(bool& is_8bpc_out_ref, void* target_texture,
+                                 MetalPresenter* presenter = nullptr,
+                                 uint32_t mailbox_index = 0,
+                                 bool want_scene_depth = false)
       : GuestOutputRefreshContext(is_8bpc_out_ref),
-        target_texture_(target_texture) {}
+        target_texture_(target_texture),
+        presenter_(presenter),
+        mailbox_index_(mailbox_index),
+        want_scene_depth_(want_scene_depth) {}
 
   // id<MTLTexture> to write the current frontbuffer into. Not owned.
   void* target_texture() const { return target_texture_; }
 
+  // True when an active temporal consumer (e.g. MetalFX Temporal) can use a
+  // full-frame R32Float scene depth texture alongside the color frontbuffer.
+  bool want_scene_depth() const { return want_scene_depth_; }
+
+  // Lazily allocates/resizes the mailbox slot's Private R32Float depth texture
+  // (ShaderRead). Returns nullptr if depth is not wanted or allocation fails.
+  void* AcquireDepthTexture(uint32_t width, uint32_t height);
+
+  void MarkSceneDepthWritten(bool reversed) {
+    scene_depth_provided_ = true;
+    scene_depth_reversed_ = reversed;
+  }
+  bool scene_depth_provided() const { return scene_depth_provided_; }
+  bool scene_depth_reversed() const { return scene_depth_reversed_; }
+
+  void SetTemporalJitter(float x, float y) {
+    temporal_jitter_x_ = x;
+    temporal_jitter_y_ = y;
+  }
+  float temporal_jitter_x() const { return temporal_jitter_x_; }
+  float temporal_jitter_y() const { return temporal_jitter_y_; }
+
  private:
   void* target_texture_;
+  MetalPresenter* presenter_ = nullptr;
+  uint32_t mailbox_index_ = 0;
+  bool want_scene_depth_ = false;
+  bool scene_depth_provided_ = false;
+  bool scene_depth_reversed_ = true;
+  float temporal_jitter_x_ = 0.0f;
+  float temporal_jitter_y_ = 0.0f;
 };
 
 // Draw context handed to the UI immediate drawers during a paint. Carries the
@@ -98,12 +139,18 @@ class MetalPresenter : public Presenter {
   bool SupportsGuestOutputPaintEffect(
       GuestOutputPaintConfig::Effect effect) const override;
 
+  // Shared motion/depth/reactive estimator available to MetalFX Temporal and
+  // any future temporal consumer (such as MetalFX Frame Interpolation).
+  MetalMotionEstimator* EnsureMotionEstimator();
+
  protected:
   SurfacePaintConnectResult ConnectOrReconnectPaintingToSurfaceFromUIThread(
       Surface& new_surface, uint32_t new_surface_width,
       uint32_t new_surface_height, bool was_paintable,
       bool& is_vsync_implicit_out) override;
   void DisconnectPaintingFromSurfaceFromUIThreadImpl() override;
+  void OnGuestOutputPaintConfigUpdatedFromUIThread(
+      const GuestOutputPaintConfig& new_config) override;
 
   bool RefreshGuestOutputImpl(
       uint32_t mailbox_index, uint32_t frontbuffer_width,
@@ -115,16 +162,16 @@ class MetalPresenter : public Presenter {
 
  private:
   MetalPresenter(HostGpuLossCallback host_gpu_loss_callback, void* device,
-                 void* command_queue)
-      : Presenter(host_gpu_loss_callback),
-        device_(device),
-        command_queue_(command_queue) {}
+                 void* command_queue);
 
   // Ensures the mailbox texture at `index` is an `width`x`height` RGBA8 render
   // target usable as a shader input. Recreated on size change. Returns the
   // id<MTLTexture> (as void*), or nullptr on failure.
   void* EnsureGuestOutputTexture(uint32_t index, uint32_t width,
                                  uint32_t height);
+  friend class MetalGuestOutputRefreshContext;
+  void* EnsureGuestOutputDepthTexture(uint32_t index, uint32_t width,
+                                      uint32_t height);
   static const char* GetGuestOutputPaintEffectName(
       GuestOutputPaintEffect effect);
   // Lazily loads the guest output paint shaders and creates the sampler.
@@ -157,6 +204,22 @@ class MetalPresenter : public Presenter {
   void* EnsureMetalFxScaler(uint32_t input_width, uint32_t input_height,
                             uint32_t output_width, uint32_t output_height,
                             void*& output_texture_out);
+  // Encodes the post-MetalFX 1:1 RCAS sharpening pass into `render_encoder`,
+  // writing directly to the drawable.
+  bool EncodeMetalFxRcasPass(void* render_encoder,
+                             const GuestOutputPaintFlow& flow,
+                             size_t effect_index, float sharpness, bool dither,
+                             void* source_texture, uint32_t target_width,
+                             uint32_t target_height);
+  // Encodes the Lanczos-2 anti-ringing downscale pass into `render_encoder`,
+  // writing directly to the drawable when downscaling (e.g. 2x/3x -> 1080p).
+  bool EncodeLanczosDownscalePass(void* render_encoder,
+                                  const GuestOutputPaintFlow& flow,
+                                  size_t effect_index, bool dither,
+                                  void* source_texture, uint32_t source_width,
+                                  uint32_t source_height, uint32_t target_width,
+                                  uint32_t target_height);
+  void* GetLanczosDownscalePipeline(bool dither);
   // Logs the effect chain when it differs from the previous paint's.
   void LogGuestOutputPaintFlowIfChanged(const GuestOutputPaintFlow& flow);
 
@@ -177,6 +240,16 @@ class MetalPresenter : public Presenter {
   std::array<void*, kGuestOutputMailboxSize> guest_output_textures_{};
   std::array<uint32_t, kGuestOutputMailboxSize> guest_output_texture_widths_{};
   std::array<uint32_t, kGuestOutputMailboxSize> guest_output_texture_heights_{};
+  // Optional per-mailbox full-frame R32Float scene depth + temporal jitter.
+  std::array<void*, kGuestOutputMailboxSize> guest_output_depth_textures_{};
+  std::array<uint32_t, kGuestOutputMailboxSize> guest_output_depth_widths_{};
+  std::array<uint32_t, kGuestOutputMailboxSize> guest_output_depth_heights_{};
+  std::array<bool, kGuestOutputMailboxSize> guest_output_depth_valid_{};
+  std::array<bool, kGuestOutputMailboxSize> guest_output_depth_reversed_{};
+  std::array<float, kGuestOutputMailboxSize> guest_output_jitter_x_{};
+  std::array<float, kGuestOutputMailboxSize> guest_output_jitter_y_{};
+  std::atomic<uint64_t> guest_frame_seq_{0};
+  std::atomic<bool> want_scene_depth_{false};
 
   // Guest output paint shaders (id<MTLFunction>, retained): the shared
   // rectangle vertex shader and one pixel shader per effect. Loaded on the
@@ -209,6 +282,17 @@ class MetalPresenter : public Presenter {
   uint32_t metalfx_output_height_ = 0;
   // Sizes MetalFX failed for, so creation isn't retried every paint.
   uint32_t metalfx_failed_sizes_[4] = {};
+
+  // Shared optical-flow / guest-depth / reactive-mask estimator + Apple
+  // MetalFX Temporal Scaler.
+  std::unique_ptr<MetalMotionEstimator> motion_estimator_;
+  std::unique_ptr<MetalFxTemporalScaler> temporal_scaler_;
+  uint64_t temporal_last_frame_seq_ = UINT64_MAX;
+  bool temporal_was_active_ = false;
+
+  // Embedded Lanczos-2 anti-ringing downscale pipelines ([0] plain, [1] dither).
+  void* lanczos_downscale_pipelines_[2] = {};
+  bool lanczos_downscale_failed_ = false;
 
   // The effect chain of the last paint, for logging changes to it.
   size_t last_logged_effect_count_ = SIZE_MAX;

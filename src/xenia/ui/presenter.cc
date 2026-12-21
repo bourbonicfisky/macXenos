@@ -483,6 +483,16 @@ void Presenter::SetGuestOutputPaintConfigFromUIThread(
       request_repaint = true;
     }
   }
+  if (guest_output_paint_config_.GetMetalFxSharpness() !=
+      new_config.GetMetalFxSharpness()) {
+    modified = true;
+    if (new_config.GetEffect() ==
+            GuestOutputPaintConfig::Effect::kMetalFxSpatial ||
+        new_config.GetEffect() ==
+            GuestOutputPaintConfig::Effect::kMetalFxTemporal) {
+      request_repaint = true;
+    }
+  }
   if (guest_output_paint_config_.GetDither() != new_config.GetDither()) {
     modified = true;
     request_repaint = true;
@@ -497,6 +507,7 @@ void Presenter::SetGuestOutputPaintConfigFromUIThread(
           guest_output_paint_config_mutex_);
       guest_output_paint_config_ = new_config;
     }
+    OnGuestOutputPaintConfigUpdatedFromUIThread(new_config);
     // Coarsely check the availability of painting and of the window (for
     // calling RequestPaint) via paint_mode_ because the actual painting
     // connection state may currently be owned not by the UI thread.
