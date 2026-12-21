@@ -163,7 +163,7 @@ DEFINE_string(
     postprocess_scaling_and_sharpening, "metalfx",
     "Post-processing effect to use for resampling and/or sharpening of the "
     "final display output.\n"
-    "Use: [bilinear, cas, fsr, metalfx]\n"
+    "Use: [bilinear, cas, fsr, metalfx, metalfx_temporal]\n"
     " bilinear (or any value not listed here):\n"
     "  Original image at 1:1, simple bilinear stretching for resampling.\n"
     " cas:\n"
@@ -177,9 +177,26 @@ DEFINE_string(
     "  For scaling by factors of more than 2x2, multiple FSR passes are done.\n"
     " metalfx:\n"
     "  Use Apple MetalFX spatial upscaling, in one pass at any factor (Metal "
+    "renderer only; bilinear elsewhere).\n"
+    " metalfx_temporal:\n"
+    "  Use Apple MetalFX temporal upscaling with GPU optical-flow motion "
+    "vectors, real guest scene depth, and reactive-mask HUD protection (Metal "
     "renderer only; bilinear elsewhere).",
     "Display");
 UPDATE_from_string(postprocess_scaling_and_sharpening, 2026, 12, 6, 18, "");
+DEFINE_double(
+    postprocess_metalfx_sharpness,
+    xe::ui::Presenter::GuestOutputPaintConfig::kMetalFxSharpnessDefault,
+    "Post-MetalFX RCAS sharpening strength, from 0 (off) to 1 (strongest).\n"
+    "Applied to Apple MetalFX Spatial and Temporal upscaling with zero extra "
+    "render passes.",
+    "Display");
+DEFINE_bool(
+    metal_temporal_jitter, false,
+    "Inject 8-sample Halton sub-pixel jitter into 3D depth-tested draws when "
+    "Apple MetalFX Temporal upscaling is active, enabling multi-frame "
+    "sub-pixel detail reconstruction from 1x resolution (experimental).",
+    "Display");
 DEFINE_double(
     postprocess_ffx_cas_additional_sharpness,
     xe::ui::Presenter::GuestOutputPaintConfig::kCasAdditionalSharpnessDefault,
@@ -1160,6 +1177,8 @@ const char* EmulatorWindow::GetCvarValueForGuestOutputPaintEffect(
       return "fsr";
     case ui::Presenter::GuestOutputPaintConfig::Effect::kMetalFxSpatial:
       return "metalfx";
+    case ui::Presenter::GuestOutputPaintConfig::Effect::kMetalFxTemporal:
+      return "metalfx_temporal";
     default:
       return "";
   }
@@ -1181,6 +1200,11 @@ EmulatorWindow::GetGuestOutputPaintEffectForCvarValue(
           ui::Presenter::GuestOutputPaintConfig::Effect::kMetalFxSpatial)) {
     return ui::Presenter::GuestOutputPaintConfig::Effect::kMetalFxSpatial;
   }
+  if (cvar_value ==
+      GetCvarValueForGuestOutputPaintEffect(
+          ui::Presenter::GuestOutputPaintConfig::Effect::kMetalFxTemporal)) {
+    return ui::Presenter::GuestOutputPaintConfig::Effect::kMetalFxTemporal;
+  }
   return ui::Presenter::GuestOutputPaintConfig::Effect::kBilinear;
 }
 
@@ -1196,6 +1220,7 @@ EmulatorWindow::GetGuestOutputPaintConfigForCvars() {
       cvars::postprocess_ffx_fsr_max_upsampling_passes);
   paint_config.SetFsrSharpnessReduction(
       float(cvars::postprocess_ffx_fsr_sharpness_reduction));
+  paint_config.SetMetalFxSharpness(float(cvars::postprocess_metalfx_sharpness));
   paint_config.SetDither(cvars::postprocess_dither);
   paint_config.SetLetterbox(cvars::present_letterbox);
   return paint_config;
@@ -1240,6 +1265,16 @@ void EmulatorWindow::ApplyDisplayConfigForCvars() {
       swap_post_effect = gpu::CommandProcessor::SwapPostEffect::kFxaaExtreme;
     }
     command_processor->SetDesiredSwapPostEffect(swap_post_effect);
+    ui::Presenter* cp_presenter = graphics_system->presenter();
+    const bool temporal_active =
+        GetGuestOutputPaintEffectForCvarValue(
+            cvars::postprocess_scaling_and_sharpening) ==
+            ui::Presenter::GuestOutputPaintConfig::Effect::kMetalFxTemporal &&
+        cp_presenter &&
+        cp_presenter->SupportsGuestOutputPaintEffect(
+            ui::Presenter::GuestOutputPaintConfig::Effect::kMetalFxTemporal);
+    command_processor->SetTemporalJitterEnabled(
+        temporal_active && cvars::metal_temporal_jitter);
   }
 
   ui::Presenter* presenter = graphics_system->presenter();

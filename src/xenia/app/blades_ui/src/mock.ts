@@ -14,7 +14,7 @@ export function mockState(): NativeState {
     titleOpen: false,
     titleName: "",
     titleId: "",
-    upscalers: ["bilinear", "cas", "fsr", "metalfx"],
+    upscalers: ["bilinear", "cas", "fsr", "metalfx", "metalfx_temporal"],
     cvars: structuredClone(cvars as unknown as Record<string, Cvar>),
     controllers: [
       { slot: 0, present: true, kind: "Xbox", name: "Xbox Wireless Controller", rumble: true },

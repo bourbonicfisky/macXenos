@@ -262,7 +262,8 @@ std::filesystem::path PathSettingValue(const std::string& name) {
 
 // Settings the presenter reads once and must be handed again after a change.
 bool IsDisplaySetting(const std::string& name) {
-  return name.rfind("postprocess_", 0) == 0 || name.rfind("present_", 0) == 0;
+  return name.rfind("postprocess_", 0) == 0 || name.rfind("present_", 0) == 0 ||
+         name == "metal_temporal_jitter" || name == "metal_lanczos_downscale";
 }
 
 // --- The console's own settings (XConfig) ------------------------------------
@@ -523,6 +524,11 @@ void BladesModel::WriteRenderer(StateWriter& w) {
       presenter->SupportsGuestOutputPaintEffect(
           ui::Presenter::GuestOutputPaintConfig::Effect::kMetalFxSpatial)) {
     w.String("metalfx");
+  }
+  if (presenter &&
+      presenter->SupportsGuestOutputPaintEffect(
+          ui::Presenter::GuestOutputPaintConfig::Effect::kMetalFxTemporal)) {
+    w.String("metalfx_temporal");
   }
   w.EndArray();
 }

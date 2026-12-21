@@ -287,6 +287,15 @@
 "description": "Run AMD FidelityFX Super Resolution (FSR) in half precision (16 bits) on the Metal renderer: 11-12% less GPU time at 4K and 5K output on an M4, with no visible difference. Takes effect on the next launch.",
 "changed": false
 },
+"metal_lanczos_downscale": {
+"name": "metal_lanczos_downscale",
+"category": "Display",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "Use an anti-ringing Lanczos-2 filter instead of plain bilinear when downscaling supersampled internal resolutions (such as 2x/3x into a 1080p or 1440p window) on Metal.",
+"changed": false
+},
 "metal_device": {
 "name": "metal_device",
 "category": "GPU",
@@ -1787,7 +1796,25 @@
 "type": "string",
 "value": "metalfx",
 "defaultValue": "metalfx",
-"description": "Post-processing effect to use for resampling and/or sharpening of the final display output.\nUse: [bilinear, cas, fsr, metalfx]\n bilinear (or any value not listed here):\n  Original image at 1:1, simple bilinear stretching for resampling.\n cas:\n  Use AMD FidelityFX Contrast Adaptive Sharpening (CAS) for sharpening at scaling factors of up to 2x2, with additional bilinear stretching for larger factors.\n fsr:\n  Use AMD FidelityFX Super Resolution 1.0 (FSR) for highest-quality upscaling, or AMD FidelityFX Contrast Adaptive Sharpening for sharpening while not scaling or downsampling.\n  For scaling by factors of more than 2x2, multiple FSR passes are done.\n metalfx:\n  Use Apple MetalFX spatial upscaling, in one pass at any factor (Metal renderer only; bilinear elsewhere).",
+"description": "Post-processing effect to use for resampling and/or sharpening of the final display output.\nUse: [bilinear, cas, fsr, metalfx, metalfx_temporal]\n bilinear (or any value not listed here):\n  Original image at 1:1, simple bilinear stretching for resampling.\n cas:\n  Use AMD FidelityFX Contrast Adaptive Sharpening (CAS) for sharpening at scaling factors of up to 2x2, with additional bilinear stretching for larger factors.\n fsr:\n  Use AMD FidelityFX Super Resolution 1.0 (FSR) for highest-quality upscaling, or AMD FidelityFX Contrast Adaptive Sharpening for sharpening while not scaling or downsampling.\n  For scaling by factors of more than 2x2, multiple FSR passes are done.\n metalfx:\n  Use Apple MetalFX spatial upscaling, in one pass at any factor (Metal renderer only; bilinear elsewhere).\n metalfx_temporal:\n  Use Apple MetalFX temporal upscaling with GPU optical-flow motion vectors, real guest scene depth, and reactive-mask HUD protection (Metal renderer only; bilinear elsewhere).",
+"changed": false
+},
+"postprocess_metalfx_sharpness": {
+"name": "postprocess_metalfx_sharpness",
+"category": "Display",
+"type": "float",
+"value": 0.0,
+"defaultValue": 0.0,
+"description": "Post-MetalFX RCAS sharpening strength, from 0 (off) to 1 (strongest).\nApplied to Apple MetalFX Spatial and Temporal upscaling with zero extra render passes.",
+"changed": false
+},
+"metal_temporal_jitter": {
+"name": "metal_temporal_jitter",
+"category": "Display",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Inject 8-sample Halton sub-pixel jitter into 3D depth-tested draws when Apple MetalFX Temporal upscaling is active, enabling multi-frame sub-pixel detail reconstruction from 1x resolution (experimental).",
 "changed": false
 },
 "postprocess_ffx_cas_additional_sharpness": {
