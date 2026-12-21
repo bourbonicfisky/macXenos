@@ -230,7 +230,9 @@ class MetalSharedMemory : public SharedMemory {
     hazard_commit_callback_ = std::move(callback);
   }
   void SetStagedUploadCallback(
-      std::function<uint64_t(uint32_t offset, uint32_t length)> callback) {
+      std::function<uint64_t(uint32_t offset, uint32_t length, bool allow_side,
+                             bool* encoded_on_side_out)>
+          callback) {
     staged_upload_callback_ = std::move(callback);
   }
   // GPU-current span provider (straddler fix, stage 4 of
@@ -577,7 +579,8 @@ class MetalSharedMemory : public SharedMemory {
   const uint64_t* deferred_writebacks_region_mask_ptr_ = nullptr;
   std::function<void()> hazard_flush_callback_;
   std::function<void()> hazard_commit_callback_;
-  std::function<uint64_t(uint32_t, uint32_t)> staged_upload_callback_;
+  std::function<uint64_t(uint32_t, uint32_t, bool, bool*)>
+      staged_upload_callback_;
   GpuCurrentSpanProvider gpu_current_span_provider_;
   std::function<void(uint32_t, uint32_t)> trace_publish_callback_;
   std::function<void(uint32_t, uint32_t)> pre_consume_range_callback_;
