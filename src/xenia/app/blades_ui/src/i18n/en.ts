@@ -66,6 +66,7 @@ export const en = {
   "pref.notifications.bottom": "Bottom center",
   "pref.notifications.bottom.short": "Bottom",
   "pref.notifications.bottom-right": "Bottom right",
+  "pref.smartScroll": "Smart large library scrolling",
   "pref.language": "Dashboard language",
   "pref.language.system": "Same as my Mac",
 
@@ -257,6 +258,7 @@ export const en = {
   "dashboard.pause.detail": "Freezes the game while this dashboard is open, so nothing happens in it until you go back. Games also get the console’s own notice, which most use to pause themselves.",
   "dashboard.notifications": "Notifications",
   "dashboard.notifications.detail": "Where “Preference saved” appears. The Xbox 360 showed it at the bottom center.",
+  "dashboard.smartScroll.detail": "When All Games has over 100 titles, holding up or down shifts into paced letter-by-letter jumping so you can skim a large library without blasting past your game.",
   "dashboard.language.detail": "The language of these blades. Games use the console’s language, under Language and region.",
   "dashboard.language.more": "More languages are on the way.",
   "dashboard.shortcuts": "Shortcuts",
@@ -350,6 +352,9 @@ export const en = {
   "allGames.noFolders": "Add the folders that hold your games on Home, under Game folders.",
   "allGames.badge.dlc": "{count} DLC",
   "allGames.badge.update": "{count} TU",
+  "allGames.smartScroll.badge": "Smart Scroll",
+  "allGames.smartScroll.rail": "Jump by letter",
+  "allGames.smartScroll.recent": "Recent",
 
   // --- Installed Content ------------------------------------------------------
   "installedContent.title": "Installed Content",

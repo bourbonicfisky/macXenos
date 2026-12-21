@@ -36,7 +36,7 @@ const REPEAT_DELAY_MS = 380;
 const REPEAT_EVERY_MS = 110;
 const STICK = 0.55;
 
-function press(button: Button) {
+function press(button: Button, repeat = false) {
   // Guide hides the dashboard from anywhere, sub-menu or not.
   if (button === "guide") {
     send({ op: "close" });
@@ -48,7 +48,14 @@ function press(button: Button) {
     if (document.documentElement.dataset.submenu === "on") press("b");
   }
   const target = (document.activeElement as HTMLElement | null) ?? document.body;
-  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, repeat }));
+}
+
+function release(button: Button) {
+  const key = KEYS[button];
+  if (!key) return;
+  const target = (document.activeElement as HTMLElement | null) ?? document.body;
+  target.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true, cancelable: true }));
 }
 
 type Held = { since: number; last: number };
@@ -59,17 +66,24 @@ function update(down: Set<Button>, now: number) {
     const state = held.get(button);
     if (!state) {
       held.set(button, { since: now, last: now });
-      press(button);
+      press(button, false);
     } else if (
       (button === "up" || button === "down" || button === "left" || button === "right") &&
       now - state.since > REPEAT_DELAY_MS &&
       now - state.last > REPEAT_EVERY_MS
     ) {
       state.last = now;
-      press(button);
+      press(button, true);
     }
   }
-  for (const button of [...held.keys()]) if (!down.has(button)) held.delete(button);
+  for (const button of [...held.keys()]) {
+    if (!down.has(button)) {
+      held.delete(button);
+      if (button === "up" || button === "down" || button === "left" || button === "right") {
+        release(button);
+      }
+    }
+  }
 }
 
 // Buttons the app reports as down, merged into each poll.

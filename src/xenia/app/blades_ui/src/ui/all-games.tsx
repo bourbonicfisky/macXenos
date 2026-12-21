@@ -1,7 +1,14 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { send, useNative, type RecentTitle } from "../native";
 import { whenPlayed } from "../content/home";
 import type { BladeTone } from "./blade";
+import { usePreferences } from "./preferences";
+import {
+  buildSmartScrollIndex,
+  SMART_SCROLL_HUD_HOLD_MS,
+  SMART_SCROLL_THRESHOLD,
+  SmartScrollController
+} from "./smart-scroll";
 import { playSound } from "./sound";
 import { closeSubBlade, openSubBlade, SubBlade } from "./sub-blade";
 import { showToast } from "./toast";
@@ -13,6 +20,11 @@ import { t, type MessageKey } from "../i18n";
  * (each row the game's icon, its name, and its achievements and gamerscore
  * when a signed-in profile has them) or a grid of cards with the same on
  * each. A plays, B goes back, X changes the order, Y changes the view.
+ *
+ * When the library has over 100 games and Smart large library scrolling is on,
+ * holding Up or Down shifts into paced letter-by-letter jumping (iPod
+ * QuickScroll style) with a translucent letter HUD and a right-edge letter
+ * index rail.
  */
 
 export const openAllGames = () => openSubBlade("all-games");
@@ -65,17 +77,95 @@ export function sorted(games: RecentTitle[], sort: Sort): RecentTitle[] {
   return sort === "alphaReverse" || sort === "leastRecent" ? list.reverse() : list;
 }
 
+type SmartHudState = {
+  bucketIndex: number;
+  targetIndex: number;
+  /** True while actively stepping letters; false during the brief settle fade. */
+  engaged: boolean;
+};
+
 export function AllGames({ tone }: { tone: BladeTone }) {
   const { allGames, gameFolders, profiles } = useNative();
+  const prefs = usePreferences();
   // The tab says whose library this is, not only who is signed in.
   const player = profiles.find((profile) => profile.slot === 0);
   const [sort, setSort] = useState<Sort>(() => saved(SORT_KEY, SORTS, "recent"));
   const [view, setView] = useState<View>(() => saved(VIEW_KEY, ["list", "cards"] as const, "list"));
-  const games = sorted(allGames, sort);
+  const games = useMemo(() => sorted(allGames, sort), [allGames, sort]);
+
+  const smartIndex = useMemo(() => buildSmartScrollIndex(games, sort, titleOf), [games, sort]);
+  const smartEnabled =
+    prefs.smartScroll === "on" &&
+    games.length > SMART_SCROLL_THRESHOLD &&
+    smartIndex.buckets.length > 1;
+
+  const smartController = useRef(new SmartScrollController());
+  const hudTimer = useRef<number | null>(null);
+  const [smartHud, setSmartHud] = useState<SmartHudState | null>(null);
+
+  const clearHudTimer = () => {
+    if (hudTimer.current !== null) {
+      window.clearTimeout(hudTimer.current);
+      hudTimer.current = null;
+    }
+  };
+
+  const scheduleHudDismiss = () => {
+    clearHudTimer();
+    hudTimer.current = window.setTimeout(() => {
+      hudTimer.current = null;
+      setSmartHud(null);
+    }, SMART_SCROLL_HUD_HOLD_MS);
+  };
+
+  // Reset smart scroll state whenever sort order, library eligibility, or unmount changes.
+  useEffect(() => {
+    smartController.current.reset();
+    clearHudTimer();
+    setSmartHud(null);
+    return clearHudTimer;
+  }, [sort, smartEnabled, games.length]);
+
+  const onVerticalStep = (dir: -1 | 1, focus: number): number | "suppress" | null => {
+    if (!smartEnabled) return null;
+    const action = smartController.current.onVerticalStep(dir, focus, performance.now(), smartIndex);
+    if (action.kind === "normal") {
+      // Back to single-item browsing: if the HUD was up, let it settle smoothly instead of lingering engaged.
+      if (smartHud?.engaged) {
+        setSmartHud((prev) => (prev ? { ...prev, engaged: false } : null));
+        scheduleHudDismiss();
+      }
+      return null;
+    }
+    if (action.kind === "suppress") {
+      return "suppress";
+    }
+    if (action.enteredMode) playSound("toggle");
+    else playSound(action.atBoundary ? "bump" : "focus");
+    setSmartHud({
+      bucketIndex: action.bucketIndex,
+      targetIndex: action.targetIndex,
+      engaged: true
+    });
+    scheduleHudDismiss();
+    return action.targetIndex;
+  };
+
+  const onVerticalRelease = () => {
+    const wasEngaged = smartController.current.engaged;
+    smartController.current.release();
+    if (wasEngaged) {
+      setSmartHud((prev) => (prev ? { ...prev, engaged: false } : null));
+      scheduleHudDismiss();
+    }
+  };
 
   const play = (index: number) => {
     const game = games[index];
     if (!game) return;
+    smartController.current.reset();
+    clearHudTimer();
+    setSmartHud(null);
     closeSubBlade();
     send({ op: "launch", path: game.path });
   };
@@ -130,8 +220,90 @@ export function AllGames({ tone }: { tone: BladeTone }) {
       onActivate={play}
       onX={changeSort}
       onY={changeView}
+      onVerticalStep={smartEnabled ? onVerticalStep : undefined}
+      onVerticalRelease={smartEnabled ? onVerticalRelease : undefined}
+      reserveRightRail={smartEnabled}
       grid={view === "cards"}
       resetKey={sort}
+      overlay={(jumpTo, focus) => {
+        if (!smartEnabled) return null;
+        const activeBucketIdx = smartIndex.itemToBucket[focus] ?? 0;
+        const hudBucketIdx = smartHud ? smartHud.bucketIndex : activeBucketIdx;
+        const hudBucket = smartIndex.buckets[hudBucketIdx];
+        const prevBucket = hudBucketIdx > 0 ? smartIndex.buckets[hudBucketIdx - 1] : null;
+        const nextBucket =
+          hudBucketIdx < smartIndex.buckets.length - 1 ? smartIndex.buckets[hudBucketIdx + 1] : null;
+        const hudGame = smartHud ? games[smartHud.targetIndex] : games[focus];
+        const hudPos = (smartHud ? smartHud.targetIndex : focus) + 1;
+
+        return (
+          <>
+            {/* Slim right-edge letter index rail: shows position in >100-game libraries
+                and lets mouse/trackpad users jump straight to any letter. */}
+            <nav
+              className="smart-scroll-rail"
+              aria-label={t("allGames.smartScroll.rail")}
+              data-engaged={smartHud?.engaged ? "true" : undefined}
+            >
+              {smartIndex.buckets.map((bucket, idx) => {
+                const active = idx === activeBucketIdx;
+                const label = bucket.isRecent && bucket.key === "★" ? t("allGames.smartScroll.recent") : bucket.key;
+                return (
+                  <button
+                    key={`${bucket.key}-${bucket.firstIndex}`}
+                    type="button"
+                    tabIndex={-1}
+                    className="smart-scroll-rail-btn"
+                    data-active={active ? "true" : undefined}
+                    aria-label={label}
+                    aria-current={active ? "true" : undefined}
+                    onClick={() => {
+                      smartController.current.reset();
+                      playSound("focus");
+                      jumpTo(bucket.firstIndex, "start");
+                      setSmartHud({
+                        bucketIndex: idx,
+                        targetIndex: bucket.firstIndex,
+                        engaged: false
+                      });
+                      scheduleHudDismiss();
+                    }}
+                  >
+                    {bucket.key}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Centered iPod-style QuickScroll Letter HUD while stepping through letters */}
+            {smartHud && hudBucket ? (
+              <div
+                className="smart-scroll-hud"
+                role="status"
+                aria-live="polite"
+                data-engaged={smartHud.engaged ? "true" : undefined}
+              >
+                <span className="smart-scroll-hud-badge">{t("allGames.smartScroll.badge")}</span>
+                <div className="smart-scroll-hud-letters" aria-hidden="true">
+                  <span className="smart-scroll-hud-neighbor">{prevBucket?.key ?? ""}</span>
+                  <span className="smart-scroll-hud-current">{hudBucket.key}</span>
+                  <span className="smart-scroll-hud-neighbor">{nextBucket?.key ?? ""}</span>
+                </div>
+                <span className="smart-scroll-hud-title truncate">
+                  {hudBucket.isRecent && hudBucket.key === "★"
+                    ? t("allGames.smartScroll.recent")
+                    : hudGame
+                      ? titleOf(hudGame)
+                      : ""}
+                </span>
+                <span className="smart-scroll-hud-meta">
+                  {hudPos} / {games.length}
+                </span>
+              </div>
+            ) : null}
+          </>
+        );
+      }}
       legend={() => ({
         left: [
           // Y names the view it changes to; X the order in force.
