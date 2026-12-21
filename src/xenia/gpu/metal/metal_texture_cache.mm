@@ -1577,6 +1577,7 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
       current.height == fetch_h && current.source == rt.texture &&
       current.source_generation == rt.generation &&
       current.prefiltered == want_prefilter) {
+    current.used_since_refresh = true;
     return true;
   }
   id<MTLTexture> src = (__bridge id<MTLTexture>)rt.texture;
@@ -1696,8 +1697,52 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
     fv.source = rt.texture;
     fv.source_generation = rt.generation;
     fv.prefiltered = want_prefilter;
+    fv.used_since_refresh = true;
   }
   return true;
+}
+
+void MetalTextureCache::RefreshExistingFittedSnapshot(uint32_t base) {
+  static const bool s_eager = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_EAGER_SNAPSHOT_FIT"), true);
+  if (!s_eager || !SnapshotFitEnabled() || !snapshot_fit_blit_) {
+    return;
+  }
+  auto rit = resolved_targets_.find(base);
+  if (rit == resolved_targets_.end()) {
+    return;
+  }
+  ResolvedTarget& rt = rit->second;
+  ResolvedTarget::FittedView& fv = rt.fitted;
+  if (!rt.texture || !fv.texture || !fv.used_since_refresh) {
+    return;
+  }
+  if (fv.source == rt.texture && fv.source_generation == rt.generation) {
+    return;
+  }
+  uint32_t snap_w = 0, snap_h = 0;
+  SnapshotObjectDims(rt, &snap_w, &snap_h);
+  if (!snap_w || !snap_h || (fv.width == snap_w && fv.height == snap_h)) {
+    return;
+  }
+  id<MTLTexture> src = (__bridge id<MTLTexture>)rt.texture;
+  id<MTLTexture> cur = (__bridge id<MTLTexture>)fv.texture;
+  if (!src || !cur || cur.pixelFormat != src.pixelFormat) {
+    return;
+  }
+  const uint32_t sx = std::max(draw_resolution_scale_x_, 1u);
+  const uint32_t sy = std::max(draw_resolution_scale_y_, 1u);
+  const uint32_t copy_w = std::min(snap_w, fv.width) * sx;
+  const uint32_t copy_h = std::min(snap_h, fv.height) * sy;
+  if (!copy_w || !copy_h) {
+    return;
+  }
+  if (snapshot_fit_blit_(rt.texture, fv.texture, copy_w, copy_h,
+                         fv.prefiltered)) {
+    fv.source = rt.texture;
+    fv.source_generation = rt.generation;
+    fv.used_since_refresh = false;
+  }
 }
 
 uint32_t MetalTextureCache::ServeFittedSnapshot(ResolvedTarget& rt,
@@ -1712,6 +1757,7 @@ uint32_t MetalTextureCache::ServeFittedSnapshot(ResolvedTarget& rt,
       fv.source != rt.texture || fv.source_generation != rt.generation) {
     return 0;
   }
+  fv.used_since_refresh = true;
   if (identity) {
     active_textures_.push_back(fv.texture);
     return fv.slot;

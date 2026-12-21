@@ -1222,24 +1222,31 @@ bool MetalSharedMemory::UploadRanges(
         const uint32_t piece_length = piece.second;
         bool copied_direct = true;
         if (staged) {
-          uint64_t blit_submission =
-              staged_upload_callback_(piece_start, piece_length);
+          bool encoded_on_side = false;
+          uint64_t blit_submission = staged_upload_callback_(
+              piece_start, piece_length, !hazard_in_open_buffer,
+              &encoded_on_side);
           if (blit_submission) {
             // The blit's target is consumed by its submission: a later
             // direct memcpy over it before the blit executes would be undone
             // by the blit, so it must stage too (the overlap test sees it).
             MarkConsumedPages(piece_start, piece_length, blit_submission);
             // Side-command-buffer texture loads must not read these pages
-            // before the blit runs (AnyStagedUploadPending). Entries of
-            // earlier, committed submissions are dropped as we go.
-            staged_open_.erase(
-                std::remove_if(staged_open_.begin(), staged_open_.end(),
-                               [&](const StagedRange& s) {
-                                 return s.submission < blit_submission;
-                               }),
-                staged_open_.end());
-            staged_open_.push_back(StagedRange{
-                piece_start, piece_start + piece_length, blit_submission});
+            // before a FRAME-command-buffer blit runs (AnyStagedUploadPending).
+            // When the blit itself was encoded on the side command buffer,
+            // subsequent side-buffer texture loads execute strictly after it
+            // in encode order, so they do not need to split the open render
+            // pass.
+            if (!encoded_on_side) {
+              staged_open_.erase(
+                  std::remove_if(staged_open_.begin(), staged_open_.end(),
+                                 [&](const StagedRange& s) {
+                                   return s.submission < blit_submission;
+                                 }),
+                  staged_open_.end());
+              staged_open_.push_back(StagedRange{
+                  piece_start, piece_start + piece_length, blit_submission});
+            }
             ++staged_uploads_;
             staged_upload_bytes_ =
                 SaturatingAdd(staged_upload_bytes_, piece_length);

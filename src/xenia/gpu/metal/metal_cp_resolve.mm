@@ -1533,6 +1533,10 @@ void MetalCommandProcessor::IssueCopyColor(
       wb_ctx.assembly_pitch = assembly_pitch;
       wb_ctx.assembly_x = assembly_x;
       IssueCopyColorWriteback(resolve_info, wb_ctx);
+      if (resolved && !parent_snap && texture_cache_) {
+        texture_cache_->RefreshExistingFittedSnapshot(
+            resolve_info.copy_dest_base);
+      }
     } else {
       static uint32_t s_missing_color_rt_logs = 0;
       if (s_missing_color_rt_logs++ < 8) {
@@ -2384,6 +2388,10 @@ void MetalCommandProcessor::IssueCopyDepth(
     wb_ctx.lazy_d_oy = lazy_d_oy;
     wb_ctx.snap = snap;
     IssueCopyDepthWriteback(resolve_info, wb_ctx);
+    if (resolved && is_new_snapshot && texture_cache_) {
+      texture_cache_->RefreshExistingFittedSnapshot(
+          resolve_info.copy_dest_base);
+    }
     // Draw resolution scaling: populate an exact-sized RGBA8Unorm companion
     // holding the raw packed D24S8/D24FS8 depth+stencil words before
     // EndDirectDepthResolve() so color-aliased k_8_8_8_8 restores read

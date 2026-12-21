@@ -167,12 +167,14 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // provable full-overwrite draw (the pass may open with DontCare instead of
   // Clear).
   bool TakePendingClearLoad(uint32_t color_index, double clear_color[4],
-                            bool* is_overwrite_out = nullptr);
+                            bool* is_overwrite_out = nullptr,
+                            bool* preserve_outside_out = nullptr);
   // The depth / stencil clear for the depth attachment (both planes must be
   // bound by the pass), or false when none is pending.
   bool TakePendingDepthClearLoad(double* clear_depth, uint32_t* clear_stencil,
                                  bool* is_overwrite_out = nullptr,
-                                 bool* clear_stencil_zero_out = nullptr);
+                                 bool* clear_stencil_zero_out = nullptr,
+                                 bool* preserve_outside_out = nullptr);
   // Encodes the deferred materializes of every pending slot the pass does not
   // bind: colour slot i unless bit i of `bound_color_mask`, depth unless
   // `depth_bound` (both planes).
@@ -200,6 +202,13 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   bool PendingInPassMaterializeAllowsDontCare(uint32_t slot,
                                               uint32_t pass_width,
                                               uint32_t pass_height) const;
+  // True when `rect` ([x0, y0, x1, y1] in guest pixels) completely covers
+  // every live EDRAM tile currently owned by the accumulated attachment in
+  // `slot` (0=depth, 1..4=color), so the attachment can open with
+  // MTLLoadActionDontCare even when its backing texture is EDRAM-padded taller
+  // than the active viewport.
+  bool DrawRectCoversLiveAttachment(uint32_t slot, void* texture,
+                                    const float rect[4]) const;
   // 4) EncodePendingInPassMaterializes: emits Draw 0 (direct host-to-host
   //    transfer or canonical fragment materialize) inside the newly opened
   //    render pass via `stream`. Returns true if any draw was emitted.
@@ -1425,6 +1434,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     bool valid = false;
     bool is_overwrite = false;
     bool clear_stencil_zero = false;
+    bool preserve_outside = false;
     uint64_t attachment = 0;
     uint32_t start_tiles = 0;
     uint32_t end_tiles = 0;
@@ -1454,9 +1464,16 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint32_t row_start = 0;
     uint32_t work_height = 0;
   };
+  struct CanonicalMatSpan {
+    uint32_t start_tiles = 0;
+    uint32_t end_tiles = 0;
+    uint32_t row_start = 0;
+    uint32_t work_height = 0;
+  };
   struct PendingInPassMaterialize {
     bool valid = false;
     bool is_direct = false;
+    bool has_hybrid_canonical = false;
     bool is_depth = false;
     bool full_cover = false;
     uint64_t dst_attachment = 0;
@@ -1468,6 +1485,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint32_t tex_height = 0;
     uint32_t hl_mode = 0;
     std::vector<DirectSourceSpan> direct_sources;
+    std::vector<CanonicalMatSpan> canonical_spans;
     std::vector<MetalEdramAuthorityTracker::SyncOperation> fallback_operations;
   };
   std::array<PendingInPassMaterialize, xenos::kMaxColorRenderTargets + 1>
@@ -1596,12 +1614,19 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   void* canonical_depth_raw_rgba8_cs_pipeline_ = nullptr;
   // Direct colour resolve: the source attachment and texture while a scope
   // is open, and the 8 variant kernels (index = (raw<<2) | (is64<<1) | ms).
+  struct DirectColorSourceInfo {
+    uint32_t rt_format = 0;
+    uint32_t src_base = 0;
+    uint32_t src_pitch = 0;
+    uint32_t src_msaa = 0;
+  };
   void* direct_color_source_ = nullptr;   // MetalRenderTarget*
   void* direct_color_texture_ = nullptr;  // id<MTLTexture>, retained if owned
   bool direct_color_texture_owned_ = false;
   bool direct_color_ms_ = false;
+  bool direct_color_same_layout_ = false;
   uint32_t direct_color_variant_ = 0;  // 0..7
-  uint32_t direct_color_rt_format_ = 0;
+  DirectColorSourceInfo direct_color_source_info_{};
   void* direct_color_cs_pipelines_[8] = {};
   std::unordered_map<uint64_t, void*> direct_color_fs_pipelines_;
   std::unordered_map<uint64_t, void*> direct_depth_fs_pipelines_;

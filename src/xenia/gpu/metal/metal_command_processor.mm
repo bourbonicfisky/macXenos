@@ -1171,7 +1171,12 @@ static bool MemexportMergeEnabled() {
 }
 
 uint64_t MetalCommandProcessor::StageHazardUpload(uint32_t offset,
-                                                  uint32_t length) {
+                                                  uint32_t length,
+                                                  bool allow_side,
+                                                  bool* encoded_on_side_out) {
+  if (encoded_on_side_out) {
+    *encoded_on_side_out = false;
+  }
   if (!length || !shared_memory_ || !memory_ || trace_writer_.is_open()) {
     return 0;
   }
@@ -1183,10 +1188,30 @@ uint64_t MetalCommandProcessor::StageHazardUpload(uint32_t offset,
   if (!source) {
     return 0;
   }
-  void* cb_ptr = PrepareTransferCommandBuffer(
-      uint32_t(metal::MetalTransferSite::kHazardUpload));
+  // XE_METAL_HAZARD_SIDE_CB=0 rolls back to closing the open render pass for
+  // every staged hazard upload. When `allow_side` is true, only already-
+  // committed earlier submissions consumed [offset, offset+length) — nothing
+  // in `frame_command_buffer_` has read or written it yet — so encoding the
+  // blit on `side_command_buffer_` (committed strictly before
+  // `frame_command_buffer_`) preserves exact GPU ordering without splitting
+  // an open 4K render pass and flushing/reloading tile memory.
+  static const bool s_hazard_side_cb = metal::ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_HAZARD_SIDE_CB"), true);
+  void* cb_ptr = nullptr;
+  bool used_side = false;
+  if (s_hazard_side_cb && allow_side && frame_command_buffer_) {
+    cb_ptr = PrepareSideTransferCommandBuffer();
+    used_side = cb_ptr != nullptr;
+  }
+  if (!cb_ptr) {
+    cb_ptr = PrepareTransferCommandBuffer(
+        uint32_t(metal::MetalTransferSite::kHazardUpload));
+  }
   if (!cb_ptr) {
     return 0;
+  }
+  if (encoded_on_side_out) {
+    *encoded_on_side_out = used_side;
   }
   id<MTLCommandBuffer> command_buffer = (__bridge id<MTLCommandBuffer>)cb_ptr;
   id<MTLBuffer> staging =
@@ -2155,8 +2180,10 @@ bool MetalCommandProcessor::SetupContext() {
     EndFrameEncoder(metal::SeamBoundaryReason::kHazardFlush);
   });
   shared_memory_->SetStagedUploadCallback(
-      [this](uint32_t offset, uint32_t length) {
-        return StageHazardUpload(offset, length);
+      [this](uint32_t offset, uint32_t length, bool allow_side,
+             bool* encoded_on_side_out) {
+        return StageHazardUpload(offset, length, allow_side,
+                                 encoded_on_side_out);
       });
   shared_memory_->SetCpuWriteCallback(
       [this](uint32_t offset, uint32_t length) {
@@ -3277,10 +3304,13 @@ void NoteFirstDrawLoadSkip(id<MTLTexture> texture) {
 }
 }  // namespace
 
-bool MetalCommandProcessor::FirstDrawOverwritesAttachment(uint32_t slot,
-                                                          void* texture) const {
-  if (!FirstDrawLoadSkipEnabled() || !texture ||
-      !((pass_first_draw_overwrite_slots_ >> slot) & 1)) {
+bool MetalCommandProcessor::FirstDrawOverwritesAttachment(
+    uint32_t slot, void* texture, bool depth_only) const {
+  const bool slot_overwritten =
+      slot == 0 && depth_only
+          ? ((pass_first_draw_overwrite_slots_ & (1u | (1u << 5u))) != 0u)
+          : (((pass_first_draw_overwrite_slots_ >> slot) & 1u) != 0u);
+  if (!FirstDrawLoadSkipEnabled() || !texture || !slot_overwritten) {
     return false;
   }
   id<MTLTexture> t = (__bridge id<MTLTexture>)texture;
@@ -3289,7 +3319,13 @@ bool MetalCommandProcessor::FirstDrawOverwritesAttachment(uint32_t slot,
       float(t.width) / float(std::max(draw_resolution_scale_x_, 1u));
   const float guest_h =
       float(t.height) / float(std::max(draw_resolution_scale_y_, 1u));
-  return r[0] <= 0.0f && r[1] <= 0.0f && r[2] >= guest_w && r[3] >= guest_h;
+  if (r[0] <= 0.0f && r[1] <= 0.0f && r[2] >= guest_w && r[3] >= guest_h) {
+    return true;
+  }
+  static const bool s_live_tile_check = metal::ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_FIRST_DRAW_LOAD_SKIP_LIVE"), true);
+  return s_live_tile_check && render_target_cache_ &&
+         render_target_cache_->DrawRectCoversLiveAttachment(slot, texture, r);
 }
 
 void* MetalCommandProcessor::BeginFrameEncoder() {
@@ -3604,10 +3640,12 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
     pass.colorAttachments[i].loadAction = MTLLoadActionLoad;
     double clear_color[4];
     bool color_is_overwrite = false;
-    if (render_target_cache_->TakePendingClearLoad(i, clear_color,
-                                                   &color_is_overwrite)) {
+    bool color_preserve_outside = false;
+    if (render_target_cache_->TakePendingClearLoad(
+            i, clear_color, &color_is_overwrite, &color_preserve_outside)) {
       if (color_is_overwrite) {
-        pass.colorAttachments[i].loadAction = MTLLoadActionDontCare;
+        pass.colorAttachments[i].loadAction =
+            color_preserve_outside ? MTLLoadActionLoad : MTLLoadActionDontCare;
       } else {
         // Untouched whole-tile resolve clear in canonical EDRAM: open on the
         // value the materialize would have written instead of copying it.
@@ -3639,24 +3677,27 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
   uint32_t stencil_clear_value = 0;
   bool depth_is_overwrite = false;
   bool depth_clear_stencil_zero = false;
+  bool depth_preserve_outside = false;
   const bool depth_clear_load =
       depth && bind_depth_plane && bind_stencil_plane &&
       render_target_cache_->TakePendingDepthClearLoad(
           &depth_clear_value, &stencil_clear_value, &depth_is_overwrite,
-          &depth_clear_stencil_zero);
+          &depth_clear_stencil_zero, &depth_preserve_outside);
   const bool depth_inpass_dontcare =
       depth && bind_depth_plane && bind_stencil_plane && !depth_clear_load &&
       render_target_cache_->PendingInPassMaterializeAllowsDontCare(
           0, pass_min_width, pass_min_height);
   const bool depth_first_draw_overwrite =
-      depth && bind_depth_plane && bind_stencil_plane && !depth_clear_load &&
-      !depth_inpass_dontcare && FirstDrawOverwritesAttachment(0, depth);
+      depth && bind_depth_plane && !depth_clear_load &&
+      !depth_inpass_dontcare &&
+      FirstDrawOverwritesAttachment(0, depth, !bind_stencil_plane);
   if (depth && bind_depth_plane) {
     pass.depthAttachment.texture = (__bridge id<MTLTexture>)depth;
     pass.depthAttachment.loadAction = MTLLoadActionLoad;
     if (depth_clear_load) {
       if (depth_is_overwrite) {
-        pass.depthAttachment.loadAction = MTLLoadActionDontCare;
+        pass.depthAttachment.loadAction =
+            depth_preserve_outside ? MTLLoadActionLoad : MTLLoadActionDontCare;
       } else {
         pass.depthAttachment.loadAction = MTLLoadActionClear;
         pass.depthAttachment.clearDepth = depth_clear_value;
@@ -3683,7 +3724,8 @@ void* MetalCommandProcessor::BeginFrameEncoder() {
     pass.stencilAttachment.loadAction = MTLLoadActionLoad;
     if (depth_clear_load) {
       if (depth_is_overwrite && !depth_clear_stencil_zero) {
-        pass.stencilAttachment.loadAction = MTLLoadActionDontCare;
+        pass.stencilAttachment.loadAction =
+            depth_preserve_outside ? MTLLoadActionLoad : MTLLoadActionDontCare;
       } else {
         pass.stencilAttachment.loadAction = MTLLoadActionClear;
         pass.stencilAttachment.clearStencil =

@@ -2338,75 +2338,116 @@ inline uint2 xe_direct_slot(constant CanonicalResolveParams& p, uint2 pixel,
   guest_sample = (low.x << 1u) | low.y;
   return s >> shifts;
 }
+struct DirectColorSourceInfo {
+  uint rt_format;
+  uint src_base;
+  uint src_pitch;
+  uint src_msaa;
+};
+inline uint2 xe_direct_slot(constant CanonicalResolveParams& p,
+                            constant DirectColorSourceInfo& src, uint2 pixel,
+                            uint sample, thread uint& guest_sample) {
+  uint2 dst_shifts = xe_edram_msaa_shifts(p.surface.msaa);
+  uint2 s =
+      (pixel << dst_shifts) + ((uint2(sample, sample) >> uint2(1u, 0u)) & 1u);
+  if (src.src_base == p.surface.base && src.src_pitch == p.surface.pitch &&
+      src.src_msaa == p.surface.msaa) {
+    uint2 low = s & ((uint2(1u) << dst_shifts) - 1u);
+    guest_sample = (low.x << 1u) | low.y;
+    return s >> dst_shifts;
+  }
+  uint tw = p.surface.fmt_log2 != 0u ? (XE_EDRAM_TILE_WIDTH_SAMPLES >> 1u)
+                                     : XE_EDRAM_TILE_WIDTH_SAMPLES;
+  uint th = XE_EDRAM_TILE_HEIGHT_SAMPLES;
+  uint tx = s.x / tw;
+  uint ty = s.y / th;
+  uint sx = s.x - tx * tw;
+  uint sy = s.y - ty * th;
+  uint edram_tile = (p.surface.base + ty * p.surface.pitch + tx) & 2047u;
+  uint rel_tile = (edram_tile - src.src_base) & 2047u;
+  uint src_ty = rel_tile / src.src_pitch;
+  uint src_tx = rel_tile - src_ty * src.src_pitch;
+  uint2 src_s = uint2(src_tx * tw + sx, src_ty * th + sy);
+  uint2 src_shifts = xe_edram_msaa_shifts(src.src_msaa);
+  uint2 low = src_s & ((uint2(1u) << src_shifts) - 1u);
+  guest_sample = (low.x << 1u) | low.y;
+  return src_s >> src_shifts;
+}
 inline uint2 xe_direct_words_1x(texture2d<float, access::read> t,
                                 constant CanonicalResolveParams& p,
-                                uint rt_format, uint2 pixel, uint sample) {
+                                constant DirectColorSourceInfo& src,
+                                uint2 pixel, uint sample) {
   uint guest_sample;
-  uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
-  return uint2(xe_pack_color32_working(t.read(px), rt_format), 0u);
+  uint2 px = xe_direct_slot(p, src, pixel, sample, guest_sample);
+  return uint2(xe_pack_color32_working(t.read(px), src.rt_format), 0u);
 }
 inline uint2 xe_direct_words_ms(texture2d_ms<float, access::read> t,
                                 constant CanonicalResolveParams& p,
-                                uint rt_format, uint2 pixel, uint sample) {
+                                constant DirectColorSourceInfo& src,
+                                uint2 pixel, uint sample) {
   uint guest_sample;
-  uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+  uint2 px = xe_direct_slot(p, src, pixel, sample, guest_sample);
   return uint2(xe_pack_color32_working(
-                   t.read(px, xe_metal_sample_to_guest(p.surface.msaa,
+                   t.read(px, xe_metal_sample_to_guest(src.src_msaa,
                                                        guest_sample)),
-                   rt_format),
+                   src.rt_format),
                0u);
 }
 inline uint2 xe_direct_words_64_1x(texture2d<float, access::read> t,
                                    constant CanonicalResolveParams& p,
-                                   uint rt_format, uint2 pixel, uint sample) {
+                                   constant DirectColorSourceInfo& src,
+                                   uint2 pixel, uint sample) {
   uint guest_sample;
-  uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
-  return xe_pack_color64(t.read(px), rt_format);
+  uint2 px = xe_direct_slot(p, src, pixel, sample, guest_sample);
+  return xe_pack_color64(t.read(px), src.rt_format);
 }
 inline uint2 xe_direct_words_64_ms(texture2d_ms<float, access::read> t,
                                    constant CanonicalResolveParams& p,
-                                   uint rt_format, uint2 pixel, uint sample) {
+                                   constant DirectColorSourceInfo& src,
+                                   uint2 pixel, uint sample) {
   uint guest_sample;
-  uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+  uint2 px = xe_direct_slot(p, src, pixel, sample, guest_sample);
   return xe_pack_color64(
-      t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample)),
-      rt_format);
+      t.read(px, xe_metal_sample_to_guest(src.src_msaa, guest_sample)),
+      src.rt_format);
 }
 inline uint2 xe_direct_words_raw_1x(texture2d<uint, access::read> t,
                                     constant CanonicalResolveParams& p,
-                                    uint rt_format, uint2 pixel, uint sample) {
+                                    constant DirectColorSourceInfo& src,
+                                    uint2 pixel, uint sample) {
   uint guest_sample;
-  uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
-  return uint2(xe_pack_color32_raw(t.read(px), rt_format), 0u);
+  uint2 px = xe_direct_slot(p, src, pixel, sample, guest_sample);
+  return uint2(xe_pack_color32_raw(t.read(px), src.rt_format), 0u);
 }
 inline uint2 xe_direct_words_raw_ms(texture2d_ms<uint, access::read> t,
                                     constant CanonicalResolveParams& p,
-                                    uint rt_format, uint2 pixel, uint sample) {
+                                    constant DirectColorSourceInfo& src,
+                                    uint2 pixel, uint sample) {
   uint guest_sample;
-  uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+  uint2 px = xe_direct_slot(p, src, pixel, sample, guest_sample);
   return uint2(xe_pack_color32_raw(
-                   t.read(px, xe_metal_sample_to_guest(p.surface.msaa,
+                   t.read(px, xe_metal_sample_to_guest(src.src_msaa,
                                                        guest_sample)),
-                   rt_format),
+                   src.rt_format),
                0u);
 }
 inline uint2 xe_direct_words_64_raw_1x(texture2d<uint, access::read> t,
                                        constant CanonicalResolveParams& p,
-                                       uint rt_format, uint2 pixel,
-                                       uint sample) {
+                                       constant DirectColorSourceInfo& src,
+                                       uint2 pixel, uint sample) {
   uint guest_sample;
-  uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
-  return xe_pack_color64_raw(t.read(px), rt_format);
+  uint2 px = xe_direct_slot(p, src, pixel, sample, guest_sample);
+  return xe_pack_color64_raw(t.read(px), src.rt_format);
 }
 inline uint2 xe_direct_words_64_raw_ms(texture2d_ms<uint, access::read> t,
                                        constant CanonicalResolveParams& p,
-                                       uint rt_format, uint2 pixel,
-                                       uint sample) {
+                                       constant DirectColorSourceInfo& src,
+                                       uint2 pixel, uint sample) {
   uint guest_sample;
-  uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+  uint2 px = xe_direct_slot(p, src, pixel, sample, guest_sample);
   return xe_pack_color64_raw(
-      t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample)),
-      rt_format);
+      t.read(px, xe_metal_sample_to_guest(src.src_msaa, guest_sample)),
+      src.rt_format);
 }
 inline float4 xe_direct_unpack_words(uint2 words,
                                      constant CanonicalResolveParams& p) {
@@ -2422,200 +2463,200 @@ inline float4 xe_resolve_fused_snapshot_value(float4 value,
 }
 inline float4 xe_direct_read_color_1x(texture2d<float, access::read> t,
                                       constant CanonicalResolveParams& p,
-                                      uint rt_format, uint2 pixel,
-                                      uint sample) {
+                                      constant DirectColorSourceInfo& src,
+                                      uint2 pixel, uint sample) {
+  uint rt_format = src.rt_format;
   if (rt_format == p.color_format) {
     if (rt_format == 0u || rt_format == 2u) {
       uint guest_sample;
-      return t.read(xe_direct_slot(p, pixel, sample, guest_sample));
+      return t.read(xe_direct_slot(p, src, pixel, sample, guest_sample));
     }
     if (rt_format == 3u) {
       uint guest_sample;
-      float4 v = t.read(xe_direct_slot(p, pixel, sample, guest_sample));
+      float4 v = t.read(xe_direct_slot(p, src, pixel, sample, guest_sample));
       return float4(clamp(select(v.rgb, float3(0.0), isnan(v.rgb)), 0.0, 31.875),
                     round(saturate(v.a) * 3.0) * (1.0 / 3.0));
     }
     if (rt_format == 4u) {
       uint guest_sample;
-      float2 rg = t.read(xe_direct_slot(p, pixel, sample, guest_sample)).rg;
+      float2 rg =
+          t.read(xe_direct_slot(p, src, pixel, sample, guest_sample)).rg;
       return float4(floor(clamp(rg, -32.0, 32767.0 / 1024.0) * 1024.0 + 0.5) *
                         (1.0 / 1024.0),
                     0.0, 1.0);
     }
     if (rt_format == 14u) {
       uint guest_sample;
-      return float4(t.read(xe_direct_slot(p, pixel, sample, guest_sample)).r,
-                    0.0, 0.0, 0.0);
+      return float4(
+          t.read(xe_direct_slot(p, src, pixel, sample, guest_sample)).r, 0.0,
+          0.0, 0.0);
     }
   }
-  return xe_direct_unpack_words(
-      xe_direct_words_1x(t, p, rt_format, pixel, sample), p);
+  return xe_direct_unpack_words(xe_direct_words_1x(t, p, src, pixel, sample),
+                                p);
 }
 inline float4 xe_direct_read_color_ms(texture2d_ms<float, access::read> t,
                                       constant CanonicalResolveParams& p,
-                                      uint rt_format, uint2 pixel,
-                                      uint sample) {
+                                      constant DirectColorSourceInfo& src,
+                                      uint2 pixel, uint sample) {
+  uint rt_format = src.rt_format;
   if (rt_format == p.color_format) {
     if (rt_format == 0u || rt_format == 2u) {
       uint guest_sample;
-      uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
-      return t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample));
+      uint2 px = xe_direct_slot(p, src, pixel, sample, guest_sample);
+      return t.read(px, xe_metal_sample_to_guest(src.src_msaa, guest_sample));
     }
     if (rt_format == 3u) {
       uint guest_sample;
-      uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+      uint2 px = xe_direct_slot(p, src, pixel, sample, guest_sample);
       float4 v =
-          t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample));
+          t.read(px, xe_metal_sample_to_guest(src.src_msaa, guest_sample));
       return float4(clamp(select(v.rgb, float3(0.0), isnan(v.rgb)), 0.0, 31.875),
                     round(saturate(v.a) * 3.0) * (1.0 / 3.0));
     }
     if (rt_format == 4u) {
       uint guest_sample;
-      uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+      uint2 px = xe_direct_slot(p, src, pixel, sample, guest_sample);
       float2 rg =
-          t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample)).rg;
+          t.read(px, xe_metal_sample_to_guest(src.src_msaa, guest_sample)).rg;
       return float4(floor(clamp(rg, -32.0, 32767.0 / 1024.0) * 1024.0 + 0.5) *
                         (1.0 / 1024.0),
                     0.0, 1.0);
     }
     if (rt_format == 14u) {
       uint guest_sample;
-      uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+      uint2 px = xe_direct_slot(p, src, pixel, sample, guest_sample);
       return float4(
-          t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample)).r,
+          t.read(px, xe_metal_sample_to_guest(src.src_msaa, guest_sample)).r,
           0.0, 0.0, 0.0);
     }
   }
-  return xe_direct_unpack_words(
-      xe_direct_words_ms(t, p, rt_format, pixel, sample), p);
+  return xe_direct_unpack_words(xe_direct_words_ms(t, p, src, pixel, sample),
+                                p);
 }
 inline float4 xe_direct_read_color_64_1x(texture2d<float, access::read> t,
                                          constant CanonicalResolveParams& p,
-                                         uint rt_format, uint2 pixel,
-                                         uint sample) {
+                                         constant DirectColorSourceInfo& src,
+                                         uint2 pixel, uint sample) {
+  uint rt_format = src.rt_format;
   if (rt_format == p.color_format) {
     if (rt_format == 5u) {
       uint guest_sample;
-      float4 v = t.read(xe_direct_slot(p, pixel, sample, guest_sample));
+      float4 v = t.read(xe_direct_slot(p, src, pixel, sample, guest_sample));
       return floor(clamp(v, -32.0, 32767.0 / 1024.0) * 1024.0 + 0.5) *
              (1.0 / 1024.0);
     }
     if (rt_format == 15u) {
       uint guest_sample;
-      return float4(t.read(xe_direct_slot(p, pixel, sample, guest_sample)).rg,
-                    0.0, 0.0);
+      return float4(
+          t.read(xe_direct_slot(p, src, pixel, sample, guest_sample)).rg, 0.0,
+          0.0);
     }
   }
   return xe_direct_unpack_words(
-      xe_direct_words_64_1x(t, p, rt_format, pixel, sample), p);
+      xe_direct_words_64_1x(t, p, src, pixel, sample), p);
 }
 inline float4 xe_direct_read_color_64_ms(texture2d_ms<float, access::read> t,
                                          constant CanonicalResolveParams& p,
-                                         uint rt_format, uint2 pixel,
-                                         uint sample) {
+                                         constant DirectColorSourceInfo& src,
+                                         uint2 pixel, uint sample) {
+  uint rt_format = src.rt_format;
   if (rt_format == p.color_format) {
     if (rt_format == 5u) {
       uint guest_sample;
-      uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+      uint2 px = xe_direct_slot(p, src, pixel, sample, guest_sample);
       float4 v =
-          t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample));
+          t.read(px, xe_metal_sample_to_guest(src.src_msaa, guest_sample));
       return floor(clamp(v, -32.0, 32767.0 / 1024.0) * 1024.0 + 0.5) *
              (1.0 / 1024.0);
     }
     if (rt_format == 15u) {
       uint guest_sample;
-      uint2 px = xe_direct_slot(p, pixel, sample, guest_sample);
+      uint2 px = xe_direct_slot(p, src, pixel, sample, guest_sample);
       return float4(
-          t.read(px, xe_metal_sample_to_guest(p.surface.msaa, guest_sample)).rg,
+          t.read(px, xe_metal_sample_to_guest(src.src_msaa, guest_sample)).rg,
           0.0, 0.0);
     }
   }
   return xe_direct_unpack_words(
-      xe_direct_words_64_ms(t, p, rt_format, pixel, sample), p);
+      xe_direct_words_64_ms(t, p, src, pixel, sample), p);
 }
 inline float4 xe_direct_read_color_raw_1x(texture2d<uint, access::read> t,
                                           constant CanonicalResolveParams& p,
-                                          uint rt_format, uint2 pixel,
-                                          uint sample) {
+                                          constant DirectColorSourceInfo& src,
+                                          uint2 pixel, uint sample) {
   return xe_direct_unpack_words(
-      xe_direct_words_raw_1x(t, p, rt_format, pixel, sample), p);
+      xe_direct_words_raw_1x(t, p, src, pixel, sample), p);
 }
 inline float4 xe_direct_read_color_raw_ms(texture2d_ms<uint, access::read> t,
                                           constant CanonicalResolveParams& p,
-                                          uint rt_format, uint2 pixel,
-                                          uint sample) {
+                                          constant DirectColorSourceInfo& src,
+                                          uint2 pixel, uint sample) {
   return xe_direct_unpack_words(
-      xe_direct_words_raw_ms(t, p, rt_format, pixel, sample), p);
+      xe_direct_words_raw_ms(t, p, src, pixel, sample), p);
 }
-inline float4 xe_direct_read_color_64_raw_1x(texture2d<uint, access::read> t,
-                                             constant CanonicalResolveParams& p,
-                                             uint rt_format, uint2 pixel,
-                                             uint sample) {
+inline float4 xe_direct_read_color_64_raw_1x(
+    texture2d<uint, access::read> t, constant CanonicalResolveParams& p,
+    constant DirectColorSourceInfo& src, uint2 pixel, uint sample) {
   return xe_direct_unpack_words(
-      xe_direct_words_64_raw_1x(t, p, rt_format, pixel, sample), p);
+      xe_direct_words_64_raw_1x(t, p, src, pixel, sample), p);
 }
-inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
-                                             constant CanonicalResolveParams& p,
-                                             uint rt_format, uint2 pixel,
-                                             uint sample) {
+inline float4 xe_direct_read_color_64_raw_ms(
+    texture2d_ms<uint, access::read> t, constant CanonicalResolveParams& p,
+    constant DirectColorSourceInfo& src, uint2 pixel, uint sample) {
   return xe_direct_unpack_words(
-      xe_direct_words_64_raw_ms(t, p, rt_format, pixel, sample), p);
+      xe_direct_words_64_raw_ms(t, p, src, pixel, sample), p);
 }
 #define XE_DIRECT_COLOR_KERNELS(SUFFIX, TEX_T)                                 \
   inline float4 xe_direct_color_value_##SUFFIX(                                \
-      TEX_T t, constant CanonicalResolveParams& p, uint rt_format,             \
-      uint2 source) {                                                          \
+      TEX_T t, constant CanonicalResolveParams& p,                             \
+      constant DirectColorSourceInfo& src, uint2 source) {                     \
     float4 value;                                                              \
     switch (p.sample_select) {                                                 \
       case 1u:                                                                 \
       case 2u:                                                                 \
       case 3u:                                                                 \
-        value = xe_direct_read_color_##SUFFIX(t, p, rt_format, source,         \
+        value = xe_direct_read_color_##SUFFIX(t, p, src, source,               \
                                               p.sample_select);                \
         break;                                                                 \
       case 4u:                                                                 \
         value = xe_resolve_sample_mean(                                        \
             xe_resolve_sample_term(                                            \
-                xe_direct_read_color_##SUFFIX(t, p, rt_format, source, 0u),    \
+                xe_direct_read_color_##SUFFIX(t, p, src, source, 0u),          \
                 p.color_format) +                                              \
                 xe_resolve_sample_term(                                        \
-                    xe_direct_read_color_##SUFFIX(t, p, rt_format, source,     \
-                                                  1u),                         \
+                    xe_direct_read_color_##SUFFIX(t, p, src, source, 1u),      \
                     p.color_format),                                           \
             2.0, p.color_format);                                              \
         break;                                                                 \
       case 5u:                                                                 \
         value = xe_resolve_sample_mean(                                        \
             xe_resolve_sample_term(                                            \
-                xe_direct_read_color_##SUFFIX(t, p, rt_format, source, 2u),    \
+                xe_direct_read_color_##SUFFIX(t, p, src, source, 2u),          \
                 p.color_format) +                                              \
                 xe_resolve_sample_term(                                        \
-                    xe_direct_read_color_##SUFFIX(t, p, rt_format, source,     \
-                                                  3u),                         \
+                    xe_direct_read_color_##SUFFIX(t, p, src, source, 3u),      \
                     p.color_format),                                           \
             2.0, p.color_format);                                              \
         break;                                                                 \
       case 6u:                                                                 \
         value = xe_resolve_sample_mean(                                        \
             xe_resolve_sample_term(                                            \
-                xe_direct_read_color_##SUFFIX(t, p, rt_format, source, 0u),    \
+                xe_direct_read_color_##SUFFIX(t, p, src, source, 0u),          \
                 p.color_format) +                                              \
                 xe_resolve_sample_term(                                        \
-                    xe_direct_read_color_##SUFFIX(t, p, rt_format, source,     \
-                                                  1u),                         \
+                    xe_direct_read_color_##SUFFIX(t, p, src, source, 1u),      \
                     p.color_format) +                                          \
                 xe_resolve_sample_term(                                        \
-                    xe_direct_read_color_##SUFFIX(t, p, rt_format, source,     \
-                                                  2u),                         \
+                    xe_direct_read_color_##SUFFIX(t, p, src, source, 2u),      \
                     p.color_format) +                                          \
                 xe_resolve_sample_term(                                        \
-                    xe_direct_read_color_##SUFFIX(t, p, rt_format, source,     \
-                                                  3u),                         \
+                    xe_direct_read_color_##SUFFIX(t, p, src, source, 3u),      \
                     p.color_format),                                           \
             4.0, p.color_format);                                              \
         break;                                                                 \
       default:                                                                 \
-        value = xe_direct_read_color_##SUFFIX(t, p, rt_format, source, 0u);    \
+        value = xe_direct_read_color_##SUFFIX(t, p, src, source, 0u);          \
         break;                                                                 \
     }                                                                          \
     return xe_resolve_color_finish(value, p);                                  \
@@ -2624,7 +2665,7 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
       TEX_T source_texture [[texture(1)]],                                     \
       constant CanonicalResolveParams& p [[buffer(1)]],                        \
       constant uint2& origin [[buffer(2)]],                                    \
-      constant uint& rt_format [[buffer(3)]],                                  \
+      constant DirectColorSourceInfo& src [[buffer(3)]],                       \
       texture2d_array<float, access::write> snapshot [[texture(0)]],           \
       uint2 gid [[thread_position_in_grid]]) {                                 \
     uint2 host_dest = origin + gid;                                            \
@@ -2635,7 +2676,7 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
       return;                                                                  \
     }                                                                          \
     snapshot.write(xe_resolve_snapshot_value(xe_direct_color_value_##SUFFIX(   \
-                       source_texture, p, rt_format,                           \
+                       source_texture, p, src,                                 \
                        xe_resolve_snapshot_source(p, host_dest, uint2(0u))),   \
                        p),                                                     \
                    host_dest, 0u);                                             \
@@ -2644,17 +2685,17 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
       ColorVOut in [[stage_in]],                                               \
       TEX_T source_texture [[texture(1)]],                                     \
       constant CanonicalResolveParams& p [[buffer(1)]],                        \
-      constant uint& rt_format [[buffer(3)]]) {                                \
+      constant DirectColorSourceInfo& src [[buffer(3)]]) {                     \
     uint2 host_dest = uint2(in.pos.xy);                                        \
     return xe_resolve_snapshot_value(xe_direct_color_value_##SUFFIX(           \
-               source_texture, p, rt_format,                                   \
+               source_texture, p, src,                                         \
                xe_resolve_snapshot_source(p, host_dest, uint2(0u))), p);       \
   }                                                                            \
   kernel void resolve_direct_color_packed_##SUFFIX(                            \
       TEX_T source_texture [[texture(0)]],                                     \
       device uchar* destination [[buffer(1)]],                                 \
       constant CanonicalResolveParams& p [[buffer(2)]],                        \
-      constant uint& rt_format [[buffer(3)]],                                  \
+      constant DirectColorSourceInfo& src [[buffer(3)]],                       \
       uint2 gid [[thread_position_in_grid]]) {                                 \
     if (gid.x >= p.width || gid.y >= p.height) return;                         \
     uint2 source =                                                             \
@@ -2671,7 +2712,7 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
       byte_offset = p.dest_base + off;                                         \
     }                                                                          \
     if (p.raw_copy != 0u) {                                                    \
-      uint2 rw = xe_direct_words_##SUFFIX(source_texture, p, rt_format,        \
+      uint2 rw = xe_direct_words_##SUFFIX(source_texture, p, src,              \
                                           source, min(p.sample_select, 3u));   \
       xe_resolve_store_raw(                                                    \
           destination, byte_offset,                                            \
@@ -2680,14 +2721,13 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
     }                                                                          \
     xe_resolve_store_value(                                                    \
         destination, byte_offset,                                              \
-        xe_direct_color_value_##SUFFIX(source_texture, p, rt_format, source),  \
-        p);                                                                    \
+        xe_direct_color_value_##SUFFIX(source_texture, p, src, source), p);    \
   }                                                                            \
   kernel void resolve_direct_color_packed_fwd_##SUFFIX(                        \
       TEX_T source_texture [[texture(0)]],                                     \
       device uchar* destination [[buffer(1)]],                                 \
       constant CanonicalResolveParams& p [[buffer(2)]],                        \
-      constant uint& rt_format [[buffer(3)]],                                  \
+      constant DirectColorSourceInfo& src [[buffer(3)]],                       \
       constant XeResolveForward& f [[buffer(5)]],                              \
       texture2d<uint, access::write> forward [[texture(2)]],                  \
       uint2 gid [[thread_position_in_grid]]) {                                 \
@@ -2703,15 +2743,13 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
     }                                                                          \
     uint2 words;                                                               \
     if (p.raw_copy != 0u) {                                                    \
-      uint2 rw = xe_direct_words_##SUFFIX(source_texture, p, rt_format,        \
+      uint2 rw = xe_direct_words_##SUFFIX(source_texture, p, src,              \
                                           source, min(p.sample_select, 3u));   \
       words = xe_resolve_guest_raw_words(                                      \
           xe_resolve_raw_swap(uint4(rw.x, rw.y, 0u, 0u), p), p);               \
     } else {                                                                   \
       words = xe_resolve_guest_words(                                          \
-          xe_direct_color_value_##SUFFIX(source_texture, p, rt_format,         \
-                                         source),                              \
-          p);                                                                  \
+          xe_direct_color_value_##SUFFIX(source_texture, p, src, source), p);  \
     }                                                                          \
     xe_resolve_store_words(destination, p.dest_base + off, words, p);          \
     xe_resolve_forward_store(forward, f, texel, words);                        \
@@ -2720,7 +2758,7 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
       TEX_T source_texture [[texture(1)]],                                     \
       constant CanonicalResolveParams& p [[buffer(1)]],                        \
       constant uint2& origin [[buffer(2)]],                                    \
-      constant uint& rt_format [[buffer(3)]],                                  \
+      constant DirectColorSourceInfo& src [[buffer(3)]],                       \
       device uchar* destination [[buffer(4)]],                                 \
       constant uint& snap_pack_1010102 [[buffer(6)]],                          \
       texture2d_array<float, access::write> snapshot [[texture(0)]],           \
@@ -2734,7 +2772,7 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
     }                                                                          \
     uint2 source = xe_resolve_snapshot_source(p, host_dest, dest);             \
     float4 val =                                                               \
-        xe_direct_color_value_##SUFFIX(source_texture, p, rt_format, source);  \
+        xe_direct_color_value_##SUFFIX(source_texture, p, src, source);        \
     snapshot.write(xe_resolve_fused_snapshot_value(val, snap_pack_1010102),    \
                    host_dest, 0u);                                             \
     uint2 sub = host_dest % scale;                                             \
@@ -2751,7 +2789,7 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
       return;                                                                  \
     }                                                                          \
     if (p.raw_copy != 0u) {                                                    \
-      uint2 rw = xe_direct_words_##SUFFIX(source_texture, p, rt_format,        \
+      uint2 rw = xe_direct_words_##SUFFIX(source_texture, p, src,              \
                                           source, min(p.sample_select, 3u));   \
       xe_resolve_store_raw(                                                    \
           destination, p.dest_base + off,                                      \
@@ -2764,7 +2802,7 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
       TEX_T source_texture [[texture(1)]],                                     \
       constant CanonicalResolveParams& p [[buffer(1)]],                        \
       constant uint2& origin [[buffer(2)]],                                    \
-      constant uint& rt_format [[buffer(3)]],                                  \
+      constant DirectColorSourceInfo& src [[buffer(3)]],                       \
       device uchar* destination [[buffer(4)]],                                 \
       constant XeResolveForward& f [[buffer(5)]],                              \
       constant uint& snap_pack_1010102 [[buffer(6)]],                          \
@@ -2780,7 +2818,7 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
     }                                                                          \
     uint2 source = xe_resolve_snapshot_source(p, host_dest, dest);             \
     float4 val =                                                               \
-        xe_direct_color_value_##SUFFIX(source_texture, p, rt_format, source);  \
+        xe_direct_color_value_##SUFFIX(source_texture, p, src, source);        \
     snapshot.write(xe_resolve_fused_snapshot_value(val, snap_pack_1010102),    \
                    host_dest, 0u);                                             \
     uint2 sub = host_dest % scale;                                             \
@@ -2798,7 +2836,7 @@ inline float4 xe_direct_read_color_64_raw_ms(texture2d_ms<uint, access::read> t,
     }                                                                          \
     uint2 words;                                                               \
     if (p.raw_copy != 0u) {                                                    \
-      uint2 rw = xe_direct_words_##SUFFIX(source_texture, p, rt_format,        \
+      uint2 rw = xe_direct_words_##SUFFIX(source_texture, p, src,              \
                                           source, min(p.sample_select, 3u));   \
       words = xe_resolve_guest_raw_words(                                      \
           xe_resolve_raw_swap(uint4(rw.x, rw.y, 0u, 0u), p), p);               \
@@ -4196,7 +4234,19 @@ fragment DepthStencilFragOut direct_transfer_color_to_depth_sten_ms_to_ms_fs(
 }
 
 // Direct Raw Color Transfers (out-of-pass on Uint sync views for raw float
-// formats so NaN / exp-31 bit patterns survive verbatim).
+// formats so NaN / exp-31 bit patterns survive verbatim). Also supports
+// cross-format raw->raw, depth->raw, non-raw->raw, raw->non-raw, and
+// raw->depth+stencil (XE_METAL_DIRECT_RAW_CROSS=0 rolls back).
+inline uint4 xe_direct_raw_convert(uint4 v, constant DirectTransferParams& p) {
+  if (p.src_format == p.format) {
+    return v;
+  }
+  if (p.fmt_log2 != 0u) {
+    return xe_unpack_color64_raw(xe_pack_color64_raw(v, p.src_format),
+                                 p.format);
+  }
+  return xe_unpack_color32_raw(xe_pack_color32_raw(v, p.src_format), p.format);
+}
 fragment uint4 direct_transfer_color_raw_1x_to_1x_fs(
     ColorVOut in [[stage_in]],
     texture2d<uint, access::read> src_tex [[texture(0)]],
@@ -4209,7 +4259,7 @@ fragment uint4 direct_transfer_color_raw_1x_to_1x_fs(
   if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height()) {
     uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
                                    src_tex.get_width(), src_tex.get_height());
-    return src_tex.read(rpx);
+    return xe_direct_raw_convert(src_tex.read(rpx), p);
   }
   return uint4(0u);
 }
@@ -4228,7 +4278,7 @@ fragment uint4 direct_transfer_color_raw_1x_to_ms_fs(
   if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height()) {
     uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
                                    src_tex.get_width(), src_tex.get_height());
-    return src_tex.read(rpx);
+    return xe_direct_raw_convert(src_tex.read(rpx), p);
   }
   return uint4(0u);
 }
@@ -4246,7 +4296,7 @@ fragment uint4 direct_transfer_color_raw_ms_to_1x_fs(
       src_sample < src_tex.get_num_samples()) {
     uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
                                    src_tex.get_width(), src_tex.get_height());
-    return src_tex.read(rpx, src_sample);
+    return xe_direct_raw_convert(src_tex.read(rpx, src_sample), p);
   }
   return uint4(0u);
 }
@@ -4266,9 +4316,363 @@ fragment uint4 direct_transfer_color_raw_ms_to_ms_fs(
       src_sample < src_tex.get_num_samples()) {
     uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
                                    src_tex.get_width(), src_tex.get_height());
-    return src_tex.read(rpx, src_sample);
+    return xe_direct_raw_convert(src_tex.read(rpx, src_sample), p);
   }
   return uint4(0u);
+}
+
+// Depth -> Raw Color (32bpp: k_32_FLOAT / k_16_16_FLOAT)
+fragment uint4 direct_transfer_depth_to_raw_color_1x_to_1x_fs(
+    ColorVOut in [[stage_in]],
+    depth2d<float, access::read> src_depth [[texture(0)]],
+    texture2d<uint, access::read> src_sten [[texture(1)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), 0u, p, src_px, src_sample)) {
+    discard_fragment();
+  }
+  uint word = 0u;
+  if (src_px.x < src_depth.get_width() && src_px.y < src_depth.get_height()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_depth.get_width(),
+                                   src_depth.get_height());
+    float d = src_depth.read(rpx);
+    uint s = src_sten.read(rpx).r & 0xFFu;
+    word = xe_pack_depth_stencil(xe_host_to_depth_d24(d, p.src_format), s);
+  }
+  return xe_unpack_color32_raw(word, p.format);
+}
+
+fragment uint4 direct_transfer_depth_to_raw_color_1x_to_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    depth2d<float, access::read> src_depth [[texture(0)]],
+    texture2d<uint, access::read> src_sten [[texture(1)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), sample_id, p, src_px,
+                              src_sample)) {
+    discard_fragment();
+  }
+  uint word = 0u;
+  if (src_px.x < src_depth.get_width() && src_px.y < src_depth.get_height()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_depth.get_width(),
+                                   src_depth.get_height());
+    float d = src_depth.read(rpx);
+    uint s = src_sten.read(rpx).r & 0xFFu;
+    word = xe_pack_depth_stencil(xe_host_to_depth_d24(d, p.src_format), s);
+  }
+  return xe_unpack_color32_raw(word, p.format);
+}
+
+fragment uint4 direct_transfer_depth_to_raw_color_ms_to_1x_fs(
+    ColorVOut in [[stage_in]],
+    depth2d_ms<float, access::read> src_depth [[texture(0)]],
+    texture2d_ms<uint, access::read> src_sten [[texture(1)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), 0u, p, src_px, src_sample)) {
+    discard_fragment();
+  }
+  uint word = 0u;
+  if (src_px.x < src_depth.get_width() && src_px.y < src_depth.get_height() &&
+      src_sample < src_depth.get_num_samples()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_depth.get_width(),
+                                   src_depth.get_height());
+    float d = src_depth.read(rpx, src_sample);
+    uint s = src_sten.read(rpx, src_sample).r & 0xFFu;
+    word = xe_pack_depth_stencil(xe_host_to_depth_d24(d, p.src_format), s);
+  }
+  return xe_unpack_color32_raw(word, p.format);
+}
+
+fragment uint4 direct_transfer_depth_to_raw_color_ms_to_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    depth2d_ms<float, access::read> src_depth [[texture(0)]],
+    texture2d_ms<uint, access::read> src_sten [[texture(1)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), sample_id, p, src_px,
+                              src_sample)) {
+    discard_fragment();
+  }
+  uint word = 0u;
+  if (src_px.x < src_depth.get_width() && src_px.y < src_depth.get_height() &&
+      src_sample < src_depth.get_num_samples()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_depth.get_width(),
+                                   src_depth.get_height());
+    float d = src_depth.read(rpx, src_sample);
+    uint s = src_sten.read(rpx, src_sample).r & 0xFFu;
+    word = xe_pack_depth_stencil(xe_host_to_depth_d24(d, p.src_format), s);
+  }
+  return xe_unpack_color32_raw(word, p.format);
+}
+
+// Non-raw Color -> Raw Color (32bpp or 64bpp)
+inline uint4 xe_direct_color_to_raw(float4 c, constant DirectTransferParams& p) {
+  if (p.fmt_log2 != 0u) {
+    return xe_unpack_color64_raw(xe_pack_color64(c, p.src_format), p.format);
+  }
+  return xe_unpack_color32_raw(xe_pack_color32_working(c, p.src_format),
+                               p.format);
+}
+fragment uint4 direct_transfer_color_to_raw_color_1x_to_1x_fs(
+    ColorVOut in [[stage_in]],
+    texture2d<float, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), 0u, p, src_px, src_sample)) {
+    discard_fragment();
+  }
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_tex.get_width(), src_tex.get_height());
+    return xe_direct_color_to_raw(src_tex.read(rpx), p);
+  }
+  return uint4(0u);
+}
+
+fragment uint4 direct_transfer_color_to_raw_color_1x_to_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    texture2d<float, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), sample_id, p, src_px,
+                              src_sample)) {
+    discard_fragment();
+  }
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_tex.get_width(), src_tex.get_height());
+    return xe_direct_color_to_raw(src_tex.read(rpx), p);
+  }
+  return uint4(0u);
+}
+
+fragment uint4 direct_transfer_color_to_raw_color_ms_to_1x_fs(
+    ColorVOut in [[stage_in]],
+    texture2d_ms<float, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), 0u, p, src_px, src_sample)) {
+    discard_fragment();
+  }
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height() &&
+      src_sample < src_tex.get_num_samples()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_tex.get_width(), src_tex.get_height());
+    return xe_direct_color_to_raw(src_tex.read(rpx, src_sample), p);
+  }
+  return uint4(0u);
+}
+
+fragment uint4 direct_transfer_color_to_raw_color_ms_to_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    texture2d_ms<float, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), sample_id, p, src_px,
+                              src_sample)) {
+    discard_fragment();
+  }
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height() &&
+      src_sample < src_tex.get_num_samples()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_tex.get_width(), src_tex.get_height());
+    return xe_direct_color_to_raw(src_tex.read(rpx, src_sample), p);
+  }
+  return uint4(0u);
+}
+
+// Raw Color -> Non-raw Color (32bpp or 64bpp, runs in-pass as Draw 0!)
+inline float4 xe_direct_raw_to_color(uint4 v, constant DirectTransferParams& p) {
+  if (p.fmt_log2 != 0u) {
+    return xe_unpack_color64(xe_pack_color64_raw(v, p.src_format), p.format);
+  }
+  return xe_unpack_color32_working(xe_pack_color32_raw(v, p.src_format),
+                                   p.format);
+}
+fragment DirectColorAllOut direct_transfer_raw_color_to_color_1x_to_1x_fs(
+    ColorVOut in [[stage_in]],
+    texture2d<uint, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), 0u, p, src_px, src_sample)) {
+    discard_fragment();
+  }
+  float4 out_c = float4(0.0);
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_tex.get_width(), src_tex.get_height());
+    out_c = xe_direct_raw_to_color(src_tex.read(rpx), p);
+  }
+  return xe_broadcast_color(out_c);
+}
+
+fragment DirectColorAllOut direct_transfer_raw_color_to_color_1x_to_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    texture2d<uint, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), sample_id, p, src_px,
+                              src_sample)) {
+    discard_fragment();
+  }
+  float4 out_c = float4(0.0);
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_tex.get_width(), src_tex.get_height());
+    out_c = xe_direct_raw_to_color(src_tex.read(rpx), p);
+  }
+  return xe_broadcast_color(out_c);
+}
+
+fragment DirectColorAllOut direct_transfer_raw_color_to_color_ms_to_1x_fs(
+    ColorVOut in [[stage_in]],
+    texture2d_ms<uint, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), 0u, p, src_px, src_sample)) {
+    discard_fragment();
+  }
+  float4 out_c = float4(0.0);
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height() &&
+      src_sample < src_tex.get_num_samples()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_tex.get_width(), src_tex.get_height());
+    out_c = xe_direct_raw_to_color(src_tex.read(rpx, src_sample), p);
+  }
+  return xe_broadcast_color(out_c);
+}
+
+fragment DirectColorAllOut direct_transfer_raw_color_to_color_ms_to_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    texture2d_ms<uint, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), sample_id, p, src_px,
+                              src_sample)) {
+    discard_fragment();
+  }
+  float4 out_c = float4(0.0);
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height() &&
+      src_sample < src_tex.get_num_samples()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_tex.get_width(), src_tex.get_height());
+    out_c = xe_direct_raw_to_color(src_tex.read(rpx, src_sample), p);
+  }
+  return xe_broadcast_color(out_c);
+}
+
+// Raw Color (32bpp) -> Depth+Stencil (runs in-pass as Draw 0!)
+fragment DepthStencilFragOut direct_transfer_raw_color_to_depth_sten_1x_to_1x_fs(
+    ColorVOut in [[stage_in]],
+    texture2d<uint, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), 0u, p, src_px, src_sample)) {
+    discard_fragment();
+  }
+  uint word = 0u;
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_tex.get_width(), src_tex.get_height());
+    word = xe_pack_color32_raw(src_tex.read(rpx), p.src_format);
+  }
+  DepthStencilFragOut o;
+  o.depth = xe_depth_word_to_host(word, p.format & 0xFFu);
+  o.stencil = xe_stencil(word);
+  return o;
+}
+
+fragment DepthStencilFragOut direct_transfer_raw_color_to_depth_sten_1x_to_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    texture2d<uint, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), sample_id, p, src_px,
+                              src_sample)) {
+    discard_fragment();
+  }
+  uint word = 0u;
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_tex.get_width(), src_tex.get_height());
+    word = xe_pack_color32_raw(src_tex.read(rpx), p.src_format);
+  }
+  DepthStencilFragOut o;
+  o.depth = xe_depth_word_to_host(word, p.format & 0xFFu);
+  o.stencil = xe_stencil(word);
+  return o;
+}
+
+fragment DepthStencilFragOut direct_transfer_raw_color_to_depth_sten_ms_to_1x_fs(
+    ColorVOut in [[stage_in]],
+    texture2d_ms<uint, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), 0u, p, src_px, src_sample)) {
+    discard_fragment();
+  }
+  uint word = 0u;
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height() &&
+      src_sample < src_tex.get_num_samples()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_tex.get_width(), src_tex.get_height());
+    word = xe_pack_color32_raw(src_tex.read(rpx, src_sample), p.src_format);
+  }
+  DepthStencilFragOut o;
+  o.depth = xe_depth_word_to_host(word, p.format & 0xFFu);
+  o.stencil = xe_stencil(word);
+  return o;
+}
+
+fragment DepthStencilFragOut direct_transfer_raw_color_to_depth_sten_ms_to_ms_fs(
+    ColorVOut in [[stage_in]],
+    uint sample_id [[sample_id]],
+    texture2d_ms<uint, access::read> src_tex [[texture(0)]],
+    constant DirectTransferParams& p [[buffer(0)]]) {
+  uint2 src_px;
+  uint src_sample;
+  if (!xe_direct_transfer_map(uint2(in.pos.xy), sample_id, p, src_px,
+                              src_sample)) {
+    discard_fragment();
+  }
+  uint word = 0u;
+  if (src_px.x < src_tex.get_width() && src_px.y < src_tex.get_height() &&
+      src_sample < src_tex.get_num_samples()) {
+    uint2 rpx = xe_pack_fill_pixel(src_px, p.src_fill_axes,
+                                   src_tex.get_width(), src_tex.get_height());
+    word = xe_pack_color32_raw(src_tex.read(rpx, src_sample), p.src_format);
+  }
+  DepthStencilFragOut o;
+  o.depth = xe_depth_word_to_host(word, p.format & 0xFFu);
+  o.stencil = xe_stencil(word);
+  return o;
 }
 
 // In-Pass Canonical Color Materialize (non-raw formats, 32bpp & 64bpp,

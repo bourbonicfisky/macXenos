@@ -558,7 +558,7 @@ bool MetalRenderTargetCache::TrySwapDirectColorResolveSnapshot(
       raw_copy && dest_swap &&
       dest_pixel_format == uint64_t(MTLPixelFormatR32Float);
   if (!enabled || !snap_in_out || !*snap_in_out || !direct_color_source_ ||
-      direct_color_ms_ || dest_red_only_raw ||
+      !direct_color_same_layout_ || direct_color_ms_ || dest_red_only_raw ||
       (dest_swap && !s_swap_swizzle) || exp_bias_scale != 1.0f ||
       dest_int_bits != 0u || source_x != 0u || source_y != 0u) {
     return false;
@@ -586,7 +586,8 @@ bool MetalRenderTargetCache::TrySwapDirectColorResolveSnapshot(
        (storage_format == xenos::ColorRenderTargetFormat::k_16_16_FLOAT ||
         storage_format ==
             xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT));
-  if (direct_color_rt_format_ != uint32_t(storage_format) || !swap_fmt_ok) {
+  if (direct_color_source_info_.rt_format != uint32_t(storage_format) ||
+      !swap_fmt_ok) {
     return false;
   }
   auto* target = static_cast<MetalRenderTarget*>(direct_color_source_);
@@ -835,8 +836,8 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
   }
   uint32_t effective_sample_select = sample_select;
   const bool demoted_direct_color =
-      !is_depth && direct_color_source_ && !direct_color_ms_ &&
-      msaa_samples != uint32_t(xenos::MsaaSamples::k1X);
+      !is_depth && direct_color_source_ && direct_color_same_layout_ &&
+      !direct_color_ms_ && msaa_samples != uint32_t(xenos::MsaaSamples::k1X);
   const bool demoted_direct_depth =
       is_depth && direct_depth_source_ && !direct_depth_ms_ &&
       msaa_samples != uint32_t(xenos::MsaaSamples::k1X);
@@ -924,10 +925,12 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
           storage_format == xenos::ColorRenderTargetFormat::k_32_FLOAT ||
           storage_format == xenos::ColorRenderTargetFormat::k_32_32_FLOAT;
       const bool vrs_common_ok =
-          !direct_color_ms_ && (fill_hpo & ~3u) == 0u && dest_int_bits == 0u &&
+          direct_color_same_layout_ && !direct_color_ms_ &&
+          (fill_hpo & ~3u) == 0u && dest_int_bits == 0u &&
           effective_sample_select == 0u && vrs_dest_fmt_ok &&
           !params.dest_red_only && vrs_fmt_supported &&
-          direct_color_rt_format_ == uint32_t(storage_format) && fmt_compat &&
+          direct_color_source_info_.rt_format == uint32_t(storage_format) &&
+          fmt_compat &&
           destination.textureType == MTLTextureType2DArray &&
           EnsureVrsPipelines();
       const bool vrs_compute_ok =
@@ -1151,10 +1154,11 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
       (params.dest_format == uint32_t(xenos::ColorFormat::k_2_10_10_10) &&
        storage_format == xenos::ColorRenderTargetFormat::k_2_10_10_10);
   if (s_direct_resolve_blit && !is_depth && direct_color_source_ &&
-      !direct_color_ms_ && blit_swizzle_ok && blit_hpo_ok &&
-      exp_bias_scale == 1.0f && dest_int_bits == 0u &&
+      direct_color_same_layout_ && !direct_color_ms_ && blit_swizzle_ok &&
+      blit_hpo_ok && exp_bias_scale == 1.0f && dest_int_bits == 0u &&
       effective_sample_select == 0u && blit_dest_fmt_ok &&
-      direct_color_rt_format_ == uint32_t(storage_format) && blit_fmt_ok) {
+      direct_color_source_info_.rt_format == uint32_t(storage_format) &&
+      blit_fmt_ok) {
     // Use the RT's original storage texture (not the raw-uint sync view) so
     // float formats (16F/32F) match destination.pixelFormat for hardware DMA.
     auto* direct_rt = static_cast<MetalRenderTarget*>(direct_color_source_);
@@ -1293,8 +1297,8 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
       if (direct_color) {
         [compute setTexture:(__bridge id<MTLTexture>)direct_color_texture_
                     atIndex:1];
-        [compute setBytes:&direct_color_rt_format_
-                   length:sizeof(direct_color_rt_format_)
+        [compute setBytes:&direct_color_source_info_
+                   length:sizeof(direct_color_source_info_)
                   atIndex:3];
       } else if (direct_depth) {
         [compute setTexture:(__bridge id<MTLTexture>)direct_depth_texture_
@@ -1326,9 +1330,10 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
     uint32_t fs_variant = direct_color_variant_;
     bool using_fast_fs = false;
     if (direct_color) {
-      if (s_resolve_fast_fs && (fill_hpo & ~3u) == 0u &&
-          dest_int_bits == 0u && blit_dest_fmt_ok && !params.dest_red_only &&
-          direct_color_rt_format_ == uint32_t(storage_format)) {
+      if (s_resolve_fast_fs && direct_color_same_layout_ &&
+          (fill_hpo & ~3u) == 0u && dest_int_bits == 0u && blit_dest_fmt_ok &&
+          !params.dest_red_only &&
+          direct_color_source_info_.rt_format == uint32_t(storage_format)) {
         if ((direct_color_variant_ == 0u || direct_color_variant_ == 2u) &&
             effective_sample_select == 0u) {
           if (storage_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
@@ -1490,8 +1495,8 @@ bool MetalRenderTargetCache::ResolveCanonicalToSnapshot(
       [encoder setFragmentTexture:(__bridge id<MTLTexture>)direct_color_texture_
                           atIndex:1];
       if (!using_fast_fs) {
-        [encoder setFragmentBytes:&direct_color_rt_format_
-                           length:sizeof(direct_color_rt_format_)
+        [encoder setFragmentBytes:&direct_color_source_info_
+                           length:sizeof(direct_color_source_info_)
                           atIndex:3];
       }
     } else {
@@ -1916,7 +1921,8 @@ bool MetalRenderTargetCache::ResolveCanonicalColorToBuffer(
            source_x,
            source_y,
            0u,
-           (direct_color_source_ && !direct_color_ms_ &&
+           (direct_color_source_ && direct_color_same_layout_ &&
+            !direct_color_ms_ &&
             msaa_samples >= uint32_t(xenos::MsaaSamples::k4X))
                ? 0u
                : sample_select,
@@ -1987,8 +1993,8 @@ bool MetalRenderTargetCache::ResolveCanonicalColorToBuffer(
   if (direct) {
     [encoder setTexture:(__bridge id<MTLTexture>)direct_color_texture_
                 atIndex:0];
-    [encoder setBytes:&direct_color_rt_format_
-               length:sizeof(direct_color_rt_format_)
+    [encoder setBytes:&direct_color_source_info_
+               length:sizeof(direct_color_source_info_)
               atIndex:3];
   } else {
     [encoder setBuffer:(__bridge id<MTLBuffer>)canonical_edram_
@@ -2629,7 +2635,8 @@ bool MetalRenderTargetCache::HasPendingDepthClearLoad() const {
 
 bool MetalRenderTargetCache::TakePendingClearLoad(uint32_t color_index,
                                                   double clear_color[4],
-                                                  bool* is_overwrite_out) {
+                                                  bool* is_overwrite_out,
+                                                  bool* preserve_outside_out) {
   if (color_index >= xenos::kMaxColorRenderTargets) {
     return false;
   }
@@ -2647,6 +2654,9 @@ bool MetalRenderTargetCache::TakePendingClearLoad(uint32_t color_index,
   }
   if (is_overwrite_out) {
     *is_overwrite_out = pending.is_overwrite;
+  }
+  if (preserve_outside_out) {
+    *preserve_outside_out = pending.preserve_outside;
   }
   if (pending.is_overwrite && pending.end_tiles > pending.start_tiles) {
     // Skipped packs + materializes: this attachment becomes sole authority.
@@ -2668,13 +2678,14 @@ bool MetalRenderTargetCache::TakePendingClearLoad(uint32_t color_index,
   ++pack_census_.clear_loads;
   pending.valid = false;
   pending.is_overwrite = false;
+  pending.preserve_outside = false;
   pending.operations.clear();
   return true;
 }
 
 bool MetalRenderTargetCache::TakePendingDepthClearLoad(
     double* clear_depth, uint32_t* clear_stencil, bool* is_overwrite_out,
-    bool* clear_stencil_zero_out) {
+    bool* clear_stencil_zero_out, bool* preserve_outside_out) {
   PendingClearLoad& pending = pending_clear_load_[0];
   if (!pending.valid) {
     return false;
@@ -2690,6 +2701,9 @@ bool MetalRenderTargetCache::TakePendingDepthClearLoad(
   }
   if (clear_stencil_zero_out) {
     *clear_stencil_zero_out = pending.clear_stencil_zero;
+  }
+  if (preserve_outside_out) {
+    *preserve_outside_out = pending.preserve_outside;
   }
   if (pending.is_overwrite && pending.end_tiles > pending.start_tiles) {
     canonical_authority_.MarkAttachment(pending.attachment, pending.start_tiles,
@@ -2715,6 +2729,7 @@ bool MetalRenderTargetCache::TakePendingDepthClearLoad(
   ++pack_census_.clear_loads;
   pending.valid = false;
   pending.is_overwrite = false;
+  pending.preserve_outside = false;
   pending.operations.clear();
   return true;
 }
@@ -3827,6 +3842,9 @@ void* MetalRenderTargetCache::EnsureRawDepthSnapshot(uint32_t base,
 
 void MetalRenderTargetCache::EndDirectColorResolve() {
   direct_color_source_ = nullptr;
+  direct_color_ms_ = false;
+  direct_color_same_layout_ = false;
+  direct_color_source_info_ = {};
   if (direct_color_texture_owned_ && direct_color_texture_) {
     id<MTLTexture> released =
         (__bridge_transfer id<MTLTexture>)direct_color_texture_;
@@ -3900,18 +3918,28 @@ bool MetalRenderTargetCache::BeginDirectColorResolve(
     note(1);
     return false;
   }
+  // Cross-layout direct color resolve (default on;
+  // XE_METAL_DIRECT_COLOR_RESOLVE_CROSS_LAYOUT=0 rolls back): allow resolving
+  // directly from a live color attachment even when base_tiles, pitch_tiles, or
+  // msaa_samples differs (e.g. offset-base sub-rect resolves in Crysis 3 / Far
+  // Cry 3, and 1x<->4x MSAA hardware-downsample resolves in SR4 / Far Cry 3).
+  static const bool s_cross_layout = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_DIRECT_COLOR_RESOLVE_CROSS_LAYOUT"), true);
   RenderTarget* render_target = nullptr;
   RenderTarget* const* used = last_update_used_render_targets();
-  auto candidate_matches = [&](RenderTarget* candidate) {
+  auto candidate_matches = [&](RenderTarget* candidate, bool allow_cross) {
     if (!candidate) {
       return false;
     }
     const RenderTargetKey& key = candidate->key();
-    if (key.is_depth || key.base_tiles != base_tiles ||
-        key.GetPitchTiles() != pitch_tiles ||
-        uint32_t(key.msaa_samples) != msaa_samples ||
-        key.Is64bpp() != is_64bpp ||
+    if (key.is_depth || key.Is64bpp() != is_64bpp || !key.GetPitchTiles() ||
         !IsCanonicalColorFormatSupported(key.GetColorFormat())) {
+      return false;
+    }
+    const bool same_layout = key.base_tiles == base_tiles &&
+                             key.GetPitchTiles() == pitch_tiles &&
+                             uint32_t(key.msaa_samples) == msaa_samples;
+    if (!same_layout && (!allow_cross || !s_extended || !s_cross_layout)) {
       return false;
     }
     if (!s_extended) {
@@ -3934,14 +3962,22 @@ bool MetalRenderTargetCache::BeginDirectColorResolve(
     }
     if (auth_id) {
       RenderTarget* candidate = FindCanonicalAttachment(auth_id);
-      if (candidate_matches(candidate)) {
+      if (candidate_matches(candidate, /*allow_cross=*/true)) {
         render_target = candidate;
       }
     }
   }
   if (!render_target) {
     for (uint32_t slot = 1; slot <= xenos::kMaxColorRenderTargets; ++slot) {
-      if (candidate_matches(used[slot])) {
+      if (candidate_matches(used[slot], /*allow_cross=*/false)) {
+        render_target = used[slot];
+        break;
+      }
+    }
+  }
+  if (!render_target && s_extended && s_cross_layout) {
+    for (uint32_t slot = 1; slot <= xenos::kMaxColorRenderTargets; ++slot) {
+      if (candidate_matches(used[slot], /*allow_cross=*/true)) {
         render_target = used[slot];
         break;
       }
@@ -3968,7 +4004,11 @@ bool MetalRenderTargetCache::BeginDirectColorResolve(
     return false;
   }
   auto* target = static_cast<MetalRenderTarget*>(render_target);
-  const bool ms = msaa_samples != uint32_t(xenos::MsaaSamples::k1X) &&
+  const RenderTargetKey& src_key = target->key();
+  const bool same_layout = src_key.base_tiles == base_tiles &&
+                           src_key.GetPitchTiles() == pitch_tiles &&
+                           uint32_t(src_key.msaa_samples) == msaa_samples;
+  const bool ms = src_key.msaa_samples != xenos::MsaaSamples::k1X &&
                   target->msaa_texture() != nullptr;
   id<MTLTexture> storage_texture =
       ms ? (__bridge id<MTLTexture>)target->msaa_texture()
@@ -4000,30 +4040,43 @@ bool MetalRenderTargetCache::BeginDirectColorResolve(
       sample_mask = 0b0001;
       break;
   }
-  const uint32_t x_shift =
-      msaa_samples >= uint32_t(xenos::MsaaSamples::k4X) ? 1u : 0u;
-  const uint32_t y_shift =
-      msaa_samples >= uint32_t(xenos::MsaaSamples::k2X) ? 1u : 0u;
-  uint32_t x_extra = 0, y_extra = 0;
-  for (uint32_t sample = 0; sample < 4; ++sample) {
-    if (!(sample_mask & (1u << sample))) {
-      continue;
+  if (same_layout) {
+    const uint32_t x_shift =
+        msaa_samples >= uint32_t(xenos::MsaaSamples::k4X) ? 1u : 0u;
+    const uint32_t y_shift =
+        msaa_samples >= uint32_t(xenos::MsaaSamples::k2X) ? 1u : 0u;
+    uint32_t x_extra = 0, y_extra = 0;
+    for (uint32_t sample = 0; sample < 4; ++sample) {
+      if (!(sample_mask & (1u << sample))) {
+        continue;
+      }
+      if (!x_shift) {
+        x_extra = std::max(x_extra, (sample >> 1) & 1u);
+      }
+      if (!y_shift) {
+        y_extra = std::max(y_extra, sample & 1u);
+      }
     }
-    if (!x_shift) {
-      x_extra = std::max(x_extra, (sample >> 1) & 1u);
-    }
-    if (!y_shift) {
-      y_extra = std::max(y_extra, sample & 1u);
+    // Host pixels: guest pixels times the draw resolution scale.
+    if ((uint64_t(source_x) + width) * draw_resolution_scale_x() + x_extra >
+            storage_texture.width ||
+        (uint64_t(source_y) + height) * draw_resolution_scale_y() + y_extra >
+            storage_texture.height) {
+      note(3);
+      return false;
     }
   }
-  // Host pixels: guest pixels times the draw resolution scale.
-  if ((uint64_t(source_x) + width) * draw_resolution_scale_x() + x_extra >
-          storage_texture.width ||
-      (uint64_t(source_y) + height) * draw_resolution_scale_y() + y_extra >
-          storage_texture.height) {
-    note(3);
-    return false;
-  }
+  const uint32_t src_pitch = src_key.GetPitchTiles();
+  const uint32_t src_x_shift =
+      src_key.msaa_samples >= xenos::MsaaSamples::k4X ? 1u : 0u;
+  const uint32_t src_y_shift =
+      src_key.msaa_samples >= xenos::MsaaSamples::k2X ? 1u : 0u;
+  const uint32_t src_tile_w_px =
+      (xenos::kEdramTileWidthSamples >> (src_x_shift + (is_64bpp ? 1u : 0u))) *
+      draw_resolution_scale_x();
+  const uint32_t src_tile_h_px =
+      (xenos::kEdramTileHeightSamples >> src_y_shift) *
+      draw_resolution_scale_y();
   const MetalEdramAuthorityTracker::AttachmentId attachment =
       GetCanonicalAttachmentId(render_target);
   for (uint32_t row = 0; row < span_rows; ++row) {
@@ -4045,6 +4098,17 @@ bool MetalRenderTargetCache::BeginDirectColorResolve(
       if (!attachment_newest) {
         note(4);
         return false;
+      }
+      if (!same_layout) {
+        const uint32_t rel_tile =
+            (t - src_key.base_tiles) & (xenos::kEdramTileCount - 1u);
+        const uint32_t src_tx = rel_tile % src_pitch;
+        const uint32_t src_ty = rel_tile / src_pitch;
+        if (uint64_t(src_tx + 1u) * src_tile_w_px > storage_texture.width ||
+            uint64_t(src_ty + 1u) * src_tile_h_px > storage_texture.height) {
+          note(3);
+          return false;
+        }
       }
     }
   }
@@ -4093,14 +4157,18 @@ bool MetalRenderTargetCache::BeginDirectColorResolve(
   }
   direct_color_source_ = target;
   direct_color_ms_ = ms;
+  direct_color_same_layout_ = same_layout;
   direct_color_variant_ = variant;
-  direct_color_rt_format_ = uint32_t(rt_color_format);
+  direct_color_source_info_ = {uint32_t(rt_color_format), src_key.base_tiles,
+                               src_pitch, uint32_t(src_key.msaa_samples)};
   if (GetMetalEnvFlags().canonical_sync_log) {
     XELOGW("MetalCanonicalSync direct-resolve fmt={} msaa={} base={} pitch={} "
-           "span=[{},+{}x{} step {}] src=({},{}) {}x{} (canonical not packed)",
-           direct_color_rt_format_, msaa_samples, base_tiles, pitch_tiles,
-           span_base, span_row_length, span_rows, span_pitch, source_x,
-           source_y, width, height);
+           "src=(base={} pitch={} msaa={}) "
+           "span=[{},+{}x{} step {}] src_xy=({},{}) {}x{} (canonical not packed)",
+           direct_color_source_info_.rt_format, msaa_samples, base_tiles,
+           pitch_tiles, src_key.base_tiles, src_pitch,
+           uint32_t(src_key.msaa_samples), span_base, span_row_length,
+           span_rows, span_pitch, source_x, source_y, width, height);
   }
   note(0);
   return true;
@@ -4403,8 +4471,8 @@ bool MetalRenderTargetCache::ResolveCanonicalColorFused(
   if (direct) {
     [compute setTexture:(__bridge id<MTLTexture>)direct_color_texture_
                 atIndex:1];
-    [compute setBytes:&direct_color_rt_format_
-               length:sizeof(direct_color_rt_format_)
+    [compute setBytes:&direct_color_source_info_
+               length:sizeof(direct_color_source_info_)
               atIndex:3];
   } else {
     [compute setBuffer:(__bridge id<MTLBuffer>)canonical_edram_

@@ -454,7 +454,8 @@ class MetalCommandProcessor : public CommandProcessor {
   // Whether the draw opening the current pass writes every sample of the
   // attachment `texture` in `slot` (0 depth/stencil, 1 + i colour i) over its
   // whole texture (XE_METAL_FIRST_DRAW_LOAD_SKIP=0 rolls back).
-  bool FirstDrawOverwritesAttachment(uint32_t slot, void* texture) const;
+  bool FirstDrawOverwritesAttachment(uint32_t slot, void* texture,
+                                     bool depth_only = false) const;
   // Materialize overwrite skip (XE_METAL_OVERWRITE_SKIP): for a single guest
   // rectangle / fullscreen primitive, the render target slots (bit 0 depth and
   // stencil, 1 + i colour i) whose every sample it writes, and the guest pixel
@@ -482,8 +483,13 @@ class MetalCommandProcessor : public CommandProcessor {
   void EndFrameEncoder(metal::SeamBoundaryReason reason);
   // Staged hazard upload (see MetalSharedMemory::SetStagedUploadCallback):
   // copies guest RAM [offset, offset+length) into a staging buffer and
-  // encodes a blit into the shared buffer on the open frame command buffer.
-  uint64_t StageHazardUpload(uint32_t offset, uint32_t length);
+  // encodes a blit into the shared buffer. When `allow_side` is true (no
+  // consumer in the open frame command buffer has read this range yet), the
+  // blit rides the side command buffer ahead of the open frame buffer without
+  // splitting an open render pass.
+  uint64_t StageHazardUpload(uint32_t offset, uint32_t length,
+                             bool allow_side = false,
+                             bool* encoded_on_side_out = nullptr);
   // Discrete shared-memory mirror (MetalSharedMemory::is_discrete_mirror):
   // copies a CPU-mirror range into the VRAM copy with a blit on the side
   // command buffer, which runs ahead of the open submission's draws.

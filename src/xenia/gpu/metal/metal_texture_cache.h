@@ -159,6 +159,11 @@ class MetalTextureCache {
   }
   void PrepareSnapshotFit(const xenos::xe_gpu_texture_fetch_t& fetch,
                           bool is_signed);
+  // Refreshes an already-allocated fitted view right after a resolve updates
+  // its snapshot (between passes, never mid-pass) so the next render pass hits
+  // steady state with zero mid-pass kSnapshotFit splits.
+  // XE_METAL_EAGER_SNAPSHOT_FIT=0 rolls back.
+  void RefreshExistingFittedSnapshot(uint32_t base);
 
   // True if a fetch of (base, width, height) will be served by the bridge
   // snapshot rather than guest RAM — the command processor skips the
@@ -825,6 +830,7 @@ class MetalTextureCache {
       void* source = nullptr;  // snapshot object the content came from
       uint32_t source_generation = 0;
       bool prefiltered = false;
+      bool used_since_refresh = false;
       std::unordered_map<uint32_t, SwizzleView> swizzle_views;
     };
     FittedView fitted;
