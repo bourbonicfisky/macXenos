@@ -1150,12 +1150,33 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
         return true;
       }
       if (s_16bit_cover) {
-        if (fmt == MTLPixelFormatRGBA16Unorm &&
-            fetch.format == xenos::TextureFormat::k_16_16_16_16 && !is_signed) {
+        const bool fetch_is_10_11_11 =
+            fetch.format == xenos::TextureFormat::k_10_11_11 ||
+            fetch.format == xenos::TextureFormat::k_10_11_11_AS_16_16_16_16;
+        const bool fetch_is_11_11_10 =
+            fetch.format == xenos::TextureFormat::k_11_11_10 ||
+            fetch.format == xenos::TextureFormat::k_11_11_10_AS_16_16_16_16;
+        const uint32_t wb_fmt = rt.wb_format;
+        const bool wb_is_10_11_11 =
+            wb_fmt == uint32_t(xenos::ColorFormat::k_10_11_11) ||
+            wb_fmt == uint32_t(xenos::ColorFormat::k_10_11_11_AS_16_16_16_16);
+        const bool wb_is_11_11_10 =
+            wb_fmt == uint32_t(xenos::ColorFormat::k_11_11_10) ||
+            wb_fmt == uint32_t(xenos::ColorFormat::k_11_11_10_AS_16_16_16_16);
+        const bool wb_is_16_16_16_16 =
+            wb_fmt == 0u ||
+            wb_fmt == uint32_t(xenos::ColorFormat::k_16_16_16_16) ||
+            wb_fmt == uint32_t(xenos::TextureFormat::k_16_16_16_16_EDRAM);
+        const bool rgba16_format_ok =
+            (fetch.format == xenos::TextureFormat::k_16_16_16_16 &&
+             wb_is_16_16_16_16) ||
+            (fetch_is_10_11_11 && wb_is_10_11_11) ||
+            (fetch_is_11_11_10 && wb_is_11_11_10);
+        if (fmt == MTLPixelFormatRGBA16Unorm && rgba16_format_ok &&
+            !is_signed) {
           return true;
         }
-        if (fmt == MTLPixelFormatRGBA16Snorm &&
-            fetch.format == xenos::TextureFormat::k_16_16_16_16 && is_signed) {
+        if (fmt == MTLPixelFormatRGBA16Snorm && rgba16_format_ok && is_signed) {
           *native_signed = true;
           return true;
         }
@@ -1538,6 +1559,45 @@ void MetalTextureCache::RetireFittedView(ResolvedTarget::FittedView& fitted) {
   fitted = ResolvedTarget::FittedView{};
 }
 
+namespace {
+inline bool ScaledSnapshotFormatAllowsPrefilter(MTLPixelFormat fmt) {
+  return fmt == MTLPixelFormatRGBA8Unorm || fmt == MTLPixelFormatBGRA8Unorm ||
+         fmt == MTLPixelFormatRGB10A2Unorm ||
+         fmt == MTLPixelFormatRG11B10Float || fmt == MTLPixelFormatRG16Float ||
+         fmt == MTLPixelFormatRGBA16Float ||
+         fmt == MTLPixelFormatRGBA16Unorm ||
+         fmt == MTLPixelFormatRGBA16Snorm || fmt == MTLPixelFormatRG16Unorm ||
+         fmt == MTLPixelFormatRG16Snorm;
+}
+
+inline bool ScaledExactPrefilterEnabled() {
+  static const bool enabled = ParseMetalEnvironmentFlag(
+      std::getenv("XE_METAL_SCALED_EXACT_PREFILTER"), true);
+  return enabled;
+}
+
+inline bool FetchFormatHasOpaqueAlpha(xenos::TextureFormat fmt) {
+  return fmt == xenos::TextureFormat::k_10_11_11 ||
+         fmt == xenos::TextureFormat::k_10_11_11_AS_16_16_16_16 ||
+         fmt == xenos::TextureFormat::k_11_11_10 ||
+         fmt == xenos::TextureFormat::k_11_11_10_AS_16_16_16_16;
+}
+
+// Replace any swizzle component selecting alpha (3) with constant 1.0 (5) for
+// 3-channel RGB packed formats backed by a 4-channel Metal snapshot.
+inline uint32_t ForceOpaqueAlphaGuestSwizzle(uint32_t guest_swizzle) {
+  uint32_t out = 0;
+  for (uint32_t i = 0; i < 4; ++i) {
+    uint32_t comp = (guest_swizzle >> (i * 3)) & 0b111u;
+    if (comp == 3u) {
+      comp = 5u;
+    }
+    out |= comp << (i * 3);
+  }
+  return out;
+}
+}  // namespace
+
 bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
                                              uint32_t fetch_w,
                                              uint32_t fetch_h,
@@ -1545,20 +1605,16 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
   const uint32_t sx = draw_resolution_scale_x_, sy = draw_resolution_scale_y_;
   const MTLPixelFormat src_format = MTLPixelFormat(rt.texture_pixel_format);
   // Small (<= 320x256) linearly sampled scaled color fitted views (e.g. USF4 /
-  // Madden quarter- and eighth-res DoF blur chains: 320x180, 160x90) are
-  // sampled by fixed-tap guest blur shaders whose normalized UV offsets space
-  // taps by 2*scale host texels. Pre-filtering the fitted copy with a
-  // scale-matched 9-tap Gaussian kernel removes sub-guest-texel high
-  // frequencies so those taps overlap smoothly while preserving full scaled
-  // resolution. Never prefilter point-sampled targets (e.g. GTA V's Hi-Z
-  // min/max depth pyramid), where linear blending corrupts discrete bounds.
+  // Madden / Halo 3 quarter- and eighth-res DoF/bloom blur chains: 320x180,
+  // 288x160, 160x90, 144x80) are sampled by fixed-tap guest blur shaders whose
+  // normalized UV offsets space taps by 2*scale host texels. Pre-filtering the
+  // fitted copy with a scale-matched 9-tap Gaussian kernel removes
+  // sub-guest-texel high frequencies so those taps overlap smoothly while
+  // preserving full scaled resolution. Never prefilter point-sampled targets
+  // (e.g. GTA V's Hi-Z min/max depth pyramid), where linear blending corrupts
+  // discrete bounds.
   const bool allow_prefilter_fmt =
-      src_format == MTLPixelFormatRGBA8Unorm ||
-      src_format == MTLPixelFormatBGRA8Unorm ||
-      src_format == MTLPixelFormatRGB10A2Unorm ||
-      src_format == MTLPixelFormatRG11B10Float ||
-      src_format == MTLPixelFormatRG16Float ||
-      src_format == MTLPixelFormatRGBA16Float;
+      ScaledSnapshotFormatAllowsPrefilter(src_format);
   const bool may_prefilter =
       allow_prefilter_fmt &&
       metal::MetalScaledSnapshotFitWantsPrefilter(rt.is_depth, fetch_w, fetch_h,
@@ -1722,7 +1778,8 @@ void MetalTextureCache::RefreshExistingFittedSnapshot(uint32_t base) {
   }
   uint32_t snap_w = 0, snap_h = 0;
   SnapshotObjectDims(rt, &snap_w, &snap_h);
-  if (!snap_w || !snap_h || (fv.width == snap_w && fv.height == snap_h)) {
+  if (!snap_w || !snap_h ||
+      (fv.width == snap_w && fv.height == snap_h && !fv.prefiltered)) {
     return;
   }
   id<MTLTexture> src = (__bridge id<MTLTexture>)rt.texture;
@@ -1782,26 +1839,44 @@ void MetalTextureCache::PrepareSnapshotFit(
   const uint32_t fetch_h = fetch.size_2d.height + 1;
   uint32_t snap_w = 0, snap_h = 0;
   SnapshotObjectDims(rit->second, &snap_w, &snap_h);
-  if (fetch_w == snap_w && fetch_h == snap_h) {
+  const bool point_sampled =
+      fetch.mag_filter == xenos::TextureFilter::kPoint &&
+      fetch.min_filter == xenos::TextureFilter::kPoint;
+  const bool exact_size = (fetch_w == snap_w && fetch_h == snap_h);
+  const bool may_exact_prefilter =
+      exact_size && ScaledExactPrefilterEnabled() &&
+      metal::MetalScaledSnapshotFitPrefilterMode() > 0u &&
+      ScaledSnapshotFormatAllowsPrefilter(
+          MTLPixelFormat(rit->second.texture_pixel_format)) &&
+      metal::MetalScaledSnapshotFitWantsPrefilter(
+          rit->second.is_depth, fetch_w, fetch_h, draw_resolution_scale_x_,
+          draw_resolution_scale_y_, point_sampled);
+  if (exact_size && !may_exact_prefilter) {
     return;  // the common case: nothing to prepare
   }
   ResolvedFetchServiceInputs in;
   BuildResolvedServiceInputs(fetch, is_signed, &in);
   const ResolvedFetchService service = ClassifyResolvedFetch(in);
   // A scaled-cover fetch of the top rows of a taller snapshot is served from
-  // the fitted view too (see allow_taller_snapshot).
+  // the fitted view too (see allow_taller_snapshot). Small (<= 320x256)
+  // linearly sampled exact-size color targets (e.g. Halo 3's 288x160 bloom /
+  // blur chain) also take the prefiltered fitted copy so fixed-tap guest blur
+  // shaders do not split highlights into scale x scale grids.
+  const bool exact_prefilter =
+      may_exact_prefilter &&
+      service == ResolvedFetchService::kScaledCoverSnapshot &&
+      !in.scaled.from_assembly && !in.scaled.from_raw_depth;
   const bool scaled_cover_fit =
       service == ResolvedFetchService::kScaledCoverSnapshot &&
-      !in.scaled.from_assembly && ScaledCoverNeedsFit(in.scaled);
+      !in.scaled.from_assembly &&
+      (ScaledCoverNeedsFit(in.scaled) || exact_prefilter);
   if (service != ResolvedFetchService::kBridgeSnapshot && !scaled_cover_fit) {
     return;
   }
-  if (!SnapshotFitApplies(rit->second, fetch_w, fetch_h, in.covered_r32f)) {
+  if (!exact_prefilter &&
+      !SnapshotFitApplies(rit->second, fetch_w, fetch_h, in.covered_r32f)) {
     return;
   }
-  const bool point_sampled =
-      fetch.mag_filter == xenos::TextureFilter::kPoint &&
-      fetch.min_filter == xenos::TextureFilter::kPoint;
   EnsureFittedSnapshot(rit->second, fetch_w, fetch_h, point_sampled);
 }
 
@@ -1943,6 +2018,31 @@ bool MetalTextureCache::TryServeResolvedBridge(
       // swizzle from a per-swizzle cached view so the exact-cover fast path
       // reads the same channels the RAM path would.
       uint32_t guest_swizzle = fetch.swizzle & 0xFFF;
+      const bool force_opaque_alpha =
+          service == ResolvedFetchService::kScaledCoverSnapshot &&
+          FetchFormatHasOpaqueAlpha(fetch.format);
+      if (force_opaque_alpha) {
+        guest_swizzle = ForceOpaqueAlphaGuestSwizzle(guest_swizzle);
+      }
+      const bool identity_swizzle =
+          !force_opaque_alpha &&
+          (!rt.requires_fetch_swizzle || GuestSwizzleIsIdentity(guest_swizzle));
+      const bool point_sampled =
+          fetch.mag_filter == xenos::TextureFilter::kPoint &&
+          fetch.min_filter == xenos::TextureFilter::kPoint;
+      const bool exact_prefilter =
+          service == ResolvedFetchService::kScaledCoverSnapshot &&
+          !service_in.scaled.from_assembly &&
+          !service_in.scaled.from_raw_depth &&
+          !ScaledCoverNeedsFit(service_in.scaled) &&
+          ScaledExactPrefilterEnabled() && SnapshotFitEnabled() &&
+          bool(snapshot_fit_blit_) &&
+          metal::MetalScaledSnapshotFitPrefilterMode() > 0u &&
+          ScaledSnapshotFormatAllowsPrefilter(
+              MTLPixelFormat(rt.texture_pixel_format)) &&
+          metal::MetalScaledSnapshotFitWantsPrefilter(
+              rt.is_depth, fetch_w, fetch_h, draw_resolution_scale_x_,
+              draw_resolution_scale_y_, point_sampled);
       if (service == ResolvedFetchService::kScaledCoverSnapshot &&
           service_in.scaled.from_raw_depth && rt.raw_depth_texture) {
         ResolvedTarget& rt_mut = rit->second;
@@ -1976,8 +2076,7 @@ bool MetalTextureCache::TryServeResolvedBridge(
                 lineage_draw_, fetch.base_address << 12, assembly.width,
                 assembly.height, assembly.covered_width);
           }
-          if (!rt.requires_fetch_swizzle ||
-              GuestSwizzleIsIdentity(guest_swizzle)) {
+          if (identity_swizzle) {
             active_textures_.push_back(assembly.texture);
             *slot_out = assembly.slot;
             return true;
@@ -1991,30 +2090,43 @@ bool MetalTextureCache::TryServeResolvedBridge(
           ClearBindingAllocationFailure();
         }
       } else if (service == ResolvedFetchService::kScaledCoverSnapshot &&
-                 ScaledCoverNeedsFit(service_in.scaled)) {
-        // The fetch reads the top rows of a taller snapshot: only the
-        // fitted copy PrepareSnapshotFit made before this draw maps the
-        // fetch's normalized coordinates onto those rows. Without it, the
-        // RAM path below holds the same rows at 1x.
+                 (ScaledCoverNeedsFit(service_in.scaled) || exact_prefilter)) {
+        // The fetch reads the top rows of a taller snapshot, or a small
+        // linearly sampled exact-size color snapshot whose fixed-tap guest
+        // blur needs scale-matched prefiltering.
         uint32_t fit_slot = ServeFittedSnapshot(
-            rit->second, fetch_w, fetch_h, guest_swizzle,
-            !rt.requires_fetch_swizzle ||
-                GuestSwizzleIsIdentity(guest_swizzle));
+            rit->second, fetch_w, fetch_h, guest_swizzle, identity_swizzle);
         if (fit_slot) {
           *slot_out = fit_slot;
           return true;
         }
-        static uint32_t s_fit_misses = 0;
-        if (s_fit_misses < 8) {
-          ++s_fit_misses;
-          XELOGW("MetalTex: scaled-cover fit view missing for base {:08X} "
-                 "{}x{}; serving 1x RAM",
-                 fetch.base_address << 12, fetch_w, fetch_h);
+        if (exact_prefilter) {
+          ClearBindingAllocationFailure();
+          if (identity_swizzle) {
+            active_textures_.push_back(rt.texture);
+            *slot_out = rt.slot;
+            return true;
+          }
+          ResolvedTarget& rt_mut = rit->second;
+          uint32_t swz_slot = GetSwizzledSnapshotSlot(
+              rt_mut.texture, guest_swizzle, rt_mut.swizzle_views);
+          if (swz_slot) {
+            *slot_out = swz_slot;
+            return true;
+          }
+          ClearBindingAllocationFailure();
+        } else {
+          static uint32_t s_fit_misses = 0;
+          if (s_fit_misses < 8) {
+            ++s_fit_misses;
+            XELOGW("MetalTex: scaled-cover fit view missing for base {:08X} "
+                   "{}x{}; serving 1x RAM",
+                   fetch.base_address << 12, fetch_w, fetch_h);
+          }
+          ClearBindingAllocationFailure();
         }
-        ClearBindingAllocationFailure();
       } else {
-        if (!rt.requires_fetch_swizzle ||
-            GuestSwizzleIsIdentity(guest_swizzle)) {
+        if (identity_swizzle) {
           active_textures_.push_back(rt.texture);
           *slot_out = rt.slot;
           return true;
@@ -3485,7 +3597,8 @@ void MetalTextureCache::MarkResolvedTargetRamBacked(uint32_t base,
                                                     uint32_t wb_height,
                                                     bool full_rect_geometry,
                                                     uint32_t wb_endian,
-                                                    uint32_t wb_pitch_texels) {
+                                                    uint32_t wb_pitch_texels,
+                                                    uint32_t wb_format) {
   ++registry_epoch_;
   auto it = resolved_targets_.find(base);
   if (it == resolved_targets_.end()) {
@@ -3507,6 +3620,7 @@ void MetalTextureCache::MarkResolvedTargetRamBacked(uint32_t base,
                          wb_height == it->second.height;
   it->second.wb_endian = wb_endian;
   it->second.wb_pitch_texels = wb_pitch_texels;
+  it->second.wb_format = wb_format;
 }
 
 MetalTextureCache::ByteCensus MetalTextureCache::CensusBytes() const {

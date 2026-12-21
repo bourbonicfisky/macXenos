@@ -258,7 +258,8 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
       texture_cache_->MarkResolvedTargetRamBacked(
           resolve_info.copy_dest_base, rw, rh, rec.full_rect_geometry,
           rec.dest_endian,
-          (lazy_ox == 0 && lazy_oy == 0) ? lazy_pitch_aligned : 0u);
+          (lazy_ox == 0 && lazy_oy == 0) ? lazy_pitch_aligned : 0u,
+          rec.dest_format);
       if (assembly_snap) {
         texture_cache_->RegisterScaledAssembly(
             assembly_base, assembly_snap, assembly_pitch, rh, assembly_x,
@@ -721,7 +722,8 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
             dc.offset_x_div_8 == 0 && dc.offset_y_div_8 == 0 &&
                 (uint32_t(dc.pitch_aligned_div_32) << 5) == rw,
             uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
-            wb_pitch_texels);
+            wb_pitch_texels,
+            uint32_t(resolve_info.copy_dest_info.copy_dest_format));
         if (assembly_snap) {
           // Draw resolution scaling: this column is in its assembly and
           // in guest RAM.
@@ -912,6 +914,10 @@ void MetalCommandProcessor::IssueCopyColor(
           }
           break;
         case xenos::ColorFormat::k_16_16_16_16:
+        case xenos::ColorFormat::k_10_11_11:
+        case xenos::ColorFormat::k_10_11_11_AS_16_16_16_16:
+        case xenos::ColorFormat::k_11_11_10:
+        case xenos::ColorFormat::k_11_11_10_AS_16_16_16_16:
           if (s_scaled_16bit_color && scaled_snapshot_mode) {
             if (resolve_info.copy_dest_info.copy_dest_number ==
                 xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction) {
@@ -1110,7 +1116,8 @@ void MetalCommandProcessor::IssueCopyColor(
       if (!snap && !skip_snapshot) {
         snap = render_target_cache_->EnsureResolveSnapshot(
             resolve_info.copy_dest_base, rw, rh, dest_pixel_format,
-            /*full_overwrite=*/true);
+            /*full_overwrite=*/true, /*observed_max_fetch_height=*/0,
+            /*strip_base_was_fetched=*/nullptr, resolve_dest_bpp);
         is_new_snapshot = snap != nullptr;
         strip_y_offset = 0;
       }
@@ -1354,9 +1361,18 @@ void MetalCommandProcessor::IssueCopyColor(
           (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1)) {
         const auto& dca = resolve_info.copy_dest_coordinate_info;
         uint32_t dest_pitch = uint32_t(dca.pitch_aligned_div_32) << 5;
+        const bool is_packed_11_11_10 =
+            resolve_info.copy_dest_info.copy_dest_format ==
+                xenos::ColorFormat::k_10_11_11 ||
+            resolve_info.copy_dest_info.copy_dest_format ==
+                xenos::ColorFormat::k_10_11_11_AS_16_16_16_16 ||
+            resolve_info.copy_dest_info.copy_dest_format ==
+                xenos::ColorFormat::k_11_11_10 ||
+            resolve_info.copy_dest_info.copy_dest_format ==
+                xenos::ColorFormat::k_11_11_10_AS_16_16_16_16;
         uint32_t bpp_log2 =
             (dest_pixel_format == uint64_t(MTLPixelFormatRGBA16Float) ||
-             (s_scaled_16bit_color &&
+             (s_scaled_16bit_color && !is_packed_11_11_10 &&
               (dest_pixel_format == uint64_t(MTLPixelFormatRGBA16Unorm) ||
                dest_pixel_format == uint64_t(MTLPixelFormatRGBA16Snorm))))
                 ? 3u
@@ -1367,7 +1383,11 @@ void MetalCommandProcessor::IssueCopyColor(
                 dest_pixel_format == uint64_t(MTLPixelFormatRGB10A2Unorm)) ||
                (s_scaled_16bit_color &&
                 (dest_pixel_format == uint64_t(MTLPixelFormatRG16Unorm) ||
-                 dest_pixel_format == uint64_t(MTLPixelFormatRG16Snorm))))
+                 dest_pixel_format == uint64_t(MTLPixelFormatRG16Snorm) ||
+                 (is_packed_11_11_10 &&
+                  (dest_pixel_format == uint64_t(MTLPixelFormatRGBA16Unorm) ||
+                   dest_pixel_format ==
+                       uint64_t(MTLPixelFormatRGBA16Snorm))))))
                 ? 2u
                 : 0u;
         if (bpp_log2 && dest_pitch > rw && !dca.offset_x_div_8 &&
