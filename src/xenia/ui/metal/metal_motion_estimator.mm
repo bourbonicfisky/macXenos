@@ -117,8 +117,9 @@ kernel void fill_flat_motion_depth_reactive(
   out_reactive.write(float4(0.0f, 0.0f, 0.0f, 1.0f), gid);
 }
 
-// Level 0 pyramid: downsample RGB to luma + Sobel gradient (luma, gx, gy)
-// packed into RGBA8Unorm with gradients biased to 0.5.
+// Level 0 pyramid: downsample RGB to luma + spatial gradient (luma, gx, gy)
+// in RGBA16Float so sub-pixel Lucas-Kanade derivatives have full 16-bit float
+// precision and flow matching stays invariant to lighting/exposure flicker.
 kernel void rgba_to_luma_grad_half(
     texture2d<float, access::sample> src [[texture(0)]],
     texture2d<float, access::write> dst [[texture(1)]],
@@ -134,8 +135,8 @@ kernel void rgba_to_luma_grad_half(
   float lx0 = luma(src.sample(s, uv - float2(inv.x, 0.0f)).rgb);
   float ly1 = luma(src.sample(s, uv + float2(0.0f, inv.y)).rgb);
   float ly0 = luma(src.sample(s, uv - float2(0.0f, inv.y)).rgb);
-  float gx = clamp(0.5f + 0.5f * (lx1 - lx0), 0.0f, 1.0f);
-  float gy = clamp(0.5f + 0.5f * (ly1 - ly0), 0.0f, 1.0f);
+  float gx = 0.5f * (lx1 - lx0);
+  float gy = 0.5f * (ly1 - ly0);
   dst.write(float4(lc, gx, gy, 1.0f), gid);
 }
 
@@ -154,14 +155,14 @@ kernel void downsample_luma_grad(
   float lx0 = src.sample(s, uv - float2(inv.x, 0.0f)).r;
   float ly1 = src.sample(s, uv + float2(0.0f, inv.y)).r;
   float ly0 = src.sample(s, uv - float2(0.0f, inv.y)).r;
-  float gx = clamp(0.5f + 0.5f * (lx1 - lx0), 0.0f, 1.0f);
-  float gy = clamp(0.5f + 0.5f * (ly1 - ly0), 0.0f, 1.0f);
+  float gx = 0.5f * (lx1 - lx0);
+  float gy = 0.5f * (ly1 - ly0);
   dst.write(float4(lc, gx, gy, 1.0f), gid);
 }
 
 // Combined luma + spatial gradient 3x3 patch cost: matching gradients alongside
 // luma keeps flow locked through lighting/exposure flicker (gun flashes,
-// headlights, dynamic auto-exposure).
+// headlights, dynamic auto-exposure) without hurting smooth-surface tracking.
 static inline float patch_cost3x3(
     texture2d<float, access::sample> prev_pyr,
     sampler s,
@@ -174,7 +175,7 @@ static inline float patch_cost3x3(
     for (int dx = -1; dx <= 1; ++dx) {
       float3 pv = prev_pyr.sample(s, base + cand + float2(dx, dy)).rgb;
       float3 d = fabs(pv - curr_p[k++]);
-      cost += d.x + 0.65f * (d.y + d.z);
+      cost += d.x + 0.15f * (d.y + d.z);
     }
   }
   return cost;
@@ -221,12 +222,11 @@ kernel void flow_refine_grad(
         best_mv = cand;
       }
     }
-    // 2-pixel local refinement around best coarse candidate (5x5 = 24 neighbors)
-    // so small fast-moving foreground objects whose fine texture blurs out at
-    // the coarsest pyramid level still lock cleanly at finer levels.
+    // 1-pixel local refinement around best coarse candidate (3x3 = 8 neighbors):
+    // refines coarse flow without jumping across fine repeating texture cycles.
     float2 center_mv = best_mv;
-    for (int sy = -2; sy <= 2; ++sy) {
-      for (int sx = -2; sx <= 2; ++sx) {
+    for (int sy = -1; sy <= 1; ++sy) {
+      for (int sx = -1; sx <= 1; ++sx) {
         if (sx == 0 && sy == 0) continue;
         float2 cand = center_mv + float2(sx, sy);
         float c = patch_cost3x3(prev_pyr, s, base, cand, curr_p) +
@@ -279,9 +279,9 @@ kernel void flow_refine_grad(
     float det = sxx * syy - sxy * sxy;
     float disc = max(0.0f, tr * tr - 4.0f * det);
     float min_eig = 0.5f * (tr - sqrt(disc));
-    if (det > 2e-5f && min_eig > 1.5e-4f) {
+    if (det > 1e-5f && min_eig > 5e-6f) {
       float2 delta = float2(syy * sxt - sxy * syt, sxx * syt - sxy * sxt) / det;
-      float max_step = (iter == 0) ? 0.55f : 0.25f;
+      float max_step = (iter == 0) ? 0.60f : 0.25f;
       best_mv += clamp(delta, float2(-max_step), float2(max_step));
     } else {
       break;
@@ -392,7 +392,6 @@ kernel void flow_upsample_depth_reactive(
 
   uint hw = half_mv.get_width();
   uint hh = half_mv.get_height();
-  float2 inv_hwh = 1.0f / float2(hw, hh);
   int hx = clamp(int(base.x * p.inv_scale_x), 0, int(hw) - 1);
   int hy = clamp(int(base.y * p.inv_scale_y), 0, int(hh) - 1);
   float2 mv_scale = float2(p.mv_scale_x, p.mv_scale_y);
@@ -404,12 +403,6 @@ kernel void flow_upsample_depth_reactive(
     float3 cp = prev_col.sample(s, base + cand).rgb;
     float col_err = fabs(cc.r - cp.r) + fabs(cc.g - cp.g) + fabs(cc.b - cp.b);
     float pen = (i == 0) ? 0.0f : 0.002f;
-    if (p.has_guest_depth != 0 && i != 0) {
-      float2 huv = (float2(hc) + 0.5f) * inv_hwh;
-      float hd = sample_norm_depth(guest_depth, huv, p.guest_depth_reversed);
-      // Penalize borrowing a motion vector from across a depth silhouette.
-      pen += min(0.18f, fabs(center_d - hd) * 0.6f);
-    }
     float total_err = col_err + pen;
     if (total_err < best_err) {
       best_err = total_err;
@@ -700,9 +693,9 @@ struct MetalMotionEstimator::Impl {
     for (uint32_t l = 0; l < kFlowPyramidLevels; ++l) {
       pyr_w[l] = pw;
       pyr_h[l] = ph;
-      pyr_tex[0][l] = make_tex(MTLPixelFormatRGBA8Unorm, pw, ph, rw,
+      pyr_tex[0][l] = make_tex(MTLPixelFormatRGBA16Float, pw, ph, rw,
                                @"motion:luma-grad-0");
-      pyr_tex[1][l] = make_tex(MTLPixelFormatRGBA8Unorm, pw, ph, rw,
+      pyr_tex[1][l] = make_tex(MTLPixelFormatRGBA16Float, pw, ph, rw,
                                @"motion:luma-grad-1");
       mv_lvl[l] = make_tex(MTLPixelFormatRG16Float, pw, ph, rw, @"motion:mv");
       mv_tmp[l] =
