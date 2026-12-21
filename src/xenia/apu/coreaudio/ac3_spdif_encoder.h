@@ -14,6 +14,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "xenia/apu/coreaudio/dialogue_enhancer.h"
+
 struct AVCodecContext;
 struct AVFrame;
 struct AVPacket;
@@ -53,11 +55,15 @@ class Ac3SpdifEncoder {
   void ResetAccumulation();
 
   // Feeds one Xbox 360 6-channel planar big-endian float32 frame (6 x 256
-  // floats), applying |gain| (or silence when |muted| is true).
+  // floats), applying optional centre-channel dialogue enhancement and |gain|
+  // (or silence when |muted| is true).
   // Returns true once 6 guest frames have accumulated and |out_burst| has been
   // filled with a complete 6144-byte IEC 61937-3 AC-3 burst.
-  bool PushGuestFrameBE(const float* guest_frame_be, float gain, bool muted,
-                        std::array<uint8_t, kSpdifBurstBytes>* out_burst);
+  bool PushGuestFrameBE(
+      const float* guest_frame_be, float gain, bool muted,
+      std::array<uint8_t, kSpdifBurstBytes>* out_burst,
+      DialogueEnhancer* dialogue_enhancer = nullptr,
+      DialogueEnhanceLevel dialogue_level = DialogueEnhanceLevel::kOff);
 
   // Returns a pre-encoded silent valid 6144-byte IEC 61937-3 AC-3 burst so the
   // CoreAudio IOProc can keep an AVR locked to Dolby Digital during underruns

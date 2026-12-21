@@ -102,6 +102,13 @@ void CoreAudioSystem::RefreshOutputDevices(bool force_reopen) {
   }
 }
 
+void CoreAudioSystem::RefreshDialogueEnhance() {
+  std::lock_guard<std::mutex> lock(drivers_mutex_);
+  for (CoreAudioDriver* driver : active_drivers_) {
+    driver->RefreshDialogueEnhance();
+  }
+}
+
 }  // namespace coreaudio
 }  // namespace apu
 }  // namespace xe

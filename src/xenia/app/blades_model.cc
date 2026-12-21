@@ -1905,6 +1905,13 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
             ->RefreshOutputDevices(name != "audio_output_device");
       }
     }
+    if (name == "audio_dialogue_enhance") {
+      if (emulator && emulator->audio_system() &&
+          emulator->audio_system()->name() == "CoreAudio") {
+        static_cast<apu::coreaudio::CoreAudioSystem*>(emulator->audio_system())
+            ->RefreshDialogueEnhance();
+      }
+    }
     if (name == "preferences_button") {
       SetControllerHomeButtonClaimed(cvars::preferences_button == "guide");
     }
@@ -1940,8 +1947,10 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
     apu::coreaudio::CoreAudioSpeakerTest::Get().Stop();
     if (emulator && emulator->audio_system() &&
         emulator->audio_system()->name() == "CoreAudio") {
-      static_cast<apu::coreaudio::CoreAudioSystem*>(emulator->audio_system())
-          ->RefreshOutputDevices(true);
+      auto* coreaudio = static_cast<apu::coreaudio::CoreAudioSystem*>(
+          emulator->audio_system());
+      coreaudio->RefreshDialogueEnhance();
+      coreaudio->RefreshOutputDevices(true);
     }
 #endif
     config::SaveConfig();

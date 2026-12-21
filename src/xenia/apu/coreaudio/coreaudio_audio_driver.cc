@@ -1105,6 +1105,8 @@ CoreAudioDriver::CoreAudioDriver(xe::threading::Semaphore* semaphore,
   assert_true(frame_sample_count_ <= kFrameSamplesMax);
   assert_true(!need_format_conversion_ || frame_channels_ == 6);
   current_frame_pos_ = channel_samples_;
+  producer_dialogue_enhancer_.Configure(frame_frequency_);
+  rt_dialogue_enhancer_.Configure(frame_frequency_);
 }
 
 CoreAudioDriver::~CoreAudioDriver() { Shutdown(); }
@@ -1116,6 +1118,7 @@ bool CoreAudioDriver::Initialize() {
   shutting_down_.store(false, std::memory_order_release);
   paused_.store(false, std::memory_order_release);
   stats_enabled_ = std::getenv("XE_APU_STATS") != nullptr;
+  RefreshDialogueEnhance();
 
   reconfig_queue_ = dispatch_queue_create("com.macxenos.coreaudio.reconfig",
                                           DISPATCH_QUEUE_SERIAL);
@@ -1291,7 +1294,11 @@ void CoreAudioDriver::SubmitFrame(float* frame) {
         muted ? 0.0f
               : (float(volume * volume) / (100.0f * 100.0f)) *
                     volume_.load(std::memory_order_relaxed);
-    if (ac3_encoder_.PushGuestFrameBE(frame, gain, muted, &encoder_burst_)) {
+    const DialogueEnhanceLevel enhance_level =
+        dialogue_enhance_level_.load(std::memory_order_acquire);
+    if (ac3_encoder_.PushGuestFrameBE(frame, gain, muted, &encoder_burst_,
+                                      &producer_dialogue_enhancer_,
+                                      enhance_level)) {
       if (!spdif_ring_.Push(encoder_burst_)) {
         XELOGW("CoreAudioDriver: AC-3 S/PDIF burst ring overflow (capacity={})",
                SpdifBurstRingBuffer::kCapacity);
@@ -1340,6 +1347,12 @@ void CoreAudioDriver::Resume() {
       AudioDeviceStart(passthrough_device_id_, passthrough_io_proc_id_);
     }
   });
+}
+
+void CoreAudioDriver::RefreshDialogueEnhance() {
+  dialogue_enhance_level_.store(
+      ParseDialogueEnhanceLevel(cvars::audio_dialogue_enhance),
+      std::memory_order_release);
 }
 
 void CoreAudioDriver::RefreshOutputDevice(bool force_reopen) {
@@ -1518,6 +1531,7 @@ bool CoreAudioDriver::OpenPassthroughStreamOnQueue(
     if (!ac3_encoder_.Initialize(Ac3SpdifEncoder::kDefaultBitrate)) {
       return false;
     }
+    producer_dialogue_enhancer_.Reset();
     spdif_ring_.Clear();
     pending_guest_frames_.store(0, std::memory_order_release);
   }
@@ -1824,6 +1838,7 @@ bool CoreAudioDriver::OpenAudioUnitOnQueue(AudioDeviceID device_id,
   current_is_surround_ = layout.has_surround_layout;
   current_device_name_ = device_name;
   current_frame_pos_ = channel_samples_;
+  rt_dialogue_enhancer_.Reset();
   using_silent_fallback_.store(false, std::memory_order_release);
 
   InstallDeviceListenersOnQueue(device_id);
@@ -2044,6 +2059,7 @@ void CoreAudioDriver::FillCurrentFrameFromRing() {
   }
 
   if (!ring_.Pop(popped_frame_.data(), frame_sample_count_)) {
+    rt_dialogue_enhancer_.Reset();
     std::memset(current_frame_.data(), 0, out_floats * sizeof(float));
     if (dump_file_) {
       std::fwrite(current_frame_.data(), sizeof(float), out_floats, dump_file_);
@@ -2056,17 +2072,23 @@ void CoreAudioDriver::FillCurrentFrameFromRing() {
   }
 
   const bool muted = cvars::mute;
+  const DialogueEnhanceLevel enhance_level =
+      dialogue_enhance_level_.load(std::memory_order_acquire);
   if (muted && !dump_file_) {
+    rt_dialogue_enhancer_.Reset();
     std::memset(current_frame_.data(), 0, out_floats * sizeof(float));
   } else if (need_format_conversion_) {
     switch (out_ch) {
       case 2:
-        conversion::sequential_6_BE_to_interleaved_2_LE(
-            current_frame_.data(), popped_frame_.data(), channel_samples_);
+        rt_dialogue_enhancer_.Downmix6BEToInterleaved2LE(
+            current_frame_.data(), popped_frame_.data(), channel_samples_,
+            enhance_level);
         break;
       case 6:
         conversion::sequential_6_BE_to_interleaved_6_LE(
             current_frame_.data(), popped_frame_.data(), channel_samples_);
+        rt_dialogue_enhancer_.ProcessInterleaved6(
+            current_frame_.data(), channel_samples_, enhance_level);
         break;
       default:
         assert_unhandled_case(out_ch);

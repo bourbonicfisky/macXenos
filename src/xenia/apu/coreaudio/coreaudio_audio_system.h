@@ -47,6 +47,10 @@ class CoreAudioSystem : public AudioSystem {
   // cvars::audio_surround_mode.
   void RefreshOutputDevices(bool force_reopen = false);
 
+  // Updates active drivers to match cvars::audio_dialogue_enhance live without
+  // reopening the output device.
+  void RefreshDialogueEnhance();
+
  protected:
   void Initialize() override;
 

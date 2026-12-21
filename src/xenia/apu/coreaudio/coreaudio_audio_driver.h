@@ -26,6 +26,7 @@
 
 #include "xenia/apu/audio_driver.h"
 #include "xenia/apu/coreaudio/ac3_spdif_encoder.h"
+#include "xenia/apu/coreaudio/dialogue_enhancer.h"
 #include "xenia/base/threading.h"
 
 namespace xe {
@@ -197,6 +198,16 @@ class CoreAudioDriver : public AudioDriver {
   // hot-swaps the active CoreAudio device or output mode if changed.
   void RefreshOutputDevice(bool force_reopen = false);
 
+  // Re-reads cvars::audio_dialogue_enhance and applies it lock-free on the
+  // next audio frame without interrupting playback.
+  void RefreshDialogueEnhance();
+  void SetDialogueEnhanceLevel(DialogueEnhanceLevel level) {
+    dialogue_enhance_level_.store(level, std::memory_order_release);
+  }
+  DialogueEnhanceLevel dialogue_enhance_level() const {
+    return dialogue_enhance_level_.load(std::memory_order_acquire);
+  }
+
   // Read-only accessors for diagnostics and tests.
   uint32_t output_channels() const {
     return output_channels_.load(std::memory_order_acquire);
@@ -266,11 +277,14 @@ class CoreAudioDriver : public AudioDriver {
   std::atomic<bool> using_silent_fallback_{false};
   std::atomic<ActiveOutputMode> active_output_mode_{
       ActiveOutputMode::kStereoPcm};
+  std::atomic<DialogueEnhanceLevel> dialogue_enhance_level_{
+      DialogueEnhanceLevel::kOff};
 
   // Producer-side serialization only; NEVER touched by the real-time render
   // callback or IOProc.
   std::mutex producer_mutex_;
   FrameRingBuffer ring_;
+  DialogueEnhancer producer_dialogue_enhancer_;
 
   // AC-3 S/PDIF passthrough state (producer encodes into spdif_ring_; RT
   // PassthroughIOProc reads bursts lock-free and paces semaphore_).
@@ -282,11 +296,12 @@ class CoreAudioDriver : public AudioDriver {
   uint32_t passthrough_sample_accum_ = 0;
   std::atomic<uint32_t> pending_guest_frames_{0};
 
-  // Render-thread-only scratch buffers (pre-allocated in Initialize, never
-  // resized while the AudioUnit is running).
+  // Render-thread-only scratch buffers and DSP state (pre-allocated in
+  // Initialize, never resized while the AudioUnit is running).
   std::array<float, kFrameSamplesMax> popped_frame_{};
   std::array<float, kFrameSamplesMax> current_frame_{};
   uint32_t current_frame_pos_ = 0;
+  DialogueEnhancer rt_dialogue_enhancer_;
 
   // CoreAudio HAL & AudioUnit state (owned by reconfig_queue_).
   dispatch_queue_t reconfig_queue_ = nullptr;

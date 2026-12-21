@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -24,6 +25,7 @@
 #include "xenia/apu/coreaudio/ac3_spdif_encoder.h"
 #include "xenia/apu/coreaudio/coreaudio_audio_driver.h"
 #include "xenia/apu/coreaudio/coreaudio_speaker_test.h"
+#include "xenia/apu/coreaudio/dialogue_enhancer.h"
 #include "xenia/base/byte_order.h"
 #include "xenia/base/threading.h"
 
@@ -590,6 +592,210 @@ TEST_CASE("CoreAudioSpeakerTest aligns AC-3 pre-roll and trail to 6-frame bursts
   REQUIRE(ac3_trail >= kBatch * 2u);
   REQUIRE(ac3_trail % kBatch == 0);
   REQUIRE(CoreAudioSpeakerTest::TrailingSilentGuestFrames(false) == 4u);
+}
+
+TEST_CASE("ParseDialogueEnhanceLevel parses valid and fallback values",
+          "[coreaudio]") {
+  REQUIRE(ParseDialogueEnhanceLevel("off") == DialogueEnhanceLevel::kOff);
+  REQUIRE(ParseDialogueEnhanceLevel("OFF") == DialogueEnhanceLevel::kOff);
+  REQUIRE(ParseDialogueEnhanceLevel(" low ") == DialogueEnhanceLevel::kLow);
+  REQUIRE(ParseDialogueEnhanceLevel("Medium") == DialogueEnhanceLevel::kMedium);
+  REQUIRE(ParseDialogueEnhanceLevel("med") == DialogueEnhanceLevel::kMedium);
+  REQUIRE(ParseDialogueEnhanceLevel("HIGH") == DialogueEnhanceLevel::kHigh);
+  REQUIRE(ParseDialogueEnhanceLevel("1") == DialogueEnhanceLevel::kLow);
+  REQUIRE(ParseDialogueEnhanceLevel("2") == DialogueEnhanceLevel::kMedium);
+  REQUIRE(ParseDialogueEnhanceLevel("3") == DialogueEnhanceLevel::kHigh);
+  REQUIRE(ParseDialogueEnhanceLevel("") == DialogueEnhanceLevel::kOff);
+  REQUIRE(ParseDialogueEnhanceLevel("bogus") == DialogueEnhanceLevel::kOff);
+
+  REQUIRE(std::string(DialogueEnhanceLevelToString(
+              DialogueEnhanceLevel::kOff)) == "off");
+  REQUIRE(std::string(DialogueEnhanceLevelToString(
+              DialogueEnhanceLevel::kLow)) == "low");
+  REQUIRE(std::string(DialogueEnhanceLevelToString(
+              DialogueEnhanceLevel::kMedium)) == "medium");
+  REQUIRE(std::string(DialogueEnhanceLevelToString(
+              DialogueEnhanceLevel::kHigh)) == "high");
+}
+
+TEST_CASE("DialogueEnhancer boosts centre with presence EQ and soft limiting",
+          "[coreaudio]") {
+  constexpr double kTwoPi = 6.28318530717958647692;
+  constexpr uint32_t kRate = 48000;
+  constexpr size_t kSamples = 1024;
+
+  auto measure_rms = [](DialogueEnhanceLevel level, double freq_hz,
+                        float amplitude) {
+    DialogueEnhancer enhancer(kRate);
+    double sum_sq = 0.0;
+    // Skip first 128 samples so the biquad settles to steady state.
+    constexpr size_t kWarmup = 128;
+    for (size_t i = 0; i < kSamples; ++i) {
+      const float x =
+          amplitude * static_cast<float>(std::sin(kTwoPi * freq_hz * i / kRate));
+      const float y = enhancer.ProcessCentreSample(x, level);
+      REQUIRE(std::isfinite(y));
+      REQUIRE(std::fabs(y) <= 1.0f);
+      if (i >= kWarmup) {
+        sum_sq += double(y) * double(y);
+      }
+    }
+    return std::sqrt(sum_sq / double(kSamples - kWarmup));
+  };
+
+  SECTION("Off is bit-exact pass-through") {
+    DialogueEnhancer enhancer(kRate);
+    for (float s : {-0.99f, -0.5f, 0.0f, 0.25f, 0.99f}) {
+      REQUIRE(enhancer.ProcessCentreSample(s, DialogueEnhanceLevel::kOff) == s);
+    }
+  }
+
+  SECTION("Low, Medium, High produce monotonically stronger centre gain") {
+    const double rms_off = measure_rms(DialogueEnhanceLevel::kOff, 400.0, 0.05f);
+    const double rms_low = measure_rms(DialogueEnhanceLevel::kLow, 400.0, 0.05f);
+    const double rms_med =
+        measure_rms(DialogueEnhanceLevel::kMedium, 400.0, 0.05f);
+    const double rms_high =
+        measure_rms(DialogueEnhanceLevel::kHigh, 400.0, 0.05f);
+
+    REQUIRE(rms_low > rms_off * 1.30);
+    REQUIRE(rms_med > rms_low * 1.30);
+    REQUIRE(rms_high > rms_med * 1.30);
+  }
+
+  SECTION("2.4 kHz vocal presence band gets extra boost over 120 Hz bass") {
+    const double bass_ratio =
+        measure_rms(DialogueEnhanceLevel::kMedium, 120.0, 0.05f) /
+        measure_rms(DialogueEnhanceLevel::kOff, 120.0, 0.05f);
+    const double vocal_ratio =
+        measure_rms(DialogueEnhanceLevel::kMedium, 2400.0, 0.05f) /
+        measure_rms(DialogueEnhanceLevel::kOff, 2400.0, 0.05f);
+    // Medium: +6 dB (~2.0x) broadband, plus +3 dB (~1.41x) at 2.4 kHz (~2.82x).
+    REQUIRE(bass_ratio == Approx(2.0).margin(0.15));
+    REQUIRE(vocal_ratio > bass_ratio * 1.30);
+    REQUIRE(vocal_ratio == Approx(2.82).margin(0.20));
+  }
+
+  SECTION("SoftLimit is transparent below knee and bounded above knee") {
+    REQUIRE(DialogueEnhancer::SoftLimit(0.0f) == 0.0f);
+    REQUIRE(DialogueEnhancer::SoftLimit(0.5f) == 0.5f);
+    REQUIRE(DialogueEnhancer::SoftLimit(-0.85f) == -0.85f);
+    const float warm = DialogueEnhancer::SoftLimit(1.0f);
+    REQUIRE(warm > 0.85f);
+    REQUIRE(warm < 1.0f);
+    const float hot = DialogueEnhancer::SoftLimit(3.5f);
+    REQUIRE(hot > 0.85f);
+    REQUIRE(hot <= 1.0f);
+    const float neg_hot = DialogueEnhancer::SoftLimit(-4.0f);
+    REQUIRE(neg_hot < -0.85f);
+    REQUIRE(neg_hot >= -1.0f);
+    REQUIRE(DialogueEnhancer::SoftLimit(std::numeric_limits<float>::quiet_NaN()) ==
+            0.0f);
+    REQUIRE(DialogueEnhancer::SoftLimit(std::numeric_limits<float>::infinity()) ==
+            0.0f);
+  }
+
+  SECTION("ProcessInterleaved6 leaves non-centre channels untouched") {
+    constexpr size_t kFrames = 256;
+    std::vector<float> buf(kFrames * 6, 0.0f);
+    for (size_t i = 0; i < kFrames; ++i) {
+      buf[i * 6 + 0] = 0.11f;
+      buf[i * 6 + 1] = -0.22f;
+      buf[i * 6 + 2] =
+          0.1f * static_cast<float>(std::sin(kTwoPi * 2400.0 * i / kRate));
+      buf[i * 6 + 3] = 0.33f;
+      buf[i * 6 + 4] = -0.44f;
+      buf[i * 6 + 5] = 0.55f;
+    }
+    const std::vector<float> orig = buf;
+
+    DialogueEnhancer enhancer(kRate);
+    enhancer.ProcessInterleaved6(buf.data(), kFrames,
+                                 DialogueEnhanceLevel::kHigh);
+    double orig_c_sq = 0.0;
+    double out_c_sq = 0.0;
+    for (size_t i = 0; i < kFrames; ++i) {
+      REQUIRE(buf[i * 6 + 0] == orig[i * 6 + 0]);
+      REQUIRE(buf[i * 6 + 1] == orig[i * 6 + 1]);
+      REQUIRE(buf[i * 6 + 3] == orig[i * 6 + 3]);
+      REQUIRE(buf[i * 6 + 4] == orig[i * 6 + 4]);
+      REQUIRE(buf[i * 6 + 5] == orig[i * 6 + 5]);
+      REQUIRE(std::fabs(buf[i * 6 + 2]) <= 1.0f);
+      orig_c_sq += double(orig[i * 6 + 2]) * double(orig[i * 6 + 2]);
+      out_c_sq += double(buf[i * 6 + 2]) * double(buf[i * 6 + 2]);
+    }
+    REQUIRE(std::sqrt(out_c_sq) > std::sqrt(orig_c_sq) * 3.0);
+  }
+
+  SECTION("Stereo downmix boosts centre dialogue and soft-limits hot mixes") {
+    constexpr size_t kFrames = 256;
+    std::array<float, kFrames * 6> guest_be{};
+    for (size_t i = 0; i < kFrames; ++i) {
+      const float tone =
+          0.1f * static_cast<float>(std::sin(kTwoPi * 2400.0 * i / kRate));
+      guest_be[2 * kFrames + i] = xe::byte_swap(tone);
+    }
+
+    std::array<float, kFrames * 2> stereo_off{};
+    std::array<float, kFrames * 2> stereo_med{};
+    DialogueEnhancer enhancer(kRate);
+    enhancer.Downmix6BEToInterleaved2LE(stereo_off.data(), guest_be.data(),
+                                        kFrames, DialogueEnhanceLevel::kOff);
+    enhancer.Downmix6BEToInterleaved2LE(stereo_med.data(), guest_be.data(),
+                                        kFrames, DialogueEnhanceLevel::kMedium);
+
+    double off_sq = 0.0;
+    double med_sq = 0.0;
+    for (size_t i = 0; i < kFrames; ++i) {
+      // Centre-only input should stay symmetric between L and R.
+      REQUIRE(stereo_med[i * 2] == Approx(stereo_med[i * 2 + 1]).margin(1e-6f));
+      off_sq += double(stereo_off[i * 2]) * double(stereo_off[i * 2]);
+      med_sq += double(stereo_med[i * 2]) * double(stereo_med[i * 2]);
+    }
+    REQUIRE(std::sqrt(med_sq) > std::sqrt(off_sq) * 2.2);
+
+    // Hot full-scale mix across all channels + High dialogue enhance must stay
+    // strictly within [-1.0, 1.0].
+    for (size_t ch = 0; ch < 6; ++ch) {
+      for (size_t i = 0; i < kFrames; ++i) {
+        guest_be[ch * kFrames + i] = xe::byte_swap(0.95f);
+      }
+    }
+    std::array<float, kFrames * 2> stereo_hot{};
+    enhancer.Downmix6BEToInterleaved2LE(stereo_hot.data(), guest_be.data(),
+                                        kFrames, DialogueEnhanceLevel::kHigh);
+    for (float s : stereo_hot) {
+      REQUIRE(std::isfinite(s));
+      REQUIRE(std::fabs(s) <= 1.0f);
+    }
+  }
+
+  SECTION("Ac3SpdifEncoder accepts DialogueEnhancer without error") {
+    Ac3SpdifEncoder encoder;
+    REQUIRE(encoder.Initialize());
+    DialogueEnhancer enhancer(Ac3SpdifEncoder::kSampleRate);
+    std::array<float, Ac3SpdifEncoder::kGuestFrameSamples * 6> guest_be{};
+    for (size_t i = 0; i < Ac3SpdifEncoder::kGuestFrameSamples; ++i) {
+      const float tone =
+          0.25f * static_cast<float>(std::sin(
+                      kTwoPi * 2400.0 * i / Ac3SpdifEncoder::kSampleRate));
+      guest_be[2 * Ac3SpdifEncoder::kGuestFrameSamples + i] =
+          xe::byte_swap(tone);
+    }
+    std::array<uint8_t, Ac3SpdifEncoder::kSpdifBurstBytes> burst{};
+    bool produced = false;
+    for (uint32_t f = 0; f < Ac3SpdifEncoder::kGuestFramesPerBurst; ++f) {
+      produced = encoder.PushGuestFrameBE(guest_be.data(), 1.0f, false, &burst,
+                                          &enhancer,
+                                          DialogueEnhanceLevel::kHigh);
+    }
+    REQUIRE(produced);
+    // IEC 61937-3 AC-3 sync header Pa=0xF872, Pb=0x4E1F (LE16).
+    REQUIRE(burst[0] == 0x72);
+    REQUIRE(burst[1] == 0xF8);
+    REQUIRE(burst[2] == 0x1F);
+    REQUIRE(burst[3] == 0x4E);
+  }
 }
 
 }  // namespace
