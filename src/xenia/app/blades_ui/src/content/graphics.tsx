@@ -40,7 +40,8 @@ const UPSCALER_LABELS: Record<string, Option> = {
   bilinear: { value: "bilinear", get label() { return t("graphics.bilinear"); }, get short() { return t("graphics.bilinear"); } },
   cas: { value: "cas", label: "AMD CAS", short: "CAS" },
   fsr: { value: "fsr", label: "AMD FSR 1.0", short: "FSR" },
-  metalfx: { value: "metalfx", label: "Apple MetalFX", short: "MetalFX", recommended: true }
+  metalfx: { value: "metalfx", get label() { return t("graphics.metalfxSpatial"); }, short: "MetalFX", recommended: true },
+  metalfx_temporal: { value: "metalfx_temporal", get label() { return t("graphics.metalfxTemporal"); }, get short() { return t("graphics.metalfxTemporalShort"); } }
 };
 
 const WINDOW_SIZING: Option[] = [
@@ -66,7 +67,9 @@ const ASPECT_RATIO: Option[] = [
 export function graphics(state: NativeState): BladeDef {
   const upscalerValue = String(state.cvars.postprocess_scaling_and_sharpening?.value ?? "");
   const upscaler =
-    upscalerValue === "" || (upscalerValue === "metalfx" && !state.upscalers.includes("metalfx"))
+    upscalerValue === "" ||
+    ((upscalerValue === "metalfx" || upscalerValue === "metalfx_temporal") &&
+      !state.upscalers.includes(upscalerValue))
       ? "bilinear"
       : upscalerValue;
   const antialiasingValue = String(state.cvars.postprocess_antialiasing?.value ?? "");
@@ -221,6 +224,33 @@ export function graphics(state: NativeState): BladeDef {
             options={upscalers}
             current={upscaler}
           />
+          {upscaler === "metalfx" || upscaler === "metalfx_temporal" ? (
+            <>
+              <p className="pref-group">{t("graphics.metalfxSharpnessHint")}</p>
+              <Slider
+                name="postprocess_metalfx_sharpness"
+                title={t("graphics.metalfxSharpness")}
+                min={0}
+                max={1}
+                step={0.05}
+              />
+            </>
+          ) : null}
+          {upscaler === "metalfx_temporal" ? (
+            <>
+              <Check
+                name="metal_temporal_jitter"
+                label={t("graphics.metalfxTemporalJitter")}
+              />
+              <Aside>{t("graphics.metalfxTemporalJitterNote")}</Aside>
+            </>
+          ) : null}
+          {upscaler === "metalfx" || upscaler === "metalfx_temporal" || upscaler === "bilinear" ? (
+            <Check
+              name="metal_lanczos_downscale"
+              label={t("graphics.lanczosDownscale")}
+            />
+          ) : null}
           {upscaler === "fsr" ? (
             <>
               <p className="pref-group">{t("graphics.fsrSharpnessHint")}</p>
