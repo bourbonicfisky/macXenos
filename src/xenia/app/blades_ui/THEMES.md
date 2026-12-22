@@ -33,6 +33,7 @@ A `.macxenostheme` file is a single JSON object. Only the keys listed below are 
 | `name` | `string` | Yes | Display name: 1–32 letters, digits, spaces, dots, hyphens, or underscores (`^[\p{L}\p{N} _.-]{1,32}$`). Keep stable across updates. |
 | `release` | `string` | Recommended | Theme version in `X.Y.Z` semver (e.g. `"1.0.0"`). Defaults to `"1.0.0"` if omitted. Bump for every update. |
 | `minAppVersion` | `string` | Recommended | Minimum macXenos version required, `X.Y` or `X.Y.Z` (e.g. `"1.4"`). Older macXenos builds reject incompatible packs and skip incompatible catalog updates. |
+| `notes` | `string` | No | Short plain-text release note (up to 600 characters, about a paragraph) describing what changed in this release. Shown to players in update prompts when also included in `index.json`. |
 | `layout` | `"tiles" \| "blades"` | Yes | `"tiles"` uses the icon strip + floating menu over the scene; `"blades"` overlays the scene behind the classic Blades tabs. |
 | `experimental` | `boolean` | No | Leave omitted or `false` for third-party and free themes. Set `true` only for official Patreon Experimental–only packs. Non-Experimental builds refuse packs with `experimental: true`. |
 | `menu` | `object` | No | Optional presentation tokens controlling how emulator-provided menu data renders (see below). |
@@ -177,8 +178,9 @@ Hosted catalogs at `https://macxenos.com/themes/index.json` use version `1` with
     {
       "name": "Comet Cat",
       "file": "comet-cat.macxenostheme",
-      "release": "1.0.8",
+      "release": "1.0.10",
       "minAppVersion": "1.4",
+      "notes": "Recorded night crickets with ½×, 1×, and 2× density mixes.",
       "preview": "comet-cat-night.jpg"
     }
   ]

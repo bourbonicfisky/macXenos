@@ -84,6 +84,11 @@ test("validatePack accepts valid pack and rejects unknown keys, bad minAppVersio
   })));
   assert.equal(badWing.ok, false);
 
+  const goodNotes = validatePack(JSON.stringify(basePack({ notes: "Improved night sky contrast." })));
+  assert.equal(goodNotes.ok, true, goodNotes.errors.join("; "));
+  const longNotes = validatePack(JSON.stringify(basePack({ notes: "x".repeat(601) })));
+  assert.equal(longNotes.ok, false);
+
   const huge = "data:image/webp;base64," + makeVP8X(4000, 3001, false).toString("base64");
   assert.ok(4000 * 3001 > MAX_PIXELS);
   const overflow = validatePack(JSON.stringify(basePack({

@@ -108,8 +108,14 @@ const tests = {
       await new Promise(r=>setTimeout(r,950));
       expect(await page.eval(covered), "ridge coverage at theme picker zoom");
       await page.open(base);
+      await new Promise(resolve => setTimeout(resolve, 250));
+      expect(await page.eval("document.documentElement.dataset.intro === 'reveal'"), "repeat launch pulls back immediately without the 4s pause");
+      await new Promise(resolve => setTimeout(resolve, 1650));
+      expect(await page.eval("!document.documentElement.dataset.intro && getComputedStyle(document.querySelector('.tile-nav')).opacity === '1'"), "repeat launch reveal completes");
+      await page.eval("localStorage.removeItem('macxenos-theme-intro-seen')");
+      await page.open(base);
       await new Promise(resolve => setTimeout(resolve, 2950));
-      expect(await page.eval("document.documentElement.dataset.intro === 'watch'"), "waiting for four seconds");
+      expect(await page.eval("document.documentElement.dataset.intro === 'watch'"), "first launch waits four seconds");
       await new Promise(resolve => setTimeout(resolve, 2500));
       expect(await page.eval("!document.documentElement.dataset.intro && getComputedStyle(document.querySelector('.tile-nav')).opacity === '1'"), "automatic reveal");
     } finally {
@@ -285,7 +291,7 @@ const tests = {
       window.fetch = async url => {
         calls.push(url.split('/').pop());
         if (url.endsWith('/index.json')) return Response.json({version:1,themes:[
-          {name:"Comet Cat",file:"comet-cat.macxenostheme",release:"1.1.0",minAppVersion:"1.4"},
+          {name:"Comet Cat",file:"comet-cat.macxenostheme",release:"1.1.0",minAppVersion:"1.4",notes:"New night ambience and sharper stars."},
           {name:"Test Sky",file:"test.macxenostheme",release:"1.10.0",minAppVersion:"1.4"},
           {name:"Other",file:"other.macxenostheme",release:"9.0.0"},
           {name:"Uninstalled",file:"unused.macxenostheme",release:"unknown"}
@@ -297,7 +303,7 @@ const tests = {
     await new Promise(resolve => setTimeout(resolve, 180));
     expect(await page.eval("calls.join() === 'index.json'"), "one check, no package downloads");
     const prompt = "document.querySelector('#theme-update[open]')";
-    expect(await page.eval(prompt + "?.textContent.includes('New theme update detected for Comet Cat') && " + prompt + ".textContent.includes('v1.1.0') && document.querySelector('.theme-update-count')?.textContent.includes('(2)')"), "version prompt and persistent count");
+    expect(await page.eval(prompt + "?.textContent.includes('New theme update detected for Comet Cat') && " + prompt + ".textContent.includes('v1.1.0') && " + prompt + ".textContent.includes('New night ambience and sharper stars.') && document.querySelector('.theme-update-count')?.textContent.includes('(2)')"), "version prompt, release notes, and persistent count");
     await page.key("Escape");
     expect(await page.eval(prompt + "?.textContent.includes('Test Sky') && calls.join() === 'index.json'"), "later advances without downloading");
     const offers = "[...document.querySelectorAll('#system button')].filter(b=>b.textContent.includes('Update theme ·'))";

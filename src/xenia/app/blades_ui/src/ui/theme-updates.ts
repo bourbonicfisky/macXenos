@@ -13,6 +13,7 @@ export type Entry = {
   name: string;
   release: string;
   minAppVersion?: string;
+  notes?: string;
   experimental?: boolean;
   preview?: string;
 };
@@ -78,8 +79,10 @@ export function parseEntries(entries: unknown): Entry[] {
     names.add(e.name);
     const preview = typeof e.preview === "string" && previewName.test(e.preview) ? e.preview : undefined;
     const minAppVersion = appVersionOf(e.minAppVersion);
+    if (e.notes !== undefined && (typeof e.notes !== "string" || e.notes.length > 600)) throw Error("Entry");
+    const notes = typeof e.notes === "string" && e.notes.trim() ? e.notes.trim() : undefined;
     const experimental = e.experimental === true ? true : undefined;
-    return { name: e.name, file: e.file, release: releaseOf(e.release), minAppVersion, experimental, preview };
+    return { name: e.name, file: e.file, release: releaseOf(e.release), minAppVersion, notes, experimental, preview };
   });
 }
 

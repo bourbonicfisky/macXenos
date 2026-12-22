@@ -250,9 +250,10 @@ Choose System → Theme → ↓ Comet Cat to download the free demo. After
 installation, choose Comet Cat in the theme list. Every layout has the same
 picker at System → Theme. Blades is always first. Move between installed
 previews with Left and Right and apply with A or Return. Choosing Blades
-restores the standard dashboard without removing any downloads. The first scene is Night. A four-second
-intro pulls back to reveal the categories. Press a key, tap a controller
-button or click to skip. Still and Reduced Motion skip it automatically.
+restores the standard dashboard without removing any downloads. The first scene is Night. On first entry, a four-second
+intro holds the close-up before pulling back to reveal the categories; subsequent
+launches pull back and fade the UI in immediately without the pause. Press a key,
+tap a controller button or click to skip. Still and Reduced Motion skip it automatically.
 
 Use Left and Right to choose a category, then A, Enter or Down to open its
 list. A opens the selected setting or runs its action. B goes back one level.
