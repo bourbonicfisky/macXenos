@@ -36,6 +36,7 @@ export type ThemePack = {
   version: 1;
   release: string;
   minAppVersion?: string;
+  notes?: string;
   experimental?: boolean;
   name: string;
   layout: "tiles" | "blades";
@@ -51,7 +52,7 @@ const prefix = "macxenos-art-";
 const packs = new Map<string, ThemePack>();
 
 const packKeys = new Set([
-  "version", "release", "minAppVersion", "experimental", "name", "layout",
+  "version", "release", "minAppVersion", "notes", "experimental", "name", "layout",
   "menu", "vignette", "character", "ambience", "dayAmbience", "layers", "day"
 ]);
 const menuKeys = new Set(Object.keys(menuStyles));
@@ -130,6 +131,7 @@ export function parsePack(text: string): ThemePack {
       !pack.layers.length || pack.layers.length > 16) throw Error("Header");
   pack.release = releaseOf(pack.release);
   pack.minAppVersion = appVersionOf(pack.minAppVersion);
+  if (pack.notes !== undefined && (typeof pack.notes !== "string" || pack.notes.length > 600)) throw Error("Notes");
   if (pack.menu !== undefined) {
     if (!pack.menu || typeof pack.menu !== "object" || Array.isArray(pack.menu)) throw Error("Menu");
     checkKeys(pack.menu, menuKeys, "Menu");

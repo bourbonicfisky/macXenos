@@ -77,10 +77,13 @@ export function ThemeBrowser() {
     <div className="grid gap-1">
       {pack && <span>{pack.name} · v{pack.release}</span>}
       {updates.filter(isUpdate).map(entry =>
-        <PaneAction key={entry.name} disabled={busy || !online}
-          onSelect={() => run(() => updateTheme(entry))}>
-          <ThemeThumbnail name={entry.name} />{t("themes.update")} · {entry.name} v{packFor("pack:" + entry.name)?.release} → v{entry.release}
-        </PaneAction>)}
+        <div key={entry.name} className="grid gap-0.5">
+          <PaneAction disabled={busy || !online}
+            onSelect={() => run(() => updateTheme(entry))}>
+            <ThemeThumbnail name={entry.name} />{t("themes.update")} · {entry.name} v{packFor("pack:" + entry.name)?.release} → v{entry.release}
+          </PaneAction>
+          {entry.notes && <small className="break-words opacity-80">{entry.notes}</small>}
+        </div>)}
       {pack?.layout === "tiles" &&
         <button className="pref-option rounded-row justify-self-start px-3 py-1" type="button"
           role="switch" aria-checked={panel.enabled} onClick={panel.toggle}>

@@ -29,7 +29,7 @@ const MENU_STYLES = {
 };
 
 const PACK_KEYS = new Set([
-  "version", "release", "minAppVersion", "experimental", "name", "layout",
+  "version", "release", "minAppVersion", "notes", "experimental", "name", "layout",
   "menu", "vignette", "character", "ambience", "dayAmbience", "layers", "day"
 ]);
 const MENU_KEYS = new Set(Object.keys(MENU_STYLES));
@@ -40,7 +40,7 @@ const LAYER_KEYS = new Set([
   "meteor", "box", "pivot", "seconds", "frames"
 ]);
 const ENTRY_KEYS = new Set([
-  "name", "file", "release", "minAppVersion", "experimental", "preview"
+  "name", "file", "release", "minAppVersion", "notes", "experimental", "preview"
 ]);
 
 const NAME_RE = /^[\p{L}\p{N} _.-]{1,32}$/u;
@@ -194,6 +194,9 @@ export function validatePack(text, { appVersion } = {}) {
   }
   if (pack.experimental !== undefined && typeof pack.experimental !== "boolean") {
     errors.push("experimental must be a boolean");
+  }
+  if (pack.notes !== undefined && (typeof pack.notes !== "string" || pack.notes.length > 600)) {
+    errors.push("notes must be a plain-text string up to 600 characters");
   }
   if (pack.name === DEMO_NAME && pack.experimental === true) {
     errors.push(`${DEMO_NAME} is the free demo and must not set experimental: true`);
@@ -429,6 +432,9 @@ export function validateCatalog(indexPath, { appVersion } = {}) {
     }
     if (entry.experimental !== undefined && typeof entry.experimental !== "boolean") {
       errors.push(`${loc}.experimental must be a boolean`);
+    }
+    if (entry.notes !== undefined && (typeof entry.notes !== "string" || entry.notes.length > 600)) {
+      errors.push(`${loc}.notes must be a plain-text string up to 600 characters`);
     }
     if (entry.name === DEMO_NAME && (entry.file !== DEMO_FILE || entry.experimental === true)) {
       errors.push(`${loc}: ${DEMO_NAME} must use file "${DEMO_FILE}" and must not be experimental`);

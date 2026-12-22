@@ -50,10 +50,11 @@ function Prompt({ entry }: { entry: Entry }) {
   }
 
   return <dialog ref={dialog} id="theme-update" aria-modal="true" aria-labelledby="theme-update-title"
-    aria-describedby="theme-release" className="offer m-auto w-full max-w-[32em] rounded-[14px] p-[1.5em] backdrop:bg-black/55"
+    aria-describedby={entry.notes ? "theme-release theme-notes" : "theme-release"} className="offer m-auto w-full max-w-[32em] rounded-[14px] p-[1.5em] backdrop:bg-black/55"
     onCancel={event => { event.preventDefault(); if (!busy) deferUpdate(entry); }}>
     <h2 id="theme-update-title" className="offer-title m-0 break-words">{t("themes.detected", {name: entry.name})}</h2>
     <p id="theme-release" className="my-[0.8em]">v{current?.release} → <strong>v{entry.release}</strong></p>
+    {entry.notes && <p id="theme-notes" className="offer-note my-[0.6em] break-words">{entry.notes}</p>}
     {failed && <p role="alert">{t("themes.error")}</p>}
     <div className="flex flex-wrap gap-[0.75em]">
       {[busy ? t("themes.loading") : t("soundOffer.download"), t("themes.later")].map((label, i) =>
