@@ -431,7 +431,9 @@
 .subblade-tile[data-focused="true"] {
   z-index: 1;
   border-color: var(--hl-rim);
-  box-shadow: 0 0 0 2px var(--hl-ring), 0 4px 12px rgba(0, 0, 0, 0.4);
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--hl-ring), 0 4px 12px rgba(0, 0, 0, 0.45);
   transform: scale(1.08);
 }
 

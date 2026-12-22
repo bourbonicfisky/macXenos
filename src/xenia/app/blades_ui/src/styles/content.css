@@ -78,8 +78,10 @@
        leaves them room without moving anything. */
     --pane-gutter: 16px;
     margin-inline: calc(-1 * var(--pane-gutter));
+    margin-top: -6px;
     margin-bottom: calc(-1 * var(--pane-gutter));
     padding-inline: var(--pane-gutter);
+    padding-top: 6px;
     padding-bottom: var(--pane-gutter);
   }
 }
@@ -279,11 +281,43 @@
 
 /* The control the cursor is on in a pane. A controller drives the page with
    key events the browser doesn't count as the keyboard, so :focus-visible
-   never shows for it; every focused control in a pane shows the highlight's
-   rim instead. */
+   never shows for it; every focused control in a pane shows a clear highlight
+   rim and lifted surface instead. */
 .menu-detail :is(button, a, input, [role="slider"]):focus {
-  outline: 2px solid var(--focus);
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
+}
+
+.menu-detail .pane-button:focus {
+  filter: brightness(1.1);
+  box-shadow: 0 0 0 1px var(--hl-ring), 0 0 12px color-mix(in srgb, var(--focus) 45%, transparent), 0 2px 0 var(--hl-drop);
+}
+
+.menu-detail .pane-button--quiet:focus {
+  background:
+    linear-gradient(180deg, var(--hl-gloss) 0%, transparent 52%),
+    linear-gradient(180deg, var(--hl-a) 0%, var(--hl-b) 100%);
+  box-shadow: 0 0 0 1px var(--hl-ring), 0 0 12px color-mix(in srgb, var(--focus) 45%, transparent), 0 2px 0 var(--hl-drop);
+  font-weight: 600;
+  filter: none;
+}
+
+.menu-detail .pane-button--quiet[aria-disabled]:focus {
+  background: var(--hl-c);
+  box-shadow: none;
+  font-weight: inherit;
+}
+
+.menu-detail .pref-option:focus {
+  background: var(--hl-b);
+  box-shadow: 0 0 0 1px var(--hl-ring), 0 0 12px color-mix(in srgb, var(--focus) 45%, transparent);
+}
+
+.menu-detail .pref-option[aria-checked="true"]:focus {
+  background:
+    linear-gradient(180deg, var(--hl-gloss) 0%, transparent 52%),
+    linear-gradient(180deg, var(--hl-a) 0%, var(--hl-b) 100%);
+  box-shadow: 0 0 0 1px var(--hl-ring), 0 0 14px color-mix(in srgb, var(--focus) 55%, transparent), 0 2px 0 var(--hl-drop);
 }
 
 .menu-detail .pref-dropdown:focus {
@@ -703,6 +737,8 @@
 
 .pref-text:focus {
   background: var(--hl-c);
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
   box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.25), 0 0 0 2px var(--hl-rim);
 }
 
