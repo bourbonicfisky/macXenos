@@ -84,7 +84,7 @@ export function soundRate(name: SoundName): number {
   return RATE[name] ?? 1;
 }
 
-const GAIN: Record<VolumePref, number> = {
+export const GAIN: Record<VolumePref, number> = {
   normal: 1,
   soft: 0.55,
   softer: 0.3,

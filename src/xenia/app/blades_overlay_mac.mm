@@ -9,6 +9,7 @@
 
 #include "xenia/app/blades_overlay_mac.h"
 #include "xenia/app/dashboard_sounds_mac.h"
+#include "xenia/app/theme_files_mac.h"
 
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
@@ -19,6 +20,7 @@
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/kernel/nui/kinect_view.h"
+#include "xenia/ui/updater_mac.h"
 
 namespace {
 
@@ -322,9 +324,20 @@ NSString* MimeTypeFor(NSString* extension) {
   }
   decisionHandler(WKNavigationActionPolicyAllow);
 }
+- (void)checkInstalledThemes:(NSNotification*)notification {
+  if (!loaded || !xe::ui::IsMacUpdaterAvailable()) return;
+  NSString* token = [NSUserDefaults.standardUserDefaults stringForKey:XeMacUpdateCheck];
+  NSUUID* check = token ? [[NSUUID alloc] initWithUUIDString:token] : nil;
+  if (!check) return;
+  NSString* script = [NSString stringWithFormat:
+      @"window.dispatchEvent(new CustomEvent('xenia-update-check',{detail:'%@'}))",
+      check.UUIDString];
+  [web_view evaluateJavaScript:script completionHandler:nil];
+}
 - (void)webView:(WKWebView*)webView
     didFinishNavigation:(WKNavigation*)navigation {
   XELOGI("Blades: Preferences page loaded");
+  [self checkInstalledThemes:nil];
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView*)webView {
   XELOGE("Blades: the Preferences page's web process ended; reloading");
@@ -406,6 +419,11 @@ BladesOverlay::BladesOverlay(void* container_view, void* game_view,
                                      stringWithUTF8String:
                                          xe::path_to_utf8(data_root).c_str()]]
                    forURLScheme:kScheme];
+    XeniaThemeFiles* themes = [[XeniaThemeFiles alloc] initWithStorageRoot:
+        [NSString stringWithUTF8String:xe::path_to_utf8(data_root).c_str()]];
+    [config.userContentController addScriptMessageHandlerWithReply:themes
+                                                     contentWorld:WKContentWorld.pageWorld
+                                                             name:@"themeFiles"];
     [config.userContentController addScriptMessageHandler:host name:@"xenia"];
     [config.userContentController addScriptMessageHandler:host name:@"xeniaLog"];
     // Uncaught errors and console.error reach the emulator log (xeniaLog).
@@ -442,6 +460,10 @@ BladesOverlay::BladesOverlay(void* container_view, void* game_view,
                positioned:NSWindowAbove
                relativeTo:host->game_view];
     host->web_view = web_view;
+    [NSNotificationCenter.defaultCenter addObserver:host
+                                           selector:@selector(checkInstalledThemes:)
+                                               name:XeMacUpdateCheck
+                                             object:nil];
     host->sound_root = [NSString
         stringWithUTF8String:xe::path_to_utf8(sound_root).c_str()];
 
@@ -453,6 +475,9 @@ BladesOverlay::~BladesOverlay() {
   @autoreleasepool {
     XeniaBladesHost* host = (__bridge_transfer XeniaBladesHost*)impl_;
     impl_ = nullptr;
+    [NSNotificationCenter.defaultCenter removeObserver:host
+                                                  name:XeMacUpdateCheck
+                                                object:nil];
     [host->timer invalidate];
     host->timer = nil;
     [host->web_view.configuration.userContentController
@@ -502,6 +527,10 @@ void BladesOverlay::Hide() {
   XeniaBladesHost* host = (__bridge XeniaBladesHost*)impl_;
   [host->timer invalidate];
   host->timer = nil;
+  // A hidden WKWebView can keep its document active behind a running game.
+  // Stop any theme audio even when WebKit emits no visibilitychange.
+  [host->web_view evaluateJavaScript:@"window.dispatchEvent(new Event('xenia-hidden'))"
+                   completionHandler:nil];
   host->web_view.hidden = YES;
   [host->web_view.window makeFirstResponder:host->game_view];
   visible_ = false;

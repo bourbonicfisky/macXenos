@@ -12,7 +12,7 @@
         try {
           var s = localStorage.getItem("macxenos-theme");
           var d = window.matchMedia("(prefers-color-scheme: dark)").matches;
-          r.dataset.theme = s === "dark" || s === "light" ? s : d ? "dark" : "light";
+          r.dataset.theme = s?.startsWith("day:") ? "light" : s?.startsWith("pack:") ? "dark" : s === "dark" || s === "light" ? s : d ? "dark" : "light";
           var cv = localStorage.getItem("macxenos-color-vision");
           r.dataset.colorVision = cv === "red-green" || cv === "blue-yellow" ? cv : "off";
           var m = localStorage.getItem("macxenos-motion");

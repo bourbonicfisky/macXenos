@@ -1,3 +1,5 @@
+import { useThemeUpdates } from "../ui/theme-updates";
+import { ThemeBrowser } from "../ui/theme-browser";
 import type { BladeDef } from "../ui/blade";
 import { Bullets } from "../ui/blade-menu";
 import { send, useNative, type NativeState } from "../native";
@@ -96,6 +98,12 @@ function BackgroundDetail() {
   );
 }
 
+function ThemeValue() {
+  const count = useThemeUpdates().length;
+  return count ? <span className="theme-update-count">↑ {t("themes.update")} ({count})</span>
+    : <PreferenceValue pref="theme" />;
+}
+
 /** The language the dashboard is in now, in its own words. */
 function LanguageValue() {
   const language = useLanguage();
@@ -126,12 +134,12 @@ export function dashboard(state: NativeState): BladeDef {
         id: "theme",
         label: t("pref.theme"),
         glyph: "theme",
-        value: <PreferenceValue pref="theme" />,
+        value: <ThemeValue />,
         heading: t("dashboard.theme.heading"),
         detail: (
           <>
             <p>{t("dashboard.theme.detail")}</p>
-            <PreferenceOptions pref="theme" />
+            <ThemeBrowser />
           </>
         )
       },

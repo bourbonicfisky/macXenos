@@ -126,6 +126,7 @@ class Page {
   /** Loads the page at a hash (#home, #all-games...) from a clean slate. */
   async open(base, hash = "") {
     await this.call("Page.navigate", { url: "about:blank" });
+    await waitFor(() => this.eval("location.href === 'about:blank' && document.readyState === 'complete'"), "the blank page");
     await this.call("Page.navigate", { url: `${base}/${hash}` });
     const rendered = () => this.eval("!!document.querySelector('.deck .blade')");
     try {

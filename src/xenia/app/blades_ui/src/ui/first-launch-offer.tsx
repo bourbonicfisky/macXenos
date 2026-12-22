@@ -1,3 +1,4 @@
+import { ThemeUpdateOffer } from "./theme-update-offer";
 import { useEffect, useRef, useState } from "react";
 import { send, useNative, type DashSounds } from "../native";
 import { downloadDashSounds, packCredit } from "./sound-offer";
@@ -149,7 +150,7 @@ export function FirstLaunchOffer() {
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   });
 
-  if (!open) return null;
+  if (!open) return <ThemeUpdateOffer />;
 
   const heading =
     singleSection === "update"

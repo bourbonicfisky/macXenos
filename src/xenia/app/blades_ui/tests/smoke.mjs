@@ -2,7 +2,7 @@
 // on the mock (src/mock.ts) and drives it with keys, as a keyboard or a pad
 // (gamepad.ts turns buttons into the same keys) would.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withBlades } from "./harness.mjs";
 
@@ -24,7 +24,281 @@ async function downTo(page, label, limit = 30) {
   throw new Error(`no row "${label}"`);
 }
 
+// Serve the separate release files as a mock macXenos catalog. Exercise
+// the same free download button a clean public install sees.
+async function downloadDemo(page, base) {
+  await page.open(base, "#system");
+  await page.eval(`(async () => {
+    await navigator.storage.getDirectory().then(r => r.removeEntry("themes", {recursive:true})).catch(()=>{});
+    localStorage.clear();
+  })()`);
+  await page.open(base, "#system");
+  expect(await page.eval("!document.querySelector('.theme-scene')"), "no bundled demo");
+  await page.eval(`(async () => {
+    [...document.querySelectorAll('#system button')].find(b => b.textContent.includes('↓ Comet Cat')).click();
+  })()`);
+  for (let i=0;i<40 && !(await page.eval("!!document.querySelector('.theme-scene')"));i++)
+    await new Promise(r=>setTimeout(r,100));
+  expect(await page.eval("localStorage.getItem('macxenos-theme') === 'pack:Comet Cat' && !localStorage.getItem('macxenos-art-pack:Comet Cat')"), "downloaded to disk");
+}
+
 const tests = {
+  async "Comet Cat previews load only on a Theme visit, persist offline and respect editions"(page, base) {
+    await page.open(base, "#home");
+    await page.eval("navigator.storage.getDirectory().then(d=>d.removeEntry('themes',{recursive:true})).catch(()=>{});localStorage.clear()");
+    expect(await page.eval("themeRequests.length === 0"), "no browsing on Home");
+    await page.open(base, "#system");
+    const cards = "[...document.querySelectorAll('#system button')].filter(b=>b.textContent.startsWith('↓ '))";
+    expect(await page.eval("themeRequests.join() === 'index.json,comet-cat-night.jpg'"), "catalog and preview only");
+    expect(await page.eval(cards + ".every(b=>b.querySelector('img')?.naturalWidth>0)"), "preview displayed");
+    expect(await page.eval(cards + ".map(b=>b.getAttribute('aria-disabled')).join() === ',true'"), "free demo and locked theme");
+    await page.eval(cards + "[1].click()");
+    expect(await page.eval("themeRequests.length===2"), "locked package not requested");
+    await page.eval("localStorage.setItem('test-no-network','1')");
+    await page.open(base, "#system");
+    expect(await page.eval(cards + ".length===2 && " + cards + ".every(b=>b.getAttribute('aria-disabled')==='true' && b.querySelector('img')?.naturalWidth>0)"), "offline cache and unavailable downloads");
+    await page.eval("localStorage.removeItem('test-no-network');localStorage.setItem('test-supporter','1')");
+    await page.open(base, "#system");
+    expect(await page.eval("themeRequests.join()==='index.json' && " + cards + ".every(b=>!b.hasAttribute('aria-disabled'))"), "supporter access and preview cache hit");
+    await page.eval("window.dispatchEvent(new Event('offline'))");
+    expect(await page.eval(cards + ".every(b=>b.hasAttribute('aria-disabled'))"), "offline locks both downloads");
+    await page.eval("window.dispatchEvent(new Event('online'))");
+    await new Promise(r=>setTimeout(r,250));
+    expect(await page.eval(cards + ".every(b=>!b.hasAttribute('aria-disabled'))"), "reconnect refresh");
+  },
+  async "Comet Cat switches back to Blades and returns from disk offline"(page, base) {
+    await downloadDemo(page, base);
+    await page.eval("localStorage.setItem('test-no-network','1')");
+    await page.open(base, "#system/theme");
+    await page.key("Enter");
+    const picker = "document.querySelector('#system .theme-picker')";
+    expect(await page.eval(picker+".firstElementChild.textContent === 'Blades' && document.activeElement.textContent==='Comet Cat'"), "Blades first and active theme focused");
+    await page.key("ArrowLeft");
+    expect(await page.eval("document.activeElement.textContent==='Blades' && !!document.querySelector('.theme-scene')"), "preview before applying");
+    await page.key("Enter");
+    expect(await page.eval("!document.querySelector('.theme-scene') && !localStorage.getItem('macxenos-theme')"), "Blades restored");
+    await page.eval(picker + ".lastElementChild.click()");
+    expect(await page.eval("!!document.querySelector('.theme-scene') && !themeRequests.includes('comet-cat.macxenostheme')"), "offline switch without a new download");
+  },
+  async "Comet Cat intro consumes the first press and fades in on its own"(page, base) {
+    await downloadDemo(page, base);
+    try {
+      await page.call("Emulation.setEmulatedMedia", {features:[
+        {name:"prefers-reduced-motion", value:"no-preference"}
+      ]});
+      await page.eval("localStorage.setItem('macxenos-theme','pack:Comet Cat')");
+      await page.open(base);
+      expect(await page.eval("document.documentElement.dataset.intro === 'watch' && getComputedStyle(document.querySelector('.tile-nav')).opacity === '0'"), "starts with just the scene");
+      const scales = "[...document.querySelectorAll('.theme-scene [data-depth]')].map(e => Number(getComputedStyle(e).scale))";
+      const [far, near] = await page.eval(scales);
+      expect(far < near && near < 1, "distant peaks zoom less than foothills");
+      const covered = "[...document.querySelectorAll('.theme-scene [data-depth] img')].every(img=>{const b=img.getBoundingClientRect();return b.left<=0 && b.right>=innerWidth && b.bottom>=innerHeight})";
+      expect(await page.eval(covered), "ridge coverage in intro");
+      const pixels = "document.querySelector('.aurora').toDataURL()";
+      const first = await page.eval(pixels);
+      await page.key("Enter");
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(await page.eval("!document.documentElement.dataset.intro && document.querySelector('.deck').hidden"), "skip did not open a category");
+      expect((await page.eval(scales))[0] > far, "mountains follow the intro skip");
+      expect(first !== await page.eval(pixels), "aurora shimmers");
+      await page.eval("document.querySelector('.tile-nav button[aria-controls=system]').click()");
+      await page.key("Enter");
+      await new Promise(r=>setTimeout(r,950));
+      expect(await page.eval(covered), "ridge coverage at theme picker zoom");
+      await page.open(base);
+      await new Promise(resolve => setTimeout(resolve, 2950));
+      expect(await page.eval("document.documentElement.dataset.intro === 'watch'"), "waiting for four seconds");
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      expect(await page.eval("!document.documentElement.dataset.intro && getComputedStyle(document.querySelector('.tile-nav')).opacity === '1'"), "automatic reveal");
+    } finally {
+      await page.media("dark");
+    }
+  },
+  async "Comet Cat shares navigation, respects still mode and installs offline themes"(page, base) {
+    await downloadDemo(page, base);
+    await page.open(base, "#home");
+    expect(await page.eval("document.querySelector('.tile-nav [aria-current]')?.textContent === 'home'"), "home tile");
+    expect(await page.eval("!!document.querySelector('.moonlit-oak:only-child')"), "night oak rendered");
+    expect(await page.eval("document.querySelectorAll('.theme-scene img').length >= 5 && document.querySelector('.theme-scene').getAnimations({subtree:true}).every(a => a.playState === 'paused')"), "reduced motion");
+    expect(await page.eval("document.querySelectorAll('.galaxy').length === 2 && getComputedStyle(document.querySelector('.galaxy')).translate === 'none'"), "still sky");
+    const shade = "Number(getComputedStyle(document.querySelector('.theme-vignette')).opacity)";
+    const night = await page.eval(shade);
+    await page.key("y");
+    expect(night > 0 && night < await page.eval(shade), "lighter vignette at night");
+    expect(await page.eval("!!document.querySelector('.gorge') && !document.querySelector('.moonlit-oak, .theme-scene img') && localStorage.getItem('macxenos-theme') === 'day:Comet Cat'"), "day scene");
+    expect(await page.eval("!!document.querySelector('.theme-scene > canvas') && !document.querySelector('.theme-scene > div[hidden]')"), "day cat has only the WebGL model");
+    expect(await page.eval("!!document.querySelector('.cloud-bank') && document.querySelector('.theme-scene').getAnimations({subtree:true}).every(a=>a.playState === 'paused')"), "day weather and still mountains");
+    await page.key("y");
+    expect(await page.eval("!document.querySelector('.gorge') && !!document.querySelector('.tile-nav')"), "night scene");
+    expect(await page.eval("!!document.querySelector('.theme-scene > canvas') && !document.querySelector('.theme-scene > div[hidden]')"), "night cat has only the WebGL model");
+    expect(await page.eval("document.querySelector('.deck').hidden && document.querySelector('.deck').dataset.panel === 'false'"), "top row, no panel");
+    await page.key("ArrowDown");
+    expect(await page.eval("!document.querySelector('.deck').hidden && !document.querySelector('#home .menu-aside').offsetWidth"), "category opens one list");
+    await page.key("ArrowDown");
+    expect(await page.eval("Number(document.documentElement.style.getPropertyValue('--row')) > 0"), "row focus");
+    await page.key("ArrowRight");
+    expect(await page.eval("document.querySelector('.tile-nav [aria-current]')?.textContent === 'graphics'"), "next tile");
+    await page.key("Enter");
+    expect(await page.eval("!document.querySelector('#graphics .menu-list').offsetWidth && document.querySelector('#graphics .menu-aside').offsetWidth > 0"), "options replace list");
+    await page.key("b");
+    await page.key("b");
+    expect(await page.eval("document.querySelector('.deck').hidden"), "back to top row");
+    await page.key("b");
+    await page.key("Enter");
+    await downTo(page, "All games");
+    await page.key("Enter");
+    expect(await page.eval("document.querySelector('.subblade-layer[data-entered] .tile-owner')?.textContent.includes('dmug')"), "library overlay");
+    await page.key("b");
+    await new Promise(resolve => setTimeout(resolve, 700));
+    expect(await page.eval("document.activeElement.textContent.startsWith('All games')"), "return from overlay");
+    await page.key("b");
+    await page.eval("document.querySelector('.tile-nav button[aria-controls=system]').click()");
+    await page.key("Enter");
+    await page.key("ArrowDown");
+    await page.key("Enter");
+    expect(await page.eval("document.querySelector('.deck').dataset.panel === 'true'"), "menu background on");
+    expect(await page.eval(`document.querySelector('#system .menu-detail:not([hidden]) .pane-button')?.getAttribute('aria-disabled') === 'true'`), "public download disabled");
+    await page.eval(`window.Audio = class extends Audio {
+      constructor(src) { super(src); this.muted = true; window.themeTrack = this; }
+    }`);
+    await page.key("ArrowDown");
+    expect(await page.eval("!window.themeTrack"), "ambience defaults off");
+    await page.key("Enter");
+    await new Promise(resolve => setTimeout(resolve, 400));
+    expect(await page.eval("themeTrack.loop && themeTrack.currentTime > 0"), "embedded MP3 plays");
+    await page.key("ArrowDown");
+    const stars = "document.querySelectorAll('.theme-scene div:has(img:nth-child(2)) img:not([hidden])').length";
+    expect(await page.eval(stars) === 2, "normal frequency");
+    await page.key("ArrowRight");
+    expect(await page.eval(stars) === 4, "double frequency");
+    await page.key("ArrowLeft");
+    await page.key("ArrowLeft");
+    expect(await page.eval(stars) === 1, "half frequency");
+    await page.key("ArrowLeft");
+    expect(await page.eval(stars) === 0, "shooting stars off");
+    await page.eval("window.dispatchEvent(new Event('xenia-hidden'))");
+    expect(await page.eval("themeTrack.paused"), "no ambience during gameplay");
+    await page.eval("window.__xeniaShown()");
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(await page.eval("!themeTrack.paused"), "loop resumes");
+    await page.key("Enter");
+    await page.key("ArrowDown");
+    await page.key("ArrowDown");
+    await page.key("Enter");
+    expect(await page.eval("themeTrack.paused"), "ambience disabled");
+    await page.eval("window.nightTrack = themeTrack");
+    await page.key("y");
+    expect(await page.eval("themeTrack === nightTrack && themeTrack.paused"), "day defaults silent");
+    await page.eval(`[...document.querySelectorAll('#system [role=switch]')].find(b => b.textContent.includes('Water and birds')).click()`);
+    await new Promise(resolve => setTimeout(resolve, 400));
+    expect(await page.eval("document.querySelector('#system .menu-detail:not([hidden]) small')?.textContent.includes('tim.kahn')"), "day recording credit");
+    expect(await page.eval("themeTrack !== nightTrack && themeTrack.loop && themeTrack.currentTime > 0"), "water plays");
+    await page.key("y");
+    expect(await page.eval("themeTrack.paused"), "night stays silent");
+    await page.key("y");
+    expect(await page.eval("!themeTrack.paused"), "day setting restored");
+    await page.key("y");
+    await page.eval("window.fetch = async () => Response.json({version:1,themes:[]}); window.dispatchEvent(new CustomEvent('xenia-update-check', {detail:'public'}))");
+    expect(await page.eval("localStorage.getItem('macxenos-theme-check') === 'public'"), "public demo checks for updates");
+    const {identifier} = await page.call("Page.addScriptToEvaluateOnNewDocument", {
+      source: "document.addEventListener('readystatechange', () => document.documentElement.dataset.edition = 'patreon-experimental')"
+    });
+    await page.open(base, "#system");
+    expect(await page.eval("!!document.querySelector('.theme-scene') && document.querySelector('.deck').dataset.panel === 'true'"), "saved choice");
+    await page.key("Enter");
+    await page.key("Enter");
+    await page.eval(`(async () => {
+      const { parsePack, packFor, newer } = await import('/src/ui/theme-pack.ts');
+      const pack = structuredClone(packFor("pack:Comet Cat"));
+      pack.name = "Test Sky";
+      pack.menu = {categories:"labels",list:"stacked",buttons:"panel",options:"list",headings:"hidden"};
+      if (!newer("1.10.0","1.9.9") || newer("1.10.0","2.0.0") || newer("1.0.0","1.0.0"))
+        throw Error("version ordering");
+      delete pack.release;
+      if (parsePack(JSON.stringify(pack)).release !== "1.0.0") throw Error("legacy release");
+      const oak = {box:[0,0,100,100],oak:true};
+      parsePack(JSON.stringify({...pack,layers:[oak]}));
+      for (const invalid of [{layers:[{...oak,oak:"yes"}]}, {layers:[{...oak,gorge:true}]},
+        {layers:[{...pack.layers[0],oak:true}]}, {menu:{list:"html"}}, {menu:[]}, {vignette:{day:1.2,night:0}}, {release:"1.x.0"}, {release:2}, {version:2}, {layers:[{...pack.layers[0],depth:"invalid"},...pack.layers.slice(1)]},
+        {day:[{...pack.day[0],gorge:"yes"},...pack.day.slice(1)]}, {day:[{...pack.day[0],clouds:1},...pack.day.slice(1)]}, {dayAmbience:{...pack.dayAmbience,credit:42}}, {dayAmbience:{scene:"day",label:"Stream",src:"https://example.com/a.mp3"}}, {ambience:{scene:"night",label:"Track",src:"https://example.com/music.mp3"}}, {layers:[{image:'https://example.com',box:[0,0,100,100]}]}]) {
+        let rejected = false;
+        try { parsePack(JSON.stringify({...pack,...invalid})); } catch { rejected = true; }
+        if (!rejected) throw Error("invalid pack accepted");
+      }
+      const original = window.fetch;
+      window.fetch = async (url, opts) => {
+        if (url === "https://macxenos.com/themes/index.json")
+          return Response.json({version:1, themes:[{name:pack.name,file:'test.macxenostheme'}]});
+        if (url === "https://macxenos.com/themes/test.macxenostheme") return Response.json(pack);
+        return original(url,opts);
+      };
+      [...document.querySelectorAll('#system .menu-detail:not([hidden]) .pane-button')].find(b=>b.textContent.includes("Browse macXenos")).click();
+    })()`);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    await page.eval(`[...document.querySelectorAll('#system button')].find(b => b.textContent.includes('↓ Test Sky')).click()`);
+    for (let i = 0; i < 20 && !(await page.eval("localStorage.getItem('macxenos-theme') === 'pack:Test Sky'")); i++)
+      await new Promise(resolve => setTimeout(resolve, 100));
+    expect(await page.eval("!document.querySelector('.tile-nav .glyph') && document.querySelector('.deck').dataset.options === 'list' && !!document.querySelector('.menu-row .grid .menu-value')"), "theme renders app items as stacked rows with category labels");
+    await page.eval(`(async () => {
+      const { packFor } = await import('/src/ui/theme-pack.ts');
+      const pack = packFor("pack:Test Sky");
+      window.calls = [];
+      window.served = "1.1.0";
+      window.fetch = async url => {
+        calls.push(url.split('/').pop());
+        if (url.endsWith('/index.json')) return Response.json({version:1,themes:[
+          {name:"Comet Cat",file:"comet-cat.macxenostheme",release:"1.1.0"},
+          {name:"Test Sky",file:"test.macxenostheme",release:"1.10.0"},
+          {name:"Other",file:"other.macxenostheme",release:"9.0.0"},
+          {name:"Uninstalled",file:"unused.macxenostheme",release:"unknown"}
+        ]});
+        return Response.json({...pack, release:served});
+      };
+      for (let i=0; i<2; i++) window.dispatchEvent(new CustomEvent("xenia-update-check",{detail:"one"}));
+    })()`);
+    await new Promise(resolve => setTimeout(resolve, 180));
+    expect(await page.eval("calls.join() === 'index.json'"), "one check, no package downloads");
+    const prompt = "document.querySelector('#theme-update[open]')";
+    expect(await page.eval(prompt + "?.textContent.includes('New theme update detected for Comet Cat') && " + prompt + ".textContent.includes('v1.1.0') && document.querySelector('.theme-update-count')?.textContent.includes('(2)')"), "version prompt and persistent count");
+    await page.key("Escape");
+    expect(await page.eval(prompt + "?.textContent.includes('Test Sky') && calls.join() === 'index.json'"), "later advances without downloading");
+    const offers = "[...document.querySelectorAll('#system button')].filter(b=>b.textContent.includes('Update theme ·'))";
+    expect(await page.eval(offers + ".map(b=>b.textContent).join().includes('Comet Cat') && " + offers + ".length===2"), "only installed updates, active and inactive");
+    await page.key("Enter");
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const stored = "(await import('/src/ui/theme-files.ts').then(m => m.themeFile({action:'read',file:'test.macxenostheme'})).then(JSON.parse))";
+    expect(await page.eval("(async()=>!" + stored + ".release)()"), "mismatched release left old file intact");
+    expect(await page.eval("!!document.querySelector('#theme-update [role=alert]')"), "download error allows retry");
+    await page.eval("window.served='1.10.0'");
+    await page.key("Enter");
+    for (let i=0; i<20 && !(await page.eval("(async()=>" + stored + ".release === '1.10.0')()")); i++)
+      await new Promise(resolve => setTimeout(resolve, 100));
+    expect(await page.eval("(async()=>" + stored + ".release === '1.10.0' && calls.join() === 'index.json,test.macxenostheme,test.macxenostheme')()"), "approved update only");
+    expect(await page.eval("document.querySelector('.theme-update-count')?.textContent.includes('(1)')"), "updated theme cleared from reminder");
+    await page.open(base, "#system");
+    await page.call("Page.removeScriptToEvaluateOnNewDocument", {identifier});
+    expect(await page.eval("localStorage.getItem('macxenos-theme') === 'pack:Test Sky' && !!document.querySelector('.theme-scene')"), "offline");
+    await page.eval(`[...document.querySelectorAll('#system button')].find(b => b.textContent === 'Remove current theme').click()`);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(await page.eval("import('/src/ui/theme-files.ts').then(m => m.themeFile({action:'list'})).then(files => !files.includes('test.macxenostheme') && !document.querySelector('.theme-scene'))"), "removed from disk");
+  },
+  async "Comet Cat migrates the legacy cache and tolerates corrupt neighbors"(page, base) {
+    await page.open(base);
+    await page.eval(`(async () => {
+      const root=await navigator.storage.getDirectory();
+      await root.removeEntry("themes",{recursive:true}).catch(()=>{});
+      const {themeFile}=await import("/src/ui/theme-files.ts");
+      await themeFile({action:"create",file:"damaged.macxenostheme",text:"{",name:"damaged"});
+      const pack=(await import("/themes/comet-cat.macxenostheme?raw")).default;
+      localStorage.setItem("macxenos-art-pack:Comet Cat",pack);
+      localStorage.setItem("macxenos-theme","day:Comet Cat");
+    })()`);
+    await page.open(base);
+    expect(await page.eval("!!document.querySelector('.gorge') && !localStorage.getItem('macxenos-art-pack:Comet Cat')"), "legacy theme migrated");
+    await page.open(base);
+    expect(await page.eval("!!document.querySelector('.gorge')"), "day scene restored from disk");
+    await page.eval("navigator.storage.getDirectory().then(d=>d.removeEntry('themes',{recursive:true}))");
+  },
   async "Kinect preview switches panels independently of skeleton visibility"(page, base) {
     await page.open(base, "#controller/kinect");
     const pane = "document.querySelector('.blade[data-state=open] .menu-detail:not([hidden])')";
@@ -660,8 +934,36 @@ const tests = {
 const only = process.argv[2];
 let failed = 0;
 await withBlades(async (page, base) => {
+  // Install before navigation because the theme pane refreshes as it opens.
+  await page.call("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+    if (!location.origin.startsWith("http")) return;
+    window.themeRequests = [];
+    if (localStorage.getItem("test-supporter")) document.addEventListener("readystatechange", () => {
+      document.documentElement.dataset.edition = "patreon-experimental";
+    });
+    const original = window.fetch;
+    window.fetch = async (url, opts) => {
+      const prefix = "https://macxenos.com/themes/";
+      if (typeof url !== "string" || !url.startsWith(prefix)) return original(url,opts);
+      const file = url.slice(prefix.length);
+      themeRequests.push(file);
+      if (localStorage.getItem("test-no-network")) throw Error("offline");
+      if (file === "index.json") {
+        const index = (await import("/themes/index.json")).default;
+        const extra = {...index.themes[0],name:"Extra",file:"extra.macxenostheme"};
+        return Response.json({version:1,themes:[...index.themes,extra]});
+      }
+      if (file === "comet-cat.macxenostheme") return new Response((await import("/themes/comet-cat.macxenostheme?raw")).default);
+      if (file === "comet-cat-night.jpg") return original("/themes/"+file);
+      throw Error("unexpected package");
+    };
+  })()` });
   for (const [name, test] of Object.entries(tests)) {
     if (only && !name.includes(only)) continue;
+    if (name.startsWith("Comet Cat") && !existsSync(new URL("../themes/comet-cat.macxenostheme", import.meta.url))) {
+      console.log("skip  " + name + " (private theme package absent)");
+      continue;
+    }
     await page.eval("localStorage.clear()").catch(() => {});
     try {
       await test(page, base);

@@ -204,6 +204,7 @@ export function SubBlade({
   // Slide in on open; slide out, then unmount, on close.
   useEffect(() => {
     if (open) {
+      window.dispatchEvent(new Event("tile-change"));
       returnFocus.current = document.activeElement as HTMLElement | null;
       setFocus(0);
       setShown(true);
@@ -398,6 +399,7 @@ export function SubBlade({
             <h2 className="m-0 text-[clamp(1.5rem,4.1dvh,2.6rem)] leading-none font-normal tracking-[0.01em]">
               {title}
             </h2>
+            <span className="tile-owner">{tabLabel ?? player?.gamertag}</span>
             <span className="subblade-clock text-[clamp(1rem,2.8dvh,1.6rem)] leading-none">{clock}</span>
           </header>
 

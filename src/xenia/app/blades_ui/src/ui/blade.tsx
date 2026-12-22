@@ -28,6 +28,8 @@ type BladeProps = {
   side: "left" | "center" | "right";
   depth: number;
   onOpen: () => void;
+  tileMode?: "list" | "rail";
+  collapse: () => void;
 };
 
 /**
@@ -37,7 +39,7 @@ type BladeProps = {
  * background, because the clip that bends it would otherwise take the drop
  * shadow and the text with it.
  */
-export function Blade({ blade, state, side, depth, onOpen }: BladeProps) {
+export function Blade({ blade, state, side, depth, onOpen, tileMode, collapse }: BladeProps) {
   const theme = useTheme();
   // While A has a pane's sub-menu open, the legend reads Back (B).
   const [submenu, setSubmenu] = useState(false);
@@ -97,6 +99,8 @@ export function Blade({ blade, state, side, depth, onOpen }: BladeProps) {
       >
         <header className="blade-head flex min-h-[clamp(64px,12.5dvh,128px)] items-end px-[var(--pad)] pb-[clamp(8px,1.6dvh,16px)]">
           <h2 className="m-0 text-[clamp(1.5rem,4.1dvh,2.6rem)] leading-none font-normal tracking-[0.01em]">
+            {tileMode && <button type="button" className="tile-back" aria-label={t("legend.back")}
+              onClick={() => submenu ? setSubmenu(false) : collapse()}>‹</button>}
             {blade.title}
           </h2>
         </header>
@@ -108,8 +112,11 @@ export function Blade({ blade, state, side, depth, onOpen }: BladeProps) {
             bladeId={blade.id}
             items={blade.menu}
             feature={blade.feature}
-            active={state === "open"}
-            onSubmenuChange={setSubmenu}
+            active={state === "open" && tileMode !== "rail"}
+            tiles={!!tileMode}
+            collapse={collapse}
+            submenu={submenu}
+            setSubmenu={setSubmenu}
           />
         </div>
 
@@ -148,7 +155,7 @@ export function Blade({ blade, state, side, depth, onOpen }: BladeProps) {
             <LegendStack
               side="right"
               entries={[
-                { button: "b", label: t("legend.back") },
+                { button: "b", label: t("legend.back"), onClick: tileMode ? () => submenu ? setSubmenu(false) : collapse() : undefined },
                 { button: "a", label: t("legend.select") }
               ]}
             />
