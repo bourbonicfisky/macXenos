@@ -8,6 +8,7 @@
  */
 
 #include "xenia/app/blades_overlay_mac.h"
+#include "xenia/app/dashboard_sounds_mac.h"
 
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
@@ -166,11 +167,11 @@ NSString* MimeTypeFor(NSString* extension) {
   NSMutableDictionary<NSString*, NSMutableArray<NSSound*>*>* sounds;
   NSMutableDictionary<NSString*, NSNumber*>* sound_started;
 }
-- (void)playSound:(NSString*)file gain:(double)gain;
+- (void)playSound:(NSString*)file gain:(double)gain rate:(double)rate;
 @end
 
 @implementation XeniaBladesHost
-- (void)playSound:(NSString*)file gain:(double)gain {
+- (void)playSound:(NSString*)file gain:(double)gain rate:(double)rate {
   // Only the installed sounds' names: letters, digits and underscores.
   NSCharacterSet* allowed = [NSCharacterSet
       characterSetWithCharactersInString:
@@ -183,40 +184,64 @@ NSString* MimeTypeFor(NSString* extension) {
     sounds = [NSMutableDictionary dictionary];
     sound_started = [NSMutableDictionary dictionary];
   }
+  const double clamped_rate =
+      std::isfinite(rate) ? std::clamp(rate, 0.5, 2.0) : 1.0;
+  const BOOL pitch_shifted = std::fabs(clamped_rate - 1.0) > 1e-3;
+  NSString* cache_key =
+      pitch_shifted
+          ? [NSString stringWithFormat:@"%@@%.3f", file, clamped_rate]
+          : file;
+
   // A sound used to be one NSSound, stopped and restarted for every play:
   // sweeping the pointer down a list faster than the 0.23 s focus tick cut
-  // each tick off part-way (a clipped "boop" and a click). Each file now has
-  // kVoices players, a play goes to one that is idle, and plays of one file
+  // each tick off part-way (a clipped "boop" and a click). Each file/pitch now
+  // has kVoices players, a play goes to one that is idle, and plays of one key
   // are at least a voice's share of its length apart (and never under
   // kMinGap), so there always is an idle one and nothing is cut. Ticks that
   // would come sooner are dropped: the ear cannot count them anyway.
   static const NSUInteger kVoices = 4;
   static const NSTimeInterval kMinGap = 0.06;
-  NSMutableArray<NSSound*>* voices = sounds[file];
+  NSMutableArray<NSSound*>* voices = sounds[cache_key];
   if (!voices) {
     NSString* path = [[sound_root stringByAppendingPathComponent:file]
         stringByAppendingPathExtension:@"wav"];
     if (![NSFileManager.defaultManager fileExistsAtPath:path]) {
       return;  // Not downloaded (yet): the dashboard is silent.
     }
+    NSData* pitched_data = nil;
+    if (pitch_shifted) {
+      NSData* raw = [NSData dataWithContentsOfFile:path];
+      if (raw && raw.length >= 44) {
+        std::vector<uint8_t> shifted =
+            xe::app::dashboard_sounds::ResamplePcmWavHeader(
+                static_cast<const uint8_t*>(raw.bytes), raw.length,
+                clamped_rate);
+        if (!shifted.empty()) {
+          pitched_data = [NSData dataWithBytes:shifted.data()
+                                        length:shifted.size()];
+        }
+      }
+    }
     voices = [NSMutableArray arrayWithCapacity:kVoices];
     for (NSUInteger i = 0; i < kVoices; ++i) {
-      NSSound* voice = [[NSSound alloc] initWithContentsOfFile:path
-                                                   byReference:YES];
+      NSSound* voice =
+          pitched_data
+              ? [[NSSound alloc] initWithData:pitched_data]
+              : [[NSSound alloc] initWithContentsOfFile:path byReference:YES];
       if (voice) {
         [voices addObject:voice];
       }
     }
     if (voices.count == 0) {
-      XELOGW("Blades: dashboard sound {} did not load", file.UTF8String);
+      XELOGW("Blades: dashboard sound {} did not load", cache_key.UTF8String);
       return;
     }
-    sounds[file] = voices;
+    sounds[cache_key] = voices;
   }
   const NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
   const NSTimeInterval gap =
       std::max(kMinGap, voices.firstObject.duration / double(voices.count));
-  NSNumber* started = sound_started[file];
+  NSNumber* started = sound_started[cache_key];
   if (started && now - started.doubleValue < gap) {
     return;
   }
@@ -233,7 +258,7 @@ NSString* MimeTypeFor(NSString* extension) {
     voice = voices.firstObject;
     [voice stop];
   }
-  sound_started[file] = @(now);
+  sound_started[cache_key] = @(now);
   voice.volume = float(std::clamp(gain, 0.0, 1.0));
   [voice play];
 }
@@ -249,9 +274,12 @@ NSString* MimeTypeFor(NSString* extension) {
       [message.body[@"op"] isEqual:@"sound"]) {
     id file = message.body[@"file"];
     id gain = message.body[@"gain"];
+    id rate = message.body[@"rate"];
     if ([file isKindOfClass:[NSString class]] &&
         [gain isKindOfClass:[NSNumber class]]) {
-      [self playSound:file gain:[gain doubleValue]];
+      const double playback_rate =
+          [rate isKindOfClass:[NSNumber class]] ? [rate doubleValue] : 1.0;
+      [self playSound:file gain:[gain doubleValue] rate:playback_rate];
     }
     return;
   }

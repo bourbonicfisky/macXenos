@@ -18,6 +18,9 @@ export type SoundName =
   | "switch2"
   | "switch3"
   | "switch4"
+  | "switch5"
+  | "switch6"
+  | "switch7"
   | "focus"
   | "select"
   | "bump"
@@ -26,14 +29,18 @@ export type SoundName =
   | "back"
   | "notify";
 
-// The installed files (without .wav). The pack has one blade-switch sound
-// where the dashboard had four, and no separate "nowhere further" tick: that
-// is the focus tick, quieter.
+// The installed files (without .wav). The pack holds a single blade-switch
+// whoosh (matching Blade 2 on the Xbox 360 dashboard); we pitch-shift it up as
+// you move rightward across the blades (matching macxenos.com and the original
+// dashboard), and play the focus tick quieter for "nowhere further".
 const FILES: Record<SoundName, string> = {
   switch1: "blade",
   switch2: "blade",
   switch3: "blade",
   switch4: "blade",
+  switch5: "blade",
+  switch6: "blade",
+  switch7: "blade",
   focus: "focus", // the cursor moves to another row
   select: "select", // A: a row, button or option is chosen
   bump: "focus", // nowhere further to go
@@ -45,11 +52,36 @@ const FILES: Record<SoundName, string> = {
 
 const LEVEL: Partial<Record<SoundName, number>> = { bump: 0.45 };
 
-const SWITCHES: SoundName[] = ["switch1", "switch2", "switch3", "switch4"];
+// Rising playback-rate steps across the blades (~1.65 semitones per blade,
+// anchored at 1.00 on blade 2 where the pack's blade.wav sits naturally).
+const RATE: Partial<Record<SoundName, number>> = {
+  switch1: 0.9,
+  switch2: 1.0,
+  switch3: 1.1,
+  switch4: 1.21,
+  switch5: 1.33,
+  switch6: 1.46,
+  switch7: 1.58
+};
+
+const SWITCHES: SoundName[] = [
+  "switch1",
+  "switch2",
+  "switch3",
+  "switch4",
+  "switch5",
+  "switch6",
+  "switch7"
+];
 
 /** The switch sound for the blade at this position. */
 export function switchSound(index: number): SoundName {
   return SWITCHES[Math.min(Math.max(index, 0), SWITCHES.length - 1)];
+}
+
+/** Playback pitch ratio for a sound (1.0 for normal pitch). */
+export function soundRate(name: SoundName): number {
+  return RATE[name] ?? 1;
 }
 
 const GAIN: Record<VolumePref, number> = {
@@ -107,9 +139,10 @@ export function playSound(name: SoundName) {
   const prefs = getPreferences();
   if (prefs.sound !== "on") return;
   const gain = GAIN[prefs.volume] * (LEVEL[name] ?? 1);
+  const rate = soundRate(name);
   if (inApp()) {
     if (getNative().dashSounds.status !== "ready") return;
-    send({ op: "sound", file: FILES[name], gain });
+    send({ op: "sound", file: FILES[name], gain, rate });
     return;
   }
   const ctx = audio();
@@ -123,6 +156,7 @@ export function playSound(name: SoundName) {
   output.gain.value = gain;
   const source = ctx.createBufferSource();
   source.buffer = buffer;
+  source.playbackRate.value = rate;
   source.connect(output);
   source.start();
 }
