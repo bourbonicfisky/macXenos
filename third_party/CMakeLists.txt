@@ -738,6 +738,17 @@ if(APPLE AND XENIA_GPU_METAL)
   # some hosts; DXC spawns large native TableGen tools, so keep it bounded.
   set(_xe_dxilconv_build_jobs 2)
 
+  # When cross-compiling x86_64 on an arm64 Mac (especially without Rosetta 2),
+  # reuse the host arm64 llvm-tblgen built by the native build so TableGen
+  # generation runs natively instead of failing with Bad CPU type.
+  set(_xe_dxilconv_tablegen_arg)
+  if(XE_TARGET_X86_64 AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    set(_xe_host_tblgen "${_xe_dxilconv_root}/build_dxilconv_macos/bin/llvm-tblgen")
+    if(EXISTS "${_xe_host_tblgen}")
+      set(_xe_dxilconv_tablegen_arg "-DLLVM_TABLEGEN=${_xe_host_tblgen}")
+    endif()
+  endif()
+
   add_custom_command(
     OUTPUT "${_xe_dxilconv_dylib}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${_xe_dxilconv_build_dir}"
@@ -749,6 +760,7 @@ if(APPLE AND XENIA_GPU_METAL)
             -DCMAKE_BUILD_TYPE=Release
             "-DCMAKE_OSX_ARCHITECTURES=${_xe_dxilconv_arch}"
             "-DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
+            ${_xe_dxilconv_tablegen_arg}
             -DLLVM_TARGETS_TO_BUILD=None
             -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=
             "-DLLVM_DEFAULT_TARGET_TRIPLE=${_xe_dxilconv_triple}"
