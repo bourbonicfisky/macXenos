@@ -42,8 +42,7 @@ const DASHBOARD_BUTTONS: Option[] = [
 const INPUT_SYSTEMS: Option[] = [
   { value: "any", get label() { return t("controller.automatic"); }, get short() { return t("controller.automatic"); } },
   { value: "sdl", get label() { return t("controller.gameControllersSDL"); }, short: "SDL" },
-  { value: "keyboard", get label() { return t("controller.keyboardOnly"); }, get short() { return t("controller.keyboard"); } },
-  { value: "nop", get label() { return t("home.gameFolders.none"); }, get short() { return t("home.gameFolders.none"); } }
+  { value: "keyboard", get label() { return t("controller.keyboardOnly"); }, get short() { return t("controller.keyboard"); } }
 ];
 
 const KINECT_MODES: Option[] = [
