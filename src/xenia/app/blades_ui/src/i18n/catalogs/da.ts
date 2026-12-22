@@ -534,6 +534,7 @@ export default {
   "controller.shortcut.keyboardNote": "⌘, åbner det også altid.",
   "controller.keyboard.detail": "Tastaturet kan spille som en controller. Videresend sender taster til spil, der læser et tastatur, og kræver, at en controller også er tilsluttet.",
   "controller.keyboard.player": "Tastaturet spiller som",
+  "controller.keyboard.notRecommended": "Det anbefales ikke at bruge tastatur — Xbox 360-spil er bygget til analoge styrepinde og aftrækkere, så en spilcontroller fungerer meget bedre.",
   "controller.input.detail": "Automatisk læser controllere og tastatur samtidig. Vælg kun det ene for at udelukke det andet under fejlfinding.",
   "controller.input.nextLaunch": "Træder i kraft, næste gang macXenos starter.",
   "controller.kinect": "Kinect",

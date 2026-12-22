@@ -534,6 +534,7 @@ export default {
   "controller.shortcut.keyboardNote": "⌘, también lo abre siempre.",
   "controller.keyboard.detail": "El teclado puede jugar como un control. Paso directo envía las teclas a los juegos que leen un teclado, y requiere que también haya un control conectado.",
   "controller.keyboard.player": "El teclado juega como",
+  "controller.keyboard.notRecommended": "No se recomienda usar teclado: los juegos de Xbox 360 están diseñados para joysticks analógicos y gatillos, así que un mando funciona mucho mejor.",
   "controller.input.detail": "Automático lee los controles y el teclado a la vez. Elige uno solo para descartar el otro al solucionar problemas.",
   "controller.input.nextLaunch": "Se aplica la próxima vez que se inicie macXenos.",
   "controller.kinect": "Kinect",

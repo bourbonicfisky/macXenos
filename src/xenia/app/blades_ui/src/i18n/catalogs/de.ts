@@ -534,6 +534,7 @@ export default {
   "controller.shortcut.keyboardNote": "⌘, öffnet es ebenfalls immer.",
   "controller.keyboard.detail": "Die Tastatur kann als Controller spielen. „Durchleiten“ sendet Tasten an Spiele, die eine Tastatur auslesen, und erfordert zusätzlich einen verbundenen Controller.",
   "controller.keyboard.player": "Die Tastatur spielt als",
+  "controller.keyboard.notRecommended": "Die Verwendung einer Tastatur wird nicht empfohlen — Xbox 360-Spiele sind auf Analogsticks und Trigger ausgelegt, daher funktioniert ein Controller deutlich besser.",
   "controller.input.detail": "„Automatisch“ liest Controller und Tastatur gemeinsam. Wählen Sie eines davon nur, um bei der Fehlersuche das andere auszuschließen.",
   "controller.input.nextLaunch": "Wirkt beim nächsten Start von macXenos.",
   "controller.kinect": "Kinect",

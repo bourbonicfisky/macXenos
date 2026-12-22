@@ -534,6 +534,7 @@ export default {
   "controller.shortcut.keyboardNote": "⌘, 也一律可以打開它。",
   "controller.keyboard.detail": "鍵盤可以作為控制器使用。「直接傳送」會將按鍵傳給會讀取鍵盤的遊戲，且同時需要連接控制器。",
   "controller.keyboard.player": "鍵盤擔任",
+  "controller.keyboard.notRecommended": "不建議使用鍵盤遊玩——Xbox 360 遊戲以類比搖桿和板機為設計核心，使用控制器體驗會好得多。",
   "controller.input.detail": "「自動」會同時讀取控制器和鍵盤。只有在疑難排解時需要排除另一方，才選擇其中一種。",
   "controller.input.nextLaunch": "下次啟動 macXenos 時生效。",
   "controller.kinect": "Kinect",

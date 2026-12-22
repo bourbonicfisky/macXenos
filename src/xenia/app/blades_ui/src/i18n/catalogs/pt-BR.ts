@@ -534,6 +534,7 @@ export default {
   "controller.shortcut.keyboardNote": "⌘, também sempre o abre.",
   "controller.keyboard.detail": "O teclado pode jogar como um controle. Repasse envia as teclas aos jogos que leem um teclado, e também precisa de um controle conectado.",
   "controller.keyboard.player": "O teclado joga como",
+  "controller.keyboard.notRecommended": "Usar teclado não é recomendado — os jogos de Xbox 360 foram feitos para analógicos e gatilhos, então um controle funciona muito melhor.",
   "controller.input.detail": "Automático lê os controles e o teclado juntos. Escolha um só para excluir o outro ao solucionar problemas.",
   "controller.input.nextLaunch": "Entra em vigor na próxima vez que o macXenos abrir.",
   "controller.kinect": "Kinect",

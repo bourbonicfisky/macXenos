@@ -534,6 +534,7 @@ export default {
   "controller.shortcut.keyboardNote": "⌘,를 눌러도 항상 열립니다.",
   "controller.keyboard.detail": "키보드를 컨트롤러처럼 사용해 플레이할 수 있습니다. 패스스루는 키보드를 읽는 게임에 키 입력을 보내며, 컨트롤러도 연결되어 있어야 합니다.",
   "controller.keyboard.player": "키보드로 플레이할 플레이어",
+  "controller.keyboard.notRecommended": "키보드 사용은 권장되지 않습니다. Xbox 360 게임은 아날로그 스틱과 트리거에 맞춰 설계되어 게임 컨트롤러가 훨씬 잘 작동합니다.",
   "controller.input.detail": "자동은 컨트롤러와 키보드를 함께 읽습니다. 문제를 해결하면서 다른 하나를 배제하려는 경우에만 하나를 선택하십시오.",
   "controller.input.nextLaunch": "다음에 macXenos를 시작할 때 적용됩니다.",
   "controller.kinect": "Kinect",

@@ -534,6 +534,7 @@ export default {
   "controller.shortcut.keyboardNote": "Myös ⌘, avaa sen aina.",
   "controller.keyboard.detail": "Näppäimistö voi toimia ohjaimena. Läpivienti lähettää näppäinpainallukset peleille, jotka lukevat näppäimistöä, ja vaatii myös ohjaimen yhdistämisen.",
   "controller.keyboard.player": "Näppäimistö pelaa pelaajana",
+  "controller.keyboard.notRecommended": "Näppäimistön käyttöä ei suositella — Xbox 360 -pelit on suunniteltu analogisille tateille ja liipaisimille, joten peliohjain toimii paljon paremmin.",
   "controller.input.detail": "Automaattinen lukee ohjaimia ja näppäimistöä yhdessä. Valitse vain toinen sulkeaksesi toisen pois vianmäärityksen aikana.",
   "controller.input.nextLaunch": "Tulee voimaan, kun macXenos seuraavan kerran käynnistyy.",
   "controller.kinect": "Kinect",

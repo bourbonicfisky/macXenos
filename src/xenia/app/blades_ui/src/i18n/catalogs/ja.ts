@@ -534,6 +534,7 @@ export default {
   "controller.shortcut.keyboardNote": "⌘,でもいつでも開けます。",
   "controller.keyboard.detail": "キーボードをコントローラーとして使ってプレイできます。「パススルー」は、キーボードを読み取るゲームにキー入力を送ります。コントローラーの接続も必要です。",
   "controller.keyboard.player": "キーボードの割り当て先",
+  "controller.keyboard.notRecommended": "キーボードでのプレイは推奨されません。Xbox 360 のゲームはアナログスティックとトリガーを前提に作られているため、ゲームコントローラーの使用をおすすめします。",
   "controller.input.detail": "「自動」はコントローラーとキーボードの両方を読み取ります。トラブルシューティングで一方を除外する場合にのみ、どちらかを選んでください。",
   "controller.input.nextLaunch": "次回macXenosを起動したときに有効になります。",
   "controller.kinect": "Kinect",

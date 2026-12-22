@@ -534,6 +534,7 @@ export default {
   "controller.shortcut.keyboardNote": "⌘, l’ouvre toujours aussi.",
   "controller.keyboard.detail": "Le clavier peut jouer comme une manette. Transmission envoie les touches aux jeux qui lisent le clavier, et nécessite aussi une manette connectée.",
   "controller.keyboard.player": "Le clavier joue en tant que",
+  "controller.keyboard.notRecommended": "L’utilisation du clavier n’est pas recommandée : les jeux Xbox 360 sont pensés pour les sticks analogiques et les gâchettes, une manette fonctionne donc bien mieux.",
   "controller.input.detail": "Automatique lit les manettes et le clavier ensemble. N’en choisissez un que pour écarter l’autre lors d’un dépannage.",
   "controller.input.nextLaunch": "Prend effet au prochain démarrage de macXenos.",
   "controller.kinect": "Kinect",

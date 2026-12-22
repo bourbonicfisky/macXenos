@@ -601,6 +601,7 @@ export const en = {
   "controller.shortcut.keyboardNote": "⌘, always opens it too.",
   "controller.keyboard.detail": "The keyboard can play as a controller. Passthrough sends keys to games that read a keyboard, and needs a controller connected too.",
   "controller.keyboard.player": "The keyboard plays as",
+  "controller.keyboard.notRecommended": "Using a keyboard isn’t recommended — Xbox 360 games are built around analog sticks and triggers, so a game controller works much better.",
   "controller.input.detail": "Automatic reads controllers and the keyboard together. Pick one only to rule the other out while troubleshooting.",
   "controller.input.nextLaunch": "Takes effect the next time macXenos starts.",
   "controller.kinect": "Kinect",

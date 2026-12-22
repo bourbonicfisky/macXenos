@@ -622,6 +622,7 @@ export function controller(_state: NativeState): BladeDef {
           <>
             <p>{t("controller.keyboard.detail")}</p>
             <Options name="keyboard_mode" title={t("controller.keyboard")} options={KEYBOARD_MODES} />
+            <Aside>{t("controller.keyboard.notRecommended")}</Aside>
             <p className="pref-group">{t("controller.keyboard.player")}</p>
             <Options name="keyboard_user_index" title={t("controller.keyboardPlayer")} options={keyboardPlayers()} />
             <NextLaunchNote names={["keyboard_mode", "keyboard_user_index"]} />

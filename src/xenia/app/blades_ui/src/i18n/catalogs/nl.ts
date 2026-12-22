@@ -534,6 +534,7 @@ export default {
   "controller.shortcut.keyboardNote": "⌘, opent het ook altijd.",
   "controller.keyboard.detail": "Het toetsenbord kan als controller spelen. Doorgeven stuurt toetsen naar games die een toetsenbord lezen, en heeft ook een verbonden controller nodig.",
   "controller.keyboard.player": "Het toetsenbord speelt als",
+  "controller.keyboard.notRecommended": "Een toetsenbord gebruiken wordt niet aanbevolen — Xbox 360-games zijn ontworpen voor analoge sticks en triggers, dus een controller werkt veel beter.",
   "controller.input.detail": "Automatisch leest controllers en toetsenbord tegelijk. Kies er alleen een om de ander uit te sluiten bij probleemoplossing.",
   "controller.input.nextLaunch": "Werkt vanaf de volgende start van macXenos.",
   "controller.kinect": "Kinect",
