@@ -212,12 +212,17 @@ export function BladeMenu({
       }
       return { g: -1, c: -1 };
     };
+    const focusControl = (el: HTMLElement | undefined) => {
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      el.scrollIntoView({ block: "nearest" });
+    };
     const toGroup = (found: HTMLElement[][], g: number) => {
       if (g < 0 || g >= found.length) {
         playSound("bump");
         return;
       }
-      entry(found[g]).focus();
+      focusControl(entry(found[g]));
       playSound("focus");
     };
 
@@ -225,7 +230,7 @@ export function BladeMenu({
       const found = groups();
       if (found.length === 0) return false;
       setSubmenu(true);
-      entry(found[0]).focus();
+      focusControl(entry(found[0]));
       playSound("open");
       return true;
     };
@@ -264,7 +269,7 @@ export function BladeMenu({
               playSound("bump");
               return;
             }
-            next.focus();
+            focusControl(next);
             if (next.getAttribute("role") === "radio") next.click();
             else playSound("focus");
           }

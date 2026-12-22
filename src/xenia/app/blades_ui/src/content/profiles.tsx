@@ -86,7 +86,7 @@ function GamertagField({
       {draft && !ok ? (
         <Aside>{t("profiles.gamertagRules")}</Aside>
       ) : null}
-      <PaneAction disabled={!ok || !changed} onSelect={() => onCommit(draft)}>
+      <PaneAction quiet disabled={!ok || !changed} onSelect={() => onCommit(draft)}>
         {action}
       </PaneAction>
     </>
@@ -108,7 +108,7 @@ function DeleteProfile({ profile }: { profile: Profile }) {
   return (
     <button
       type="button"
-      className="pane-button pane-button--danger rounded-row mt-[0.3em] inline-flex min-h-[2.2em] cursor-pointer items-center justify-self-start px-[0.9em]"
+      className="pane-button pane-button--quiet pane-button--danger rounded-row mt-[0.3em] inline-flex min-h-[2.2em] cursor-pointer items-center justify-self-start px-[0.9em]"
       data-armed={armed || undefined}
       onClick={() => {
         if (!armed) {
@@ -131,9 +131,9 @@ function ProfilePane({ xuid }: { xuid: string }) {
   if (!profile) return null;
   return (
     <>
-      <PaneAction onSelect={() => openPicturePicker(profile.xuid)}>{t("profiles.picker.change")}</PaneAction>
+      <PaneAction quiet onSelect={() => openPicturePicker(profile.xuid)}>{t("profiles.picker.change")}</PaneAction>
       {profile.slot >= 0 ? (
-        <PaneAction onSelect={() => openAchievements()}>{t("profiles.viewAchievements")}</PaneAction>
+        <PaneAction quiet onSelect={() => openAchievements()}>{t("profiles.viewAchievements")}</PaneAction>
       ) : null}
       <p className="pref-group m-0">{t("profiles.signInAs")}</p>
       <SignIn profile={profile} />
@@ -148,7 +148,7 @@ function ProfilePane({ xuid }: { xuid: string }) {
         }}
       />
       <p className="pref-group m-0">{t("profiles.saves")}</p>
-      <PaneAction onSelect={() => send({ op: "profileFolder", xuid: profile.xuid })}>{t("profiles.showSavesInFinder")}</PaneAction>
+      <PaneAction quiet onSelect={() => send({ op: "profileFolder", xuid: profile.xuid })}>{t("profiles.showSavesInFinder")}</PaneAction>
       <DeleteProfile profile={profile} />
       <p className="menu-spec m-0 text-[0.75em]">XUID {profile.xuid}</p>
     </>
