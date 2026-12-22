@@ -1,5 +1,6 @@
+import { packFor, packId } from "./theme-pack";
 import { useEffect, useState } from "react";
-import { setPreference } from "./preferences";
+import { getPreferences, setPreference } from "./preferences";
 import { playSound } from "./sound";
 import { announcePreference } from "./toast";
 
@@ -13,7 +14,9 @@ export type Theme = "light" | "dark";
 export function toggleTheme() {
   const showing = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
   const next = showing === "dark" ? "light" : "dark";
-  setPreference("theme", next);
+  const pack = packFor(getPreferences().theme);
+  if (pack?.day) setPreference("theme", next === "light" ? `day:${pack.name}` : packId(pack));
+  else setPreference("theme", next);
   // Y keeps its own sound; the toast shows without a second one.
   playSound("toggle");
   announcePreference("theme", next, { sound: false });

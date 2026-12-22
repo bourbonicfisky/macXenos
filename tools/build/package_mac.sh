@@ -25,6 +25,7 @@
 #                  https://macxenos.com/appcast.xml). See sparkle_appcast.sh.
 #   --no-sparkle   Leave the updater out (no Sparkle.framework, no feed): the
 #                  app then has no Check for Updates and never looks.
+#   --patreon-experimental  Enable downloadable themes in Patreon Experimental builds.
 #   --with-vulkan  Bundle the optional Vulkan loader + MoltenVK runtime stack
 #                  (for dev comparator builds configured with -DXENIA_GPU_VULKAN=ON).
 #   --notarize     Submit to Apple notarytool + staple (default: OFF). Uses
@@ -57,6 +58,7 @@ X86_LIB_PREFIX="/usr/local"
 FEED_URL="https://macxenos.com/appcast.xml"
 WITH_SPARKLE=1
 WITH_VULKAN=0
+PATREON_EXPERIMENTAL=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --config) CONFIG="$2"; shift 2 ;;
@@ -67,6 +69,7 @@ while [[ $# -gt 0 ]]; do
     --x86_64-libs) X86_LIB_PREFIX="$2"; shift 2 ;;
     --feed-url) FEED_URL="$2"; shift 2 ;;
     --no-sparkle) WITH_SPARKLE=0; shift ;;
+    --patreon-experimental) PATREON_EXPERIMENTAL=1; shift ;;
     --with-vulkan) WITH_VULKAN=1; shift ;;
     *) echo "error: unknown arg '$1'" >&2; exit 2 ;;
   esac
@@ -171,6 +174,12 @@ rm -rf "${SLICE_TMP}"
 BLADES_SRC="${REPO_ROOT}/src/xenia/app/blades_ui/dist"
 if [[ -f "${BLADES_SRC}/index.html" ]]; then
   cp -R "${BLADES_SRC}" "${CONTENTS}/Resources/blades"
+  if [[ "${PATREON_EXPERIMENTAL}" -eq 1 ]]; then
+    [[ "${SHORT_VERSION}" == *Experimental* ]] || die "--patreon-experimental requires an Experimental version"
+    # Only stamp the copy going into this signed bundle. Shared dist/ stays public.
+    sed -i '' 's/<html /<html data-edition="patreon-experimental" /' "${CONTENTS}/Resources/blades/index.html"
+    grep -q 'data-edition="patreon-experimental"' "${CONTENTS}/Resources/blades/index.html" || die "cannot mark dashboard edition"
+  fi
 else
   log "warning: no built Preferences page at ${BLADES_SRC}; run npm run build in src/xenia/app/blades_ui"
 fi

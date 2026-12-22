@@ -1,3 +1,4 @@
+import { packFor } from "./theme-pack";
 import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import {
@@ -23,6 +24,7 @@ export function ChoiceLabel({ text }: { text: ChoiceText }) {
 /** The current setting, shown at the right of its menu row. */
 export function PreferenceValue({ pref }: { pref: ChoicePref }) {
   const prefs = usePreferences();
+  if (pref === "theme") return <>{packFor(prefs.theme)?.name ?? t("mobileMenu.blades")}</>;
   const choice = (PREFERENCE_CHOICES[pref] as Choice<typeof pref>[]).find((c) => c.value === prefs[pref]);
   return choice ? <ChoiceLabel text={choice.short ?? choice.label} /> : null;
 }
@@ -39,6 +41,7 @@ export function SoundValue() {
 export function PreferenceOptions({ pref }: { pref: ChoicePref }) {
   const prefs = usePreferences();
 
+  const choices: Choice<typeof pref>[] = [...PREFERENCE_CHOICES[pref]];
   const choose = (value: Preferences[typeof pref]) => {
     if (value === prefs[pref]) return;
     setPreference(pref, value);
@@ -53,7 +56,7 @@ export function PreferenceOptions({ pref }: { pref: ChoicePref }) {
       aria-label={t(PREFERENCE_NAMES[pref])}
       className="mt-[0.3em] flex flex-wrap gap-[0.5em]"
     >
-      {(PREFERENCE_CHOICES[pref] as Choice<typeof pref>[]).map((choice) => (
+      {choices.map((choice) => (
         <button
           key={choice.value}
           type="button"

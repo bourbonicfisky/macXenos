@@ -1,5 +1,6 @@
 import { Fragment, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Glyph, GlyphName } from "./glyph";
+import type { GlyphName } from "./glyph";
+import { DetailVisible, MenuRowContent } from "./menu-presentation";
 import { isDashboardKey } from "./keys";
 import { SHOWN_EVENT } from "../native";
 import { playSound } from "./sound";
@@ -40,8 +41,11 @@ type BladeMenuProps = {
   feature?: ReactNode;
   /** Only the open blade's list answers the d-pad. */
   active: boolean;
+  tiles: boolean;
+  collapse: () => void;
   /** Told when A opens a pane's sub-menu and B closes it, for the legend. */
-  onSubmenuChange?: (open: boolean) => void;
+  submenu: boolean;
+  setSubmenu: (open: boolean) => void;
 };
 
 /** Below this width the list and pane can't sit side by side (the same
@@ -62,13 +66,18 @@ export function BladeMenu({
   bladeId,
   items,
   feature,
-  active,
-  onSubmenuChange
+  active, tiles, collapse,
+  submenu, setSubmenu
 }: BladeMenuProps) {
   const [focus, setFocus] = useState(0);
-  const [submenu, setSubmenu] = useState(false);
-  const [accordion, setAccordion] = useState(false);
+  const [narrow, setAccordion] = useState(false);
+  const accordion = !tiles && narrow;
   const [expanded, setExpanded] = useState(0);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const index = accordion ? Math.max(0, expanded) : focus;
+    document.documentElement.style.setProperty("--row", String(index / Math.max(1, items.length - 1)));
+  }, [active, accordion, expanded, focus, items.length]);
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const asideRef = useRef<HTMLDivElement>(null);
@@ -89,6 +98,24 @@ export function BladeMenu({
     observer.observe(scroller);
     return () => observer.disconnect();
   }, []);
+
+  useLayoutEffect(() => {
+    if (!active || !tiles) return;
+    const row = listRef.current?.querySelector<HTMLElement>('[data-focused="true"]');
+    if (submenu) {
+      window.dispatchEvent(new Event("tile-change"));
+      const pane = asideRef.current?.querySelector<HTMLElement>(".menu-detail:not([hidden])");
+      const first = pane?.querySelector<HTMLElement>('button, a[href], input, [role="slider"]');
+      const selected = first?.closest('[role="radiogroup"]')?.querySelector<HTMLElement>('[aria-checked="true"]');
+      (selected ?? first ?? pane)?.focus({preventScroll:true});
+      const scroller = asideRef.current?.closest(".blade-scroll");
+      if (scroller) scroller.scrollTop = 0;
+      (selected ?? first)?.scrollIntoView({block:"nearest"});
+    } else {
+      row?.focus({preventScroll:true});
+      row?.scrollIntoView({block:"nearest"});
+    }
+  }, [tiles, active, submenu, bladeId]);
 
   const accordionRef = useRef(false);
   accordionRef.current = accordion;
@@ -126,9 +153,10 @@ export function BladeMenu({
   // The legend swaps Select (A) for Back (B), and the deck leaves ← → to the
   // sub-menu while it is open (data-submenu on the root).
   useEffect(() => {
-    onSubmenuChange?.(submenu);
-    if (active) document.documentElement.dataset.submenu = submenu ? "on" : "off";
-  }, [submenu, active, onSubmenuChange]);
+    if (!active) return;
+    document.documentElement.dataset.submenu = submenu ? "on" : "off";
+    return () => { document.documentElement.dataset.submenu = "off"; };
+  }, [submenu, active]);
 
   // Leaving the blade closes its sub-menu.
   useEffect(() => {
@@ -228,21 +256,21 @@ export function BladeMenu({
 
     const openSubmenu = () => {
       const found = groups();
-      if (found.length === 0) return false;
+      if (!tiles && found.length === 0) return false;
       setSubmenu(true);
-      focusControl(entry(found[0]));
+      if (!tiles) focusControl(entry(found[0]));
       playSound("open");
       return true;
     };
 
     const closeSubmenu = () => {
       setSubmenu(false);
-      rows()[focusRef.current]?.focus();
+      if (!tiles) rows()[focusRef.current]?.focus();
       playSound("back");
     };
 
     const onKey = (event: KeyboardEvent) => {
-      if (!isDashboardKey(event)) return;
+      if (event.defaultPrevented || !isDashboardKey(event)) return;
       const { key } = event;
       const isA = key === "a" || key === "A" || key === "Enter";
       const isB = key === "b" || key === "B" || key === "Escape";
@@ -270,7 +298,8 @@ export function BladeMenu({
               return;
             }
             focusControl(next);
-            if (next.getAttribute("role") === "radio") next.click();
+            // Let the user move across previews before changing the entire layout.
+            if (next.getAttribute("role") === "radio" && !next.closest(".theme-picker")) next.click();
             else playSound("focus");
           }
         } else if (key === "ArrowUp" || key === "ArrowDown") {
@@ -280,7 +309,7 @@ export function BladeMenu({
         } else if (isA) {
           event.preventDefault();
           const current = document.activeElement as HTMLElement | null;
-          if (current && current.getAttribute("aria-checked") !== "true") current.click();
+          if (current && !current.matches('[role="radio"][aria-checked="true"]')) current.click();
         }
         return;
       }
@@ -291,6 +320,10 @@ export function BladeMenu({
         const step = key === "ArrowDown" ? 1 : -1;
         const next = Math.max(0, Math.min(found.length - 1, focusRef.current + step));
         event.preventDefault();
+        if (tiles && step < 0 && next === focusRef.current) {
+          collapse();
+          return;
+        }
         if (next === focusRef.current) playSound("bump");
         found[next].focus();
         return;
@@ -324,7 +357,7 @@ export function BladeMenu({
 
     // Clicking away from an open sub-menu closes it quietly.
     const onPointer = (event: PointerEvent) => {
-      if (!submenuRef.current) return;
+      if (tiles || !submenuRef.current) return;
       if (!asideRef.current?.contains(event.target as Node)) setSubmenu(false);
     };
 
@@ -334,19 +367,24 @@ export function BladeMenu({
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("pointerdown", onPointer);
     };
-  }, [active, items]);
+  }, [active, items, tiles, collapse]);
 
   const detailId = (item: MenuItem) => `${bladeId}-${item.id}-detail`;
 
-  const detail = (item: MenuItem, visible: boolean) => (
+  const detail = (item: MenuItem, visible: boolean, open = visible) => (
     <article
       key={item.id}
+      tabIndex={tiles ? -1 : undefined}
       id={detailId(item)}
       className="menu-detail grid content-start gap-[0.35em]"
       hidden={!visible}
     >
       <h3 className="menu-detail-heading m-0">{item.heading}</h3>
-      <div className="menu-detail-body grid gap-[0.7em]">{item.detail}</div>
+      <div className="menu-detail-body grid gap-[0.7em]">
+        <DetailVisible.Provider value={active && open && (!tiles || submenu)}>
+          {item.detail}
+        </DetailVisible.Provider>
+      </div>
     </article>
   );
 
@@ -361,6 +399,7 @@ export function BladeMenu({
     <div
       ref={rootRef}
       className="grid flex-1 grid-cols-1 content-start gap-x-[clamp(16px,2.6%,40px)] gap-y-[clamp(18px,3dvh,32px)] @min-[640px]:grid-cols-[minmax(0,1.04fr)_minmax(0,1fr)]"
+      data-level={tiles ? (submenu ? "detail" : "list") : undefined}
       data-accordion={accordion ? "on" : undefined}
     >
       {accordion ? featureBlock : null}
@@ -378,30 +417,14 @@ export function BladeMenu({
             "data-focused": (accordion ? open : index === focus) ? "true" : undefined,
             "aria-describedby": accordion ? undefined : detailId(item),
             onFocus: () => focusRow(index),
+            // WebKit does not focus buttons on pointer activation. Keep
+            // the row as the return target before an overlay takes focus.
+            onClickCapture: tiles ? (event: React.MouseEvent<HTMLElement>) =>
+              event.currentTarget.focus({preventScroll:true}) : undefined,
             // In an accordion the pointer doesn't move anything; a tap does.
-            onMouseEnter: accordion ? undefined : () => focusRow(index)
+            onMouseEnter: accordion || tiles ? undefined : () => focusRow(index)
           };
-          const inner = (
-            <>
-              {item.image ? (
-                <img className="glyph glyph-image" src={item.image} alt="" aria-hidden="true" />
-              ) : (
-                <Glyph name={item.glyph} />
-              )}
-              <span className="min-w-0">{item.label}</span>
-              {item.value ? (
-                <span className="menu-value ml-auto shrink-0 pl-3 text-[0.8em]">
-                  {item.value}
-                </span>
-              ) : null}
-              {opens ? (
-                <span
-                  className={`menu-chevron shrink-0${item.value ? " ml-2" : " ml-auto"}`}
-                  aria-hidden="true"
-                />
-              ) : null}
-            </>
-          );
+          const inner = <MenuRowContent item={item} opens={opens} />;
 
           return (
             <Fragment key={item.id}>
@@ -421,9 +444,14 @@ export function BladeMenu({
                   {...shared}
                   aria-expanded={opens ? open : undefined}
                   aria-controls={opens ? detailId(item) : undefined}
-                  onClick={() =>
-                    item.onSelect ? item.onSelect() : opens ? toggleRow(index) : focusRow(index)
-                  }
+                  onClick={() => {
+                    if (item.onSelect) item.onSelect();
+                    else if (opens) toggleRow(index);
+                    else {
+                      focusRow(index);
+                      if (tiles) setSubmenu(true);
+                    }
+                  }}
                 >
                   {inner}
                 </button>
@@ -434,7 +462,7 @@ export function BladeMenu({
                   screen readers. */}
               {opens ? (
                 <div className="menu-collapse" data-open={open ? "true" : undefined} inert={!open}>
-                  <div className="menu-collapse-inner">{detail(item, true)}</div>
+                  <div className="menu-collapse-inner">{detail(item, true, open)}</div>
                 </div>
               ) : null}
             </li>
@@ -450,7 +478,7 @@ export function BladeMenu({
           style={asideHeight ? { maxHeight: asideHeight } : undefined}
           data-submenu={submenu ? "on" : undefined}
         >
-          {featureBlock}
+          {!tiles && featureBlock}
           {items.map((item, index) => detail(item, index === focus))}
         </div>
       )}

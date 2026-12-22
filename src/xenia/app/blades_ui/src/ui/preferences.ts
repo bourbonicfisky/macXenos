@@ -1,3 +1,4 @@
+import { packFor, type PackId } from "./theme-pack";
 import { useSyncExternalStore } from "react";
 import { AVAILABLE, LOCALES, PSEUDO, setLanguageChoice, t, type LanguageChoice, type MessageKey } from "../i18n";
 
@@ -23,7 +24,7 @@ import { AVAILABLE, LOCALES, PSEUDO, setLanguageChoice, t, type LanguageChoice, 
  */
 
 export type ColorVisionPref = "off" | "red-green" | "blue-yellow";
-export type ThemePref = "system" | "light" | "dark";
+export type ThemePref = "system" | "light" | "dark" | PackId | `day:${string}`;
 export type MotionPref = "fast" | "slow" | "reduced";
 export type BackgroundPref = "shifting" | "still";
 export type SoundPref = "off" | "on";
@@ -182,6 +183,7 @@ export function describePreference<K extends keyof Preferences>(
   if (key === "motionOverride") {
     return t("toast.preferenceValue", { name, value: t(value === "on" ? "common.on" : "common.off") });
   }
+  if (key === "theme" && packFor(value)) return t("toast.preferenceValue", { name, value: packFor(value)!.name });
   const choice = (PREFERENCE_CHOICES[key as ChoicePref] as Choice<K>[]).find(
     (c) => c.value === value
   );
@@ -197,7 +199,7 @@ function read(): Preferences {
   try {
     for (const key of Object.keys(PREFERENCE_KEYS) as (keyof Preferences)[]) {
       const stored = window.localStorage.getItem(PREFERENCE_KEYS[key]);
-      if (stored && (ALLOWED[key] as readonly string[]).includes(stored)) {
+      if (stored && ((ALLOWED[key] as readonly string[]).includes(stored) || (key === "theme" && packFor(stored)))) {
         (next as Record<string, string>)[key] = stored;
       }
     }
@@ -211,8 +213,9 @@ const systemDark = () => window.matchMedia("(prefers-color-scheme: dark)");
 
 function apply(prefs: Preferences) {
   const root = document.documentElement;
+  root.dataset.layout = packFor(prefs.theme)?.layout ?? "default";
   root.dataset.theme =
-    prefs.theme === "system" ? (systemDark().matches ? "dark" : "light") : prefs.theme;
+    prefs.theme === "system" ? (systemDark().matches ? "dark" : "light") : prefs.theme.startsWith("day:") ? "light" : packFor(prefs.theme) ? "dark" : prefs.theme;
   root.dataset.colorVision = prefs.colorVision;
   root.dataset.motion = prefs.motion;
   root.dataset.motionOverride = prefs.motionOverride;

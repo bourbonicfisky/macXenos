@@ -241,3 +241,178 @@ adding or changing one:
 
 In the app, the page's errors land in the emulator log as `Blades page:`
 lines, and Safari's Develop menu can inspect it.
+
+## Dashboard theme files
+
+Choose System → Theme → ↓ Comet Cat to download the free demo. After
+installation, choose Comet Cat in the theme list. Every layout has the same
+picker at System → Theme. Blades is always first. Move between installed
+previews with Left and Right and apply with A or Return. Choosing Blades
+restores the standard dashboard without removing any downloads. The first scene is Night. A four-second
+intro pulls back to reveal the categories. Press a key, tap a controller
+button or click to skip. Still and Reduced Motion skip it automatically.
+
+Use Left and Right to choose a category, then A, Enter or Down to open its
+list. A opens the selected setting or runs its action. B goes back one level.
+Opening a library or settings view widens the view of the landscape. Under
+System → Theme, Menu background turns on a backing for text and icons.
+It starts off and is saved separately for each theme across day and night.
+
+The same pane offers shooting stars at Off, ½×, 1× or 2× and a quiet
+night cricket loop. Day offers gentle water and distant bird calls. Each
+loop starts off, follows the dashboard mute and volume, and pauses when
+the dashboard closes. Both loops are embedded and work offline.
+
+The Day loop adapts [Divide Lake](https://freesound.org/people/tim.kahn/sounds/164897/)
+by tim.kahn, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+It crossfades the recording, adjusts its level and layers three pitch-shifted
+bird calls from the same recording into quieter stretches.
+The Night crickets are synthesized.
+
+Press Y or click Day to switch to the sleeping cat. Press Y again for Night. Each scene keeps
+the same menus and controller bindings. Animation → Still or Reduced Motion
+stops scene animation. The built-in Day, Night and system choices remain
+available in the picker.
+
+The app includes the rendering engine. Theme files are separate downloads.
+Comet Cat is free on both editions. Public builds keep the general catalog
+and import controls disabled and show a Patreon link. They leave other
+installed packs on disk. To enable the full catalog and file import, pass
+`--patreon-experimental` with an Experimental version to
+`tools/build/package_mac.sh`. This marks the packaged HTML and controls
+the interface. Anyone who knows a public download URL can still fetch it.
+
+### Installation and storage
+
+Native builds keep standalone `.macxenostheme` files in `themes/` under
+the emulator storage root. The default location is
+`~/Library/Application Support/macXenos/themes/`. Portable mode and custom
+storage roots use their own directories. The dashboard scans files when
+its web view starts. To test offline, place `comet-cat.macxenostheme`
+there and relaunch. Downloaded and imported files also work offline.
+Theme selection and display options remain in WebKit preferences. The app
+migrates previously cached pack data on startup and skips damaged files.
+Removing a theme deletes its file. The browser development page uses
+origin-private storage for testing.
+
+To test native file operations in a temporary directory from `blades_ui`:
+
+```sh
+clang++ -std=c++20 -fobjc-arc -I../../.. -framework WebKit -framework Foundation tests/theme-files-mac.mm -o /tmp/macxenos-theme-test
+/tmp/macxenos-theme-test
+```
+
+### Hosting
+
+Serve the contents of `themes/` at `https://macxenos.com/themes/`.
+Keep the demo name `Comet Cat` and filename `comet-cat.macxenostheme`.
+Opening the Theme pane refreshes `index.json` in both editions. The demo is
+available to everyone. The public edition shows other themes greyed out.
+When offline the last catalog and preview images remain visible, downloads
+are disabled, and installed themes available to the edition still work.
+Only an explicit install or update fetches a package.
+
+To add a theme without shipping another emulator build, upload the pack
+and a 16:9 preview first. Then add a catalog entry with `name`, `release`,
+`file` and `preview` (see `themes/index.json`). The app supports existing
+v1 layers and renderers. New renderer types require engine support.
+Use a distinct filename for each preview. Lowercase letters, digits and
+hyphens with a `.jpg`, `.webp` or `.png` extension are supported. Keep it
+under 160,000 bytes and at most 1280 × 720. The app caches thumbnails
+by preview filename and release. Change either to refresh an image.
+Entries without a usable preview retain their text labels. Include
+`themes/.htaccess` on Apache so previews have the same CORS headers
+as the manifest and files.
+
+
+Comet Cat 1.0.8 requires the moonlit oak renderer in test build v20 or later.
+When a scheduled check finds an installed theme update, the dashboard shows
+the current and available versions. Download replaces that theme. Later
+keeps the current copy and offers the update again on the next online launch
+using cached metadata. A visit to System → Theme also refreshes the list.
+The Theme row shows a pending count until the player updates or removes
+those themes.
+
+The same small manifest supplies
+installed-theme updates when Sparkle checks the emulator on launch, every
+7 or 30 days, or manually. Never disables automatic checks. A pending check
+is picked up when the dashboard first loads. The app does not send a list
+of themes, check versions for uninstalled themes, or download artwork
+until the player chooses an install or update. Set
+`Access-Control-Allow-Origin: *` on catalog, preview and package responses for
+the app's custom WebKit origin. Use direct HTTPS URLs without redirects.
+Requests omit credentials. Public URLs are accessible outside the app.
+
+The version 1 catalog contains up to 100 entries and is limited to 64 KiB.
+Each entry has a unique name matching its package and a lowercase filename
+using letters, digits and hyphens plus the extension `.macxenostheme`.
+Publish a `release` string such as `"1.2.0"` in both the file and its catalog
+entry. Bump it for each new package and keep the name stable. The three
+components compare numerically. Legacy files and entries without a release
+default to `1.0.0`. Publish the package before the catalog. A mismatched
+version or name is rejected before overwriting an installed copy.
+
+Installation checks the package identity and decodes both scenes before
+writing the file. System → Theme lets players approve individual updates,
+including inactive themes. Updates replace the active file atomically
+and preserve the selected scene and theme options.
+
+### Version 1 package
+
+The file is UTF-8 JSON up to 2,000,000 bytes. Use the standalone Comet Cat file as
+an example. No JavaScript, HTML, shaders or menu definitions are loaded from
+a package. The app builds all menu rows, bindings, labels, submenus and
+actions. The tile strip iterates those same categories, including optional
+ones. Adding an app setting requires no change to a theme.
+
+- Set `version` to 1, `name` to 1–32 letters, numbers, spaces, dots, hyphens
+  or underscores, and `layout` to `tiles` or `blades`.
+- Optional `menu` selects the built-in renderers for the app's category,
+  row, choice and heading data. A pack can leave out any field to use
+  the original dashboard behavior. Selection, controller input, commands
+  and translated labels always come from the app.
+
+  | Field | Choices | Effect |
+  | --- | --- | --- |
+  | `categories` | `both`, `icons`, `labels` | Tile strip content |
+  | `list` | `inline`, `stacked`, `text` | Values beside or below labels, or rows without icons |
+  | `buttons` | `panel`, `plain` | Button surfaces and selection cues |
+  | `options` | `wrap`, `list` | Wrapping or vertical radio groups |
+  | `headings` | `normal`, `compact`, `hidden` | Detail heading size and visibility |
+
+- `layers` is a back-to-front list of 1–16 layers. Optional `day` is a
+  second list with the same format. Together they may contain up to
+  12 million decoded pixels.
+- Each `image` is a static WebP data URL. `box` is [left, top, width, height]
+  in percentages of the scene. Optional `pivot` is [x, y] in layer percentages.
+- Optional `frames` contains 2–64 evenly spaced [x, y, degrees, opacity]
+  tuples, with offsets relative to layer size. Coordinates and angles are
+  bounded to ±400, opacity to 0–1. Supply `seconds` from 1 to 600 per loop.
+  Set `aurora` to true to add a shimmering curtain of light to one layer.
+  Set `sky` to true on oversized sky layers for independent movement as
+  focus changes. Comet Cat uses a 114% × 126% sky to cover the edges.
+  Use `depth` of `far` or `near` on mountain layers for different zoom
+  rates. Both pivot around the valley at 78% across and 88% down.
+  Set `clouds` to true for procedural clouds. Set `gorge` to true
+  on a full-screen layer without an image or keyframes to draw the
+  sky, river, terrain, trees, oak perch and butterflies in code. The first layer with each flag sets that effect's bounds.
+  For a moonlit oak on a transparent background, use `oak: true` in place of
+  `gorge` on a full-screen foreground layer. Use one of these meshes per scene.
+  Comet Cat requires WebGL on Apple Silicon. Its meshes and shaders
+  ship with the app. The theme supplies the scene choices and settings.
+  Set `wing` to true for a butterfly with its body on the vertical centerline.
+- Mark animated shooting-star layers with `meteor: true` to offer density
+  controls. The first layer appears at ½×, all appear at 1× and a second
+  pass halfway through each loop appears at 2×. Use two layers for the
+  Comet Cat cadence. Keep the moving object's path inside the layer frames.
+- Optional `vignette` sets the corner opacity for each scene, for example
+  `{"day":0.46,"night":0.07}`. Both values range from 0 to 1. The center
+  and dashboard controls stay clear.
+- Optional `ambience` contains a `label` of up to 32 characters, a `scene`
+  of `night`, `day` or `both`, and `src` as an embedded base64 MP3 data URL
+  (`data:audio/mpeg;base64,...`). The size cap includes the audio.
+  Optional plain-text `credit` (up to 240 characters) appears below the switch.
+  A pack with Day layers and a night track can add a separate `dayAmbience`
+  with the same fields and `scene` set to `day`. Each has its own switch.
+- Optional `character` set to `tuxedo-cat` selects the app's WebGL cat and its
+  fixed branch position. Other themes can omit the character.

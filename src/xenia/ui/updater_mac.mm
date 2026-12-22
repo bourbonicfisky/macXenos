@@ -47,6 +47,25 @@ DEFINE_bool(check_for_updates_asked, false,
 - (void)checkForUpdates:(id)sender;
 @end
 
+NSString* const XeMacUpdateCheck = @"XeMacUpdateCheck";
+
+@interface XeMacUpdateObserver : NSObject
+@end
+
+@implementation XeMacUpdateObserver
+// SPUUpdaterDelegate. This runs for both user-initiated and background
+// checks, including Sparkle's own 7/30 day schedule. Never veto an update.
+- (BOOL)updater:(id)updater
+    mayPerformUpdateCheck:(NSInteger)check
+                    error:(NSError* __autoreleasing*)error {
+  NSString* token = NSUUID.UUID.UUIDString;
+  [NSUserDefaults.standardUserDefaults setObject:token forKey:XeMacUpdateCheck];
+  [NSNotificationCenter.defaultCenter postNotificationName:XeMacUpdateCheck
+                                                   object:nil];
+  return YES;
+}
+@end
+
 namespace xe {
 namespace ui {
 
@@ -88,11 +107,13 @@ bool StartMacUpdater() {
     XELOGE("Updater: Sparkle has no SPUStandardUpdaterController");
     return false;
   }
+  // Sparkle holds its updater delegate weakly.
+  static XeMacUpdateObserver* observer = [[XeMacUpdateObserver alloc] init];
   // Created stopped so the user's choice is set before the updater starts and
   // schedules its first check.
   updater_controller = [(id<XeSparkleUpdaterController>)[controller_class alloc]
       initWithStartingUpdater:NO
-              updaterDelegate:nil
+              updaterDelegate:observer
            userDriverDelegate:nil];
   if (!updater_controller) {
     return false;

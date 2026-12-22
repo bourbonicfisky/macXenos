@@ -10,6 +10,12 @@
 #ifndef XENIA_UI_UPDATER_MAC_H_
 #define XENIA_UI_UPDATER_MAC_H_
 
+#ifdef __OBJC__
+@class NSString;
+// The latest Sparkle check can precede creation of the preferences web view.
+extern NSString* const XeMacUpdateCheck;
+#endif
+
 namespace xe {
 namespace ui {
 
