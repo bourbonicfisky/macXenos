@@ -145,7 +145,7 @@ export function mockState(): NativeState {
       site: "the Internet Archive"
     },
     systemLanguages: [],
-    appVersion: "1.0",
+    appVersion: "1.4",
     appBuild: "202611140930 (codex/metal-foundation-integration@4774abdb6)",
     updater: { available: true, asked: true },
     localNetwork: { available: true, asked: true },

@@ -1,8 +1,12 @@
 import { useAmbience, useMenuBackground, useStarDensity } from "./theme-options";
 import { useState } from "react";
 import { t } from "../i18n";
+import { useNative } from "../native";
 import { PaneAction } from "../content/parts";
-import { installed, packId, allowed, demo, downloadsEnabled, install, maxBytes, newer, packFor, removable, removePack } from "./theme-pack";
+import {
+  allowedPack, demo, experimentalEnabled, install, installed, maxBytes,
+  newer, packFor, packId, removable, removePack, supportsAppVersion
+} from "./theme-pack";
 import { setPreference, usePreferences } from "./preferences";
 import { ThemePreviews, ThemeThumbnail, useGallery } from "./theme-previews";
 import { PreferenceOptions } from "./preference-controls";
@@ -29,6 +33,7 @@ function ThemePicker() {
 }
 
 export function ThemeBrowser() {
+  const { appVersion } = useNative();
   const { theme } = usePreferences();
   const updates = useThemeUpdates();
   const panel = useMenuBackground(theme);
@@ -43,13 +48,18 @@ export function ThemeBrowser() {
     setBusy(true);
     try { await action(); }
     catch (e) {
-      setStatus(e instanceof Error && e.message === "Duplicate" ? t("themes.duplicate") :
-        e instanceof DOMException && e.name === "QuotaExceededError" ? t("themes.full") : t("themes.error"));
+      if (e instanceof Error && e.message === "Duplicate") setStatus(t("themes.duplicate"));
+      else if (e instanceof Error && e.message === "Edition") setStatus(t("themes.experimentalOnly"));
+      else if (e instanceof Error && e.message.startsWith("AppVersion:")) {
+        setStatus(t("themes.requiresApp", { version: e.message.slice(11) }));
+      } else if (e instanceof DOMException && e.name === "QuotaExceededError") setStatus(t("themes.full"));
+      else setStatus(t("themes.error"));
     } finally { setBusy(false); }
   }
   function isUpdate(entry: Entry) {
     const current = packFor("pack:" + entry.name);
-    return current && newer(entry.release, current.release);
+    return current && allowedPack(entry) && supportsAppVersion(entry.minAppVersion, appVersion) &&
+      newer(entry.release, current.release);
   }
   function chooseFile() {
     const input = document.createElement("input");
@@ -67,7 +77,7 @@ export function ThemeBrowser() {
     <div className="grid gap-1">
       {pack && <span>{pack.name} · v{pack.release}</span>}
       {updates.filter(isUpdate).map(entry =>
-        <PaneAction key={entry.name} disabled={busy || !online || !allowed(entry.name)}
+        <PaneAction key={entry.name} disabled={busy || !online}
           onSelect={() => run(() => updateTheme(entry))}>
           <ThemeThumbnail name={entry.name} />{t("themes.update")} · {entry.name} v{packFor("pack:" + entry.name)?.release} → v{entry.release}
         </PaneAction>)}
@@ -92,19 +102,27 @@ export function ThemeBrowser() {
             </button>)}
         </div>}
       {!entries.length && !online && !packFor("pack:" + demo) && <PaneAction disabled onSelect={() => {}}>↓ {demo}</PaneAction>}
-      {entries.map(entry => !packFor("pack:" + entry.name) &&
-        <PaneAction key={entry.name} disabled={busy || !online || !allowed(entry.name)} onSelect={() => run(async () => {
-          const file = await download(entry.file, maxBytes);
-          setPreference("theme", await install(file, entry));
-        })}><ThemeThumbnail name={entry.name} />↓ {entry.name}</PaneAction>)}
-      <PaneAction disabled={busy || (!downloadsEnabled && online)} onSelect={refresh}>{t("themes.browse")}</PaneAction>
-      <PaneAction quiet disabled={busy || !downloadsEnabled} onSelect={chooseFile}>{t("themes.import")}</PaneAction>
+      {entries.map(entry => {
+        if (packFor("pack:" + entry.name)) return null;
+        const locked = !allowedPack(entry);
+        const incompatible = !supportsAppVersion(entry.minAppVersion, appVersion);
+        const tag = incompatible
+          ? ` · ${t("themes.requiresApp", { version: entry.minAppVersion! })}`
+          : locked ? ` · ${t("themes.patreonBadge")}` : "";
+        return <PaneAction key={entry.name} disabled={busy || !online || locked || incompatible}
+          onSelect={() => run(async () => {
+            const file = await download(entry.file, maxBytes, Boolean(entry.experimental));
+            setPreference("theme", await install(file, entry));
+          })}><ThemeThumbnail name={entry.name} />↓ {entry.name}{tag}</PaneAction>;
+      })}
+      <PaneAction disabled={busy} onSelect={refresh}>{t("themes.browse")}</PaneAction>
+      <PaneAction quiet disabled={busy} onSelect={chooseFile}>{t("themes.import")}</PaneAction>
       {removable(theme) && <PaneAction quiet disabled={busy} onSelect={() => run(async () => {
         await removePack(theme);
         reconcileOffers();
         setPreference("theme", "system");
       })}>{t("themes.remove")}</PaneAction>}
-      {!downloadsEnabled && <a className="pane-link" href="https://www.patreon.com/dmug">{t("themes.support")}</a>}
+      {!experimentalEnabled && <a className="pane-link" href="https://www.patreon.com/dmug">{t("themes.support")}</a>}
       <span role="status">{busy ? t("themes.loading") : status || (online && !entries.length ? t("themes.empty") : "")}</span>
     </div>
   </ThemePreviews.Provider>;

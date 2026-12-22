@@ -1,3 +1,4 @@
+import { SHOWN_EVENT } from "../native";
 import { gorge } from "./gorge";
 import { useStarDensity } from "./theme-options";
 import { useThemeAudio } from "./theme-audio";
@@ -26,14 +27,16 @@ export function ThemeScene({ pack, day }: { pack: ThemePack; day: boolean }) {
   const curtains = useRef<HTMLCanvasElement>(null);
   const character = useRef<HTMLCanvasElement>(null);
   const scene = useRef<HTMLDivElement>(null);
+  const syncRef = useRef<() => void>(() => {});
   useEffect(() => {
     const root = document.documentElement;
     const cat = character.current && createCat(character.current, day);
     const terrain = valley.current && gorge(valley.current, moonlit);
     const weather = clouds.current && cloudBank(clouds.current);
     const shimmer = curtains.current && aurora(curtains.current);
+    let shown = true;
     const react = () => {
-      if (!document.hidden && root.dataset.background === "shifting") cat?.listen();
+      if (shown && !document.hidden && root.dataset.background === "shifting") cat?.listen();
     };
     window.addEventListener("tile-change", react);
     let frame = 0, previous = 0, elapsed = 0;
@@ -69,7 +72,7 @@ export function ThemeScene({ pack, day }: { pack: ThemePack; day: boolean }) {
       });
     });
     const sync = () => {
-      const moving = !document.hidden && root.dataset.background === "shifting";
+      const moving = shown && !document.hidden && root.dataset.background === "shifting";
       cancelAnimationFrame(frame);
       if (moving && (cat || shimmer || weather || terrain)) {
         previous = performance.now();
@@ -77,15 +80,22 @@ export function ThemeScene({ pack, day }: { pack: ThemePack; day: boolean }) {
       }
       for (const animation of animations) {
         animation.playbackRate = root.dataset.motion === "slow" ? 0.6 : 1;
-        if (!moving) animation.pause();
+        const target = (animation.effect as KeyframeEffect | null)?.target as HTMLElement | null;
+        if (!moving || target?.hidden) animation.pause();
         else animation.play();
       }
     };
+    syncRef.current = sync;
+    const hide = () => { shown = false; sync(); };
+    const show = () => { shown = true; sync(); };
     const observer = new MutationObserver(sync);
     observer.observe(root, { attributes: true, attributeFilter: ["data-background", "data-motion"] });
     document.addEventListener("visibilitychange", sync);
+    window.addEventListener("xenia-hidden", hide);
+    window.addEventListener(SHOWN_EVENT, show);
     sync();
     return () => {
+      syncRef.current = () => {};
       cancelAnimationFrame(frame);
       window.removeEventListener("tile-change", react);
       terrain?.dispose();
@@ -93,9 +103,12 @@ export function ThemeScene({ pack, day }: { pack: ThemePack; day: boolean }) {
       cat?.dispose();
       observer.disconnect();
       document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("xenia-hidden", hide);
+      window.removeEventListener(SHOWN_EVENT, show);
       animations.forEach(a => a.cancel());
     };
   }, [pack, layers, day, curtainIndex, cloudIndex, valleyIndex, moonlit]);
+  useEffect(() => { syncRef.current(); }, [density]);
   const firstMeteor = layers.findIndex(layer => layer.meteor);
   return <div className="theme-scene" ref={scene} aria-hidden="true">
     {layers.map(({ image, wing, sky, meteor, depth, box: [x, y, w, h], pivot: [px, py] = [50, 50] }, i) =>

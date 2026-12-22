@@ -1,27 +1,47 @@
 import { getPreferences, setPreference } from "./preferences";
 import { useSyncExternalStore } from "react";
-import { packFor, install, maxBytes, nightId, allowed, demo, themesReady, downloadsEnabled, installed, newer, releaseOf } from "./theme-pack";
+import {
+  allowedPack, appVersionOf, demo, experimentalEnabled, experimentalToken,
+  install, installed, maxBytes, newer, nightId, packFor, releaseOf,
+  supportsAppVersion, themesReady
+} from "./theme-pack";
 import { showToast } from "./toast";
 import { t } from "../i18n";
 
-export type Entry = { file: string; name: string; release: string; preview?: string };
+export type Entry = {
+  file: string;
+  name: string;
+  release: string;
+  minAppVersion?: string;
+  experimental?: boolean;
+  preview?: string;
+};
 const base = "https://macxenos.com/themes/";
 
-export async function download(file: string, limit: number) {
+export async function download(file: string, limit: number, experimental = false) {
   if (!/^[a-z0-9-]+\.macxenostheme$/.test(file) && file !== "index.json") throw Error("Entry");
-  if (!downloadsEnabled && file !== "index.json" && file !== "comet-cat.macxenostheme") throw Error("Edition");
-  return fetchFile(file, limit);
+  if (experimental) {
+    if (!experimentalEnabled) throw Error("Edition");
+    const token = experimentalToken();
+    const headers: Record<string, string> = token ? { "X-MacXenos-Access": token } : {};
+    return fetchUrl(base + "download.php?file=" + encodeURIComponent(file), file, limit, headers);
+  }
+  return fetchUrl(base + file, file, limit);
 }
 
 const previewName = /^[a-z0-9-]{1,96}\.(jpg|webp|png)$/;
 export async function previewFile(file: string) {
   if (!previewName.test(file)) throw Error("Preview");
-  return fetchFile(file, 160_000);
+  return fetchUrl(base + file, file, 160_000);
 }
 
-async function fetchFile(file: string, limit: number) {
-  const response = await fetch(base + file, {
-    cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(20000)
+async function fetchUrl(url: string, file: string, limit: number, headers?: Record<string, string>) {
+  const response = await fetch(url, {
+    cache: "no-store",
+    credentials: "omit",
+    redirect: "error",
+    headers,
+    signal: AbortSignal.timeout(20000)
   });
   if (!response.ok || !response.body) throw Error("Unavailable");
   const reader = response.body.getReader();
@@ -49,13 +69,17 @@ export function parseEntries(entries: unknown): Entry[] {
   const names = new Set<string>();
   if (!Array.isArray(entries) || entries.length > 100) throw Error("Catalog");
   return entries.map(e => {
-    if (typeof e?.name !== "string" || !/^[\p{L}\p{N} _.-]{1,32}$/u.test(e.name) ||
+    if (!e || typeof e !== "object" || Array.isArray(e) ||
+        typeof e.name !== "string" || !/^[\p{L}\p{N} _.-]{1,32}$/u.test(e.name) ||
         !e.name.trim() || names.has(e.name) || typeof e.file !== "string" ||
-        !/^[a-z0-9-]+\.macxenostheme$/.test(e.file)) throw Error("Entry");
-    if (e.name === demo && e.file !== "comet-cat.macxenostheme") throw Error("Demo");
+        !/^[a-z0-9-]+\.macxenostheme$/.test(e.file) ||
+        (e.experimental !== undefined && typeof e.experimental !== "boolean")) throw Error("Entry");
+    if (e.name === demo && (e.file !== "comet-cat.macxenostheme" || e.experimental)) throw Error("Demo");
     names.add(e.name);
     const preview = typeof e.preview === "string" && previewName.test(e.preview) ? e.preview : undefined;
-    return { name: e.name, file: e.file, release: releaseOf(e.release), preview };
+    const minAppVersion = appVersionOf(e.minAppVersion);
+    const experimental = e.experimental === true ? true : undefined;
+    return { name: e.name, file: e.file, release: releaseOf(e.release), minAppVersion, experimental, preview };
   });
 }
 
@@ -65,7 +89,8 @@ function upgrades(entries: Entry[]) {
   const byName = new Map(entries.map(e => [e.name, e]));
   return installed().flatMap(pack => {
     const entry = byName.get(pack.name);
-    return entry && newer(entry.release, pack.release) ? [entry] : [];
+    return entry && allowedPack(entry) && supportsAppVersion(entry.minAppVersion) &&
+      newer(entry.release, pack.release) ? [entry] : [];
   });
 }
 
@@ -82,7 +107,7 @@ export async function catalog(installedOnly = false) {
   const names = new Set(installed().map(pack => pack.name));
   const relevant = installedOnly ? all.filter(e =>
     e && typeof e === "object" && "name" in e && typeof e.name === "string" &&
-    allowed(e.name) && (!installedOnly || names.has(e.name))
+    names.has(e.name) && allowedPack(e as { experimental?: boolean })
   ) : all;
   const entries = parseEntries(relevant);
   publishOffers(entries, installedOnly);
@@ -113,7 +138,7 @@ export function deferUpdate(entry: Entry) {
 export async function updateTheme(entry: Entry) {
   const current = packFor("pack:" + entry.name);
   if (!current) return;
-  const file = await download(entry.file, maxBytes);
+  const file = await download(entry.file, maxBytes, Boolean(entry.experimental));
   const id = await install(file, entry, current);
   reconcileOffers();
   const active = getPreferences().theme;

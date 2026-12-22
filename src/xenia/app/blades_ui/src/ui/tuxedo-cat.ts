@@ -464,6 +464,7 @@ export function createCat(canvas: HTMLCanvasElement, sleeping: boolean) {
       gl.deleteBuffer(buffer);
       gl.deleteBuffer(elements);
       gl.deleteProgram(program);
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
   };
 }

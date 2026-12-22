@@ -18,6 +18,9 @@
   source on a Mac.
 - [Translating macXenos](translating.md): adding a language to the dashboard
   and the app's menus, or correcting one.
+- [Creating dashboard themes](../src/xenia/app/blades_ui/THEMES.md): theme
+  package format, safety rules, validation tool, and hosting guide for
+  third-party authors and agents.
 - [Developer documentation](dev/README.md): the app's interface, ideas for
   later, and documentation inherited from Xenia.
 

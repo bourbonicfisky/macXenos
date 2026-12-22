@@ -244,6 +244,8 @@ lines, and Safari's Develop menu can inspect it.
 
 ## Dashboard theme files
 
+See [THEMES.md](THEMES.md) for the complete `.macxenostheme` v1 specification, safety rules, agent authoring workflow, and CLI validation (`npm run validate:theme`).
+
 Choose System → Theme → ↓ Comet Cat to download the free demo. After
 installation, choose Comet Cat in the theme list. Every layout has the same
 picker at System → Theme. Blades is always first. Move between installed
@@ -275,12 +277,13 @@ stops scene animation. The built-in Day, Night and system choices remain
 available in the picker.
 
 The app includes the rendering engine. Theme files are separate downloads.
-Comet Cat is free on both editions. Public builds keep the general catalog
-and import controls disabled and show a Patreon link. They leave other
-installed packs on disk. To enable the full catalog and file import, pass
-`--patreon-experimental` with an Experimental version to
-`tools/build/package_mac.sh`. This marks the packaged HTML and controls
-the interface. Anyone who knows a public download URL can still fetch it.
+Blades (built-in), Comet Cat (free download), and installing third-party
+`.macxenostheme` files work on every build. Official themes marked
+`"experimental": true` are visible (with previews and a Patreon note) on public
+builds, and downloadable/loadable on Patreon Experimental builds packaged with
+`--patreon-experimental` (plus `--theme-key` / `MACXENOS_THEME_KEY` matching
+`themes/download.php` on `macxenos.com`). Private theme packages in `themes/`
+are excluded from public exports by `tools/build/export_public.sh`.
 
 ### Installation and storage
 
@@ -298,7 +301,7 @@ origin-private storage for testing.
 To test native file operations in a temporary directory from `blades_ui`:
 
 ```sh
-clang++ -std=c++20 -fobjc-arc -I../../.. -framework WebKit -framework Foundation tests/theme-files-mac.mm -o /tmp/macxenos-theme-test
+clang++ -std=c++20 -fobjc-arc -I../../.. -framework WebKit -framework Foundation ../theme_files_mac.mm tests/theme-files-mac.mm -o /tmp/macxenos-theme-test
 /tmp/macxenos-theme-test
 ```
 

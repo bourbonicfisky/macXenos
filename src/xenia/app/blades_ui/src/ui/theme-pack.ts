@@ -1,3 +1,4 @@
+import { getNative } from "../native";
 import { themeFile } from "./theme-files";
 
 // Theme artwork is passive raster data. Only numeric coordinates and timing
@@ -34,6 +35,8 @@ export type ThemePack = {
   menu?: ThemeMenu;
   version: 1;
   release: string;
+  minAppVersion?: string;
+  experimental?: boolean;
   name: string;
   layout: "tiles" | "blades";
   vignette?: { day: number; night: number };
@@ -47,6 +50,24 @@ export const maxBytes = 2_000_000;
 const prefix = "macxenos-art-";
 const packs = new Map<string, ThemePack>();
 
+const packKeys = new Set([
+  "version", "release", "minAppVersion", "experimental", "name", "layout",
+  "menu", "vignette", "character", "ambience", "dayAmbience", "layers", "day"
+]);
+const menuKeys = new Set(Object.keys(menuStyles));
+const vignetteKeys = new Set(["day", "night"]);
+const trackKeys = new Set(["scene", "label", "credit", "src"]);
+const layerKeys = new Set([
+  "image", "wing", "sky", "clouds", "gorge", "oak", "depth", "aurora",
+  "meteor", "box", "pivot", "seconds", "frames"
+]);
+
+function checkKeys(obj: Record<string, unknown>, allowedKeys: Set<string>, label: string) {
+  for (const key of Object.keys(obj)) {
+    if (!allowedKeys.has(key)) throw Error(label);
+  }
+}
+
 // File format compatibility and content releases evolve independently.
 // Unversioned v1 packages are the initial release.
 export function releaseOf(value: unknown): string {
@@ -55,6 +76,33 @@ export function releaseOf(value: unknown): string {
     throw Error("Release");
   }
   return value;
+}
+
+export function appVersionOf(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})(?:\.(0|[1-9]\d{0,8}))?$/.test(value)) {
+    throw Error("MinAppVersion");
+  }
+  return value;
+}
+
+export function parseAppVersion(value: string): [number, number, number] | null {
+  const match = /^(\d+)\.(\d+)(?:\.(\d+))?/.exec(value.trim());
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)];
+}
+
+export function supportsAppVersion(minAppVersion: string | undefined, current = getNative().appVersion): boolean {
+  if (!minAppVersion) return true;
+  const required = parseAppVersion(minAppVersion);
+  if (!required) return false;
+  const actual = parseAppVersion(current);
+  // Before native state connects, keep installed packs loaded until appVersion arrives.
+  if (!actual) return true;
+  for (let i = 0; i < 3; i++) {
+    if (actual[i] !== required[i]) return actual[i] > required[i];
+  }
+  return true;
 }
 
 export function newer(candidate: string, current: string) {
@@ -70,25 +118,36 @@ function tuple(value: unknown, length: number) {
 export function parsePack(text: string): ThemePack {
   if (text.length > maxBytes || new TextEncoder().encode(text).byteLength > maxBytes) throw Error("Size");
   const pack = JSON.parse(text);
-  if (pack?.version !== 1 || typeof pack.name !== "string" ||
+  if (!pack || typeof pack !== "object" || Array.isArray(pack)) throw Error("Header");
+  checkKeys(pack, packKeys, "Header");
+  if (pack.version !== 1 || typeof pack.name !== "string" ||
       !/^[\p{L}\p{N} _.-]{1,32}$/u.test(pack.name) || !pack.name.trim() ||
+      (pack.experimental !== undefined && typeof pack.experimental !== "boolean") ||
       !["tiles", "blades"].includes(pack.layout) || !Array.isArray(pack.layers) ||
       !pack.layers.length || pack.layers.length > 16) throw Error("Header");
   pack.release = releaseOf(pack.release);
+  pack.minAppVersion = appVersionOf(pack.minAppVersion);
   if (pack.menu !== undefined) {
     if (!pack.menu || typeof pack.menu !== "object" || Array.isArray(pack.menu)) throw Error("Menu");
+    checkKeys(pack.menu, menuKeys, "Menu");
     for (const [key, values] of Object.entries(menuStyles)) {
       const value = pack.menu[key];
       if (value !== undefined && !(values as readonly string[]).includes(value)) throw Error("Menu");
     }
   }
-  if (pack.vignette !== undefined && ![pack.vignette?.day, pack.vignette?.night]
-      .every(value => Number.isFinite(value) && value >= 0 && value <= 1)) throw Error("Vignette");
+  if (pack.vignette !== undefined) {
+    if (!pack.vignette || typeof pack.vignette !== "object" || Array.isArray(pack.vignette)) throw Error("Vignette");
+    checkKeys(pack.vignette, vignetteKeys, "Vignette");
+    if (![pack.vignette.day, pack.vignette.night]
+        .every(value => Number.isFinite(value) && value >= 0 && value <= 1)) throw Error("Vignette");
+  }
   if (pack.dayAmbience !== undefined && (!pack.day || pack.dayAmbience?.scene !== "day" ||
       pack.ambience?.scene !== "night")) throw Error("Day audio");
   for (const track of [pack.ambience, pack.dayAmbience]) {
     if (track === undefined) continue;
-    if (!["night","day","both"].includes(track?.scene) ||
+    if (!track || typeof track !== "object" || Array.isArray(track)) throw Error("Audio");
+    checkKeys(track, trackKeys, "Audio");
+    if (!["night","day","both"].includes(track.scene) ||
       typeof track.label !== "string" || !track.label.trim() || track.label.length > 32 ||
       (track.credit !== undefined && (typeof track.credit !== "string" || track.credit.length > 240)) ||
       typeof track.src !== "string" || !/^data:audio\/mpeg;base64,(?:SUQz|\/\/[A-Za-z0-9+\/])[A-Za-z0-9+\/]+={0,2}$/.test(track.src))
@@ -98,15 +157,18 @@ export function parsePack(text: string): ThemePack {
     throw Error("Day");
   if (pack.character !== undefined && pack.character !== "tuxedo-cat") throw Error("Character");
   for (const layer of [...pack.layers, ...(pack.day ?? [])]) {
-    if ((layer?.meteor !== undefined && (typeof layer.meteor !== "boolean" ||
+    if (!layer || typeof layer !== "object" || Array.isArray(layer)) throw Error("Layer");
+    checkKeys(layer, layerKeys, "Layer");
+    if ((layer.meteor !== undefined && (typeof layer.meteor !== "boolean" ||
         (layer.meteor && (!layer.frames || layer.wing || layer.aurora)))) ||
-        (layer?.aurora !== undefined && typeof layer.aurora !== "boolean") ||
-        (layer?.depth !== undefined && !["near","far"].includes(layer.depth)) ||
-        (layer?.oak !== undefined && typeof layer.oak !== "boolean") ||
-        (layer?.gorge !== undefined && typeof layer.gorge !== "boolean") ||
-        (layer?.clouds !== undefined && typeof layer.clouds !== "boolean") ||
-        (layer?.sky !== undefined && typeof layer.sky !== "boolean") ||
-        !tuple(layer?.box, 4) || layer.box[2] <= 0 || layer.box[3] <= 0 ||
+        (layer.wing !== undefined && typeof layer.wing !== "boolean") ||
+        (layer.aurora !== undefined && typeof layer.aurora !== "boolean") ||
+        (layer.depth !== undefined && !["near","far"].includes(layer.depth)) ||
+        (layer.oak !== undefined && typeof layer.oak !== "boolean") ||
+        (layer.gorge !== undefined && typeof layer.gorge !== "boolean") ||
+        (layer.clouds !== undefined && typeof layer.clouds !== "boolean") ||
+        (layer.sky !== undefined && typeof layer.sky !== "boolean") ||
+        !tuple(layer.box, 4) || layer.box[2] <= 0 || layer.box[3] <= 0 ||
         (layer.pivot !== undefined && !tuple(layer.pivot, 2))) throw Error("Layer");
     if (layer.gorge || layer.oak) {
       if (layer.oak && (layer.gorge || layer.clouds)) throw Error("Oak");
@@ -131,26 +193,62 @@ export function parsePack(text: string): ThemePack {
   return pack;
 }
 
-// Only the packaging step stamps this on the signed Patreon Experimental copy.
-export const downloadsEnabled = document.documentElement.dataset.edition === "patreon-experimental";
+// Packaging stamps an obfuscated build marker on signed Patreon Experimental
+// copies so experimental-only themes are gated on both the client and server.
+const mask = [0x6d, 0x3a, 0x91, 0xc4, 0x52, 0xe7, 0x18, 0xa3, 0x4f, 0xd6, 0x2b, 0x89, 0x71, 0xf0, 0x3c, 0xbe];
+function readAccess(): { enabled: boolean; token: string } {
+  const raw = document.querySelector('meta[name="mx-r"]')?.getAttribute("content");
+  if (raw) {
+    try {
+      const bin = atob(raw);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        out[i] = bin.charCodeAt(i) ^ mask[i & 15] ^ ((i * 29 + 7) & 0xff);
+      }
+      const decoded = new TextDecoder().decode(out);
+      if (decoded.startsWith("mx1:")) return { enabled: true, token: decoded.slice(4) };
+    } catch { /* Treat damaged markers as standard builds. */ }
+  }
+  if (import.meta.env.DEV && document.documentElement.dataset.edition === "patreon-experimental") {
+    return { enabled: true, token: "" };
+  }
+  return { enabled: false, token: "" };
+}
+
+const access = readAccess();
+export const experimentalEnabled = access.enabled;
+export const experimentalToken = () => access.token;
 export const demo = "Comet Cat";
-export const allowed = (name: string) => downloadsEnabled || name === demo;
+// Free hosted themes and third-party files work for everyone.
+// Packs marked experimental require a Patreon Experimental build.
+export const allowedPack = (pack: { experimental?: boolean }) => !pack.experimental || experimentalEnabled;
 const filenames = new Map<string, string>();
 export function nightId(id: string) { return id.replace(/^day:/, "pack:"); }
 export function removable(id: string) { return packs.has(nightId(id)); }
 export function packFor(id: string) {
   const pack = packs.get(nightId(id));
-  return id.startsWith("day:") && !pack?.day ? undefined : pack;
+  if (!pack || !allowedPack(pack) || !supportsAppVersion(pack.minAppVersion)) return undefined;
+  return id.startsWith("day:") && !pack.day ? undefined : pack;
 }
-export function installed() { return Array.from(packs.values()); }
+export function installed() {
+  return Array.from(packs.values()).filter(pack => allowedPack(pack) && supportsAppVersion(pack.minAppVersion));
+}
 export function packId(pack: ThemePack): PackId { return `pack:${pack.name}`; }
 
-export async function install(file: File, expected?: { name: string; release: string; file: string }, replacing?: ThemePack) {
-  if (!downloadsEnabled && (expected?.name !== demo || expected.file !== "comet-cat.macxenostheme")) throw Error("Edition");
+export async function install(
+  file: File,
+  expected?: { name: string; release: string; file: string; experimental?: boolean; minAppVersion?: string },
+  replacing?: ThemePack
+) {
+  if (expected && !allowedPack(expected)) throw Error("Edition");
   if (file.size > maxBytes) throw Error("Size");
   const text = await file.text();
   const pack = parsePack(text);
-  if (expected && (pack.name !== expected.name || pack.release !== expected.release)) throw Error("Mismatch");
+  if (!allowedPack(pack)) throw Error("Edition");
+  if (!supportsAppVersion(pack.minAppVersion)) throw Error("AppVersion:" + pack.minAppVersion);
+  if (expected && (pack.name !== expected.name || pack.release !== expected.release ||
+      Boolean(pack.experimental) !== Boolean(expected.experimental) ||
+      pack.minAppVersion !== expected.minAppVersion)) throw Error("Mismatch");
   let pixels = 0;
   for (const layer of [...pack.layers, ...(pack.day ?? [])]) {
     if (!layer.image) continue;
@@ -193,7 +291,7 @@ async function loadThemes() {
       const text = await themeFile({ action: "read", file });
       if (typeof text !== "string") continue;
       const pack = parsePack(text);
-      if (!allowed(pack.name)) continue;
+      if (!allowedPack(pack)) continue;
       const id = packId(pack);
       const current = packs.get(id);
       if (!current || newer(pack.release, current.release)) {
@@ -209,7 +307,7 @@ async function loadThemes() {
       const text = localStorage.getItem(key)!;
       const pack = parsePack(text);
       const id = packId(pack);
-      if (!allowed(pack.name) || key !== prefix + id) continue;
+      if (!allowedPack(pack) || key !== prefix + id) continue;
       if (!packs.has(id)) {
         const file = pack.name + ".macxenostheme";
         await themeFile({ action: "create", name: pack.name, file, text });
