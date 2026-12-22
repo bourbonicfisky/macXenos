@@ -884,7 +884,10 @@ export function gorge(canvas:HTMLCanvasElement,night=false) {
       gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
       gl.drawArrays(gl.TRIANGLES,0,screen);
     },
-    dispose:disposeMesh
+    dispose() {
+      disposeMesh();
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
   };
   gl.uniform2f(gl.getUniformLocation(program,"resolution"),canvas.width,canvas.height);
   gl.uniform4fv(gl.getUniformLocation(program,"offshore[0]"),offshore.flat());
@@ -941,6 +944,7 @@ export function gorge(canvas:HTMLCanvasElement,night=false) {
       disposeMesh();
       gl.deleteTexture(canopy);
       gl.deleteTexture(reflection);
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
   };
 }

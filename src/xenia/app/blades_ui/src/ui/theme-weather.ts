@@ -33,6 +33,7 @@ function surface(canvas: HTMLCanvasElement, vertex: string, fragment: string) {
       gl.deleteTexture(texture);
       gl.deleteBuffer(buffer);
       gl.deleteProgram(program);
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
   };
 }

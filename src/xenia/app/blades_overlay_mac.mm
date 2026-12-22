@@ -37,6 +37,8 @@ NSString* MimeTypeFor(NSString* extension) {
     @"woff2" : @"font/woff2",
     @"m4a" : @"audio/mp4",
     @"webp" : @"image/webp",
+    @"jpg" : @"image/jpeg",
+    @"jpeg" : @"image/jpeg",
     @"png" : @"image/png",
     @"bmp" : @"image/bmp",
     @"svg" : @"image/svg+xml",
@@ -325,6 +327,12 @@ NSString* MimeTypeFor(NSString* extension) {
   decisionHandler(WKNavigationActionPolicyAllow);
 }
 - (void)checkInstalledThemes:(NSNotification*)notification {
+  if (!NSThread.isMainThread) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [self checkInstalledThemes:notification];
+    });
+    return;
+  }
   if (!loaded || !xe::ui::IsMacUpdaterAvailable()) return;
   NSString* token = [NSUserDefaults.standardUserDefaults stringForKey:XeMacUpdateCheck];
   NSUUID* check = token ? [[NSUUID alloc] initWithUUIDString:token] : nil;
@@ -480,6 +488,9 @@ BladesOverlay::~BladesOverlay() {
                                                 object:nil];
     [host->timer invalidate];
     host->timer = nil;
+    [host->web_view.configuration.userContentController
+        removeScriptMessageHandlerForName:@"themeFiles"
+                             contentWorld:WKContentWorld.pageWorld];
     [host->web_view.configuration.userContentController
         removeScriptMessageHandlerForName:@"xenia"];
     [host->web_view.configuration.userContentController

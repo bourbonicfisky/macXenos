@@ -30,6 +30,8 @@ int main() {
     assert(send(@"remove"));
     request[@"file"] = @"../bad.macxenostheme";
     assert(!send(@"create"));
+    request[@"file"] = @".hidden.macxenostheme";
+    assert(!send(@"create"));
     request[@"file"] = @"bad.macxenostheme";
     NSFileManager* fm = NSFileManager.defaultManager;
     assert([fm

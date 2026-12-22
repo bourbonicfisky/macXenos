@@ -51,7 +51,9 @@ const tests = {
     const cards = "[...document.querySelectorAll('#system button')].filter(b=>b.textContent.startsWith('↓ '))";
     expect(await page.eval("themeRequests.join() === 'index.json,comet-cat-night.jpg'"), "catalog and preview only");
     expect(await page.eval(cards + ".every(b=>b.querySelector('img')?.naturalWidth>0)"), "preview displayed");
-    expect(await page.eval(cards + ".map(b=>b.getAttribute('aria-disabled')).join() === ',true'"), "free demo and locked theme");
+    expect(await page.eval(cards + ".map(b=>b.getAttribute('aria-disabled')).join() === ',true'"), "free demo and locked experimental theme");
+    expect(await page.eval(cards + "[1].textContent.includes('Patreon Experimental')"), "patreon badge shown on experimental theme");
+    expect(await page.eval("![...document.querySelectorAll('#system button')].find(b=>b.textContent==='Install from file…')?.hasAttribute('aria-disabled')"), "third-party file import enabled on public builds");
     await page.eval(cards + "[1].click()");
     expect(await page.eval("themeRequests.length===2"), "locked package not requested");
     await page.eval("localStorage.setItem('test-no-network','1')");
@@ -177,7 +179,7 @@ const tests = {
     await page.key("ArrowLeft");
     expect(await page.eval(stars) === 0, "shooting stars off");
     await page.eval("window.dispatchEvent(new Event('xenia-hidden'))");
-    expect(await page.eval("themeTrack.paused"), "no ambience during gameplay");
+    expect(await page.eval("themeTrack.paused && document.querySelector('.theme-scene').getAnimations({subtree:true}).every(a => a.playState === 'paused')"), "no ambience or scene animation during gameplay");
     await page.eval("window.__xeniaShown()");
     await new Promise(resolve => setTimeout(resolve, 250));
     expect(await page.eval("!themeTrack.paused"), "loop resumes");
@@ -200,8 +202,32 @@ const tests = {
     await page.key("y");
     await page.eval("window.fetch = async () => Response.json({version:1,themes:[]}); window.dispatchEvent(new CustomEvent('xenia-update-check', {detail:'public'}))");
     expect(await page.eval("localStorage.getItem('macxenos-theme-check') === 'public'"), "public demo checks for updates");
+    await page.eval(`(async () => {
+      const { install, packFor } = await import('/src/ui/theme-pack.ts');
+      const basePack = structuredClone(packFor("pack:Comet Cat"));
+      // Public build rejects experimental-only packs and packs requiring a newer macXenos.
+      let err = "";
+      try {
+        await install(new File([JSON.stringify({...basePack, name: "PatreonOnly", experimental: true})], "p.macxenostheme"));
+      } catch (e) { err = e.message; }
+      if (err !== "Edition") throw Error("experimental pack accepted on public build: " + err);
+      err = "";
+      try {
+        await install(new File([JSON.stringify({...basePack, name: "FutureTheme", minAppVersion: "9.0"})], "f.macxenostheme"));
+      } catch (e) { err = e.message; }
+      if (err !== "AppVersion:9.0") throw Error("future minAppVersion accepted: " + err);
+    })()`);
     const {identifier} = await page.call("Page.addScriptToEvaluateOnNewDocument", {
-      source: "document.addEventListener('readystatechange', () => document.documentElement.dataset.edition = 'patreon-experimental')"
+      source: `document.addEventListener('readystatechange', () => {
+        if (document.querySelector('meta[name="mx-r"]')) return;
+        const mask = [0x6d,0x3a,0x91,0xc4,0x52,0xe7,0x18,0xa3,0x4f,0xd6,0x2b,0x89,0x71,0xf0,0x3c,0xbe];
+        const raw = new TextEncoder().encode("mx1:test-exp-key");
+        const enc = Array.from(raw, (b, i) => String.fromCharCode(b ^ mask[i & 15] ^ ((i * 29 + 7) & 0xff))).join("");
+        const m = document.createElement("meta");
+        m.name = "mx-r";
+        m.content = btoa(enc);
+        document.head.appendChild(m);
+      })`
     });
     await page.open(base, "#system");
     expect(await page.eval("!!document.querySelector('.theme-scene') && document.querySelector('.deck').dataset.panel === 'true'"), "saved choice");
@@ -219,7 +245,7 @@ const tests = {
       const oak = {box:[0,0,100,100],oak:true};
       parsePack(JSON.stringify({...pack,layers:[oak]}));
       for (const invalid of [{layers:[{...oak,oak:"yes"}]}, {layers:[{...oak,gorge:true}]},
-        {layers:[{...pack.layers[0],oak:true}]}, {menu:{list:"html"}}, {menu:[]}, {vignette:{day:1.2,night:0}}, {release:"1.x.0"}, {release:2}, {version:2}, {layers:[{...pack.layers[0],depth:"invalid"},...pack.layers.slice(1)]},
+        {layers:[{...pack.layers[0],oak:true}]}, {menu:{list:"html"}}, {menu:[]}, {vignette:{day:1.2,night:0}}, {release:"1.x.0"}, {release:2}, {minAppVersion:"bad"}, {experimental:"yes"}, {unknownKey:1}, {version:2}, {layers:[{...pack.layers[0],wing:"yes"},...pack.layers.slice(1)]}, {layers:[{...pack.layers[0],depth:"invalid"},...pack.layers.slice(1)]},
         {day:[{...pack.day[0],gorge:"yes"},...pack.day.slice(1)]}, {day:[{...pack.day[0],clouds:1},...pack.day.slice(1)]}, {dayAmbience:{...pack.dayAmbience,credit:42}}, {dayAmbience:{scene:"day",label:"Stream",src:"https://example.com/a.mp3"}}, {ambience:{scene:"night",label:"Track",src:"https://example.com/music.mp3"}}, {layers:[{image:'https://example.com',box:[0,0,100,100]}]}]) {
         let rejected = false;
         try { parsePack(JSON.stringify({...pack,...invalid})); } catch { rejected = true; }
@@ -228,7 +254,7 @@ const tests = {
       const original = window.fetch;
       window.fetch = async (url, opts) => {
         if (url === "https://macxenos.com/themes/index.json")
-          return Response.json({version:1, themes:[{name:pack.name,file:'test.macxenostheme'}]});
+          return Response.json({version:1, themes:[{name:pack.name,file:'test.macxenostheme',minAppVersion:pack.minAppVersion}]});
         if (url === "https://macxenos.com/themes/test.macxenostheme") return Response.json(pack);
         return original(url,opts);
       };
@@ -247,8 +273,8 @@ const tests = {
       window.fetch = async url => {
         calls.push(url.split('/').pop());
         if (url.endsWith('/index.json')) return Response.json({version:1,themes:[
-          {name:"Comet Cat",file:"comet-cat.macxenostheme",release:"1.1.0"},
-          {name:"Test Sky",file:"test.macxenostheme",release:"1.10.0"},
+          {name:"Comet Cat",file:"comet-cat.macxenostheme",release:"1.1.0",minAppVersion:"1.4"},
+          {name:"Test Sky",file:"test.macxenostheme",release:"1.10.0",minAppVersion:"1.4"},
           {name:"Other",file:"other.macxenostheme",release:"9.0.0"},
           {name:"Uninstalled",file:"unused.macxenostheme",release:"unknown"}
         ]});
@@ -939,7 +965,14 @@ await withBlades(async (page, base) => {
     if (!location.origin.startsWith("http")) return;
     window.themeRequests = [];
     if (localStorage.getItem("test-supporter")) document.addEventListener("readystatechange", () => {
-      document.documentElement.dataset.edition = "patreon-experimental";
+      if (document.querySelector('meta[name="mx-r"]')) return;
+      const mask = [0x6d,0x3a,0x91,0xc4,0x52,0xe7,0x18,0xa3,0x4f,0xd6,0x2b,0x89,0x71,0xf0,0x3c,0xbe];
+      const raw = new TextEncoder().encode("mx1:test-supporter-key");
+      const enc = Array.from(raw, (b, i) => String.fromCharCode(b ^ mask[i & 15] ^ ((i * 29 + 7) & 0xff))).join("");
+      const m = document.createElement("meta");
+      m.name = "mx-r";
+      m.content = btoa(enc);
+      document.head.appendChild(m);
     });
     const original = window.fetch;
     window.fetch = async (url, opts) => {
@@ -950,7 +983,7 @@ await withBlades(async (page, base) => {
       if (localStorage.getItem("test-no-network")) throw Error("offline");
       if (file === "index.json") {
         const index = (await import("/themes/index.json")).default;
-        const extra = {...index.themes[0],name:"Extra",file:"extra.macxenostheme"};
+        const extra = {...index.themes[0],name:"Extra",file:"extra.macxenostheme",experimental:true};
         return Response.json({version:1,themes:[...index.themes,extra]});
       }
       if (file === "comet-cat.macxenostheme") return new Response((await import("/themes/comet-cat.macxenostheme?raw")).default);

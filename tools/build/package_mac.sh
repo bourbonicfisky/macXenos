@@ -25,7 +25,9 @@
 #                  https://macxenos.com/appcast.xml). See sparkle_appcast.sh.
 #   --no-sparkle   Leave the updater out (no Sparkle.framework, no feed): the
 #                  app then has no Check for Updates and never looks.
-#   --patreon-experimental  Enable downloadable themes in Patreon Experimental builds.
+#   --patreon-experimental  Enable experimental-only themes in Patreon Experimental builds.
+#   --theme-key <token>     Access token paired with themes/download.php on macxenos.com
+#                           (defaults to MACXENOS_THEME_KEY from .env/environment).
 #   --with-vulkan  Bundle the optional Vulkan loader + MoltenVK runtime stack
 #                  (for dev comparator builds configured with -DXENIA_GPU_VULKAN=ON).
 #   --notarize     Submit to Apple notarytool + staple (default: OFF). Uses
@@ -59,6 +61,7 @@ FEED_URL="https://macxenos.com/appcast.xml"
 WITH_SPARKLE=1
 WITH_VULKAN=0
 PATREON_EXPERIMENTAL=0
+THEME_KEY="${MACXENOS_THEME_KEY:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --config) CONFIG="$2"; shift 2 ;;
@@ -70,6 +73,7 @@ while [[ $# -gt 0 ]]; do
     --feed-url) FEED_URL="$2"; shift 2 ;;
     --no-sparkle) WITH_SPARKLE=0; shift ;;
     --patreon-experimental) PATREON_EXPERIMENTAL=1; shift ;;
+    --theme-key) THEME_KEY="$2"; shift 2 ;;
     --with-vulkan) WITH_VULKAN=1; shift ;;
     *) echo "error: unknown arg '$1'" >&2; exit 2 ;;
   esac
@@ -176,9 +180,20 @@ if [[ -f "${BLADES_SRC}/index.html" ]]; then
   cp -R "${BLADES_SRC}" "${CONTENTS}/Resources/blades"
   if [[ "${PATREON_EXPERIMENTAL}" -eq 1 ]]; then
     [[ "${SHORT_VERSION}" == *Experimental* ]] || die "--patreon-experimental requires an Experimental version"
+    if [[ -z "${THEME_KEY}" && -f "${REPO_ROOT}/.env" ]]; then
+      THEME_KEY="$(set -a; . "${REPO_ROOT}/.env"; printf '%s' "${MACXENOS_THEME_KEY:-}")"
+    fi
     # Only stamp the copy going into this signed bundle. Shared dist/ stays public.
-    sed -i '' 's/<html /<html data-edition="patreon-experimental" /' "${CONTENTS}/Resources/blades/index.html"
-    grep -q 'data-edition="patreon-experimental"' "${CONTENTS}/Resources/blades/index.html" || die "cannot mark dashboard edition"
+    # Pass THEME_KEY via environment so it is never exposed in argv.
+    MX_R="$(THEME_KEY="${THEME_KEY}" python3 -c '
+import base64, os
+mask = [0x6d, 0x3a, 0x91, 0xc4, 0x52, 0xe7, 0x18, 0xa3, 0x4f, 0xd6, 0x2b, 0x89, 0x71, 0xf0, 0x3c, 0xbe]
+raw = ("mx1:" + os.environ.get("THEME_KEY", "")).encode("utf-8")
+enc = bytes(b ^ mask[i & 15] ^ ((i * 29 + 7) & 0xff) for i, b in enumerate(raw))
+print(base64.b64encode(enc).decode("ascii"))
+')"
+    sed -i '' "s|</head>|<meta name=\"mx-r\" content=\"${MX_R}\" /></head>|" "${CONTENTS}/Resources/blades/index.html"
+    grep -q 'name="mx-r"' "${CONTENTS}/Resources/blades/index.html" || die "cannot mark dashboard edition"
   fi
 else
   log "warning: no built Preferences page at ${BLADES_SRC}; run npm run build in src/xenia/app/blades_ui"
