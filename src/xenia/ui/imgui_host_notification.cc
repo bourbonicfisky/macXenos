@@ -62,7 +62,8 @@ void HostNotificationWindow::OnDraw(ImGuiIO& io) {
   const ImVec2 screen_size = io.DisplaySize;
   const float window_scale =
       std::fminf(screen_size.x / default_drawing_resolution.x,
-                 screen_size.y / default_drawing_resolution.y);
+                 screen_size.y / default_drawing_resolution.y) *
+      NotificationSizeScale();
   ImFont* font = io.Fonts->Fonts[0];
   const float font_size = font->FontSize;
   const ImVec2 text_size = font->CalcTextSizeA(
@@ -134,6 +135,17 @@ void HostNotificationWindow::OnDraw(ImGuiIO& io) {
 
   ImGui::SetNextWindowPos(notification_position);
 
+  const NotificationBackgroundAlpha opacity = NotificationBackgroundOpacity();
+  ImVec4 bg_color = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+  bg_color.w *= opacity.bg;
+  ImVec4 border_color = ImGui::GetStyleColorVec4(ImGuiCol_Border);
+  border_color.w *= opacity.border;
+  ImVec4 sep_color = ImGui::GetStyleColorVec4(ImGuiCol_Separator);
+  sep_color.w *= opacity.border;
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, bg_color);
+  ImGui::PushStyleColor(ImGuiCol_Border, border_color);
+  ImGui::PushStyleColor(ImGuiCol_Separator, sep_color);
+
   ImGui::Begin("Notification Window", NULL, NOTIFY_TOAST_FLAGS);
   {
     ImGui::SetWindowFontScale(window_scale);
@@ -150,6 +162,7 @@ void HostNotificationWindow::OnDraw(ImGuiIO& io) {
     }
   }
   ImGui::End();
+  ImGui::PopStyleColor(3);
 }
 
 }  // namespace ui

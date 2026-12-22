@@ -16,6 +16,7 @@
 
 #include "third_party/catch/include/catch.hpp"
 #include "xenia/app/dashboard_sounds_mac.h"
+#include "xenia/ui/imgui_notification.h"
 
 namespace xe {
 namespace app {
@@ -72,6 +73,41 @@ TEST_CASE("ResamplePcmWavHeader pitch-shifts WAV sample rate for NSSound",
   const uint8_t bogus[16] = {'N', 'O', 'P', 'E'};
   REQUIRE(ResamplePcmWavHeader(bogus, sizeof(bogus), 1.2).empty());
   REQUIRE(ResamplePcmWavHeader(nullptr, 0, 1.2).empty());
+}
+
+TEST_CASE("Notification size and background style cvars map cleanly",
+          "[notifications]") {
+  const std::string prev_size = cvars::notification_size;
+  const std::string prev_bg = cvars::notification_background;
+
+  cvars::notification_size = "small";
+  REQUIRE(xe::ui::NotificationSizeScale() == Approx(0.80f));
+  cvars::notification_size = "medium";
+  REQUIRE(xe::ui::NotificationSizeScale() == Approx(1.00f));
+  cvars::notification_size = "large";
+  REQUIRE(xe::ui::NotificationSizeScale() == Approx(1.25f));
+  cvars::notification_size = "unknown";
+  REQUIRE(xe::ui::NotificationSizeScale() == Approx(1.00f));
+
+  cvars::notification_background = "solid";
+  auto solid = xe::ui::NotificationBackgroundOpacity();
+  REQUIRE(solid.bg == Approx(1.0f));
+  REQUIRE(solid.border == Approx(1.0f));
+
+  cvars::notification_background = "translucent";
+  auto trans = xe::ui::NotificationBackgroundOpacity();
+  REQUIRE(trans.bg > 0.4f);
+  REQUIRE(trans.bg < 0.8f);
+  REQUIRE(trans.border > 0.3f);
+  REQUIRE(trans.border < 0.8f);
+
+  cvars::notification_background = "transparent";
+  auto clear = xe::ui::NotificationBackgroundOpacity();
+  REQUIRE(clear.bg == Approx(0.0f));
+  REQUIRE(clear.border == Approx(0.0f));
+
+  cvars::notification_size = prev_size;
+  cvars::notification_background = prev_bg;
 }
 
 }  // namespace

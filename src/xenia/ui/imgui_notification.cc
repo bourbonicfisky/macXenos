@@ -7,14 +7,56 @@
  ******************************************************************************
  */
 
+#include <cctype>
 #include <cmath>
+#include <string>
 
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
 #include "xenia/ui/imgui_notification.h"
 
+DEFINE_string(
+    notification_background, "solid",
+    "Background style for notifications (solid, translucent, transparent).",
+    "General");
+DEFINE_string(notification_size, "medium",
+              "Notification size (small, medium, large).", "General");
+
 namespace xe {
 namespace ui {
+
+namespace {
+std::string LowerAscii(const std::string& value) {
+  std::string out;
+  out.reserve(value.size());
+  for (unsigned char c : value) {
+    out.push_back(static_cast<char>(std::tolower(c)));
+  }
+  return out;
+}
+}  // namespace
+
+float NotificationSizeScale() {
+  const std::string size = LowerAscii(cvars::notification_size);
+  if (size == "small") {
+    return 0.80f;
+  }
+  if (size == "large") {
+    return 1.25f;
+  }
+  return 1.0f;
+}
+
+NotificationBackgroundAlpha NotificationBackgroundOpacity() {
+  const std::string bg = LowerAscii(cvars::notification_background);
+  if (bg == "translucent") {
+    return {0.62f, 0.50f};
+  }
+  if (bg == "transparent") {
+    return {0.0f, 0.0f};
+  }
+  return {1.0f, 1.0f};
+}
 
 ImGuiNotification::ImGuiNotification(ui::ImGuiDrawer* imgui_drawer,
                                      NotificationType notification_type,
