@@ -534,6 +534,7 @@ export default {
   "controller.shortcut.keyboardNote": "Anche ⌘, la apre sempre.",
   "controller.keyboard.detail": "La tastiera può giocare come un controller. Inoltro invia i tasti ai giochi che leggono la tastiera e richiede anche un controller collegato.",
   "controller.keyboard.player": "La tastiera gioca come",
+  "controller.keyboard.notRecommended": "L’uso della tastiera non è consigliato: i giochi Xbox 360 sono progettati per levette analogiche e grilletti, quindi un controller funziona molto meglio.",
   "controller.input.detail": "Automatico legge insieme i controller e la tastiera. Scegline uno solo per escludere l’altro durante la risoluzione dei problemi.",
   "controller.input.nextLaunch": "Ha effetto dal prossimo avvio di macXenos.",
   "controller.kinect": "Kinect",

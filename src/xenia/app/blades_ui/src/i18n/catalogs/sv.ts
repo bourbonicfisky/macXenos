@@ -534,6 +534,7 @@ export default {
   "controller.shortcut.keyboardNote": "⌘, öppnar den alltid också.",
   "controller.keyboard.detail": "Tangentbordet kan spela som en handkontroll. Vidarebefordra skickar tangenttryck till spel som läser tangentbordet och kräver att en handkontroll också är ansluten.",
   "controller.keyboard.player": "Tangentbordet spelar som",
+  "controller.keyboard.notRecommended": "Tangentbord rekommenderas inte — Xbox 360-spel är gjorda för analoga spakar och avtryckare, så en handkontroll fungerar mycket bättre.",
   "controller.input.detail": "Automatiskt läser handkontroller och tangentbord samtidigt. Välj bara ett av dem för att utesluta det andra vid felsökning.",
   "controller.input.nextLaunch": "Gäller från nästa gång macXenos startar.",
   "controller.kinect": "Kinect",

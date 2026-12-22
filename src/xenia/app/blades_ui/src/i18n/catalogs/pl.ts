@@ -534,6 +534,7 @@ export default {
   "controller.shortcut.keyboardNote": "⌘, zawsze też go otwiera.",
   "controller.keyboard.detail": "Klawiatura może działać jak kontroler. Przekazywanie wysyła klawisze do gier, które odczytują klawiaturę, i wymaga też podłączonego kontrolera.",
   "controller.keyboard.player": "Klawiatura gra jako",
+  "controller.keyboard.notRecommended": "Korzystanie z klawiatury nie jest zalecane — gry na Xbox 360 powstały z myślą o drążkach analogowych i spustach, więc kontroler sprawdza się znacznie lepiej.",
   "controller.input.detail": "Automatycznie odczytuje kontrolery i klawiaturę jednocześnie. Wybierz jedno tylko po to, by wykluczyć drugie podczas diagnozowania problemów.",
   "controller.input.nextLaunch": "Działa od następnego uruchomienia macXenos.",
   "controller.kinect": "Kinect",
