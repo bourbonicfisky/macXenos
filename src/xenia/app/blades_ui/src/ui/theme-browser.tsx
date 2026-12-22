@@ -91,6 +91,16 @@ export function ThemeBrowser() {
           aria-checked={ambience.enabled} onClick={ambience.toggle}>
           {t("themes.ambient")} · {ambience.track.label} · {t(ambience.enabled ? "common.on" : "common.off")}
         </button>}
+      {ambience.track?.density &&
+        <div className="flex flex-wrap items-center gap-2 my-1" role="radiogroup"
+          aria-label={t("themes.density", { name: ambience.track.label })}>
+          <span>{t("themes.density", { name: ambience.track.label })}</span>
+          {(["low", "normal", "high"] as const).map((value, index) =>
+            <button key={value} type="button" className="pref-option rounded-row px-3 py-1"
+              role="radio" aria-checked={ambience.density.value === value} onClick={() => ambience.density.set(value)}>
+              {["½×", "1×", "2×"][index]}
+            </button>)}
+        </div>}
       {ambience.track?.credit && <small className="break-words opacity-80">{ambience.track.credit}</small>}
       {(pack?.layers.some(l => l.meteor) || pack?.day?.some(l => l.meteor)) &&
         <div className="flex flex-wrap items-center gap-2 my-1" role="radiogroup" aria-label={t("themes.stars")}>

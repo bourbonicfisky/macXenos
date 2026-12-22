@@ -43,6 +43,7 @@ export default {
   "themes.available": "Dostępna aktualizacja motywu",
   "themes.update": "Zaktualizuj motyw",
   "themes.support": "Wesprzyj macXenos na Patreonie, aby uzyskać wersje Experimental z dodatkowymi motywami.",
+  "themes.density": "{name} · Częstotliwość",
   "themes.stars": "Spadające gwiazdy",
   "themes.ambient": "Dźwięki otoczenia",
   "themes.panel": "Tło menu",

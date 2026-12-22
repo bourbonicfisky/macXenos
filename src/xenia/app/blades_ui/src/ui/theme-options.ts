@@ -39,7 +39,8 @@ export function useAmbience(theme: string, pack?: ThemePack) {
   const alternate = scene === "day" && pack?.dayAmbience;
   const track = alternate || pack?.ambience;
   const setting = useSwitch(theme, alternate ? "day-ambience" : "ambience");
-  return { ...setting, track: track?.scene === "both" || track?.scene === scene ? track : undefined };
+  const density = useOption(theme, alternate ? "day-audio-density" : "audio-density", ["normal", "low", "high"]);
+  return { ...setting, density, track: track?.scene === "both" || track?.scene === scene ? track : undefined };
 }
 export const useStarDensity = (theme: string) =>
   useOption(theme, "meteors", ["normal", "off", "low", "high"]);

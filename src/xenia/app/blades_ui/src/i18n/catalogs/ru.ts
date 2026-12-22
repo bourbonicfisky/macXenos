@@ -35,6 +35,7 @@ export default {
   "themes.available": "Доступно обновление темы",
   "themes.update": "Обновить тему",
   "themes.support": "Поддержите macXenos на Patreon, чтобы получить сборки Experimental с дополнительными темами.",
+  "themes.density": "{name} · Частота",
   "themes.stars": "Падающие звёзды",
   "themes.ambient": "Фоновый звук",
   "themes.panel": "Фон меню",

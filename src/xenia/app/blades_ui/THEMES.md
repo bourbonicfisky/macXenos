@@ -80,6 +80,7 @@ All fields are optional; omitted fields keep default dashboard behavior. macXeno
 | `scene` | `"night" \| "day" \| "both"` | Yes | Which scene(s) offer this ambient switch. |
 | `label` | `string` | Yes | Short switch label (1–32 characters). |
 | `credit` | `string` | No | Plain-text attribution shown below the switch (up to 240 characters). |
+| `density` | `object` | No | Supply `low` and `high` embedded MP3 data URLs to enable ½× and 2×. Keep the mixes aligned with the normal `src` loop and match its duration. |
 | `src` | `string` | Yes | Base64 MP3 data URL (`data:audio/mpeg;base64,...` starting with `ID3` or MPEG sync bytes). |
 
 Ambient loops default to **Off**, obey the dashboard mute and volume preferences, and pause automatically when a game runs.

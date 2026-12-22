@@ -169,6 +169,16 @@ const tests = {
     await new Promise(resolve => setTimeout(resolve, 400));
     expect(await page.eval("themeTrack.loop && themeTrack.currentTime > 0"), "embedded MP3 plays");
     await page.key("ArrowDown");
+    const cricket = "document.querySelector('#system [aria-label=\"Crickets · Density\"] [aria-checked=true]')";
+    expect(await page.eval(cricket + "?.textContent === '1×'"), "normal cricket density");
+    await page.eval("window.defaultLoop = themeTrack.src; window.level = themeTrack.volume");
+    await page.key("ArrowRight");
+    expect(await page.eval(cricket + "?.textContent === '2×' && themeTrack.src !== defaultLoop && themeTrack.volume === level"), "dense loop at unchanged volume");
+    await page.eval("window.denseLoop = themeTrack.src");
+    await page.key("ArrowLeft");
+    await page.key("ArrowLeft");
+    expect(await page.eval(cricket + "?.textContent === '½×' && themeTrack.src !== defaultLoop && themeTrack.src !== denseLoop && themeTrack.playbackRate === 1"), "sparse loop at original speed");
+    await page.key("ArrowDown");
     const stars = "document.querySelectorAll('.theme-scene div:has(img:nth-child(2)) img:not([hidden])').length";
     expect(await page.eval(stars) === 2, "normal frequency");
     await page.key("ArrowRight");
@@ -190,6 +200,7 @@ const tests = {
     expect(await page.eval("themeTrack.paused"), "ambience disabled");
     await page.eval("window.nightTrack = themeTrack");
     await page.key("y");
+    expect(await page.eval("!" + cricket), "no cricket options by day");
     expect(await page.eval("themeTrack === nightTrack && themeTrack.paused"), "day defaults silent");
     await page.eval(`[...document.querySelectorAll('#system [role=switch]')].find(b => b.textContent.includes('Water and birds')).click()`);
     await new Promise(resolve => setTimeout(resolve, 400));
@@ -197,6 +208,7 @@ const tests = {
     expect(await page.eval("themeTrack !== nightTrack && themeTrack.loop && themeTrack.currentTime > 0"), "water plays");
     await page.key("y");
     expect(await page.eval("themeTrack.paused"), "night stays silent");
+    expect(await page.eval(cricket + "?.textContent === '½×'"), "cricket setting restored");
     await page.key("y");
     expect(await page.eval("!themeTrack.paused"), "day setting restored");
     await page.key("y");
@@ -244,7 +256,7 @@ const tests = {
       if (parsePack(JSON.stringify(pack)).release !== "1.0.0") throw Error("legacy release");
       const oak = {box:[0,0,100,100],oak:true};
       parsePack(JSON.stringify({...pack,layers:[oak]}));
-      for (const invalid of [{layers:[{...oak,oak:"yes"}]}, {layers:[{...oak,gorge:true}]},
+      for (const invalid of [{ambience:{...pack.ambience,density:{low:"https://example.com/a.mp3",high:pack.ambience.src}}}, {layers:[{...oak,oak:"yes"}]}, {layers:[{...oak,gorge:true}]},
         {layers:[{...pack.layers[0],oak:true}]}, {menu:{list:"html"}}, {menu:[]}, {vignette:{day:1.2,night:0}}, {release:"1.x.0"}, {release:2}, {minAppVersion:"bad"}, {experimental:"yes"}, {unknownKey:1}, {version:2}, {layers:[{...pack.layers[0],wing:"yes"},...pack.layers.slice(1)]}, {layers:[{...pack.layers[0],depth:"invalid"},...pack.layers.slice(1)]},
         {day:[{...pack.day[0],gorge:"yes"},...pack.day.slice(1)]}, {day:[{...pack.day[0],clouds:1},...pack.day.slice(1)]}, {dayAmbience:{...pack.dayAmbience,credit:42}}, {dayAmbience:{scene:"day",label:"Stream",src:"https://example.com/a.mp3"}}, {ambience:{scene:"night",label:"Track",src:"https://example.com/music.mp3"}}, {layers:[{image:'https://example.com',box:[0,0,100,100]}]}]) {
         let rejected = false;

@@ -43,6 +43,7 @@ export default {
   "themes.available": "テーマの更新があります",
   "themes.update": "テーマを更新",
   "themes.support": "Patreon で macXenos を支援すると、さらに多くのテーマが使える Experimental 版を入手できます。",
+  "themes.density": "{name} · 頻度",
   "themes.stars": "流れ星",
   "themes.ambient": "環境音",
   "themes.panel": "メニューの背景",

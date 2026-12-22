@@ -43,6 +43,7 @@ export default {
   "themes.available": "Thema-update beschikbaar",
   "themes.update": "Thema bijwerken",
   "themes.support": "Steun macXenos op Patreon voor Experimental-versies met meer thema’s.",
+  "themes.density": "{name} · Dichtheid",
   "themes.stars": "Vallende sterren",
   "themes.ambient": "Omgevingsgeluid",
   "themes.panel": "Menuachtergrond",
