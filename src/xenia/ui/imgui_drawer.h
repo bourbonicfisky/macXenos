@@ -93,6 +93,17 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
   void LoadInputSystem(hid::InputSystem* input_system);
   void SetGuideButtonAction(std::function<void(uint8_t)> func);
 
+  using NotificationSoundCallback =
+      std::function<void(const std::string& custom_sound_path)>;
+  void SetNotificationSoundCallback(NotificationSoundCallback callback) {
+    on_notification_sound_ = std::move(callback);
+  }
+  void PlayNotificationSound(const std::string& custom_sound_path) const {
+    if (on_notification_sound_) {
+      on_notification_sound_(custom_sound_path);
+    }
+  }
+
   bool IsAnyDialogOpen() const { return !dialogs_.empty(); };
 
  protected:
@@ -141,6 +152,7 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
   hid::InputSystem* input_system_ = nullptr;
 
   std::function<void(uint8_t)> onGuidePressFunction_;
+  NotificationSoundCallback on_notification_sound_;
   // All currently-attached dialogs that get drawn.
   std::vector<ImGuiDialog*> dialogs_;
 

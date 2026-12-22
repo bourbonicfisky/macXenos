@@ -324,6 +324,23 @@ EmulatorWindow::EmulatorWindow(Emulator* emulator,
   }
 
   LoadRecentlyLaunchedTitles();
+
+#if XE_PLATFORM_MAC
+  imgui_drawer_->SetNotificationSoundCallback(
+      [this](const std::string& custom_sound_path) {
+        if (cvars::mute) {
+          return;
+        }
+        const int volume = std::clamp(int(cvars::volume), 0, 100);
+        if (volume <= 0) {
+          return;
+        }
+        const float gain =
+            0.85f * (float(volume * volume) / (100.0f * 100.0f));
+        dashboard_sounds::PlayAchievementSound(DashboardSoundsPath(),
+                                               custom_sound_path, gain);
+      });
+#endif
 }
 
 std::unique_ptr<EmulatorWindow> EmulatorWindow::Create(

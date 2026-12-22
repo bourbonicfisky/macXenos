@@ -7,4 +7,6 @@ target_sources(xenia-app-tests PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../installed_content.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/../storage_migration_mac.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/../host_cache_version.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/../dashboard_sounds_mac.mm
+  ${CMAKE_CURRENT_SOURCE_DIR}/dashboard_sounds_test.mm
 )

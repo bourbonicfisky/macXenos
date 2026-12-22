@@ -57,6 +57,10 @@ void ImGuiGuestNotification::UpdateNotificationState() {
                     SND_FILENAME | SND_NODEFAULT | SND_NOSTOP | SND_ASYNC);
         }
       }
+#else
+      if (GetDrawer()) {
+        GetDrawer()->PlayNotificationSound(cvars::notification_sound_path);
+      }
 #endif
 
       break;

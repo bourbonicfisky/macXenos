@@ -316,7 +316,7 @@ export type NativeMessage =
   | { op: "rebindCancel" }
   | { op: "rebindReset" }
   | { op: "action"; id: string; value?: number }
-  | { op: "sound"; file: string; gain: number }
+  | { op: "sound"; file: string; gain: number; rate?: number }
   | { op: "dashSounds"; action: "download" | "decline" }
   | { op: "speakerTest"; action: "start" | "stop" }
   | { op: "updateOffer"; schedule: "launch" | "weekly" | "monthly" | "never" }
