@@ -19,7 +19,7 @@ type Layer = {
   seconds?: number;
   frames?: [number, number, number, number][];
 };
-type Track = { scene: "night" | "day" | "both"; label: string; credit?: string; src: string };
+type Track = { scene: "night" | "day" | "both"; label: string; credit?: string; src: string; density?: { low: string; high: string } };
 // Packs select trusted renderers. Labels, values, actions, accessibility
 // and navigation order come from macXenos, including newly added settings.
 const menuStyles = {
@@ -56,7 +56,10 @@ const packKeys = new Set([
 ]);
 const menuKeys = new Set(Object.keys(menuStyles));
 const vignetteKeys = new Set(["day", "night"]);
-const trackKeys = new Set(["scene", "label", "credit", "src"]);
+function isMP3(src: unknown) {
+  return typeof src === "string" && /^data:audio\/mpeg;base64,(?:SUQz|\/\/[A-Za-z0-9+\/])[A-Za-z0-9+\/]+={0,2}$/.test(src);
+}
+const trackKeys = new Set(["scene", "label", "credit", "src", "density"]);
 const layerKeys = new Set([
   "image", "wing", "sky", "clouds", "gorge", "oak", "depth", "aurora",
   "meteor", "box", "pivot", "seconds", "frames"
@@ -147,10 +150,16 @@ export function parsePack(text: string): ThemePack {
     if (track === undefined) continue;
     if (!track || typeof track !== "object" || Array.isArray(track)) throw Error("Audio");
     checkKeys(track, trackKeys, "Audio");
+    if (track.density !== undefined) {
+      const variants = track.density;
+      if (!variants || typeof variants !== "object" || Array.isArray(variants) ||
+          !isMP3(variants.low) || !isMP3(variants.high)) throw Error("Audio density");
+      checkKeys(variants, new Set(["low", "high"]), "Audio density");
+    }
     if (!["night","day","both"].includes(track.scene) ||
       typeof track.label !== "string" || !track.label.trim() || track.label.length > 32 ||
       (track.credit !== undefined && (typeof track.credit !== "string" || track.credit.length > 240)) ||
-      typeof track.src !== "string" || !/^data:audio\/mpeg;base64,(?:SUQz|\/\/[A-Za-z0-9+\/])[A-Za-z0-9+\/]+={0,2}$/.test(track.src))
+      !isMP3(track.src))
       throw Error("Audio");
   }
   if (pack.day !== undefined && (!Array.isArray(pack.day) || !pack.day.length || pack.day.length > 16))

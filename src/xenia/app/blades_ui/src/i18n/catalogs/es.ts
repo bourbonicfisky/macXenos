@@ -43,6 +43,7 @@ export default {
   "themes.available": "Actualización de tema disponible",
   "themes.update": "Actualizar tema",
   "themes.support": "Apoya a macXenos en Patreon para acceder a versiones Experimental con más temas.",
+  "themes.density": "{name} · Densidad",
   "themes.stars": "Estrellas fugaces",
   "themes.ambient": "Sonido ambiental",
   "themes.panel": "Fondo del menú",

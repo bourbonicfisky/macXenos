@@ -43,6 +43,7 @@ export default {
   "themes.available": "Teemapäivitys saatavilla",
   "themes.update": "Päivitä teema",
   "themes.support": "Tue macXenosia Patreonissa ja saat Experimental-versiot, joissa on lisää teemoja.",
+  "themes.density": "{name} · Tiheys",
   "themes.stars": "Tähdenlennot",
   "themes.ambient": "Taustaääni",
   "themes.panel": "Valikon tausta",

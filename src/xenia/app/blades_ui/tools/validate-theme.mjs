@@ -34,7 +34,7 @@ const PACK_KEYS = new Set([
 ]);
 const MENU_KEYS = new Set(Object.keys(MENU_STYLES));
 const VIGNETTE_KEYS = new Set(["day", "night"]);
-const TRACK_KEYS = new Set(["scene", "label", "credit", "src"]);
+const TRACK_KEYS = new Set(["scene", "label", "credit", "src", "density"]);
 const LAYER_KEYS = new Set([
   "image", "wing", "sky", "clouds", "gorge", "oak", "depth", "aurora",
   "meteor", "box", "pivot", "seconds", "frames"
@@ -253,6 +253,13 @@ export function validatePack(text, { appVersion } = {}) {
     }
     if (track.credit !== undefined && (typeof track.credit !== "string" || track.credit.length > 240)) {
       errors.push(`${field}.credit must be a string up to 240 characters`);
+    }
+    if (track.density !== undefined) {
+      const v = track.density;
+      if (!isPlainObject(v) || Object.keys(v).length !== 2 ||
+          ![v.low, v.high].every(src => typeof src === "string" && MP3_DATA_RE.test(src))) {
+        errors.push(field + ".density requires low and high embedded MP3 data URLs");
+      }
     }
     if (typeof track.src !== "string" || !MP3_DATA_RE.test(track.src)) {
       errors.push(`${field}.src must be a valid base64 MP3 data URL (data:audio/mpeg;base64,...)`);

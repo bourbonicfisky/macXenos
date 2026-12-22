@@ -44,6 +44,7 @@ export const en = {
   "themes.available": "Theme update available",
   "themes.update": "Update theme",
   "themes.support": "Support macXenos on Patreon to get Experimental builds with more themes.",
+  "themes.density": "{name} · Density",
   "themes.stars": "Shooting stars",
   "themes.ambient": "Ambient sound",
   "themes.panel": "Menu background",

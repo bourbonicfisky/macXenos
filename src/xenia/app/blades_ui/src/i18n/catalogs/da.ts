@@ -43,6 +43,7 @@ export default {
   "themes.available": "Ny temaopdatering",
   "themes.update": "Opdater tema",
   "themes.support": "Støt macXenos på Patreon for at få Experimental-versioner med flere temaer.",
+  "themes.density": "{name} · Tæthed",
   "themes.stars": "Stjerneskud",
   "themes.ambient": "Omgivelseslyd",
   "themes.panel": "Menubaggrund",

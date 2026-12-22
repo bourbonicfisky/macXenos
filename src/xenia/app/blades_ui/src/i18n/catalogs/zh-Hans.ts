@@ -43,6 +43,7 @@ export default {
   "themes.available": "主题有可用更新",
   "themes.update": "更新主题",
   "themes.support": "在 Patreon 上支持 macXenos，即可获取包含更多主题的 Experimental 版本。",
+  "themes.density": "{name} · 密度",
   "themes.stars": "流星",
   "themes.ambient": "环境音",
   "themes.panel": "菜单背景",
