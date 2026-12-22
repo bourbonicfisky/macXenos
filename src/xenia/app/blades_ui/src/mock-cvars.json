@@ -161,6 +161,24 @@
 "description": "Do not modify - the CPU architecture of the build that last saved this config (arm64 or x86_64). A config carried to a Mac of the other architecture (Migration Assistant, or the Intel half of the app under Rosetta) then takes that Mac's architecture-dependent defaults.",
 "changed": false
 },
+"notification_background": {
+"name": "notification_background",
+"category": "General",
+"type": "string",
+"value": "solid",
+"defaultValue": "solid",
+"description": "Background style for notifications (solid, translucent, transparent).",
+"changed": false
+},
+"notification_size": {
+"name": "notification_size",
+"category": "General",
+"type": "string",
+"value": "medium",
+"defaultValue": "medium",
+"description": "Notification size (small, medium, large).",
+"changed": false
+},
 "notification_sound_path": {
 "name": "notification_sound_path",
 "category": "General",

@@ -11,8 +11,12 @@
 #define XENIA_UI_IMGUI_NOTIFICATION_H_
 
 #include "third_party/imgui/imgui.h"
+#include "xenia/base/cvar.h"
 #include "xenia/ui/imgui_dialog.h"
 #include "xenia/ui/imgui_drawer.h"
+
+DECLARE_string(notification_background);
+DECLARE_string(notification_size);
 
 #define NOTIFY_TOAST_FLAGS                                            \
   ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration | \
@@ -48,6 +52,19 @@ enum class NotificationType : uint8_t { Guest = 0, Host = 1 };
 
 namespace xe {
 namespace ui {
+
+struct NotificationBackgroundAlpha {
+  float bg = 1.0f;
+  float border = 1.0f;
+};
+
+// Multiplier derived from cvars::notification_size ("small", "medium", "large").
+float NotificationSizeScale();
+
+// Background and border alpha derived from cvars::notification_background
+// ("solid", "translucent", "transparent").
+NotificationBackgroundAlpha NotificationBackgroundOpacity();
+
 class ImGuiNotification {
  public:
   ImGuiNotification(ui::ImGuiDrawer* imgui_drawer,

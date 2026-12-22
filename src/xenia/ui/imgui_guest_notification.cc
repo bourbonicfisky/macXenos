@@ -124,7 +124,8 @@ void AchievementNotificationWindow::OnDraw(ImGuiIO& io) {
   const ImVec2 screen_size = io.DisplaySize;
   const float window_scale =
       std::fminf(screen_size.x / default_drawing_resolution.x,
-                 screen_size.y / default_drawing_resolution.y);
+                 screen_size.y / default_drawing_resolution.y) *
+      NotificationSizeScale();
   const float font_scale = default_font_size / io.Fonts->Fonts[0]->FontSize;
   const ImVec2 text_size = io.Fonts->Fonts[0]->CalcTextSizeA(
       default_font_size * default_notification_text_scale * window_scale,
@@ -149,14 +150,22 @@ void AchievementNotificationWindow::OnDraw(ImGuiIO& io) {
   ImGui::SetNextWindowSize(current_notification_size);
   ImGui::SetNextWindowPos(notification_position);
 
+  const NotificationBackgroundAlpha opacity = NotificationBackgroundOpacity();
+  const ImVec4 bg_color(default_notification_background_color.x,
+                        default_notification_background_color.y,
+                        default_notification_background_color.z,
+                        default_notification_background_color.w * opacity.bg);
+  const ImVec4 border_color(
+      default_notification_border_color.x, default_notification_border_color.y,
+      default_notification_border_color.z,
+      default_notification_border_color.w * opacity.border);
+
   // Set new window style before drawing window
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,
                       default_notification_rounding * window_scale);
-  ImGui::PushStyleColor(ImGuiCol_WindowBg,
-                        default_notification_background_color);
-  ImGui::PushStyleColor(ImGuiCol_Separator,
-                        default_notification_background_color);
-  ImGui::PushStyleColor(ImGuiCol_Border, default_notification_border_color);
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, bg_color);
+  ImGui::PushStyleColor(ImGuiCol_Separator, bg_color);
+  ImGui::PushStyleColor(ImGuiCol_Border, border_color);
 
   ImGui::Begin("Notification Window", NULL, NOTIFY_TOAST_FLAGS);
   {
@@ -173,6 +182,14 @@ void AchievementNotificationWindow::OnDraw(ImGuiIO& io) {
 
     ImGui::SameLine();
     if (notification_draw_progress_ > 0.5f) {
+      if (opacity.bg < 0.1f) {
+        const ImVec2 text_pos = ImGui::GetCursorPos();
+        const float shadow = std::fmaxf(1.5f, 1.5f * window_scale);
+        ImGui::SetCursorPos(ImVec2(text_pos.x + shadow, text_pos.y + shadow));
+        ImGui::TextColored(ImVec4(0.0f, 0.0f, 0.0f, 0.85f), "%s",
+                           GetNotificationText().data());
+        ImGui::SetCursorPos(text_pos);
+      }
       ImGui::TextColored(white_color, "%s", GetNotificationText().data());
     }
   }
@@ -198,7 +215,8 @@ void XNotifyWindow::OnDraw(ImGuiIO& io) {
   const ImVec2 screen_size = io.DisplaySize;
   const float window_scale =
       std::fminf(screen_size.x / default_drawing_resolution.x,
-                 screen_size.y / default_drawing_resolution.y);
+                 screen_size.y / default_drawing_resolution.y) *
+      NotificationSizeScale();
   const float font_scale = default_font_size / io.Fonts->Fonts[0]->FontSize;
   const ImVec2 text_size = io.Fonts->Fonts[0]->CalcTextSizeA(
       default_font_size * default_notification_text_scale * window_scale,
@@ -223,14 +241,22 @@ void XNotifyWindow::OnDraw(ImGuiIO& io) {
   ImGui::SetNextWindowSize(current_notification_size);
   ImGui::SetNextWindowPos(notification_position);
 
+  const NotificationBackgroundAlpha opacity = NotificationBackgroundOpacity();
+  const ImVec4 bg_color(default_notification_background_color.x,
+                        default_notification_background_color.y,
+                        default_notification_background_color.z,
+                        default_notification_background_color.w * opacity.bg);
+  const ImVec4 border_color(
+      default_notification_border_color.x, default_notification_border_color.y,
+      default_notification_border_color.z,
+      default_notification_border_color.w * opacity.border);
+
   // Set new window style before drawing window
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,
                       default_notification_rounding * window_scale);
-  ImGui::PushStyleColor(ImGuiCol_WindowBg,
-                        default_notification_background_color);
-  ImGui::PushStyleColor(ImGuiCol_Separator,
-                        default_notification_background_color);
-  ImGui::PushStyleColor(ImGuiCol_Border, default_notification_border_color);
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, bg_color);
+  ImGui::PushStyleColor(ImGuiCol_Separator, bg_color);
+  ImGui::PushStyleColor(ImGuiCol_Border, border_color);
 
   ImGui::Begin("Notification Window", NULL, NOTIFY_TOAST_FLAGS);
   {
@@ -251,6 +277,14 @@ void XNotifyWindow::OnDraw(ImGuiIO& io) {
 
     ImGui::SameLine();
     if (notification_draw_progress_ > 0.5f) {
+      if (opacity.bg < 0.1f) {
+        const ImVec2 text_pos = ImGui::GetCursorPos();
+        const float shadow = std::fmaxf(1.5f, 1.5f * window_scale);
+        ImGui::SetCursorPos(ImVec2(text_pos.x + shadow, text_pos.y + shadow));
+        ImGui::TextColored(ImVec4(0.0f, 0.0f, 0.0f, 0.85f), "%s",
+                           GetDescription().data());
+        ImGui::SetCursorPos(text_pos);
+      }
       ImGui::TextColored(white_color, "%s", GetDescription().data());
     }
   }

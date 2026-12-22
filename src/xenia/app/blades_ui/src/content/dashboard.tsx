@@ -190,6 +190,26 @@ export function dashboard(state: NativeState): BladeDef {
           <>
             <p>{t("dashboard.notifications.detail")}</p>
             <PreferenceOptions pref="notifications" />
+            <p className="pref-group">{t("dashboard.notifications.background")}</p>
+            <Options
+              name="notification_background"
+              title={t("dashboard.notifications.background")}
+              options={[
+                { value: "solid", label: t("dashboard.notifications.background.solid"), recommended: true },
+                { value: "translucent", label: t("dashboard.notifications.background.translucent") },
+                { value: "transparent", label: t("dashboard.notifications.background.transparent") }
+              ]}
+            />
+            <p className="pref-group">{t("dashboard.notifications.size")}</p>
+            <Options
+              name="notification_size"
+              title={t("dashboard.notifications.size")}
+              options={[
+                { value: "small", label: t("dashboard.notifications.size.small") },
+                { value: "medium", label: t("dashboard.notifications.size.medium"), recommended: true },
+                { value: "large", label: t("dashboard.notifications.size.large") }
+              ]}
+            />
           </>
         )
       },

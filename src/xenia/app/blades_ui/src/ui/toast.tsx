@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { useNative } from "../native";
 import {
   describePreference,
   getPreferences,
@@ -57,6 +58,12 @@ function subscribe(listener: () => void) {
 export function Toast() {
   const current = useSyncExternalStore(subscribe, () => message, () => null);
   const { notifications } = usePreferences();
+  const state = useNative();
+  const bgRaw = String(state.cvars.notification_background?.value ?? "solid").toLowerCase();
+  const background =
+    bgRaw === "translucent" || bgRaw === "transparent" ? bgRaw : "solid";
+  const sizeRaw = String(state.cvars.notification_size?.value ?? "medium").toLowerCase();
+  const size = sizeRaw === "small" || sizeRaw === "large" ? sizeRaw : "medium";
 
   // The toast on screen holds, then leaves; a new one replaces it at once.
   const [leaving, setLeaving] = useState<number | null>(null);
@@ -89,6 +96,8 @@ export function Toast() {
         <div
           key={current.id}
           className="toast flex items-center gap-[0.75em]"
+          data-background={background}
+          data-size={size}
           data-leaving={leaving === current.id || undefined}
           onAnimationEnd={(event) => {
             if (event.animationName.startsWith("toast-out")) finish(current.id);
