@@ -867,6 +867,9 @@ class XConfig {
 
   void SetDefaults();
 
+  static bool IsZeroMacAddress(const std::array<uint8_t, 6>& mac);
+  static std::array<uint8_t, 6> GenerateConsoleMacAddress();
+
  private:
   void FlushToFile();
 

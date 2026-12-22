@@ -19,6 +19,8 @@
 #include "xenia/kernel/nui.h"
 #include "xenia/xbox.h"
 
+#include <algorithm>
+#include <random>
 #include <ranges>
 
 namespace xe {
@@ -41,8 +43,22 @@ XConfig::XConfig(const std::filesystem::path& xconfig_path)
     return;
   }
 
-  fread(&xconfig_data_, sizeof(XConfigData), 1, file);
+  const size_t read = fread(&xconfig_data_, sizeof(XConfigData), 1, file);
   fclose(file);
+  if (read != 1) {
+    SetDefaults();
+    FlushToFile();
+    return;
+  }
+
+  // Upgrade legacy xconfig.bin files created before console MAC generation.
+  if (IsZeroMacAddress(xconfig_data_.secured.mac_address)) {
+    xconfig_data_.secured.mac_address = GenerateConsoleMacAddress();
+    const auto& mac = xconfig_data_.secured.mac_address;
+    XELOGI("XConfig: assigned console MAC {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    FlushToFile();
+  }
 }
 
 void XConfig::ReadSetting(const X_CONFIG_CATEGORY category,
@@ -96,9 +112,47 @@ void XConfig::WriteXConfig(const XConfigData* data) {
   FlushToFile();
 }
 
+bool XConfig::IsZeroMacAddress(const std::array<uint8_t, 6>& mac) {
+  return std::all_of(mac.begin(), mac.end(),
+                     [](uint8_t byte) { return byte == 0; });
+}
+
+std::array<uint8_t, 6> XConfig::GenerateConsoleMacAddress() {
+  // Real Microsoft Xbox 360 hardware OUIs (unicast, globally assigned to
+  // Microsoft so they look authentic and never collide with Apple MACs).
+  static constexpr std::array<std::array<uint8_t, 3>, 5> kXbox360Ouis = {{
+      {0x00, 0x12, 0x5A},
+      {0x00, 0x1D, 0xD8},
+      {0x00, 0x22, 0x48},
+      {0x00, 0x25, 0xAE},
+      {0x7C, 0xED, 0x8D},
+  }};
+
+  std::random_device rd;
+  std::mt19937 gen(rd());
+  std::uniform_int_distribution<size_t> oui_dist(0, kXbox360Ouis.size() - 1);
+  // Avoid 00:00:00 and FF:FF:FF for the 24-bit NIC suffix.
+  std::uniform_int_distribution<uint32_t> nic_dist(0x000001u, 0xFFFFFEu);
+
+  const auto& oui = kXbox360Ouis[oui_dist(gen)];
+  const uint32_t nic = nic_dist(gen);
+  return {
+      oui[0],
+      oui[1],
+      oui[2],
+      static_cast<uint8_t>((nic >> 16) & 0xFF),
+      static_cast<uint8_t>((nic >> 8) & 0xFF),
+      static_cast<uint8_t>(nic & 0xFF),
+  };
+}
+
 void XConfig::SetDefaults() {
+  const std::array<uint8_t, 6> existing_mac = xconfig_data_.secured.mac_address;
   xconfig_data_ = {};
 
+  xconfig_data_.secured.mac_address =
+      IsZeroMacAddress(existing_mac) ? GenerateConsoleMacAddress()
+                                     : existing_mac;
   xconfig_data_.secured.av_region = X_AV_REGION::NTSCM;
   xconfig_data_.user.language = static_cast<uint32_t>(XLanguage::kEnglish);
   xconfig_data_.user.country =
