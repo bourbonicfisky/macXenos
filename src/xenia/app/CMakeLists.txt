@@ -179,7 +179,9 @@ target_include_directories(xenia-app PRIVATE
   ${PROJECT_SOURCE_DIR}/third_party/rapidjson/include)
 if(APPLE)
   target_link_libraries(xenia-app PRIVATE "-framework WebKit"
-                                          "-framework GameController")
+                                          "-framework GameController"
+                                          "-framework ImageIO"
+                                          "-framework UniformTypeIdentifiers")
   # The page is built from src/xenia/app/blades_ui (npm run build) into its
   # dist/, which is checked in so building the app needs no Node. It is read
   # from blades/ beside the binary; the bundle packager copies the same folder

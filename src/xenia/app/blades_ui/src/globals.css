@@ -1,4 +1,8 @@
 @import "tailwindcss";
+/* Themes are apart from the app, and bring what they need. */
+@source not "../themes";
+/* Nor may the last build find its way into the next one. */
+@source not "../dist";
 
 @import "./styles/tokens.css";
 @import "./styles/blade.css";

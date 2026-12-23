@@ -29,6 +29,7 @@
 #include "third_party/tomlplusplus/toml.hpp"
 #include "xenia/app/achievement_view.h"
 #include "xenia/app/emulator_window.h"
+#include "xenia/app/game_art.h"
 #include "xenia/app/game_library.h"
 #if XE_PLATFORM_MAC
 #include <arpa/inet.h>
@@ -80,6 +81,7 @@
 
 DECLARE_bool(enable_xmp);
 DECLARE_bool(dashboard_sounds_asked);
+DECLARE_bool(download_game_art);
 DECLARE_string(preferences_button);
 DECLARE_string(gpu);
 #if XE_PLATFORM_MAC
@@ -837,7 +839,24 @@ void BladesModel::WriteTitles(StateWriter& w, const PlayedTitles& played) {
     w.EndObject();
   };
 
-  // Recently played games, most recent first, for the Home blade.
+  // Recently played games, most recent first, for the Home blade. The ones it
+  // shows (home.tsx) also have the pictures from their discs, once read.
+  constexpr size_t kGamesWithArt = 8;
+  size_t recent_index = 0;
+  auto write_art = [&](uint32_t title_id) {
+    const GameArt::Urls urls = window_.game_art().Find(title_id);
+    w.Key("art");
+    w.StartObject();
+    for (const auto& [key, url] : {std::pair("tile", &urls.tile),
+                                   {"back", &urls.back},
+                                   {"box", &urls.box}}) {
+      if (!url->empty()) {
+        w.Key(key);
+        w.String(url->c_str());
+      }
+    }
+    w.EndObject();
+  };
   w.Key("recentTitles");
   w.StartArray();
   for (const RecentTitleEntry& entry : window_.recently_launched_titles_) {
@@ -865,6 +884,12 @@ void BladesModel::WriteTitles(StateWriter& w, const PlayedTitles& played) {
       w.Key("titleId");
       w.String(id_hex.c_str());
     }
+    if (title_id && recent_index < kGamesWithArt) {
+      window_.game_art().Request(title_id, entry.path_to_file,
+                                 cvars::download_game_art);
+      write_art(title_id);
+    }
+    ++recent_index;
     write_progress(title_id);
     w.EndObject();
   }
@@ -1644,6 +1669,21 @@ void BladesModel::WriteApp(StateWriter& w) {
 #endif
   w.EndArray();
 
+  // What animated themes are held to (blades_ui/src/ui/performance.ts).
+  w.Key("mac");
+  w.StartObject();
+  w.Key("chip");
+#if XE_PLATFORM_MAC
+  w.String(MacChip().c_str());
+  w.Key("lowPower");
+  w.Bool(MacLowPowerMode());
+#else
+  w.String("");
+  w.Key("lowPower");
+  w.Bool(false);
+#endif
+  w.EndObject();
+
   // Dashboard > About: the version ("1.0", or "1.0+3" for a development
   // build) and the build: its number and commit, and for a development build
   // the branch it came from.
@@ -2232,6 +2272,10 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
   if (op == "gamerPicturesReveal") {
     window_.RevealGamerPictures();
     return Result::kNone;
+  }
+  if (op == "gameArtClear") {
+    window_.game_art().ClearDownloads();
+    return Result::kPush;
   }
   if (op == "gamerPicturesDelete") {
     window_.DeleteGamerPictures();

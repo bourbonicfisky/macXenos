@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Standalone validator for macXenos v1 .macxenostheme packages and hosted
+// Standalone validator for macXenos .macxenostheme packages (version 1, anyone's
+// pictures and sounds; version 2, macXenos's own signed themes) and hosted
 // themes/index.json catalogs. Runs offline with zero third-party dependencies.
 //
 // Usage:
@@ -9,9 +10,11 @@
 
 import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { createPublicKey, verify } from "node:crypto";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const MAX_PACK_BYTES = 2_000_000;
+export const MAX_THEME_BYTES = 8_000_000;
 export const MAX_CATALOG_BYTES = 65_536;
 export const MAX_PREVIEW_BYTES = 160_000;
 export const MAX_PREVIEW_WIDTH = 1280;
@@ -40,7 +43,13 @@ const LAYER_KEYS = new Set([
   "meteor", "box", "pivot", "seconds", "frames"
 ]);
 const ENTRY_KEYS = new Set([
-  "name", "file", "release", "minAppVersion", "notes", "experimental", "preview"
+  "name", "file", "release", "minAppVersion", "maxAppVersion", "notes", "experimental", "preview", "description", "versions"
+]);
+const VERSION_KEYS = new Set(["file", "release", "minAppVersion", "maxAppVersion", "notes"]);
+const SIGNED_KEYS = new Set(["version", "name", "release", "theme", "signature"]);
+const THEME_KEYS = new Set([
+  "version", "api", "release", "minAppVersion", "notes", "experimental", "name", "chrome", "opens",
+  "menu", "vignette", "ambience", "dayAmbience", "code", "css", "strings", "licenses"
 ]);
 
 const NAME_RE = /^[\p{L}\p{N} _.-]{1,32}$/u;
@@ -152,14 +161,53 @@ export function parsePreviewImage(buf, ext) {
   return { error: `unsupported preview extension "${ext}"` };
 }
 
+/** The key macXenos trusts, from the app's own source. */
+function trustedKey() {
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../src/ui/theme-signature.ts"), "utf8");
+  const point = Buffer.from(/PUBLIC = "([^"]+)"/.exec(source)[1], "base64");
+  return createPublicKey({ format: "jwk", key: {
+    kty: "EC", crv: "P-256", x: point.subarray(1, 33).toString("base64url"), y: point.subarray(33).toString("base64url")
+  } });
+}
+
+/** One of macXenos's own themes: signed, with code. */
+function validateTheme(outer, bytes, { appVersion }) {
+  const errors = [], warnings = [];
+  const fail = () => ({ ok: false, errors, warnings, stats: { bytes } });
+  if (bytes > MAX_THEME_BYTES) errors.push(`theme size ${bytes.toLocaleString()} bytes exceeds ${MAX_THEME_BYTES.toLocaleString()} byte limit`);
+  checkUnknownKeys(outer, SIGNED_KEYS, "root", errors);
+  if (typeof outer.theme !== "string" || typeof outer.signature !== "string") {
+    errors.push("a version 2 theme needs theme and signature strings");
+    return fail();
+  }
+  if (!verify("sha256", Buffer.from(outer.theme), { key: trustedKey(), dsaEncoding: "ieee-p1363" }, Buffer.from(outer.signature, "base64")))
+    errors.push("not signed by macXenos: only its own themes may carry code");
+  let theme;
+  try { theme = JSON.parse(outer.theme); } catch (e) { errors.push(`invalid JSON in theme: ${e.message}`); }
+  if (!isPlainObject(theme)) return fail();
+  checkUnknownKeys(theme, THEME_KEYS, "theme", errors);
+  if (theme.version !== 2 || theme.api !== 1) errors.push("theme must have version 2 and api 1");
+  if (theme.name !== outer.name || theme.release !== outer.release) errors.push("name and release differ inside and outside the signature");
+  if (typeof theme.name !== "string" || !NAME_RE.test(theme.name)) errors.push("name is invalid");
+  if (typeof theme.release !== "string" || !RELEASE_RE.test(theme.release)) errors.push("release must be semver X.Y.Z");
+  if (typeof theme.minAppVersion !== "string" || !APP_VER_RE.test(theme.minAppVersion) || !supportsAppVersion("1.4.1", theme.minAppVersion))
+    errors.push("minAppVersion must be 1.4.1 or later");
+  else if (appVersion && !supportsAppVersion(theme.minAppVersion, appVersion))
+    errors.push(`pack requires macXenos ${theme.minAppVersion}+ (target --app-version is ${appVersion})`);
+  if (theme.name === DEMO_NAME && theme.experimental) errors.push(`${DEMO_NAME} is the free demo and must not set experimental: true`);
+  if (typeof theme.code !== "string" || !theme.code) errors.push("code is missing");
+  return {
+    ok: !errors.length, errors, warnings, pack: theme,
+    stats: { name: theme.name, release: theme.release, minAppVersion: theme.minAppVersion ?? null,
+      experimental: Boolean(theme.experimental), layout: "theme", bytes, imageLayers: 0, totalPixels: 0 }
+  };
+}
+
 export function validatePack(text, { appVersion } = {}) {
   const errors = [];
   const warnings = [];
   const bytes = Buffer.byteLength(text, "utf8");
   if (bytes === 0) errors.push("pack is empty");
-  if (bytes > MAX_PACK_BYTES) {
-    errors.push(`pack size ${bytes.toLocaleString()} bytes exceeds ${MAX_PACK_BYTES.toLocaleString()} byte limit`);
-  }
 
   let pack;
   try {
@@ -170,6 +218,10 @@ export function validatePack(text, { appVersion } = {}) {
 
   if (!isPlainObject(pack)) {
     return { ok: false, errors: ["root value must be a JSON object"], warnings, stats: { bytes } };
+  }
+  if (pack.version === 2) return validateTheme(pack, bytes, { appVersion });
+  if (bytes > MAX_PACK_BYTES) {
+    errors.push(`pack size ${bytes.toLocaleString()} bytes exceeds ${MAX_PACK_BYTES.toLocaleString()} byte limit`);
   }
   checkUnknownKeys(pack, PACK_KEYS, "root", errors);
 
@@ -350,6 +402,15 @@ export function validatePack(text, { appVersion } = {}) {
     }
   }
 
+  // 1.4 had these scenes in the app. From 1.4.1 they are part of Comet Cat.
+  const retired = pack.character !== undefined ||
+    sceneLists.some(([, list]) => list.some(layer => layer?.gorge || layer?.oak || layer?.clouds));
+  if (retired) {
+    const message = "character, gorge, oak and clouds only work in macXenos 1.4";
+    if (appVersion && supportsAppVersion("1.4.1", appVersion)) errors.push(message);
+    else warnings.push(message);
+  }
+
   if (totalPixels > MAX_PIXELS) {
     errors.push(`decoded image pixels ${totalPixels.toLocaleString()} exceed ${MAX_PIXELS.toLocaleString()} limit`);
   }
@@ -466,22 +527,47 @@ export function validateCatalog(indexPath, { appVersion } = {}) {
       }
     }
 
+    if (entry.description !== undefined && (!isPlainObject(entry.description) || typeof entry.description.en !== "string" ||
+        !Object.values(entry.description).every(text => typeof text === "string" && text && text.length <= 200))) {
+      errors.push(`${loc}.description must map language codes to up to 200 characters, with "en"`);
+    }
+    const versions = entry.versions === undefined ? [] : entry.versions;
+    if (!Array.isArray(versions) || versions.length > 50) errors.push(`${loc}.versions must be an array of up to 50`);
+    else versions.forEach((version, i) => {
+      const at = `${loc}.versions[${i}]`;
+      if (!isPlainObject(version)) return errors.push(`${at}: must be an object`);
+      checkUnknownKeys(version, VERSION_KEYS, at, errors);
+      if (typeof version.file !== "string" || !SLUG_FILE_RE.test(version.file)) errors.push(`${at}.file is invalid`);
+      else if (seenFiles.has(version.file)) errors.push(`${at}: duplicate filename "${version.file}"`);
+      else {
+        seenFiles.add(version.file);
+        checkFile(version, version.release, at);
+      }
+    });
+    for (const { maxAppVersion } of [entry, ...(Array.isArray(versions) ? versions : [])]) {
+      if (maxAppVersion !== undefined && (typeof maxAppVersion !== "string" || !APP_VER_RE.test(maxAppVersion)))
+        errors.push(`${loc}: maxAppVersion must be X.Y or X.Y.Z`);
+    }
+
     // Cross-check referenced pack file
-    if (typeof entry.file === "string" && SLUG_FILE_RE.test(entry.file)) {
+    if (typeof entry.file === "string" && SLUG_FILE_RE.test(entry.file)) checkFile(entry, release, loc);
+
+    function checkFile(version, release, loc) {
+      const { file, minAppVersion, maxAppVersion } = version;
       const expectedPath = entry.experimental === true
-        ? join(dir, "packs", entry.file)
-        : join(dir, entry.file);
-      if (entry.experimental === true && existsSync(join(dir, entry.file))) {
-        errors.push(`${loc}: experimental pack ${entry.file} must live in packs/, not the public root`);
+        ? join(dir, "packs", file)
+        : join(dir, file);
+      if (entry.experimental === true && existsSync(join(dir, file))) {
+        errors.push(`${loc}: experimental pack ${file} must live in packs/, not the public root`);
       }
       if (!existsSync(expectedPath)) {
         errors.push(`${loc}: referenced pack missing at ${expectedPath}`);
       } else if (lstatSync(expectedPath).isSymbolicLink()) {
         errors.push(`${loc}: pack file must not be a symlink: ${expectedPath}`);
       } else {
-        const res = validatePack(readFileSync(expectedPath, "utf8"), { appVersion });
-        for (const err of res.errors) errors.push(`${loc} (${entry.file}): ${err}`);
-        for (const warn of res.warnings) warnings.push(`${loc} (${entry.file}): ${warn}`);
+        const res = validatePack(readFileSync(expectedPath, "utf8"), { appVersion: maxAppVersion ?? appVersion });
+        for (const err of res.errors) errors.push(`${loc} (${file}): ${err}`);
+        for (const warn of res.warnings) warnings.push(`${loc} (${file}): ${warn}`);
         if (res.pack) {
           if (res.pack.name !== entry.name) {
             errors.push(`${loc}: catalog name "${entry.name}" !== pack name "${res.pack.name}"`);
@@ -490,14 +576,14 @@ export function validateCatalog(indexPath, { appVersion } = {}) {
           if (packRelease !== release) {
             errors.push(`${loc}: catalog release "${release}" !== pack release "${packRelease}"`);
           }
-          if ((res.pack.minAppVersion ?? undefined) !== (entry.minAppVersion ?? undefined)) {
-            errors.push(`${loc}: catalog minAppVersion ${JSON.stringify(entry.minAppVersion)} !== pack minAppVersion ${JSON.stringify(res.pack.minAppVersion)}`);
+          if ((res.pack.minAppVersion ?? undefined) !== (minAppVersion ?? undefined)) {
+            errors.push(`${loc}: catalog minAppVersion ${JSON.stringify(minAppVersion)} !== pack minAppVersion ${JSON.stringify(res.pack.minAppVersion)}`);
           }
           if (Boolean(res.pack.experimental) !== Boolean(entry.experimental)) {
             errors.push(`${loc}: catalog experimental (${Boolean(entry.experimental)}) !== pack experimental (${Boolean(res.pack.experimental)})`);
           }
         }
-        entries.push({ entry, packStats: res.stats });
+        entries.push({ entry, version, packStats: res.stats });
       }
     }
   });

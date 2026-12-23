@@ -131,18 +131,6 @@
 }
 :root[data-submenu="on"] .theme-scene .galaxy { --sky-lift: 2%; }
 
-.theme-scene img:has(+ .aurora) {
-  mask-image: linear-gradient(black 78%, transparent);
-}
-.aurora {
-  position: absolute;
-  width: 165%;
-  height: 143%;
-  left: -28%;
-  bottom: -4%;
-  filter: blur(4px);
-  mix-blend-mode: screen;
-}
 .tile-nav[data-expanded="false"] {
   height: 40dvh;
   padding-top: 15dvh;
@@ -306,30 +294,8 @@
     }
   }
 }
-:root[data-intro] {
-  .toast-region { visibility: hidden; }
-  .tile-nav, .tile-caption, .deck { pointer-events: none; }
-}
-:root[data-layout="tiles"][data-intro="watch"] {
-  .theme-scene {
-    transform: translate(-16%, -7%) scale(1.56);
-    transition: none;
-  }
-  .tile-nav, .tile-caption, .deck { opacity: 0; transition: none; }
-}
-:root[data-layout="tiles"][data-intro="reveal"] {
-  .theme-scene { transition: transform 1.6s cubic-bezier(.23,.62,.26,1); }
-  .tile-nav, .tile-caption, .deck { transition: opacity .95s ease .4s; }
-}
-:root[data-layout="tiles"][data-intro="skip"] {
-  .theme-scene, .tile-nav, .tile-caption, .deck { transition-duration: .16s; transition-delay: 0s; }
-}
-
-.cloud-bank, .gorge, .moonlit-oak { position: absolute; inset: 0; width: 100%; height: 100%; }
-.cloud-bank { height: 66%; }
-
 /* Counter the camera zoom around the valley, keeping the foreground
-   attached to the cat while the distant ridges recede more slowly. */
+   attached to what is on it while the distant ridges recede more slowly. */
 :root[data-layout="tiles"][data-background="shifting"] {
   .theme-scene { --recede: .052; }
   .theme-scene [data-depth] {
@@ -340,15 +306,6 @@
   &:has(.tile-nav[data-expanded="true"]) .theme-scene { --recede: .032; }
   &[data-submenu="on"] .theme-scene { --recede: .018; }
   &:has(.subblade-layer[data-entered]) .theme-scene { --recede: .004; }
-  &[data-intro="watch"] .theme-scene [data-depth] { --recede: .205; transition: none; }
-  &[data-intro="reveal"] .theme-scene [data-depth] { transition: scale 1.6s cubic-bezier(.23,.62,.26,1); }
-  &[data-intro="skip"] .theme-scene [data-depth] { transition-duration: .16s; }
-}
-
-.river-sky {
-  background:
-    radial-gradient(circle at 73% 3.78%, #fffceb 0 1.25%, #fff6d9cc 1.4%, #ffecbc54 6%, transparent 22%),
-    linear-gradient(#5398ad, #89cbd3 33%, #f6ebc9 66%);
 }
 
 /* Presentation choices leave the app's focus targets and key order intact. */
@@ -410,3 +367,25 @@
   cursor: pointer;
 }
 .theme-picker .theme-thumbnail { margin: 0; }
+
+/* Themes this edition can only look at, ruled off from the rest. */
+.theme-patrons {
+  display: grid;
+  gap: .25rem;
+  margin: .9em 0 .6em;
+  padding: .7em 0 .9em;
+  border: solid color-mix(in srgb, currentColor 32%, transparent);
+  border-width: 1px 0;
+}
+.theme-patrons > p { margin: 0 0 .4em; font-size: .9em; }
+.theme-locked {
+  display: flex;
+  align-items: center;
+  .theme-thumbnail { flex: none; filter: saturate(.55) brightness(.82); }
+  > span { display: grid; gap: .15em; min-width: 0; }
+  b { font-weight: 600; }
+  svg { display: inline; width: .72em; height: .84em; margin-inline-end: .45em; fill: currentColor; vertical-align: -.03em; }
+  small { opacity: .85; line-height: 1.35; overflow-wrap: anywhere; }
+}
+.theme-offer { display: grid; text-align: start; }
+.theme-offer small { opacity: .85; line-height: 1.35; }

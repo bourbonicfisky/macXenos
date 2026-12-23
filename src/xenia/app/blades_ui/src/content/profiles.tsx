@@ -174,6 +174,7 @@ export function profiles(state: NativeState): BladeDef {
     id: `profile-${profile.xuid}`,
     label: profile.gamertag,
     glyph: "people",
+    art: { icon: profile.picture || undefined },
     value: <>{slotName(profile.slot)}</>,
     heading: profile.gamertag,
     // Each profile's gamercard heads the pane while its row is highlighted.

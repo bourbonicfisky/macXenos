@@ -85,7 +85,8 @@ export function system(state: NativeState): BladeDef {
     menu: [
       ...dashboardRows,
       {
-        id: "language",
+        // "language" is the dashboard's own, on the same blade.
+        id: "console-language",
         section: t("system.title"),
         label: t("system.languageAndRegion"),
         glyph: "globe",

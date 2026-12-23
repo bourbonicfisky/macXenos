@@ -2,13 +2,13 @@
 
 This guide is for theme authors and coding agents building `.macxenostheme` packages for macXenos.
 
-Blades is built into macXenos, Comet Cat is the free downloadable demo, and **every build of macXenos supports installing custom `.macxenostheme` files** via **System → Theme → Install from file…** or by placing files in `<storage_root>/themes/` (default `~/Library/Application Support/macXenos/themes/`).
+Blades is built into macXenos, and every other theme is a download. Comet Cat is the free demo, and **every build of macXenos supports installing custom `.macxenostheme` files** via **System → Theme → Install from file…** or by placing files in `<storage_root>/themes/` (default `~/Library/Application Support/macXenos/themes/`).
 
 ---
 
 ## Core architecture and safety rules
 
-Themes in macXenos are **purely declarative, passive data packages**:
+The themes you can make are **purely declarative, passive data packages** (version 1). macXenos's own themes are version 2 packages, which carry code and are signed with the project's key; the app refuses any other package with code. What follows is about version 1.
 
 - **The emulator owns the entire UI.** macXenos generates all categories, settings rows, values, controller bindings, accessibility roles, and translations in all 17 languages. A theme never defines menus, labels, or actions, so adding or renaming emulator settings does not break existing themes.
 - **No executable or external content.** A `.macxenostheme` file is UTF-8 JSON containing static WebP artwork, optional base64 MP3 ambient audio, and bounded numeric layout/animation parameters. No HTML, JavaScript, CSS, SVG, custom WebGL shaders, fonts, or external URLs are ever loaded from a theme.
@@ -38,7 +38,6 @@ A `.macxenostheme` file is a single JSON object. Only the keys listed below are 
 | `experimental` | `boolean` | No | Leave omitted or `false` for third-party and free themes. Set `true` only for official Patreon Experimental–only packs. Non-Experimental builds refuse packs with `experimental: true`. |
 | `menu` | `object` | No | Optional presentation tokens controlling how emulator-provided menu data renders (see below). |
 | `vignette` | `{ day: number, night: number }` | No | Corner shading opacity (`0` to `1`) for day and night scenes. |
-| `character` | `"tuxedo-cat"` | No | Opts into the app’s built-in WebGL character renderer. Omit for custom themes. |
 | `layers` | `Layer[]` | Yes | 1–16 back-to-front layers for the default (Night) scene. |
 | `day` | `Layer[]` | No | 1–16 back-to-front layers for the Day scene (toggled with `Y`). |
 | `ambience` | `Track` | No | Optional embedded MP3 ambient loop (`scene`: `"night"`, `"day"`, or `"both"`). |
@@ -61,7 +60,7 @@ All fields are optional; omitted fields keep default dashboard behavior. macXeno
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `box` | `[left, top, width, height]` | Yes | Layer placement in viewport percentages. All numbers finite within `±400`; `width > 0`, `height > 0`. |
-| `image` | `string` | Unless `gorge` or `oak` | Static WebP base64 data URL (`data:image/webp;base64,UklGR...`). |
+| `image` | `string` | Yes | Static WebP base64 data URL (`data:image/webp;base64,UklGR...`). |
 | `pivot` | `[x, y]` | No | Transform origin in layer percentages (default `[50, 50]`), within `±400`. |
 | `frames` | `[x, y, deg, opacity][]` | No | 2–64 evenly spaced keyframe tuples. `x`/`y` are layer-relative percent offsets (`±400`), `deg` is rotation (`±400`), `opacity` is `0..1`. |
 | `seconds` | `number` | When `frames` set | Loop duration in seconds (`1` to `600`). |
@@ -69,10 +68,9 @@ All fields are optional; omitted fields keep default dashboard behavior. macXeno
 | `depth` | `"far" \| "near"` | No | Differential zoom layer pivoting around `(78%, 88%)`. |
 | `meteor` | `boolean` | No | Shooting-star layer controlled by the user’s Off / ½× / 1× / 2× setting. Requires `frames`; cannot combine with `wing` or `aurora`. |
 | `wing` | `boolean` | No | Symmetric fluttering layer split on the vertical centerline. |
-| `aurora` | `boolean` | No | Adds the built-in procedural aurora shimmer canvas to this layer. |
-| `clouds` | `boolean` | No | Adds the built-in procedural WebGL cloud bank canvas to this layer. |
-| `gorge` | `boolean` | No | Built-in full-screen procedural gorge + river + oak scene (cannot set `image`, `frames`, `wing`, `sky`, `aurora`, `meteor`, or `depth`). |
-| `oak` | `boolean` | No | Built-in full-screen procedural moonlit oak layer (cannot combine with `gorge`, `clouds`, `image`, or animation flags). |
+| `aurora` | `boolean` | No | macXenos 1.4 shimmers this layer. From 1.4.1 it is only the picture. |
+
+macXenos 1.4 also had scenes of its own that a package could ask for: `character`, `gorge`, `oak` and `clouds`. They are now part of the Comet Cat theme. A package that uses them still works in 1.4, but 1.4.1 and later set it aside; the validator warns about it.
 
 ### `Track` object (`ambience` / `dayAmbience`)
 
@@ -180,13 +178,19 @@ Hosted catalogs at `https://macxenos.com/themes/index.json` use version `1` with
       "file": "comet-cat.macxenostheme",
       "release": "1.0.10",
       "minAppVersion": "1.4",
+      "maxAppVersion": "1.4",
       "notes": "Recorded night crickets with ½×, 1×, and 2× density mixes.",
-      "preview": "comet-cat-night.jpg"
+      "preview": "comet-cat-night.jpg",
+      "description": { "en": "A tuxedo cat on an oak branch, under an aurora at night and above a river gorge by day." },
+      "versions": [
+        { "release": "1.1.0", "file": "comet-cat-1-1-0.macxenostheme", "minAppVersion": "1.4.1", "notes": "Stars twinkle and the aurora dances." }
+      ]
     }
   ]
 }
 ```
 
 - `name`, `release`, `minAppVersion`, and `experimental` in `index.json` must match the `.macxenostheme` file exactly; mismatches are rejected before writing.
+- `versions` lists other releases of the same theme, each in a file of its own. The app offers the newest that fits it, and lets players choose among those that do. `maxAppVersion` marks a release only older apps should use. `description` is a line about the theme, by language code (`en` required, up to 200 characters).
 - Free themes (`experimental` omitted or `false`) are served directly at `/themes/<file>` with `Access-Control-Allow-Origin: *`.
-- Official Patreon Experimental–only themes set `"experimental": true` in both `index.json` and the `.macxenostheme` file. Regular builds still see their name and preview (with a Patreon note), while downloads are gated server-side via `download.php` and client-side by the Experimental build marker.
+- Official Patreon Experimental–only themes set `"experimental": true` in both `index.json` and the `.macxenostheme` file. Regular builds still see their name, preview and description (with a lock and a Patreon link), while downloads are gated server-side via `download.php` and client-side by the Experimental build marker.

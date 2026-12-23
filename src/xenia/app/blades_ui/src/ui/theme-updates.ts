@@ -2,20 +2,30 @@ import { getPreferences, setPreference } from "./preferences";
 import { useSyncExternalStore } from "react";
 import {
   allowedPack, appVersionOf, demo, experimentalEnabled, experimentalToken,
-  install, installed, maxBytes, newer, nightId, packFor, releaseOf,
-  supportsAppVersion, themesReady
+  install, kept, keptPack, maxThemeBytes, newer, nightId, packFor, releaseOf,
+  supportsAppVersion, themesReady, type ThemePack
 } from "./theme-pack";
 import { showToast } from "./toast";
-import { t } from "../i18n";
+import { getLanguage, t } from "../i18n";
 
-export type Entry = {
+/** One release of a theme, as a file on macXenos.com. */
+export type Version = {
   file: string;
-  name: string;
   release: string;
   minAppVersion?: string;
+  /** The last macXenos it works in, when a later one needs a newer release. */
+  maxAppVersion?: string;
   notes?: string;
+};
+/** A theme on macXenos.com. The release it speaks of is the newest this app can
+    use; `versions` has all of those, newest first. */
+export type Entry = Version & {
+  name: string;
   experimental?: boolean;
   preview?: string;
+  /** What it is, in a line, by language. */
+  description?: Record<string, string>;
+  versions: Version[];
 };
 const base = "https://macxenos.com/themes/";
 
@@ -66,34 +76,71 @@ const listeners = new Set<() => void>();
 let offers: Entry[] = [];
 let pending: Promise<unknown[]> | undefined;
 
+const fileName = /^[a-z0-9-]{1,96}\.macxenostheme$/;
+function parseVersion(e: any): Version {
+  if (!e || typeof e !== "object" || typeof e.file !== "string" || !fileName.test(e.file) ||
+      (e.notes !== undefined && (typeof e.notes !== "string" || e.notes.length > 600))) throw Error("Entry");
+  return {
+    file: e.file, release: releaseOf(e.release), minAppVersion: appVersionOf(e.minAppVersion),
+    maxAppVersion: appVersionOf(e.maxAppVersion), notes: e.notes?.trim() || undefined
+  };
+}
+/** "1.4" as a last version still takes in 1.4.0, but not 1.4.1. */
+const fits = ({ minAppVersion, maxAppVersion }: Version) => supportsAppVersion(minAppVersion) &&
+  (!maxAppVersion || !supportsAppVersion(maxAppVersion) || !supportsAppVersion(after(maxAppVersion)));
+function after(version: string) {
+  const [major, minor, patch = 0] = version.split(".").map(Number);
+  return `${major}.${minor}.${patch + 1}`;
+}
+
 export function parseEntries(entries: unknown): Entry[] {
   const names = new Set<string>();
   if (!Array.isArray(entries) || entries.length > 100) throw Error("Catalog");
   return entries.map(e => {
-    if (!e || typeof e !== "object" || Array.isArray(e) ||
-        typeof e.name !== "string" || !/^[\p{L}\p{N} _.-]{1,32}$/u.test(e.name) ||
-        !e.name.trim() || names.has(e.name) || typeof e.file !== "string" ||
-        !/^[a-z0-9-]+\.macxenostheme$/.test(e.file) ||
-        (e.experimental !== undefined && typeof e.experimental !== "boolean")) throw Error("Entry");
-    if (e.name === demo && (e.file !== "comet-cat.macxenostheme" || e.experimental)) throw Error("Demo");
+    const newest = parseVersion(e);
+    if (typeof e.name !== "string" || !/^[\p{L}\p{N} _.-]{1,32}$/u.test(e.name) || !e.name.trim() || names.has(e.name) ||
+        (e.experimental !== undefined && typeof e.experimental !== "boolean") ||
+        (e.versions !== undefined && (!Array.isArray(e.versions) || e.versions.length > 50))) throw Error("Entry");
     names.add(e.name);
-    const preview = typeof e.preview === "string" && previewName.test(e.preview) ? e.preview : undefined;
-    const minAppVersion = appVersionOf(e.minAppVersion);
-    if (e.notes !== undefined && (typeof e.notes !== "string" || e.notes.length > 600)) throw Error("Entry");
-    const notes = typeof e.notes === "string" && e.notes.trim() ? e.notes.trim() : undefined;
-    const experimental = e.experimental === true ? true : undefined;
-    return { name: e.name, file: e.file, release: releaseOf(e.release), minAppVersion, notes, experimental, preview };
+    const all = [newest, ...(e.versions ?? []).map(parseVersion)]
+      .filter((v, i, list) => list.findIndex(other => other.release === v.release) === i)
+      .sort((a, b) => newer(a.release, b.release) ? -1 : 1);
+    if (e.name === demo && (e.experimental || !all.every(v => v.file.startsWith("comet-cat")))) throw Error("Demo");
+    const versions = all.filter(fits);
+    const words = typeof e.description === "string" ? { en: e.description } : e.description;
+    const description = words && typeof words === "object" && !Array.isArray(words) && typeof words.en === "string" &&
+      Object.values(words).every(text => typeof text === "string" && text.length <= 200) ? words : undefined;
+    return {
+      ...versions[0] ?? all[0], name: e.name, experimental: e.experimental === true ? true : undefined,
+      preview: typeof e.preview === "string" && previewName.test(e.preview) ? e.preview : undefined,
+      description, versions
+    };
   });
+}
+export const describe = ({ description }: Entry) => description?.[getLanguage()] ?? description?.en;
+
+// Someone who went back to an older release is not asked to update until there
+// is one they have not seen.
+const pinKey = "macxenos-theme-pins";
+function pins(): Record<string, string> {
+  try { return JSON.parse(localStorage.getItem(pinKey) ?? "{}") ?? {}; } catch { return {}; }
+}
+function pin(name: string, seen?: string) {
+  const all = pins();
+  if (seen) all[name] = seen;
+  else delete all[name];
+  try { localStorage.setItem(pinKey, JSON.stringify(all)); } catch { /* This session only. */ }
 }
 
 // Compare only the installed set, including inactive packs. One shared
 // manifest avoids sending the player's theme list to the server.
 function upgrades(entries: Entry[]) {
   const byName = new Map(entries.map(e => [e.name, e]));
-  return installed().flatMap(pack => {
+  const held = pins();
+  return kept().flatMap(pack => {
     const entry = byName.get(pack.name);
-    return entry && allowedPack(entry) && supportsAppVersion(entry.minAppVersion) &&
-      newer(entry.release, pack.release) ? [entry] : [];
+    return entry && allowedPack(entry) && entry.versions.length &&
+      newer(entry.release, held[pack.name] ?? pack.release) && newer(entry.release, pack.release) ? [entry] : [];
   });
 }
 
@@ -107,7 +154,7 @@ async function fetchCatalog() {
 export async function catalog(installedOnly = false) {
   await themesReady;
   const all = await (pending ??= fetchCatalog().finally(() => { pending = undefined; }));
-  const names = new Set(installed().map(pack => pack.name));
+  const names = new Set(kept().map(pack => pack.name));
   const relevant = installedOnly ? all.filter(e =>
     e && typeof e === "object" && "name" in e && typeof e.name === "string" &&
     names.has(e.name) && allowedPack(e as { experimental?: boolean })
@@ -139,13 +186,46 @@ export function deferUpdate(entry: Entry) {
 }
 
 export async function updateTheme(entry: Entry) {
-  const current = packFor("pack:" + entry.name);
+  const current = keptPack(entry.name);
   if (!current) return;
-  const file = await download(entry.file, maxBytes, Boolean(entry.experimental));
-  const id = await install(file, entry, current);
+  // The offer may come from the last session's cache, so ask for the newest
+  // release the server has now.
+  const listed = (await fetchCatalog()).filter(e =>
+    e && typeof e === "object" && "name" in e && e.name === entry.name);
+  entry = upgrades(parseEntries(listed))[0] ?? entry;
+  await replace(entry, entry, current);
+  pin(entry.name);
   reconcileOffers();
-  const active = getPreferences().theme;
-  if (nightId(active) === id) setPreference("theme", packFor(active) ? active : id);
+}
+
+/** Puts another release in place of the installed one, older or newer. */
+export async function useVersion(entry: Entry, version: Version) {
+  const current = keptPack(entry.name);
+  if (!current || current.release === version.release) return;
+  await replace(entry, version, current, true);
+  pin(entry.name, version.release === entry.release ? undefined : entry.release);
+  reconcileOffers();
+}
+
+async function replace(entry: Entry, version: Version, current: ThemePack, chosen = false) {
+  const file = await download(version.file, maxThemeBytes, Boolean(entry.experimental));
+  const id = await install(file, { ...version, name: entry.name, experimental: entry.experimental }, current, chosen);
+  const active = current.retired ? savedTheme() : getPreferences().theme;
+  if (nightId(active) === id) setPreference("theme", packFor(active) ? active as typeof id : id);
+}
+/** The theme last chosen, even while it waits for an update. */
+function savedTheme() {
+  try { return localStorage.getItem("macxenos-theme") ?? ""; } catch { return ""; }
+}
+
+/** Themes made for 1.4 cannot be shown until they are updated, so that is done
+    without asking. Offline it is tried again next time. */
+async function renew() {
+  await themesReady;
+  if (!kept().some(pack => pack.retired)) return;
+  const entries = parseEntries((await fetchCatalog()).filter(e => e && typeof e === "object" && "name" in e &&
+    kept().some(pack => pack.retired && pack.name === e.name)));
+  for (const entry of upgrades(entries)) await updateTheme(entry).catch(() => { /* It is offered as well. */ });
 }
 
 function publishOffers(entries: Entry[], prompt = false) {
@@ -181,12 +261,13 @@ export function useThemeUpdates() {
     const cached = parseEntries(JSON.parse(localStorage.getItem(cacheKey) ?? "[]"));
     void themesReady.then(() => publishOffers(cached, true));
   } catch { /* Ignore damaged cached metadata. */ }
+  void renew().catch(() => { /* Next launch. */ });
   // Native Sparkle is the only scheduler. A launch check may arrive
   // before the web view exists, and navigation may replay the same token.
   window.addEventListener("xenia-update-check", async event => {
     await themesReady;
     const token = (event as CustomEvent).detail;
-    if (typeof token !== "string" || !token || token === last || !installed().length) return;
+    if (typeof token !== "string" || !token || token === last || !kept().length) return;
     last = token;
     try { localStorage.setItem(checkKey, token); } catch { /* In-memory deduplication. */ }
     void catalog(true).catch(() => { /* Quiet checks preserve installed versions when offline. */ });

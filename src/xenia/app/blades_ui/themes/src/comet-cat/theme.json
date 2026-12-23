@@ -1,0 +1,32 @@
+{
+  "name": "Comet Cat",
+  "release": "1.1.0",
+  "minAppVersion": "1.4.1",
+  "notes": "Stars twinkle, the aurora dances and the cat has real eyes. The whole theme now comes in one download.",
+  "vignette": {
+    "day": 0.46,
+    "night": 0.07
+  },
+  "menu": {
+    "categories": "both",
+    "list": "inline",
+    "buttons": "plain",
+    "options": "wrap",
+    "headings": "compact"
+  },
+  "ambience": {
+    "scene": "night",
+    "label": "Crickets",
+    "src": "art/crickets.mp3",
+    "density": {
+      "low": "art/crickets-low.mp3",
+      "high": "art/crickets-high.mp3"
+    }
+  },
+  "dayAmbience": {
+    "scene": "day",
+    "label": "Water and birds",
+    "src": "art/water.mp3",
+    "credit": "Divide Lake · tim.kahn · CC BY 4.0 · edited loop and added calls · freesound.org/s/164897/ · creativecommons.org/licenses/by/4.0/"
+  }
+}

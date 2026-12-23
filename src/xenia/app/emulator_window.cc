@@ -34,6 +34,7 @@
 
 #include "xenia/app/achievement_view.h"
 #include "xenia/app/blades_model.h"
+#include "xenia/app/game_art.h"
 #include "xenia/app/game_library.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/clock.h"
@@ -74,6 +75,7 @@
 #include "xenia/app/controller_home_button_mac.h"
 #include "xenia/app/dashboard_sounds_mac.h"
 #include "xenia/app/gamer_pictures_mac.h"
+#include "xenia/app/x360db_mac.h"
 #include "xenia/ui/window_mac.h"
 #endif  // XE_PLATFORM_MAC
 #include "xenia/ui/imgui_dialog.h"
@@ -127,6 +129,11 @@ DEFINE_bool(dashboard_freezes_game, true,
             "UI");
 DEFINE_bool(show_advanced_tab, false,
             "Show the Advanced tab in the Preferences dashboard.",
+            "UI");
+DEFINE_bool(download_game_art, false,
+            "Download dashboard pictures for recent games whose discs have "
+            "none, from x360db on GitHub. Only themes with picture tiles "
+            "show them.",
             "UI");
 DEFINE_bool(show_fps, false,
             "Show the frame rate in a corner of the window while a game runs.",
@@ -3461,6 +3468,26 @@ GameLibrary& EmulatorWindow::game_library() {
     game_library_->Rescan();
   }
   return *game_library_;
+}
+
+GameArt& EmulatorWindow::game_art() {
+  if (!game_art_) {
+    GameArt::Download download;
+#if XE_PLATFORM_MAC
+    download = DownloadGameArt;
+#endif
+    game_art_ = std::make_unique<GameArt>(
+        ThemeCache(emulator_->storage_root()), std::move(download), [this]() {
+          app_context().CallInUIThread([this]() {
+#if XE_PLATFORM_MAC
+            if (blades_overlay_ && blades_model_) {
+              blades_overlay_->PushState(blades_model_->BuildStateJson());
+            }
+#endif
+          });
+        });
+  }
+  return *game_art_;
 }
 
 void EmulatorWindow::AddGameFolders() {

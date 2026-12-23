@@ -213,8 +213,26 @@ export function Slider({
   format?: (value: number) => string;
 }) {
   const cvar = useCvar(name);
+  if (!cvar) return null;
+  return <Track title={title} value={typeof cvar.value === "number" ? cvar.value : min}
+    min={min} max={max} step={step} format={format}
+    onChange={(next) => {
+      setCvar(name, next);
+      announceSetting(title, format(next), name);
+    }} />;
+}
+
+/** The slider itself, for values that are not an emulator setting. */
+export function Track({ title, value, min, max, step, format, onChange }: {
+  title: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  format: (value: number) => string;
+  onChange: (value: number) => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
-  const value = typeof cvar?.value === "number" ? cvar.value : min;
   const valueRef = useRef(value);
   valueRef.current = value;
 
@@ -222,8 +240,7 @@ export function Slider({
     const snapped = Math.min(max, Math.max(min, Math.round(next / step) * step));
     const rounded = Number(snapped.toFixed(4));
     if (same(valueRef.current, rounded)) return;
-    setCvar(name, rounded);
-    announceSetting(title, format(rounded), name);
+    onChange(rounded);
   };
 
   useEffect(() => {
@@ -236,7 +253,6 @@ export function Slider({
     return () => element.removeEventListener(ADJUST_EVENT, onAdjust);
   });
 
-  if (!cvar) return null;
   const fraction = (value - min) / (max - min || 1);
 
   const fromPointer = (clientX: number) => {

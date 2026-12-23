@@ -32,6 +32,7 @@ namespace app {
 
 class BladesModel;
 class BladesOverlay;
+class GameArt;
 class GameLibrary;
 
 class EmulatorWindow {
@@ -120,6 +121,8 @@ class EmulatorWindow {
   // The user's game folders and what is in them, created (and first scanned)
   // on first use.
   GameLibrary& game_library();
+  // The games' own dashboard pictures, kept beside their icons (game_art.h).
+  GameArt& game_art();
   // Asks for folders to add to the game folders.
   void AddGameFolders();
   void SaveTitleIcon(uint32_t title_id, std::span<const uint8_t> png) const;
@@ -462,6 +465,7 @@ class EmulatorWindow {
   uint64_t gamer_pictures_bytes_ = 0;
   bool gamer_pictures_checked_ = false;
   std::unique_ptr<GameLibrary> game_library_;
+  std::unique_ptr<GameArt> game_art_;
   // Why the last download failed; empty when it hasn't.
   std::string dashboard_sounds_error_;
   bool mute_before_freeze_ = false;

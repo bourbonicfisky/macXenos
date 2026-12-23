@@ -1772,6 +1772,15 @@
 "description": "Show the Advanced tab in the Preferences dashboard.",
 "changed": false
 },
+"download_game_art": {
+"name": "download_game_art",
+"category": "UI",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Download dashboard pictures for recent games whose discs have none, from x360db on GitHub. Only themes with picture tiles show them.",
+"changed": false
+},
 "show_fps": {
 "name": "show_fps",
 "category": "Display",

@@ -34,6 +34,11 @@ namespace app {
 // follows them unless the user picks one.
 std::vector<std::string> PreferredLanguages();
 
+// This Mac's chip as macOS names it ("Apple M4 Max"), and whether Low Power
+// Mode is on: how much an animated theme may draw.
+std::string MacChip();
+bool MacLowPowerMode();
+
 class BladesOverlay {
  public:
   struct Callbacks {

@@ -1,5 +1,6 @@
 import { getNative, inApp, send } from "../native";
 import { getPreferences, VolumePref } from "./preferences";
+import { moduleFor } from "./theme-pack";
 
 /**
  * The Blades dashboard's sounds. They are not shipped: the app downloads a
@@ -49,6 +50,12 @@ const FILES: Record<SoundName, string> = {
   back: "back", // B leaves it
   notify: "notify" // the "Preference saved" toast
 };
+
+// A theme can ask for the Mac's own sounds instead: nothing for moving, choosing
+// or opening, only an alert when something can't be done. They are played from the player's own macOS and are never
+// shipped or downloaded (playSound in blades_overlay_mac.mm has the same two).
+const MAC_FILES: Partial<Record<SoundName, "Tink" | "Pop">> = { bump: "Tink", notify: "Pop" };
+const macSounds = () => !!moduleFor(getPreferences().theme).macSounds;
 
 const LEVEL: Partial<Record<SoundName, number>> = { bump: 0.45 };
 
@@ -130,7 +137,12 @@ export function loadSounds(): Promise<void> {
         // Not there: the dashboard stays silent, as in the app before the
         // download.
       }
-    })
+    }).concat(Object.values(MAC_FILES).map(async (file) => {
+      try {
+        const response = await fetch(`/mac-sounds/${file}.wav`);
+        if (response.ok) buffers.set(file, await ctx.decodeAudioData(await response.arrayBuffer()));
+      } catch { /* Not a Mac: silent. */ }
+    }))
   ).then(() => undefined);
   return loading;
 }
@@ -139,16 +151,19 @@ export function playSound(name: SoundName) {
   const prefs = getPreferences();
   if (prefs.sound !== "on") return;
   const gain = GAIN[prefs.volume] * (LEVEL[name] ?? 1);
-  const rate = soundRate(name);
+  const mac = macSounds();
+  const file = mac ? MAC_FILES[name] : FILES[name];
+  if (!file) return;
+  const rate = mac ? 1 : soundRate(name);
   if (inApp()) {
-    if (getNative().dashSounds.status !== "ready") return;
-    send({ op: "sound", file: FILES[name], gain, rate });
+    if (mac) send({ op: "sound", file, gain, system: true });
+    else if (getNative().dashSounds.status === "ready") send({ op: "sound", file, gain, rate });
     return;
   }
   const ctx = audio();
   if (!ctx || !output) return;
   if (ctx.state === "suspended") void ctx.resume();
-  const buffer = buffers.get(FILES[name]);
+  const buffer = buffers.get(file);
   if (!buffer) {
     void loadSounds();
     return;

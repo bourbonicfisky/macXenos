@@ -178,6 +178,7 @@ rm -rf "${SLICE_TMP}"
 BLADES_SRC="${REPO_ROOT}/src/xenia/app/blades_ui/dist"
 if [[ -f "${BLADES_SRC}/index.html" ]]; then
   cp -R "${BLADES_SRC}" "${CONTENTS}/Resources/blades"
+  python3 "${SCRIPT_DIR}/check_no_themes.py" "${CONTENTS}/Resources" || die "a dashboard theme is in the app"
   if [[ "${PATREON_EXPERIMENTAL}" -eq 1 ]]; then
     [[ "${SHORT_VERSION}" == *Experimental* ]] || die "--patreon-experimental requires an Experimental version"
     if [[ -z "${THEME_KEY}" && -f "${REPO_ROOT}/.env" ]]; then

@@ -1,6 +1,7 @@
-import { useState, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import { BladeMenu, MenuItem, Tray, TrayPill } from "./blade-menu";
 import { TabLabel } from "./tab-label";
+import type { ThemeModule } from "./theme-module";
 import { toggleTheme, useTheme } from "./theme";
 import { send } from "../native";
 import { LegendStack } from "./legend";
@@ -29,7 +30,10 @@ type BladeProps = {
   depth: number;
   onOpen: () => void;
   tileMode?: "list" | "rail";
+  look: ThemeModule;
   collapse: () => void;
+  /** To the hub beside this one, from a tile at this height. */
+  step: (dir: -1 | 1, row: number) => void;
 };
 
 /**
@@ -39,7 +43,7 @@ type BladeProps = {
  * background, because the clip that bends it would otherwise take the drop
  * shadow and the text with it.
  */
-export function Blade({ blade, state, side, depth, onOpen, tileMode, collapse }: BladeProps) {
+export function Blade({ blade, state, side, depth, onOpen, tileMode, look, collapse, step }: BladeProps) {
   const theme = useTheme();
   // While A has a pane's sub-menu open, the legend reads Back (B).
   const [submenu, setSubmenu] = useState(false);
@@ -50,9 +54,10 @@ export function Blade({ blade, state, side, depth, onOpen, tileMode, collapse }:
       className="blade relative flex min-w-0"
       data-state={state}
       data-side={side}
+      data-depth={depth}
       data-bend={side === "right" ? "right" : "left"}
       data-tone={blade.tone}
-      style={{ zIndex: 20 - depth }}
+      style={{ zIndex: 20 - depth } as CSSProperties}
       aria-label={blade.label}
     >
       {/* The tab never leaves the rail — the open blade keeps its own, and its
@@ -114,7 +119,9 @@ export function Blade({ blade, state, side, depth, onOpen, tileMode, collapse }:
             feature={blade.feature}
             active={state === "open" && tileMode !== "rail"}
             tiles={!!tileMode}
+            look={look}
             collapse={collapse}
+            step={step}
             submenu={submenu}
             setSubmenu={setSubmenu}
           />

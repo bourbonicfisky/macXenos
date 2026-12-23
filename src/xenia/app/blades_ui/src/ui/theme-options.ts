@@ -8,7 +8,9 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
-function useOption<T extends string>(theme: string, name: string, values: readonly T[]) {
+/** A choice kept for one theme, Day and Night together. The first value is the
+    default. */
+export function useThemeOption<T extends string>(theme: string, name: string, values: readonly T[]) {
   const key = "macxenos-" + name + "-" + nightId(theme);
   const value = useSyncExternalStore(subscribe, () => {
     if (!options.has(key)) {
@@ -30,7 +32,7 @@ function useOption<T extends string>(theme: string, name: string, values: readon
 }
 
 function useSwitch(theme: string, name: string) {
-  const { value, set } = useOption(theme, name, ["off", "on"]);
+  const { value, set } = useThemeOption(theme, name, ["off", "on"]);
   return { enabled: value === "on", toggle: () => set(value === "on" ? "off" : "on") };
 }
 export const useMenuBackground = (theme: string) => useSwitch(theme, "panel");
@@ -39,8 +41,8 @@ export function useAmbience(theme: string, pack?: ThemePack) {
   const alternate = scene === "day" && pack?.dayAmbience;
   const track = alternate || pack?.ambience;
   const setting = useSwitch(theme, alternate ? "day-ambience" : "ambience");
-  const density = useOption(theme, alternate ? "day-audio-density" : "audio-density", ["normal", "low", "high"]);
+  const density = useThemeOption(theme, alternate ? "day-audio-density" : "audio-density", ["normal", "low", "high"]);
   return { ...setting, density, track: track?.scene === "both" || track?.scene === scene ? track : undefined };
 }
 export const useStarDensity = (theme: string) =>
-  useOption(theme, "meteors", ["normal", "off", "low", "high"]);
+  useThemeOption(theme, "meteors", ["normal", "off", "low", "high"]);

@@ -1,18 +1,19 @@
 import { getNative } from "../native";
+import type { ThemeStrings } from "../i18n";
 import { themeFile } from "./theme-files";
+import { API, runModule, type ThemeModule } from "./theme-module";
+import { signed } from "./theme-signature";
 
-// Theme artwork is passive raster data. Only numeric coordinates and timing
-// reach CSS, never markup, external URLs or author-supplied styles.
+// Two kinds of pack. Version 1 is for anyone to make: passive pictures, sound
+// and numbers, never markup, addresses, styles or code. Version 2 is a whole
+// theme, with code and styles of its own (theme-module.ts), and is refused
+// unless macXenos signed it.
 export type PackId = `pack:${string}`;
-type Layer = {
+export type ThemeLayer = {
   image?: string;
   wing?: boolean;
   sky?: boolean;
-  clouds?: boolean;
-  gorge?: boolean;
-  oak?: boolean;
   depth?: "far" | "near";
-  aurora?: boolean;
   meteor?: boolean;
   box: [number, number, number, number];
   pivot?: [number, number];
@@ -33,7 +34,7 @@ export type ThemeMenu = { [K in keyof typeof menuStyles]?: typeof menuStyles[K][
 
 export type ThemePack = {
   menu?: ThemeMenu;
-  version: 1;
+  version: 1 | 2;
   release: string;
   minAppVersion?: string;
   notes?: string;
@@ -41,13 +42,23 @@ export type ThemePack = {
   name: string;
   layout: "tiles" | "blades";
   vignette?: { day: number; night: number };
-  character?: "tuxedo-cat";
   ambience?: Track;
   dayAmbience?: Track & { scene: "day" };
-  layers: Layer[];
-  day?: Layer[];
+  layers: ThemeLayer[];
+  day?: ThemeLayer[];
+  /** Made for 1.4, whose scenes were part of the app: waiting for its update. */
+  retired?: boolean;
+  /** Version 2 from here on. What data-layout says while it is on. */
+  chrome?: string;
+  /** Choosing it opens its Day look, not its Night one. */
+  opens?: "day";
+  code?: string;
+  css?: string;
+  strings?: ThemeStrings;
 };
+/** For anyone's packs; whole themes may be larger. */
 export const maxBytes = 2_000_000;
+export const maxThemeBytes = 8_000_000;
 const prefix = "macxenos-art-";
 const packs = new Map<string, ThemePack>();
 
@@ -65,6 +76,8 @@ const layerKeys = new Set([
   "image", "wing", "sky", "clouds", "gorge", "oak", "depth", "aurora",
   "meteor", "box", "pivot", "seconds", "frames"
 ]);
+// macXenos 1.4 had these scenes built in, for Comet Cat. They now come with it.
+const scenes = ["clouds", "gorge", "oak"] as const;
 
 function checkKeys(obj: Record<string, unknown>, allowedKeys: Set<string>, label: string) {
   for (const key of Object.keys(obj)) {
@@ -119,53 +132,44 @@ function tuple(value: unknown, length: number) {
     value.every(n => Number.isFinite(n) && Math.abs(n) <= 400);
 }
 
+const themeKeys = new Set([
+  "version", "api", "release", "minAppVersion", "notes", "experimental", "name", "chrome", "opens",
+  "menu", "vignette", "ambience", "dayAmbience", "code", "css", "strings", "licenses"
+]);
+const isText = (value: unknown) => value === undefined || typeof value === "string";
+
+/** Reads either kind of pack. A whole theme is { version: 2, name, release,
+    theme, signature }: `theme` is the signed text of the rest. */
+export async function openPack(text: string): Promise<ThemePack> {
+  if (text.length > maxThemeBytes) throw Error("Size");
+  const outer = JSON.parse(text);
+  if (outer?.version !== 2) return parsePack(text);
+  checkKeys(outer, new Set(["version", "name", "release", "theme", "signature"]), "Header");
+  if (typeof outer.theme !== "string" || !await signed(outer.theme, outer.signature)) throw Error("Signature");
+  const pack = JSON.parse(outer.theme);
+  if (!pack || typeof pack !== "object" || Array.isArray(pack) || pack.version !== 2) throw Error("Header");
+  checkHeader(pack);
+  if (outer.name !== pack.name || outer.release !== pack.release) throw Error("Header");
+  // A theme for a later macXenos says which in minAppVersion.
+  if (pack.api !== API) throw Error(pack.minAppVersion ? "AppVersion:" + pack.minAppVersion : "Header");
+  checkKeys(pack, themeKeys, "Header");
+  checkTracks(pack, true);
+  if (typeof pack.code !== "string" || !isText(pack.css) || (pack.opens !== undefined && pack.opens !== "day") ||
+      (pack.chrome !== undefined && !/^(?!default$|blades$)[a-z][a-z-]{0,31}$/.test(pack.chrome))) throw Error("Header");
+  return { ...pack, layout: "tiles", layers: [] };
+}
+
 export function parsePack(text: string): ThemePack {
   if (text.length > maxBytes || new TextEncoder().encode(text).byteLength > maxBytes) throw Error("Size");
   const pack = JSON.parse(text);
   if (!pack || typeof pack !== "object" || Array.isArray(pack)) throw Error("Header");
   checkKeys(pack, packKeys, "Header");
-  if (pack.version !== 1 || typeof pack.name !== "string" ||
-      !/^[\p{L}\p{N} _.-]{1,32}$/u.test(pack.name) || !pack.name.trim() ||
-      (pack.experimental !== undefined && typeof pack.experimental !== "boolean") ||
-      !["tiles", "blades"].includes(pack.layout) || !Array.isArray(pack.layers) ||
+  checkHeader(pack);
+  if (pack.version !== 1 || !["tiles", "blades"].includes(pack.layout) || !Array.isArray(pack.layers) ||
       !pack.layers.length || pack.layers.length > 16) throw Error("Header");
-  pack.release = releaseOf(pack.release);
-  pack.minAppVersion = appVersionOf(pack.minAppVersion);
-  if (pack.notes !== undefined && (typeof pack.notes !== "string" || pack.notes.length > 600)) throw Error("Notes");
-  if (pack.menu !== undefined) {
-    if (!pack.menu || typeof pack.menu !== "object" || Array.isArray(pack.menu)) throw Error("Menu");
-    checkKeys(pack.menu, menuKeys, "Menu");
-    for (const [key, values] of Object.entries(menuStyles)) {
-      const value = pack.menu[key];
-      if (value !== undefined && !(values as readonly string[]).includes(value)) throw Error("Menu");
-    }
-  }
-  if (pack.vignette !== undefined) {
-    if (!pack.vignette || typeof pack.vignette !== "object" || Array.isArray(pack.vignette)) throw Error("Vignette");
-    checkKeys(pack.vignette, vignetteKeys, "Vignette");
-    if (![pack.vignette.day, pack.vignette.night]
-        .every(value => Number.isFinite(value) && value >= 0 && value <= 1)) throw Error("Vignette");
-  }
-  if (pack.dayAmbience !== undefined && (!pack.day || pack.dayAmbience?.scene !== "day" ||
-      pack.ambience?.scene !== "night")) throw Error("Day audio");
-  for (const track of [pack.ambience, pack.dayAmbience]) {
-    if (track === undefined) continue;
-    if (!track || typeof track !== "object" || Array.isArray(track)) throw Error("Audio");
-    checkKeys(track, trackKeys, "Audio");
-    if (track.density !== undefined) {
-      const variants = track.density;
-      if (!variants || typeof variants !== "object" || Array.isArray(variants) ||
-          !isMP3(variants.low) || !isMP3(variants.high)) throw Error("Audio density");
-      checkKeys(variants, new Set(["low", "high"]), "Audio density");
-    }
-    if (!["night","day","both"].includes(track.scene) ||
-      typeof track.label !== "string" || !track.label.trim() || track.label.length > 32 ||
-      (track.credit !== undefined && (typeof track.credit !== "string" || track.credit.length > 240)) ||
-      !isMP3(track.src))
-      throw Error("Audio");
-  }
   if (pack.day !== undefined && (!Array.isArray(pack.day) || !pack.day.length || pack.day.length > 16))
     throw Error("Day");
+  checkTracks(pack, !!pack.day);
   if (pack.character !== undefined && pack.character !== "tuxedo-cat") throw Error("Character");
   for (const layer of [...pack.layers, ...(pack.day ?? [])]) {
     if (!layer || typeof layer !== "object" || Array.isArray(layer)) throw Error("Layer");
@@ -201,8 +205,56 @@ export function parsePack(text: string): ThemePack {
         !layer.frames.every((f: number[]) => tuple(f, 4) && f[3] >= 0 && f[3] <= 1)))
       throw Error("Animation");
   }
+  pack.retired = !!pack.character || [...pack.layers, ...(pack.day ?? [])]
+    .some(layer => scenes.some(scene => layer[scene]));
   return pack;
 }
+
+/** What both kinds of pack say about themselves. */
+function checkHeader(pack: any) {
+  if (typeof pack.name !== "string" ||
+      !/^[\p{L}\p{N} _.-]{1,32}$/u.test(pack.name) || !pack.name.trim() ||
+      (pack.experimental !== undefined && typeof pack.experimental !== "boolean")) throw Error("Header");
+  pack.release = releaseOf(pack.release);
+  pack.minAppVersion = appVersionOf(pack.minAppVersion);
+  if (pack.notes !== undefined && (typeof pack.notes !== "string" || pack.notes.length > 600)) throw Error("Notes");
+  if (pack.menu !== undefined) {
+    if (!pack.menu || typeof pack.menu !== "object" || Array.isArray(pack.menu)) throw Error("Menu");
+    checkKeys(pack.menu, menuKeys, "Menu");
+    for (const [key, values] of Object.entries(menuStyles)) {
+      const value = pack.menu[key];
+      if (value !== undefined && !(values as readonly string[]).includes(value)) throw Error("Menu");
+    }
+  }
+  if (pack.vignette !== undefined) {
+    if (!pack.vignette || typeof pack.vignette !== "object" || Array.isArray(pack.vignette)) throw Error("Vignette");
+    checkKeys(pack.vignette, vignetteKeys, "Vignette");
+    if (![pack.vignette.day, pack.vignette.night]
+        .every(value => Number.isFinite(value) && value >= 0 && value <= 1)) throw Error("Vignette");
+  }
+}
+
+function checkTracks(pack: any, day: boolean) {
+  if (pack.dayAmbience !== undefined && (!day || pack.dayAmbience?.scene !== "day" ||
+      pack.ambience?.scene !== "night")) throw Error("Day audio");
+  for (const track of [pack.ambience, pack.dayAmbience]) {
+    if (track === undefined) continue;
+    if (!track || typeof track !== "object" || Array.isArray(track)) throw Error("Audio");
+    checkKeys(track, trackKeys, "Audio");
+    if (track.density !== undefined) {
+      const variants = track.density;
+      if (!variants || typeof variants !== "object" || Array.isArray(variants) ||
+          !isMP3(variants.low) || !isMP3(variants.high)) throw Error("Audio density");
+      checkKeys(variants, new Set(["low", "high"]), "Audio density");
+    }
+    if (!["night","day","both"].includes(track.scene) ||
+      typeof track.label !== "string" || !track.label.trim() || track.label.length > 32 ||
+      (track.credit !== undefined && (typeof track.credit !== "string" || track.credit.length > 240)) ||
+      !isMP3(track.src))
+      throw Error("Audio");
+  }
+}
+
 
 // Packaging stamps an obfuscated build marker on signed Patreon Experimental
 // copies so experimental-only themes are gated on both the client and server.
@@ -236,30 +288,51 @@ export const allowedPack = (pack: { experimental?: boolean }) => !pack.experimen
 const filenames = new Map<string, string>();
 export function nightId(id: string) { return id.replace(/^day:/, "pack:"); }
 export function removable(id: string) { return packs.has(nightId(id)); }
+const usable = (pack: ThemePack) => !pack.retired && allowedPack(pack) &&
+  supportsAppVersion(pack.minAppVersion) && !!runModule(pack);
+/** The pack to show for a theme, or none: then the dashboard is Blades. */
 export function packFor(id: string) {
   const pack = packs.get(nightId(id));
-  if (!pack || !allowedPack(pack) || !supportsAppVersion(pack.minAppVersion)) return undefined;
-  return id.startsWith("day:") && !pack.day ? undefined : pack;
+  if (!pack || !usable(pack)) return undefined;
+  return id.startsWith("day:") && pack.version === 1 && !pack.day ? undefined : pack;
+}
+const none: ThemeModule = {};
+/** What the theme brings of its own (theme-module.ts); nothing for Blades. */
+export function moduleFor(id: string): ThemeModule {
+  const pack = packFor(id);
+  return pack && runModule(pack) || none;
 }
 export function installed() {
-  return Array.from(packs.values()).filter(pack => allowedPack(pack) && supportsAppVersion(pack.minAppVersion));
+  return Array.from(packs.values()).filter(usable);
 }
+/** Every theme on this Mac that this edition may have, usable yet or not. */
+export function kept() { return Array.from(packs.values()).filter(allowedPack); }
+export const keptPack = (name: string) => kept().find(pack => pack.name === name);
 export function packId(pack: ThemePack): PackId { return `pack:${pack.name}`; }
+// Themes open in Night unless they say otherwise. Y switches either way.
+export function openingId(id: PackId): PackId | `day:${string}` {
+  const pack = packs.get(id);
+  return pack?.opens === "day" ? `day:${pack.name}` : id;
+}
 
 export async function install(
   file: File,
   expected?: { name: string; release: string; file: string; experimental?: boolean; minAppVersion?: string },
-  replacing?: ThemePack
+  replacing?: ThemePack,
+  /** The player asked for this release, older or not. */
+  chosen = false
 ) {
   if (expected && !allowedPack(expected)) throw Error("Edition");
-  if (file.size > maxBytes) throw Error("Size");
+  if (file.size > maxThemeBytes) throw Error("Size");
   const text = await file.text();
-  const pack = parsePack(text);
+  const pack = await openPack(text);
   if (!allowedPack(pack)) throw Error("Edition");
   if (!supportsAppVersion(pack.minAppVersion)) throw Error("AppVersion:" + pack.minAppVersion);
   if (expected && (pack.name !== expected.name || pack.release !== expected.release ||
       Boolean(pack.experimental) !== Boolean(expected.experimental) ||
       pack.minAppVersion !== expected.minAppVersion)) throw Error("Mismatch");
+  if (pack.retired) throw Error("Retired");
+  if (!runModule(pack)) throw Error("Module");
   let pixels = 0;
   for (const layer of [...pack.layers, ...(pack.day ?? [])]) {
     if (!layer.image) continue;
@@ -273,7 +346,7 @@ export async function install(
   // Recheck identity after decoding. Removal or another update while
   // the request was in flight must win. A failed write leaves the old pack.
   if (replacing) {
-    if (packs.get(id) !== replacing || !newer(pack.release, replacing.release)) throw Error("Stale");
+    if (packs.get(id) !== replacing || !(chosen || newer(pack.release, replacing.release))) throw Error("Stale");
   } else if (packs.has(id)) throw Error("Duplicate");
   const filename = filenames.get(id) ?? expected?.file ?? pack.name + ".macxenostheme";
   await themeFile(replacing
@@ -301,7 +374,7 @@ async function loadThemes() {
     try {
       const text = await themeFile({ action: "read", file });
       if (typeof text !== "string") continue;
-      const pack = parsePack(text);
+      const pack = await openPack(text);
       if (!allowedPack(pack)) continue;
       const id = packId(pack);
       const current = packs.get(id);

@@ -6,9 +6,11 @@ import {
   useSyncExternalStore,
   type ReactNode
 } from "react";
-import { formatTime } from "../i18n";
+import { formatTime, t } from "../i18n";
 import { SHOWN_EVENT, useNative } from "../native";
 import type { BladeTone } from "./blade";
+import { usePreferences } from "./preferences";
+import { moduleFor } from "./theme-pack";
 import { isDashboardKey } from "./keys";
 import { LegendStack, type LegendEntry } from "./legend";
 import { TabLabel } from "./tab-label";
@@ -182,6 +184,7 @@ export function SubBlade({
   children
 }: SubBladeProps) {
   const open = useSubBladeOpen(id);
+  const { panel } = moduleFor(usePreferences().theme);
   const { profiles } = useNative();
   const clock = useClock();
   const [focus, setFocusState] = useState(0);
@@ -395,7 +398,9 @@ export function SubBlade({
         <div className="subblade-inner absolute inset-y-0 grid grid-rows-[auto_minmax(0,1fr)_auto]">
           <header
             className={`blade-head flex min-h-[clamp(64px,12.5dvh,128px)] items-end justify-between gap-4 pb-[clamp(8px,1.6dvh,16px)] ${inset}`}
+            onPointerDown={panel?.drag}
           >
+            {panel?.Controls && <panel.Controls close={back} />}
             <h2 className="m-0 text-[clamp(1.5rem,4.1dvh,2.6rem)] leading-none font-normal tracking-[0.01em]">
               {title}
             </h2>

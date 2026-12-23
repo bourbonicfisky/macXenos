@@ -110,9 +110,11 @@ export function home(state: NativeState): BladeDef {
   const menu: MenuItem[] = [];
 
   if (state.titleOpen) {
+    const playing = state.recentTitles.find((title) => title.titleId && title.titleId === state.titleId);
     menu.push(
       {
         id: "resume",
+        art: playing?.art,
         section: t("home.nowPlaying"),
         label: state.titleName ? t("home.resume", { title: state.titleName }) : t("home.resume.untitled"),
         glyph: "play",
@@ -156,6 +158,7 @@ export function home(state: NativeState): BladeDef {
       label: title.name || fileName(title.path),
       glyph: "disc",
       image: title.icon || undefined,
+      art: title.art,
       feature: title.icon ? <GameArt icon={title.icon} name={title.name} /> : undefined,
       heading: title.name || fileName(title.path),
       detail: (

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 
 /**
  * The small silver pictograms the dashboard set beside every menu row. Bodies
@@ -42,6 +42,10 @@ export type GlyphName =
   | "speed"
   | "resolution"
   | "eye";
+
+/** Pictograms a theme draws in its own way; the rest stay the dashboard's. */
+export type Glyphs = Partial<Record<GlyphName, ReactNode>>;
+export const GlyphSet = createContext<Glyphs>({});
 
 const shapes: Record<GlyphName, ReactNode> = {
   // A controller: two grips under one body, a d-pad cut on the left and the
@@ -328,9 +332,10 @@ const shapes: Record<GlyphName, ReactNode> = {
 };
 
 export function Glyph({ name }: { name: GlyphName }) {
+  const own = useContext(GlyphSet);
   return (
     <svg viewBox="0 0 24 24" className="glyph shrink-0" aria-hidden="true">
-      {shapes[name]}
+      {own[name] ?? shapes[name]}
     </svg>
   );
 }

@@ -1,0 +1,49 @@
+/* Comet Cat's scene and its opening pull back. */
+.cloud-bank, .gorge, .moonlit-oak, .stars { position: absolute; inset: 0; width: 100%; height: 100%; }
+.cloud-bank { height: 66%; }
+.theme-scene img:has(+ .aurora) {
+  mask-image: linear-gradient(black 78%, transparent);
+}
+.aurora {
+  position: absolute;
+  width: 165%;
+  height: 143%;
+  left: -28%;
+  bottom: -4%;
+  filter: blur(1px);
+  mix-blend-mode: screen;
+}
+.river-sky {
+  background:
+    radial-gradient(circle at 73% 3.78%, #fffceb 0 1.25%, #fff6d9cc 1.4%, #ffecbc54 6%, transparent 22%),
+    linear-gradient(#2c80b8, #6dbbdc 30%, #c5e6e6 52%, #fbefcf 68%);
+}
+/* Its corners darken like air, not like night. */
+:root:has(.river-sky) .theme-vignette {
+  background: radial-gradient(ellipse farthest-corner, transparent 52%, #0a2f4526 72%, #0a2c4080 90%, #08253a);
+}
+
+:root[data-intro] {
+  .toast-region { visibility: hidden; }
+  .tile-nav, .tile-caption, .deck { pointer-events: none; }
+}
+:root[data-layout="tiles"][data-intro="watch"] {
+  .theme-scene {
+    transform: translate(-16%, -7%) scale(1.56);
+    transition: none;
+  }
+  .tile-nav, .tile-caption, .deck { opacity: 0; transition: none; }
+}
+:root[data-layout="tiles"][data-intro="reveal"] {
+  .theme-scene { transition: transform 1.6s cubic-bezier(.23,.62,.26,1); }
+  .tile-nav, .tile-caption, .deck { transition: opacity .95s ease .4s; }
+}
+:root[data-layout="tiles"][data-intro="skip"] {
+  .theme-scene, .tile-nav, .tile-caption, .deck { transition-duration: .16s; transition-delay: 0s; }
+}
+
+:root[data-layout="tiles"][data-background="shifting"] {
+  &[data-intro="watch"] .theme-scene [data-depth] { --recede: .205; transition: none; }
+  &[data-intro="reveal"] .theme-scene [data-depth] { transition: scale 1.6s cubic-bezier(.23,.62,.26,1); }
+  &[data-intro="skip"] .theme-scene [data-depth] { transition-duration: .16s; }
+}

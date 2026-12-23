@@ -28,6 +28,21 @@ int main() {
     assert(!send(@"remove") && !send(@"replace"));
     request[@"release"] = @"1.1.0";
     assert(send(@"remove"));
+    // Signed by the project's key; one letter more, or no signature, is not.
+    request[@"text"] = @"macXenos theme signing test";
+    request[@"signature"] = @"argvb8URP6C+BfcoHtOTDjigrHQ5suOUqmFsGQI8fWyXSOR5IqOiUr5wkSLmspzEHELss5P+7XXvlAWRRU4z3Q==";
+    assert([send(@"verify") isEqual:@YES]);
+    request[@"text"] = @"macXenos theme signing test!";
+    assert([send(@"verify") isEqual:@NO]);
+    request[@"signature"] = @"development";
+    assert([send(@"verify") isEqual:@NO]);
+    request[@"text"] = @"{\"name\":\"Test\",\"version\":2}";
+    request[@"file"] = @"two.macxenostheme";
+    request[@"release"] = @"1.0.0";
+    assert(send(@"create") && send(@"remove"));
+    request[@"text"] = @"{\"name\":\"Test\",\"version\":3}";
+    assert(!send(@"create"));
+    request[@"text"] = @"{\"name\":\"Test\",\"version\":1}";
     request[@"file"] = @"../bad.macxenostheme";
     assert(!send(@"create"));
     request[@"file"] = @".hidden.macxenostheme";

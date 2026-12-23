@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { t } from "../i18n";
-import { packFor } from "./theme-pack";
+import { keptPack } from "./theme-pack";
 import { deferUpdate, shouldPrompt, updateTheme, useThemeUpdates, type Entry } from "./theme-updates";
 
 export function ThemeUpdateOffer() {
@@ -13,7 +13,7 @@ function Prompt({ entry }: { entry: Entry }) {
   const [focus, setFocus] = useState(0);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
-  const current = packFor("pack:" + entry.name);
+  const current = keptPack(entry.name);
 
   useLayoutEffect(() => {
     const modal = dialog.current!;
@@ -55,7 +55,7 @@ function Prompt({ entry }: { entry: Entry }) {
     <h2 id="theme-update-title" className="offer-title m-0 break-words">{t("themes.detected", {name: entry.name})}</h2>
     <p id="theme-release" className="my-[0.8em]">v{current?.release} → <strong>v{entry.release}</strong></p>
     {entry.notes && <p id="theme-notes" className="offer-note my-[0.6em] break-words">{entry.notes}</p>}
-    {failed && <p role="alert">{t("themes.error")}</p>}
+    {failed && <p role="alert" className="my-[0.8em]">{t("themes.error")}</p>}
     <div className="flex flex-wrap gap-[0.75em]">
       {[busy ? t("themes.loading") : t("soundOffer.download"), t("themes.later")].map((label, i) =>
         <button key={i} type="button" disabled={busy} data-focused={focus === i || undefined}

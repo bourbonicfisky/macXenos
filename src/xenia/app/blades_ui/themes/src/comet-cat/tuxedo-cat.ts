@@ -375,16 +375,39 @@ export function createCat(canvas: HTMLCanvasElement, sleeping: boolean) {
     oval(0,-32,40,-15,32,43,39);
     oval(0,-42,9,-9,29,11,24);
     oval(0,-40,61,-26,15,56,19);
-    mesh(1,[[-37,0,3,0,0],[-31,0,2,24,26],[-21,0,1,38,36],
+    const head: Ring[] = [[-37,0,3,0,0],[-31,0,2,24,26],[-21,0,1,38,36],
       [-8,0,0,46,41],[4,0,-1,46,40],[15,0,-2,42,37],[26,0,-3,34,30],
-      [33,0,-3,21,21],[37,0,-3,0,0]]);
+      [33,0,-3,21,21],[37,0,-3,0,0]];
+    mesh(1,head);
+    /** The front of the head at a point of the face. */
+    const face = (x: number, y: number) => {
+      const j = head.findIndex(ring => ring[0] > y);
+      const lo = head[j-1], hi = head[j], t = (y-lo[0])/(hi[0]-lo[0]);
+      const [z,w,d] = [2,3,4].map(i => lo[i]+(hi[i]-lo[i])*t);
+      return z+d*Math.sqrt(Math.max(0,1-(x/w)**2));
+    };
+    // Eyes lie on the curve of the face, a little proud of it in the middle.
+    // As balls of their own they stood out past the head seen from behind.
+    const eye = (part: number, x: number, y: number, w: number, h: number, lift: number) => {
+      const start = vertices.length/7, rings = 6, sides = 24;
+      for (let i=0; i<=rings; i++) for (let j=0; j<sides; j++) {
+        const a = 2*Math.PI*j/sides, r = i/rings, u = r*Math.cos(a), v = r*Math.sin(a);
+        const px = x+w*u, py = y+h*v;
+        vertices.push(px,py,face(px,py)+lift*(.35+.65*(1-r*r)),
+          u+px/46,v,Math.sqrt(Math.max(.1,1-r*r)),part);
+        if (i) {
+          const k = start+i*sides+j, next = start+i*sides+(j+1)%sides;
+          indices.push(k,next,k-sides,next,next-sides,k-sides);
+        }
+      }
+    };
     for (const s of [-1,1]) {
       mesh(3, [[11,26*s,-4,20,16],[24,29*s,-3,17,14],[34,33*s,-4,13,10],
         [48,39*s,-6,7,6],[58,42*s,-8,2,2],[59,42*s,-8,0,0]]);
       oval(2,7*s,-13,36,11,9,10);
-      oval(4,23*s,4,32,7,4,3);
-      oval(3,24*s,4,35,1.6,4,1.1);
-      oval(5,25*s,6,35,1.15,1.15,1.2);
+      eye(4,23*s,4,7,4,.6);
+      eye(3,24*s,4,1.6,4,.9);
+      eye(5,25*s,6,1.15,1.15,1.2);
       // Fine tapered whiskers fan away from the muzzle.
       for (let j=0; j<4; j++) {
         const start = vertices.length/7;
@@ -464,7 +487,7 @@ export function createCat(canvas: HTMLCanvasElement, sleeping: boolean) {
       gl.deleteBuffer(buffer);
       gl.deleteBuffer(elements);
       gl.deleteProgram(program);
-      gl.getExtension("WEBGL_lose_context")?.loseContext();
+      if (!canvas.isConnected) gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
   };
 }

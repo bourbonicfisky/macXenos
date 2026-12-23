@@ -89,6 +89,16 @@ test("validatePack accepts valid pack and rejects unknown keys, bad minAppVersio
   const longNotes = validatePack(JSON.stringify(basePack({ notes: "x".repeat(601) })));
   assert.equal(longNotes.ok, false);
 
+  // 1.4's own scenes: fine for 1.4, and set aside from 1.4.1.
+  const oak = JSON.stringify(basePack({ layers: [{ box: [0, 0, 100, 100], oak: true }] }));
+  assert.equal(validatePack(oak, { appVersion: "1.4" }).ok, true);
+  assert.ok(validatePack(oak).warnings.some((w) => w.includes("only work in macXenos 1.4")));
+  assert.equal(validatePack(oak, { appVersion: "1.4.1" }).ok, false);
+  // Looks that only macXenos's own themes can have.
+  for (const more of [{ chrome: "other" }, { code: "alert(1)" }, { css: "*{}" }, { layers: [{ box: [0, 0, 100, 100], scene: true }] }]) {
+    assert.equal(validatePack(JSON.stringify(basePack(more))).ok, false, JSON.stringify(more));
+  }
+
   const huge = "data:image/webp;base64," + makeVP8X(4000, 3001, false).toString("base64");
   assert.ok(4000 * 3001 > MAX_PIXELS);
   const overflow = validatePack(JSON.stringify(basePack({
@@ -96,6 +106,14 @@ test("validatePack accepts valid pack and rejects unknown keys, bad minAppVersio
   })));
   assert.equal(overflow.ok, false);
   assert.ok(overflow.errors.some((e) => e.includes("exceed")));
+});
+
+test("a theme with code must be signed, inside and out", async () => {
+  const { makeTheme, themes } = await import("../tools/build-theme.mjs");
+  const { text } = await makeTheme(themes()[0]);
+  assert.ok(validatePack(text).errors.some((e) => e.includes("not signed by macXenos")));
+  const pack = JSON.parse(text);
+  assert.ok(validatePack(JSON.stringify({ ...pack, name: "Other" })).errors.some((e) => e.includes("differ inside")));
 });
 
 test("validateCatalog enforces packs/ isolation for experimental themes and preview limits", () => {

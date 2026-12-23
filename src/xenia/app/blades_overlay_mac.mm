@@ -9,10 +9,13 @@
 
 #include "xenia/app/blades_overlay_mac.h"
 #include "xenia/app/dashboard_sounds_mac.h"
+#include "xenia/app/desktop_pictures_mac.h"
+#include "xenia/app/theme_cache.h"
 #include "xenia/app/theme_files_mac.h"
 
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#include <sys/sysctl.h>
 
 #include <algorithm>
 #include <string>
@@ -44,6 +47,59 @@ NSString* MimeTypeFor(NSString* extension) {
     @"svg" : @"image/svg+xml",
   };
   return types[extension.lowercaseString] ?: @"application/octet-stream";
+}
+
+// /mac-icons/<category>.png: the dashboard's categories as this Mac's own
+// icons, for themes that look like the Mac. They are
+// Apple's, so they are drawn from the player's macOS when asked for and never
+// shipped. Only the names below exist; nil where this macOS lacks the icon,
+// and the page shows its own glyph instead. The development server has the same
+// list (blades_ui/vite.config.ts).
+NSData* MacIcon(NSString* name) {
+  static NSDictionary<NSString*, NSString*>* files = @{
+    @"home.png" : @"HomeFolderIcon.icns",
+    @"graphics.png" : @"com.apple.cinema-display.icns",
+    @"audio.png" : @"GenericSpeaker.icns",
+    @"profiles.png" : @"VCard.icns",
+    @"system.png" : @"ToolbarAdvanced.icns",
+    @"advanced.png" : @"ToolbarCustomizeIcon.icns",
+  };
+  NSString* file = files[name];
+  if (!file) {
+    return nil;
+  }
+  NSImage* image = [[NSImage alloc]
+      initWithContentsOfFile:
+          [@"/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/"
+              stringByAppendingString:file]];
+  if (!image) {
+    return nil;
+  }
+  // Large enough for a 32-point toolbar icon at three times its size, Retina.
+  constexpr NSInteger kSize = 256;
+  NSBitmapImageRep* bitmap =
+      [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr
+                                              pixelsWide:kSize
+                                              pixelsHigh:kSize
+                                           bitsPerSample:8
+                                         samplesPerPixel:4
+                                                hasAlpha:YES
+                                                isPlanar:NO
+                                          colorSpaceName:NSDeviceRGBColorSpace
+                                             bytesPerRow:0
+                                            bitsPerPixel:0];
+  NSGraphicsContext* context =
+      [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
+  if (!context) {
+    return nil;
+  }
+  [NSGraphicsContext saveGraphicsState];
+  NSGraphicsContext.currentContext = context;
+  context.imageInterpolation = NSImageInterpolationHigh;
+  [image drawInRect:NSMakeRect(0, 0, kSize, kSize)];
+  [NSGraphicsContext restoreGraphicsState];
+  return [bitmap representationUsingType:NSBitmapImageFileTypePNG
+                              properties:@{}];
 }
 
 }  // namespace
@@ -126,7 +182,19 @@ NSString* MimeTypeFor(NSString* extension) {
   NSString* full =
       [base stringByAppendingPathComponent:path].stringByStandardizingPath;
   NSData* data = nil;
-  if ([full hasPrefix:[base stringByAppendingString:@"/"]]) {
+  if ([path hasPrefix:@"/mac-icons/"]) {
+    data = MacIcon([path substringFromIndex:[@"/mac-icons/" length]]);
+  } else if ([path hasPrefix:@"/theme-cache/"]) {
+    const std::filesystem::path file =
+        xe::app::ThemeCache(xe::to_path(data_root_.UTF8String ?: ""))
+            .FileForUrl([path substringFromIndex:[@"/theme-cache/" length]]
+                            .UTF8String);
+    if (!file.empty()) {
+      data = [NSData dataWithContentsOfFile:@(file.c_str())
+                                    options:NSDataReadingMappedIfSafe
+                                      error:nil];
+    }
+  } else if ([full hasPrefix:[base stringByAppendingString:@"/"]]) {
     data = [NSData dataWithContentsOfFile:full];
   }
   NSInteger status = data ? 200 : 404;
@@ -171,11 +239,22 @@ NSString* MimeTypeFor(NSString* extension) {
   NSMutableDictionary<NSString*, NSMutableArray<NSSound*>*>* sounds;
   NSMutableDictionary<NSString*, NSNumber*>* sound_started;
 }
-- (void)playSound:(NSString*)file gain:(double)gain rate:(double)rate;
+- (void)playSound:(NSString*)file
+             gain:(double)gain
+             rate:(double)rate
+           system:(BOOL)system;
 @end
 
 @implementation XeniaBladesHost
-- (void)playSound:(NSString*)file gain:(double)gain rate:(double)rate {
+- (void)playSound:(NSString*)file
+             gain:(double)gain
+             rate:(double)rate
+           system:(BOOL)system {
+  // A theme can ask for these two of macOS's own sounds and no others
+  // (sound.ts); they are read where macOS keeps them, never copied.
+  if (system && ![@[ @"Tink", @"Pop" ] containsObject:file]) {
+    return;
+  }
   // Only the installed sounds' names: letters, digits and underscores.
   NSCharacterSet* allowed = [NSCharacterSet
       characterSetWithCharactersInString:
@@ -192,7 +271,8 @@ NSString* MimeTypeFor(NSString* extension) {
       std::isfinite(rate) ? std::clamp(rate, 0.5, 2.0) : 1.0;
   const BOOL pitch_shifted = std::fabs(clamped_rate - 1.0) > 1e-3;
   NSString* cache_key =
-      pitch_shifted
+      system ? [@"system/" stringByAppendingString:file]
+      : pitch_shifted
           ? [NSString stringWithFormat:@"%@@%.3f", file, clamped_rate]
           : file;
 
@@ -207,8 +287,10 @@ NSString* MimeTypeFor(NSString* extension) {
   static const NSTimeInterval kMinGap = 0.06;
   NSMutableArray<NSSound*>* voices = sounds[cache_key];
   if (!voices) {
-    NSString* path = [[sound_root stringByAppendingPathComponent:file]
-        stringByAppendingPathExtension:@"wav"];
+    NSString* path =
+        system ? [NSString stringWithFormat:@"/System/Library/Sounds/%@.aiff", file]
+               : [[sound_root stringByAppendingPathComponent:file]
+                     stringByAppendingPathExtension:@"wav"];
     if (![NSFileManager.defaultManager fileExistsAtPath:path]) {
       return;  // Not downloaded (yet): the dashboard is silent.
     }
@@ -279,11 +361,15 @@ NSString* MimeTypeFor(NSString* extension) {
     id file = message.body[@"file"];
     id gain = message.body[@"gain"];
     id rate = message.body[@"rate"];
+    const BOOL system = [message.body[@"system"] isEqual:@YES];
     if ([file isKindOfClass:[NSString class]] &&
         [gain isKindOfClass:[NSNumber class]]) {
       const double playback_rate =
           [rate isKindOfClass:[NSNumber class]] ? [rate doubleValue] : 1.0;
-      [self playSound:file gain:[gain doubleValue] rate:playback_rate];
+      [self playSound:file
+                 gain:[gain doubleValue]
+                 rate:system ? 1.0 : playback_rate
+               system:system];
     }
     return;
   }
@@ -378,6 +464,21 @@ std::vector<std::string> PreferredLanguages() {
   return tags;
 }
 
+std::string MacChip() {
+  char name[128] = {};
+  size_t size = sizeof(name) - 1;
+  if (sysctlbyname("machdep.cpu.brand_string", name, &size, nullptr, 0)) {
+    return "";
+  }
+  return name;
+}
+
+bool MacLowPowerMode() {
+  @autoreleasepool {
+    return NSProcessInfo.processInfo.lowPowerModeEnabled;
+  }
+}
+
 std::filesystem::path BladesOverlay::FindPageRoot() {
   const std::filesystem::path exe = xe::filesystem::GetExecutableFolder();
   for (const std::filesystem::path& candidate :
@@ -432,6 +533,11 @@ BladesOverlay::BladesOverlay(void* container_view, void* game_view,
     [config.userContentController addScriptMessageHandlerWithReply:themes
                                                      contentWorld:WKContentWorld.pageWorld
                                                              name:@"themeFiles"];
+    XeniaDesktopPictures* pictures = [[XeniaDesktopPictures alloc] initWithStorageRoot:
+        [NSString stringWithUTF8String:xe::path_to_utf8(data_root).c_str()]];
+    [config.userContentController addScriptMessageHandlerWithReply:pictures
+                                                     contentWorld:WKContentWorld.pageWorld
+                                                             name:@"desktopPictures"];
     [config.userContentController addScriptMessageHandler:host name:@"xenia"];
     [config.userContentController addScriptMessageHandler:host name:@"xeniaLog"];
     // Uncaught errors and console.error reach the emulator log (xeniaLog).
@@ -490,6 +596,9 @@ BladesOverlay::~BladesOverlay() {
     host->timer = nil;
     [host->web_view.configuration.userContentController
         removeScriptMessageHandlerForName:@"themeFiles"
+                             contentWorld:WKContentWorld.pageWorld];
+    [host->web_view.configuration.userContentController
+        removeScriptMessageHandlerForName:@"desktopPictures"
                              contentWorld:WKContentWorld.pageWorld];
     [host->web_view.configuration.userContentController
         removeScriptMessageHandlerForName:@"xenia"];

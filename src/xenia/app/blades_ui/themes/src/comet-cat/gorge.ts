@@ -621,6 +621,14 @@ vec4 sunlight(vec2 pixel) {
   strength+=.53*exp(-radius*.008);
   return vec4(vec3(1.,.973,.758),1.)*min(.86,strength);
 }
+// Warm where the sun falls, cool where it does not, and a little deeper.
+vec3 grade(vec3 c){
+  float l=dot(c,vec3(.3,.59,.11));
+  c=max(vec3(0.),mix(vec3(l),c,1.10));
+  c*=mix(vec3(.84,.97,1.14),vec3(1.14,1.06,.90),smoothstep(.12,.58,l));
+  vec3 s=min(c,vec3(1.));
+  return mix(c,s*s*(3.-2.*s),.42)*1.07;
+}
 void main(){
   if(surface.x>5.5){
     gl_FragColor=sunlight(vec2(gl_FragCoord.x,resolution.y-gl_FragCoord.y));
@@ -727,7 +735,7 @@ void main(){
       c+=vec3(1.,.95,.76)*path*(.042+sparkle*1.27);
       c+=vec3(.037,.052,.053)*fine*nearWater;
       c+=vec3(.47,.61,.57)*smoothstep(.56,.82,slope+.24*fine)*nearWater;
-      gl_FragColor=vec4(c,1.);
+      gl_FragColor=vec4(grade(c),1.);
       return;
     } else if(surface.x>1.5){
       // Steep fractures terminate at a bed boundary. Short cross
@@ -746,12 +754,15 @@ void main(){
       float broken=smoothstep(.29,.75,n(p*vec2(.047,.078))+.16*detail);
       float cut=1.-smoothstep(.017,.103,abs(split));
       float lip=1.-smoothstep(.018,.112,abs(split+.096));
-      c*=1.+broken*(.31*lip-.63*cut);
+      c*=1.+broken*(.20*lip-.34*cut);
+      // Whole faces turn toward the sun or away from it.
+      float face=n(vec2(p.x*.021+3.,p.y*.006))+.35*n(p*vec2(.07,.012));
+      c*=mix(vec3(.66,.73,.85),vec3(1.34,1.20,.98),smoothstep(.42,.86,face));
       // Weathering below fractured ledges leaves cool, uneven streaks.
       float stain=smoothstep(.52,.91,n(p*vec2(.11,.018))+.12*detail);
       c*=mix(vec3(1.),vec3(.69,.74,.79),stain);
       c*=.82+.4*detail;
-      c*=1.-.52*cracks-.37*(1.-smoothstep(.012,.093,seam))*n(p*.065);
+      c*=1.-.40*cracks-.22*(1.-smoothstep(.012,.093,seam))*n(p*.065);
       c+=vec3(.135,.107,.072)*smoothstep(.67,.94,n(p*.066)+detail*.16);
     } else {
       c*=.66+.35*n(world.xy*.126)+.24*n(world.xy*.5)+.17*n(world.xy*.032);
@@ -759,9 +770,14 @@ void main(){
       float trees=n(world.xy*vec2(.48,.069))+.53*n(world.xy*.38);
       c*=1.-.26*smoothstep(.77,1.26,trees);
     }
+    // The shadows of the clouds move over the far slopes.
+    if(world.z<.34) {
+      float passing=n(vec2(world.x*.021-time*.10,world.y*.034+world.x*.006))*.7+n(vec2(world.x*.055-time*.16,world.y*.09))*.3;
+      c*=mix(vec3(.62,.70,.82),vec3(1.24,1.18,1.02),smoothstep(.34,.62,passing));
+    }
     float fog=.49*exp(-world.z*5.4)+.032;
     fog+=.085*smoothstep(360.,550.,world.y)*(1.-smoothstep(.15,.32,world.z));
-    c=mix(c,vec3(.717,.82,.804),fog);
+    c=mix(c,vec3(.66,.81,.88),fog);
   } else if(surface.x<3.5) {
     // Long furrows break into short interlocking plates around the
     // circumference. Sample both sides of the cracks for raking light.
@@ -819,7 +835,7 @@ void main(){
     }
     if(x<.052) c=black;
   }
-  gl_FragColor=vec4(c,mirror ? world.z/1.6 : 1.);
+  gl_FragColor=mirror ? vec4(c,world.z/1.6) : vec4(grade(c),1.);
 }`;
 
 // Share the immutable geometry between scene toggles, but release GPU
@@ -886,7 +902,7 @@ export function gorge(canvas:HTMLCanvasElement,night=false) {
     },
     dispose() {
       disposeMesh();
-      gl.getExtension("WEBGL_lose_context")?.loseContext();
+      if (!canvas.isConnected) gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
   };
   gl.uniform2f(gl.getUniformLocation(program,"resolution"),canvas.width,canvas.height);
@@ -944,7 +960,7 @@ export function gorge(canvas:HTMLCanvasElement,night=false) {
       disposeMesh();
       gl.deleteTexture(canopy);
       gl.deleteTexture(reflection);
-      gl.getExtension("WEBGL_lose_context")?.loseContext();
+      if (!canvas.isConnected) gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
   };
 }

@@ -135,6 +135,7 @@ recent.toml
 .env.*
 !.env.example
 src/xenia/app/blades_ui/themes/config.php
+src/xenia/app/blades_ui/themes/build/
 
 # Live-test baseline working tree: seeded storage root (game saves), isolated
 # cache roots, and per-run logs. Evidence, not source.

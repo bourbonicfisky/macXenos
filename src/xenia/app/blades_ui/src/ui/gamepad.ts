@@ -47,8 +47,10 @@ function press(button: Button, repeat = false) {
   if (button === "lb" || button === "rb") {
     if (document.documentElement.dataset.submenu === "on") press("b");
   }
+  // Where ← → walk a hub's tiles (tile-grid.ts), Shift with them changes hub.
+  const shiftKey = button === "lb" || button === "rb";
   const target = (document.activeElement as HTMLElement | null) ?? document.body;
-  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, repeat }));
+  target.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true, repeat }));
 }
 
 function release(button: Button) {

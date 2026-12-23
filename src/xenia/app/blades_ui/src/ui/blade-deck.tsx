@@ -1,17 +1,18 @@
 import { t } from "../i18n";
 import { MenuPresentation } from "./menu-presentation";
-import { useThemeIntro } from "./theme-intro";
 import { useMenuBackground } from "./theme-options";
-import { packFor } from "./theme-pack";
+import { moduleFor, packFor } from "./theme-pack";
+import type { FrameProps } from "./theme-module";
+import { arriving } from "./tile-grid";
+import { TileNav } from "./tile-nav";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Blade, BladeDef } from "./blade";
-import { Glyph, GlyphDefs, type GlyphName } from "./glyph";
+import { GlyphDefs, GlyphSet, type GlyphName } from "./glyph";
 import { isDashboardKey } from "./keys";
 import { MobileMenu } from "./mobile-menu";
 import { getPreferences, usePreferences } from "./preferences";
 import { loadSounds, playSound, switchSound } from "./sound";
-import { LegendStack } from "./legend";
-import { toggleTheme, useTheme } from "./theme";
+import { toggleTheme } from "./theme";
 import { getNative, send } from "../native";
 import { Toast } from "./toast";
 import { AllGames } from "./all-games";
@@ -31,15 +32,20 @@ const tileIcons: Record<string, GlyphName> = {
   profiles: "people", system: "gear", advanced: "sliders"
 };
 
+const plain = {};
+
 export function BladeDeck({ blades }: { blades: BladeDef[] }) {
   const { theme } = usePreferences();
   const [active, setActive] = useState(0);
   const panel = useMenuBackground(theme);
   const pack = packFor(theme);
   const tiles = pack?.layout === "tiles";
-  useThemeIntro(tiles && pack.character === "tuxedo-cat");
-  const shade = useTheme();
-  const [expanded, setExpanded] = useState(() => !!location.hash.split("/")[1]);
+  const look = moduleFor(theme);
+  const { Frame = TileNav, Extra, glyphs = plain } = look;
+  // A hub's tiles are always out: there is no strip to fold them into.
+  const hub = !!look.hub;
+  const [unfolded, setExpanded] = useState(() => !!location.hash.split("/")[1]);
+  const expanded = hub || unfolded;
   const collapse = useCallback(() => {
     setExpanded(false);
     playSound("back");
@@ -54,7 +60,7 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
   useEffect(() => {
     if (!tiles) return;
     window.dispatchEvent(new Event("tile-change"));
-    if (!expanded) document.querySelector<HTMLButtonElement>(".tile-nav [aria-current]")?.focus({preventScroll:true});
+    if (!expanded) document.querySelector<HTMLButtonElement>("[data-theme-nav] [aria-current]")?.focus({preventScroll:true});
   }, [tiles, expanded, active]);
 
   const current = Math.min(active, Math.max(0, blades.length - 1));
@@ -84,6 +90,11 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
     },
     [blades]
   );
+
+  const step = useCallback((dir: -1 | 1, row: number) => {
+    arriving.current = { side: dir > 0 ? "left" : "right", row };
+    open(activeRef.current + dir);
+  }, [open]);
 
   // Preferences apply from the first render on (theme, motion), and the
   // sounds load up front only for people who have turned them on.
@@ -144,7 +155,7 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
       // An open sub-menu has ← and → for choosing (blade-menu.tsx).
       const inSubmenu = document.documentElement.dataset.submenu === "on";
       if (inSubmenu && (event.key === "ArrowLeft" || event.key === "ArrowRight")) return;
-      if (tiles && !inSubmenu) {
+      if (tiles && !hub && !inSubmenu) {
         if (!expanded && (event.key === "ArrowDown" || event.key === "Enter" || event.key.toLowerCase() === "a")) {
           if (event.target instanceof Element && event.target.closest(".legend-toggle")) return;
           event.preventDefault();
@@ -183,41 +194,28 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [current, open, tiles, expanded, expand, collapse]);
+  }, [current, open, tiles, hub, expanded, expand, collapse]);
+
+  const frame: FrameProps = {
+    blades, current, expanded, icons: tileIcons, menu: pack?.menu, open, expand, collapse,
+    toggle(index) {
+      if (index !== current) open(index);
+      if (index === current && expanded) collapse();
+      else setExpanded(true);
+    },
+    hide() { playSound("back"); send({ op: "close" }); }
+  };
 
   return (
-    <>
+    <GlyphSet.Provider value={glyphs}>
       <GlyphDefs />
       <Toast />
+      {tiles && Extra && <Extra {...frame} />}
 
       {/* Below the rails' breakpoint the blades are a hamburger menu. */}
       <MobileMenu blades={blades} active={current} onOpen={open} />
 
-      {tiles && (
-        <>
-          <nav className="tile-nav" data-categories={pack.menu?.categories} data-expanded={expanded} data-panel={panel.enabled}>
-            {blades.map((blade, index) => (
-              <button key={blade.id} type="button" onClick={() => {
-                if (index !== current) open(index);
-                if (index === current && expanded) collapse();
-                else setExpanded(true);
-              }}
-                aria-label={blade.label} aria-expanded={index === current && expanded} aria-controls={blade.id}
-                aria-current={index === current ? "page" : undefined} title={blade.title}>
-                {pack.menu?.categories !== "labels" && <Glyph name={tileIcons[blade.id] ?? "gear"} />}
-                <span className={pack.menu?.categories === "icons" ? "sr-only" : undefined}>{blade.label}</span>
-              </button>
-            ))}
-          </nav>
-          {!expanded && <div className="tile-caption">
-            <h2>{blades[current].title}</h2>
-            <LegendStack side="left" entries={[
-              { button: "a", label: t("legend.select"), onClick: expand },
-              { button: "y", label: t(shade === "dark" ? "legend.day" : "legend.night"), onClick: toggleTheme }
-            ]} />
-          </div>}
-        </>
-      )}
+      {tiles && <Frame {...frame} />}
       <MenuPresentation.Provider value={pack?.menu}>
         <div
           data-buttons={pack?.menu?.buttons}
@@ -229,6 +227,8 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
           {blades.map((blade, index) => (
             <Blade
               key={blade.id}
+              look={look}
+              step={step}
               tileMode={tiles ? (expanded ? "list" : "rail") : undefined}
               collapse={collapse}
               blade={blade}
@@ -250,6 +250,6 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
       <InstalledContent />
       <Acknowledgements />
       <PicturePicker tone="indigo" />
-    </>
+    </GlyphSet.Provider>
   );
 }

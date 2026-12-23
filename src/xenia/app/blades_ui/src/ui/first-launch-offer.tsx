@@ -1,3 +1,5 @@
+import { usePreferences } from "./preferences";
+import { moduleFor, packFor } from "./theme-pack";
 import { ThemeUpdateOffer } from "./theme-update-offer";
 import { useEffect, useRef, useState } from "react";
 import { send, useNative, type DashSounds } from "../native";
@@ -42,6 +44,7 @@ function useDownloadNotice(status: DashSounds["status"], error: string) {
 
 export function FirstLaunchOffer() {
   const { connected, dashSounds, updater, localNetwork } = useNative();
+  const { theme } = usePreferences();
   const [answered, setAnswered] = useState(false);
 
   // Recommended / user-friendly defaults: check at launch, allow System Link,
@@ -150,7 +153,10 @@ export function FirstLaunchOffer() {
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   });
 
-  if (!open) return <ThemeUpdateOffer />;
+  if (!open) {
+    const { Prompt } = moduleFor(theme);
+    return Prompt ? <Prompt theme={theme} name={packFor(theme)!.name}><ThemeUpdateOffer /></Prompt> : <ThemeUpdateOffer />;
+  }
 
   const heading =
     singleSection === "update"

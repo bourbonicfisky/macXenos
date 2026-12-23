@@ -91,7 +91,7 @@ export function mockState(): NativeState {
     },
     timeScalar: 1,
     recentTitles: [
-      { name: "Sonic Generations", path: "/Games/Sonic Generations (World).iso", lastPlayed: 1791530000, icon: "/macxenos-icon-dark.webp", titleId: "53450848", dlcCount: 1, achievements: { unlocked: 12, total: 50, score: 175, maxScore: 1000 } },
+      { name: "Sonic Generations", path: "/Games/Sonic Generations (World).iso", lastPlayed: 1791530000, icon: "/macxenos-icon-dark.webp", titleId: "53450848", art: { tile: "/blades-preview.jpg", back: "/macxenos-icon-dark.webp" }, dlcCount: 1, achievements: { unlocked: 12, total: 50, score: 175, maxScore: 1000 } },
       { name: "Just Cause 2", path: "/Games/Just Cause 2.iso", lastPlayed: 1791440000, icon: "", achievements: { unlocked: 3, total: 49, score: 45, maxScore: 1000 } },
       { name: "Viva Piñata", path: "/Games/Viva Pinata.iso", lastPlayed: 1790900000, icon: "" },
       { name: "Red Dead Redemption", path: "/Games/Red Dead Redemption.iso", lastPlayed: 1790500000, icon: "", achievements: { unlocked: 0, total: 50, score: 0, maxScore: 1000 } },
@@ -145,7 +145,8 @@ export function mockState(): NativeState {
       site: "the Internet Archive"
     },
     systemLanguages: [],
-    appVersion: "1.4",
+    mac: { chip: "Apple M4 Max", lowPower: false },
+    appVersion: "1.4.1",
     appBuild: "202611140930 (codex/metal-foundation-integration@4774abdb6)",
     updater: { available: true, asked: true },
     localNetwork: { available: true, asked: true },

@@ -1,4 +1,8 @@
-import { Fragment, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { t } from "../i18n";
+import { arriving, tileAtEdge, tileToward } from "./tile-grid";
+import type { ThemeModule } from "./theme-module";
 import type { GlyphName } from "./glyph";
 import { DetailVisible, MenuRowContent } from "./menu-presentation";
 import { isDashboardKey } from "./keys";
@@ -23,6 +27,9 @@ export type MenuItem = {
   section?: string;
   /** A picture in place of the glyph (a game's icon). */
   image?: string;
+  /** The game's own dashboard pictures, or a player's (`icon`, small), for
+      themes with tiles big enough. */
+  art?: { tile?: string; back?: string; box?: string; icon?: string };
   /** Takes the feature spot above the pane while this row has focus (a
       game's art in place of the app icon). */
   feature?: ReactNode;
@@ -42,7 +49,10 @@ type BladeMenuProps = {
   /** Only the open blade's list answers the d-pad. */
   active: boolean;
   tiles: boolean;
+  /** What the theme brings: rows as a hub's tiles, a place for the pane. */
+  look: ThemeModule;
   collapse: () => void;
+  step: (dir: -1 | 1, row: number) => void;
   /** Told when A opens a pane's sub-menu and B closes it, for the legend. */
   submenu: boolean;
   setSubmenu: (open: boolean) => void;
@@ -66,7 +76,7 @@ export function BladeMenu({
   bladeId,
   items,
   feature,
-  active, tiles, collapse,
+  active, tiles, look: { hub, Detail, detailFollows }, collapse, step,
   submenu, setSubmenu
 }: BladeMenuProps) {
   const [focus, setFocus] = useState(0);
@@ -113,9 +123,10 @@ export function BladeMenu({
       (selected ?? first)?.scrollIntoView({block:"nearest"});
     } else {
       row?.focus({preventScroll:true});
-      row?.scrollIntoView({block:"nearest"});
+      if (!hub) row?.scrollIntoView({block:"nearest"});
     }
-  }, [tiles, active, submenu, bladeId]);
+    // In a window of its own the pane can be sent to another row directly.
+  }, [tiles, Detail, hub, active, submenu, bladeId, detailFollows && submenu ? focus : -1]);
 
   const accordionRef = useRef(false);
   accordionRef.current = accordion;
@@ -147,6 +158,26 @@ export function BladeMenu({
     setFocus(index);
   };
 
+  const layout = useMemo(() => hub ? hub.layout(items, bladeId === "home") : null, [hub, items, bladeId]);
+  const pageWidth = hub?.pageWidth ?? 1, Tile = hub?.Tile;
+  const pageStart = Math.floor((layout?.cells[focus]?.c ?? 0) / pageWidth) * pageWidth;
+  function turnPage(direction: number) {
+    if (!layout) return;
+    const column = pageStart + (direction > 0 ? pageWidth : -1);
+    const row = layout.cells[focus]?.r ?? 0;
+    const index = layout.cells.findIndex(({ c, r, w, h }) => c <= column && column < c + w && r <= row && row < r + h);
+    listRef.current?.querySelectorAll<HTMLElement>(".menu-row")[index]?.focus({ preventScroll: true });
+  }
+  useLayoutEffect(() => {
+    const from = arriving.current;
+    if (!layout || !active || !from) return;
+    arriving.current = null;
+    const index = tileAtEdge(layout.cells, layout.columns, from.side, from.row);
+    focusRef.current = index;
+    setFocus(index);
+    listRef.current?.querySelectorAll<HTMLElement>(".menu-row")[index]?.focus({ preventScroll: true });
+  }, [layout, active]);
+
   const submenuRef = useRef(false);
   submenuRef.current = submenu;
 
@@ -176,12 +207,12 @@ export function BladeMenu({
       setFocus(index);
       setExpanded(index);
       window.requestAnimationFrame(() => {
-        listRef.current?.querySelectorAll<HTMLElement>(".menu-row")[index]?.focus({ preventScroll: false });
+        listRef.current?.querySelectorAll<HTMLElement>(".menu-row")[index]?.focus({ preventScroll: !!hub });
       });
     };
     window.addEventListener(SHOWN_EVENT, onShown);
     return () => window.removeEventListener(SHOWN_EVENT, onShown);
-  }, [active, bladeId, items]);
+  }, [active, bladeId, items, hub]);
 
   // A deep link to a row (#controller/hotkeys) puts the cursor on it.
   useEffect(() => {
@@ -314,6 +345,16 @@ export function BladeMenu({
         return;
       }
 
+      if (layout && key.startsWith("Arrow")) {
+        event.preventDefault();
+        const next = event.shiftKey ? -1 : tileToward(layout.cells, focusRef.current, key);
+        if (next >= 0) rows()[next]?.focus({ preventScroll: true });
+        else if (key === "ArrowLeft") step(-1, layout.cells[focusRef.current]?.r ?? 0);
+        else if (key === "ArrowRight") step(1, layout.cells[focusRef.current]?.r ?? 0);
+        else playSound("bump");
+        return;
+      }
+
       if (key === "ArrowDown" || key === "ArrowUp") {
         const found = rows();
         if (found.length === 0) return;
@@ -367,7 +408,7 @@ export function BladeMenu({
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("pointerdown", onPointer);
     };
-  }, [active, items, tiles, collapse]);
+  }, [active, items, tiles, collapse, layout, step]);
 
   const detailId = (item: MenuItem) => `${bladeId}-${item.id}-detail`;
 
@@ -379,7 +420,8 @@ export function BladeMenu({
       className="menu-detail grid content-start gap-[0.35em]"
       hidden={!visible}
     >
-      <h3 className="menu-detail-heading m-0">{item.heading}</h3>
+      {/* A pane with a place of its own has its title there. */}
+      <h3 className="menu-detail-heading m-0" hidden={!!Detail && item.heading === item.label}>{item.heading}</h3>
       <div className="menu-detail-body grid gap-[0.7em]">
         <DetailVisible.Provider value={active && open && (!tiles || submenu)}>
           {item.detail}
@@ -394,6 +436,15 @@ export function BladeMenu({
       {shownFeature}
     </div>
   ) : null;
+
+  const closeDetail = () => {
+    setSubmenu(false);
+    playSound("back");
+  };
+  const frame = (pane: ReactNode) => !Detail ? pane : createPortal(
+    <Detail title={items[focus]?.label} shown={active && submenu} close={closeDetail}>{pane}</Detail>,
+    document.body
+  );
 
   return (
     <div
@@ -424,16 +475,20 @@ export function BladeMenu({
             // In an accordion the pointer doesn't move anything; a tap does.
             onMouseEnter: accordion || tiles ? undefined : () => focusRow(index)
           };
-          const inner = <MenuRowContent item={item} opens={opens} />;
+          const cell = layout?.cells[index];
+          const inner = cell && Tile ? <Tile item={item} cell={cell} /> : <MenuRowContent item={item} opens={opens} />;
 
           return (
             <Fragment key={item.id}>
-            {item.section ? (
+            {item.section && !cell ? (
               <li className="menu-section" aria-hidden="true">
                 {item.section}
               </li>
             ) : null}
-            <li className="menu-item">
+            <li className="menu-item" data-picture={cell && item.art && (item.art.tile || item.art.back || item.art.box) ? true : item.image ? "icon" : undefined}
+              data-offpage={cell && (cell.c < pageStart || cell.c >= pageStart + pageWidth) || undefined}
+              data-size={cell && (cell.w * cell.h > 2 ? "big" : cell.w > 1 ? "wide" : "small")}
+              style={cell && { gridColumn: `${cell.c % pageWidth + 1} / span ${cell.w}`, gridRow: `${cell.r + 1} / span ${cell.h}` }}>
               {item.href ? (
                 <a href={item.href} {...shared}>
                   {inner}
@@ -471,11 +526,18 @@ export function BladeMenu({
         })}
       </ul>
 
-      {accordion ? null : (
+      {active && layout && layout.columns > pageWidth && (
+        <div className="tile-pager">
+          <button disabled={!pageStart} aria-label={t("audio.previous")} onClick={() => turnPage(-1)}>‹</button>
+          {pageStart / pageWidth + 1} / {layout.columns / pageWidth}
+          <button disabled={pageStart + pageWidth >= layout.columns} aria-label={t("audio.next")} onClick={() => turnPage(1)}>›</button>
+        </div>
+      )}
+      {accordion ? null : frame(
         <div
           ref={asideRef}
           className="menu-aside grid content-start gap-[clamp(10px,1.8dvh,18px)]"
-          style={asideHeight ? { maxHeight: asideHeight } : undefined}
+          style={asideHeight && !Detail ? { maxHeight: asideHeight } : undefined}
           data-submenu={submenu ? "on" : undefined}
         >
           {!tiles && featureBlock}

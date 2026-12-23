@@ -57,7 +57,7 @@ is what the app ships):
 |---|---|
 | `npm run build` | Type-checks and builds `dist/`. |
 | `npm run check` | Fails if `src/mock-cvars.json` no longer matches the emulator's `DEFINE_*` settings (fix: `npm run gen:cvars`), if the page doesn't type-check, if the dashboard's text fails its checks (see Languages), if `dist/` isn't what the sources build to, or if the app's menu and dialog text (`../localization/`) isn't what the catalogs give (fix for both: `npm run build`). |
-| `npm test` | Unit tests (`tests/*.test.mjs`), then smoke tests (`tests/smoke.mjs`): every blade opens, B and Y on the blades, the stacked legend, All Games (open, move, the four sort orders, the card view, back), Game Folders (add, two-press remove), the Game folders pane, the Dashboard sounds pane, Russian on every blade, and every language. |
+| `npm test` | Unit tests (`tests/*.test.mjs`), then smoke tests (`tests/smoke.mjs`): every blade opens, B and Y on the blades, the stacked legend, All Games (open, move, the four sort orders, the card view, back), Game Folders (add, two-press remove), the Game folders pane, the Dashboard sounds pane, Russian on every blade, and every language. `SMOKE_SHARD=1/4 node tests/smoke.mjs` runs a quarter of the smoke tests, so four can run side by side. |
 | `npm run layout -- <dir>` | Every pane in every language: text that is cut off or wraps where it shouldn't, against English's own, and a screenshot of each blade per language in `<dir>`. |
 | `npm run screens -- record <dir>` then `compare <dir>` | Screenshots of a fixed set of states, byte for byte, for changes meant to look the same (a stylesheet refactor). Differing ones are written beside the originals. |
 
@@ -244,7 +244,59 @@ lines, and Safari's Develop menu can inspect it.
 
 ## Dashboard theme files
 
-See [THEMES.md](THEMES.md) for the complete `.macxenostheme` v1 specification, safety rules, agent authoring workflow, and CLI validation (`npm run validate:theme`).
+**Blades is the only look in the app.** Every other theme is a download, which
+the dashboard finds in the catalog on macXenos.com. There are two kinds of
+`.macxenostheme` file:
+
+- **Version 1** is for anyone to make: pictures, sound and settings, never code.
+  See [THEMES.md](THEMES.md) for its specification, safety rules, authoring
+  workflow and CLI validation (`npm run validate:theme`).
+- **Version 2** is one of macXenos's own themes: a module with its own code,
+  styles and words, signed with the project's key. The app runs nothing else.
+
+### Modular themes
+
+A theme's sources are in `themes/src/<name>/` (`themes/patrons/<name>/` in the
+private repository, for the ones that need a Patreon Experimental build):
+
+| File | Holds |
+| --- | --- |
+| `theme.json` | Name, release, `minAppVersion`, notes, `experimental`, `chrome` (its `data-layout`), `opens`, vignette, menu tokens and sounds |
+| `index.tsx` | Its module, the default export: a `ThemeModule` (`src/ui/theme-module.ts`) |
+| `style.css` | Its styles, on the page only while it is chosen |
+| `strings.json` | Words of its own in all 17 languages, for `t()` |
+| `licenses.txt` | Notices for others' work in it |
+| `*.test.mjs`, `smoke.mjs` | Its tests, which `npm test` finds |
+
+The dashboard hands a module the content (categories, rows, values, actions,
+translations) and the module decides how it looks: `Scene` is the backdrop,
+`Frame` the categories, `hub` a layout for the rows as tiles, `Detail` a place
+for a setting's options, `panel` its overlay windows, `rows` and `Options`
+settings of its own, `glyphs` its symbols. Everything is optional, and what is
+left out is the dashboard's. A new app setting shows up in every theme.
+
+A module may import `react` and `macxenos` (`src/theme-api.ts`), which the app
+provides, and nothing else of the app's. `API` in `theme-module.ts` goes up when
+that changes in a way that breaks older themes. A theme that throws gives way to
+Blades.
+
+```sh
+npm run build:theme -- themes/src/comet-cat           # into themes/build, not signed
+npm run build:theme -- --all --sign --out /tmp/themes # signed, to publish
+```
+
+The development page and the tests build themes from their sources on request
+(`/theme-packs/<name>.macxenostheme`) and accept them unsigned; the app never
+does. Signing needs the private key, which is in no repository:
+`~/.config/macxenos/theme-signing.pem`, or `$MACXENOS_THEME_SIGNING_KEY`. Its
+public half is in `src/ui/theme-signature.ts` and `../theme_files_mac.mm`. Losing
+the key means an app update before any theme can be updated, so keep a backup.
+
+Two checks keep themes out of the app: `npm run build` fails if the page reaches
+into `themes/`, and `package_mac.sh` runs `tools/build/check_no_themes.py` on
+what goes into the DMG.
+
+### Using themes
 
 Choose System → Theme → ↓ Comet Cat to download the free demo. After
 installation, choose Comet Cat in the theme list. Every layout has the same
@@ -260,6 +312,14 @@ list. A opens the selected setting or runs its action. B goes back one level.
 Opening a library or settings view widens the view of the landscape. Under
 System → Theme, Menu background turns on a backing for text and icons.
 It starts off and is saved separately for each theme across day and night.
+
+Animated scenes take their frame rate and size from `src/ui/performance.ts`
+(`pacer`, `plan`, `sceneClock` in the theme API); a new one must too. The app reports the chip and Low Power Mode (`mac` in the
+state), and `tierOf` sorts Macs into full (M4 Max, M2 Ultra and faster),
+balanced (M5 on, and older Pro, Max and Ultra) and light (M1 to M4, Intel); Low
+Power Mode moves a Mac down one. `pacer` keeps scenes to 30 frames a second
+(the starfield to 60 on full) and draws smaller when frames come late. `plan`
+says how large a heavy scene should be drawn on this Mac, and whether to enlarge it.
 
 The same pane offers shooting stars at Off, ½×, 1× or 2× and a quiet
 night cricket loop. Day offers gentle water and distant bird calls. Each
@@ -277,14 +337,13 @@ the same menus and controller bindings. Animation → Still or Reduced Motion
 stops scene animation. The built-in Day, Night and system choices remain
 available in the picker.
 
-The app includes the rendering engine. Theme files are separate downloads.
 Blades (built-in), Comet Cat (free download), and installing third-party
 `.macxenostheme` files work on every build. Official themes marked
 `"experimental": true` are visible (with previews and a Patreon note) on public
-builds, and downloadable/loadable on Patreon Experimental builds packaged with
+builds, each with a lock and a line about it, and downloadable on Patreon Experimental builds packaged with
 `--patreon-experimental` (plus `--theme-key` / `MACXENOS_THEME_KEY` matching
-`themes/download.php` on `macxenos.com`). Private theme packages in `themes/`
-are excluded from public exports by `tools/build/export_public.sh`.
+`themes/download.php` on `macxenos.com`). Of `themes/`, public exports keep only
+`themes/src` (`tools/build/export_public.sh`).
 
 ### Installation and storage
 
@@ -302,24 +361,58 @@ origin-private storage for testing.
 To test native file operations in a temporary directory from `blades_ui`:
 
 ```sh
-clang++ -std=c++20 -fobjc-arc -I../../.. -framework WebKit -framework Foundation ../theme_files_mac.mm tests/theme-files-mac.mm -o /tmp/macxenos-theme-test
+clang++ -std=c++20 -fobjc-arc -I../../.. -framework WebKit -framework Foundation -framework Security ../theme_files_mac.mm tests/theme-files-mac.mm -o /tmp/macxenos-theme-test
 /tmp/macxenos-theme-test
+```
+
+### The theme cache
+
+Pictures a theme shows but may not carry are kept in
+`<storage_root>/theme_cache/<source>/`, for any theme to use (`../theme_cache.h`):
+`disc-art` (from the player's discs), `x360db` (downloaded game art) and
+`desktop-pictures`. The page reads them at `/theme-cache/<source>/<name>.jpg`.
+Every download goes through `../theme_download_mac.h`: one named host, HTTPS
+only, a size limit, and any format (PNG too) written again as a plain JPEG. A
+new source needs a name in `ThemeCache` and a call to `Store`; `MarkMissing`
+keeps a source that has nothing from being asked again for 30 days.
+
+Desktop pictures may be somebody else's artwork, so none is in the repository,
+the app or a theme package. `desktop_pictures_mac.mm` downloads the one a player
+picks: the theme gives its name and the archive's path under
+`blog.greggant.com/media/`, and no other site can be asked. It is written again
+as a JPEG of at most 3840 pixels and kept in
+`<storage_root>/theme_cache/desktop-pictures`.
+To test unpacking (nothing is downloaded):
+
+```sh
+clang++ -std=c++20 -fobjc-arc -I../../.. -framework WebKit -framework AppKit -framework ImageIO -framework UniformTypeIdentifiers ../desktop_pictures_mac.mm ../theme_download_mac.mm ../theme_cache.cc tests/desktop-pictures-mac.mm -o /tmp/macxenos-desktop-test
+/tmp/macxenos-desktop-test
 ```
 
 ### Hosting
 
 Serve the contents of `themes/` at `https://macxenos.com/themes/`.
-Keep the demo name `Comet Cat` and filename `comet-cat.macxenostheme`.
+Keep the demo name `Comet Cat`, and keep its first entry at 1.0.10 with the
+filename `comet-cat.macxenostheme`: macXenos 1.4 accepts nothing else.
 Opening the Theme pane refreshes `index.json` in both editions. The demo is
-available to everyone. The public edition shows other themes greyed out.
+available to everyone. The public edition shows the others below a divider that
+says they are for Patreon supporters, each with a lock, its preview and its
+`description`.
 When offline the last catalog and preview images remain visible, downloads
 are disabled, and installed themes available to the edition still work.
 Only an explicit install or update fetches a package.
 
 To add a theme without shipping another emulator build, upload the pack
 and a 16:9 preview first. Then add a catalog entry with `name`, `release`,
-`file` and `preview` (see `themes/index.json`). The app supports existing
-v1 layers and renderers. New renderer types require engine support.
+`file`, `preview` and `description` (by language code, up to 200 characters; see
+`themes/index.json`). Themes for Patreon supporters go in `packs/`.
+
+Every release has a file of its own, such as `comet-cat-1-1-0.macxenostheme`. An
+entry's own fields name one release and its `versions` list the others. The app
+offers the newest one that fits it (`minAppVersion`, and `maxAppVersion` for one
+that only suits older apps), and a **Version** choice under the theme when there
+are several. Someone who picks an older one is not asked to update until there
+is a newer release than the one they left.
 Use a distinct filename for each preview. Lowercase letters, digits and
 hyphens with a `.jpg`, `.webp` or `.png` extension are supported. Keep it
 under 160,000 bytes and at most 1280 × 720. The app caches thumbnails
@@ -329,7 +422,10 @@ Entries without a usable preview retain their text labels. Include
 as the manifest and files.
 
 
-Comet Cat 1.0.8 requires the moonlit oak renderer in test build v20 or later.
+Themes built for 1.4 whose scenes were part of the app (`gorge`, `oak`, `clouds`,
+`character`) cannot be shown from 1.4.1 on. An installed Comet Cat updates itself
+at the next launch online; Blades stands in until then.
+
 When a scheduled check finds an installed theme update, the dashboard shows
 the current and available versions. Download replaces that theme. Later
 keeps the current copy and offers the update again on the next online launch
@@ -363,8 +459,7 @@ and preserve the selected scene and theme options.
 
 ### Version 1 package
 
-The file is UTF-8 JSON up to 2,000,000 bytes. Use the standalone Comet Cat file as
-an example. No JavaScript, HTML, shaders or menu definitions are loaded from
+The file is UTF-8 JSON up to 2,000,000 bytes. No JavaScript, HTML, shaders or menu definitions are loaded from
 a package. The app builds all menu rows, bindings, labels, submenus and
 actions. The tile strip iterates those same categories, including optional
 ones. Adding an app setting requires no change to a theme.
@@ -392,18 +487,10 @@ ones. Adding an app setting requires no change to a theme.
 - Optional `frames` contains 2–64 evenly spaced [x, y, degrees, opacity]
   tuples, with offsets relative to layer size. Coordinates and angles are
   bounded to ±400, opacity to 0–1. Supply `seconds` from 1 to 600 per loop.
-  Set `aurora` to true to add a shimmering curtain of light to one layer.
   Set `sky` to true on oversized sky layers for independent movement as
   focus changes. Comet Cat uses a 114% × 126% sky to cover the edges.
   Use `depth` of `far` or `near` on mountain layers for different zoom
   rates. Both pivot around the valley at 78% across and 88% down.
-  Set `clouds` to true for procedural clouds. Set `gorge` to true
-  on a full-screen layer without an image or keyframes to draw the
-  sky, river, terrain, trees, oak perch and butterflies in code. The first layer with each flag sets that effect's bounds.
-  For a moonlit oak on a transparent background, use `oak: true` in place of
-  `gorge` on a full-screen foreground layer. Use one of these meshes per scene.
-  Comet Cat requires WebGL on Apple Silicon. Its meshes and shaders
-  ship with the app. The theme supplies the scene choices and settings.
   Set `wing` to true for a butterfly with its body on the vertical centerline.
 - Mark animated shooting-star layers with `meteor: true` to offer density
   controls. The first layer appears at ½×, all appear at 1× and a second
@@ -418,5 +505,3 @@ ones. Adding an app setting requires no change to a theme.
   Optional plain-text `credit` (up to 240 characters) appears below the switch.
   A pack with Day layers and a night track can add a separate `dayAmbience`
   with the same fields and `scene` set to `day`. Each has its own switch.
-- Optional `character` set to `tuxedo-cat` selects the app's WebGL cat and its
-  fixed branch position. Other themes can omit the character.

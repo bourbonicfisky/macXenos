@@ -1,6 +1,8 @@
 // Copyright 2026 Xenia Canary. Released under the BSD license (see LICENSE).
 #import "xenia/app/theme_files_mac.h"
 
+#import <Security/Security.h>
+
 @implementation XeniaThemeFiles {
   NSString* directory_;
   dispatch_queue_t queue_;
@@ -20,7 +22,46 @@ static BOOL ValidThemeFile(NSString* file) {
                      options:NSRegularExpressionSearch].location != NSNotFound;
 }
 
+// Whether macXenos made this theme, and so whether its code may run. The key's
+// private half is in no repository (blades_ui/tools/build-theme.mjs).
+static BOOL Signed(NSString* text, NSString* signature) {
+  if (![text isKindOfClass:NSString.class] || ![signature isKindOfClass:NSString.class]) return NO;
+  NSData* point = [[NSData alloc]
+      initWithBase64EncodedString:@"BAZTVP208ACIjoS8JwEWnNDm7Uef1BdHqqBO2TlGWVXC/"
+                                  @"WrS7BrKYFhP7ttVGFn6PCfKjrDyPfwHX0D77YSDMzY="
+                          options:0];
+  NSData* raw = [[NSData alloc] initWithBase64EncodedString:signature options:0];
+  if (raw.length != 64) return NO;
+  // Two 32-byte numbers, which Security wants as a DER sequence of integers.
+  const auto* bytes = static_cast<const uint8_t*>(raw.bytes);
+  NSMutableData* body = [NSMutableData data];
+  for (int half = 0; half < 2; ++half) {
+    const uint8_t* number = bytes + half * 32;
+    size_t length = 32;
+    while (length > 1 && !*number) ++number, --length;
+    const bool pad = *number & 0x80;
+    const uint8_t head[] = {0x02, static_cast<uint8_t>(length + pad), 0x00};
+    [body appendBytes:head length:pad ? 3 : 2];
+    [body appendBytes:number length:length];
+  }
+  const uint8_t head[] = {0x30, static_cast<uint8_t>(body.length)};
+  NSMutableData* der = [NSMutableData dataWithBytes:head length:2];
+  [der appendData:body];
+  NSDictionary* kind = @{
+    (id)kSecAttrKeyType : (id)kSecAttrKeyTypeECSECPrimeRandom,
+    (id)kSecAttrKeyClass : (id)kSecAttrKeyClassPublic
+  };
+  SecKeyRef key = SecKeyCreateWithData((__bridge CFDataRef)point, (__bridge CFDictionaryRef)kind, nullptr);
+  if (!key) return NO;
+  NSData* data = [text dataUsingEncoding:NSUTF8StringEncoding];
+  const BOOL good = data && SecKeyVerifySignature(key, kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
+                                                  (__bridge CFDataRef)data, (__bridge CFDataRef)der, nullptr);
+  CFRelease(key);
+  return good;
+}
+
 - (id)performRequest:(NSDictionary*)request {
+  if ([request[@"action"] isEqual:@"verify"]) return @(Signed(request[@"text"], request[@"signature"]));
   if (!directory_) return nil;
   NSFileManager* fm = NSFileManager.defaultManager;
   NSString* action = request[@"action"];
@@ -45,7 +86,8 @@ static BOOL ValidThemeFile(NSString* file) {
   if (!ValidThemeFile(file)) return nil;
   NSString* path = [directory_ stringByAppendingPathComponent:file];
   NSDictionary* attrs = [fm attributesOfItemAtPath:path error:nil];
-  constexpr NSUInteger limit = 2000000;
+  // The page holds packs without code to 2 MB (theme-pack.ts).
+  constexpr NSUInteger limit = 8000000;
   if (create) {
     if (attrs) return nil;
   } else {
@@ -77,7 +119,7 @@ static BOOL ValidThemeFile(NSString* file) {
   id pack = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
   if (![pack isKindOfClass:NSDictionary.class] ||
       ![pack[@"name"] isEqual:request[@"name"]] ||
-      ![pack[@"version"] isEqual:@1]) return nil;
+      !([pack[@"version"] isEqual:@1] || [pack[@"version"] isEqual:@2])) return nil;
   if (!create) {
     return [data writeToFile:path options:NSDataWritingAtomic error:nil] ? @YES : nil;
   }

@@ -1,6 +1,6 @@
 import { packFor, type PackId } from "./theme-pack";
 import { useSyncExternalStore } from "react";
-import { AVAILABLE, LOCALES, PSEUDO, setLanguageChoice, t, type LanguageChoice, type MessageKey } from "../i18n";
+import { AVAILABLE, LOCALES, PSEUDO, setLanguageChoice, setThemeStrings, t, type LanguageChoice, type MessageKey } from "../i18n";
 
 /**
  * The Preferences blade's settings, kept in localStorage and applied to the
@@ -213,7 +213,17 @@ const systemDark = () => window.matchMedia("(prefers-color-scheme: dark)");
 
 function apply(prefs: Preferences) {
   const root = document.documentElement;
-  root.dataset.layout = packFor(prefs.theme)?.layout ?? "default";
+  const pack = packFor(prefs.theme);
+  // The theme's words and styles, only while it is on.
+  setThemeStrings(pack?.strings);
+  let sheet = document.getElementById("theme-style");
+  if (!sheet) {
+    sheet = document.createElement("style");
+    sheet.id = "theme-style";
+    document.head.append(sheet);
+  }
+  if (sheet.textContent !== (pack?.css ?? "")) sheet.textContent = pack?.css ?? "";
+  root.dataset.layout = pack?.chrome ?? pack?.layout ?? "default";
   root.dataset.theme =
     prefs.theme === "system" ? (systemDark().matches ? "dark" : "light") : prefs.theme.startsWith("day:") ? "light" : packFor(prefs.theme) ? "dark" : prefs.theme;
   root.dataset.colorVision = prefs.colorVision;

@@ -15,7 +15,8 @@ export function toggleTheme() {
   const showing = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
   const next = showing === "dark" ? "light" : "dark";
   const pack = packFor(getPreferences().theme);
-  if (pack?.day) setPreference("theme", next === "light" ? `day:${pack.name}` : packId(pack));
+  // A whole theme always has both looks; one of pictures may have only Night.
+  if (pack && (pack.version === 2 || pack.day)) setPreference("theme", next === "light" ? `day:${pack.name}` : packId(pack));
   else setPreference("theme", next);
   // Y keeps its own sound; the toast shows without a second one.
   playSound("toggle");

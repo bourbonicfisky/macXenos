@@ -2,7 +2,7 @@ import { useThemeUpdates } from "../ui/theme-updates";
 import { ThemeBrowser } from "../ui/theme-browser";
 import type { BladeDef } from "../ui/blade";
 import { Bullets } from "../ui/blade-menu";
-import { send, useNative, type NativeState } from "../native";
+import { send, setCvar, useNative, type NativeState } from "../native";
 import {
   PreferenceOptions,
   PreferenceValue,
@@ -10,6 +10,7 @@ import {
   SoundValue
 } from "../ui/preference-controls";
 import { Aside, PaneAction } from "./parts";
+import { moduleFor } from "../ui/theme-pack";
 import { downloadDashSounds, packCredit } from "../ui/sound-offer";
 import { Options, Value } from "../ui/settings-controls";
 import { updateSchedule } from "../ui/update-offer";
@@ -57,7 +58,8 @@ function SoundSource() {
     after that, the switch and volume, with the pack credited underneath. */
 function SoundDetail() {
   const { dashSounds } = useNative();
-  const needed = dashSounds.status === "missing" || dashSounds.status === "failed";
+  const mac = moduleFor(usePreferences().theme).macSounds;
+  const needed = !mac && ( dashSounds.status === "missing" || dashSounds.status === "failed");
   const settings = (
     <>
       {needed ? <p className="pref-group m-0">{t("dashboard.sound.onceDownloaded")}</p> : null}
@@ -76,9 +78,9 @@ function SoundDetail() {
   }
   return (
     <>
-      <p>{t("dashboard.sound.detail")}</p>
+      <p>{mac ? mac() : t("dashboard.sound.detail")}</p>
       {settings}
-      <SoundSource />
+      {mac ? null : <SoundSource />}
     </>
   );
 }
@@ -114,6 +116,8 @@ function LanguageValue() {
 /** The Sound row's value: what's playing, or why nothing is. */
 function SoundRowValue() {
   const { dashSounds } = useNative();
+  // The Mac's own sounds are always there.
+  if (moduleFor(usePreferences().theme).macSounds) return <SoundValue />;
   if (dashSounds.status === "missing" || dashSounds.status === "failed") {
     return <>{t("dashboard.sound.notDownloaded")}</>;
   }
@@ -143,6 +147,7 @@ export function dashboard(state: NativeState): BladeDef {
           </>
         )
       },
+      ...moduleFor(getPreferences().theme).rows?.() ?? [],
       {
         // Speed, and whether the blades' light drifts: one row, two groups.
         id: "motion",

@@ -4,13 +4,13 @@ import { t } from "../i18n";
 import { useNative } from "../native";
 import { PaneAction } from "../content/parts";
 import {
-  allowedPack, demo, experimentalEnabled, install, installed, maxBytes,
-  newer, packFor, packId, removable, removePack, supportsAppVersion
+  allowedPack, demo, experimentalEnabled, install, installed, keptPack, maxThemeBytes,
+  moduleFor, openingId, packFor, packId, removable, removePack
 } from "./theme-pack";
 import { setPreference, usePreferences } from "./preferences";
 import { ThemePreviews, ThemeThumbnail, useGallery } from "./theme-previews";
 import { PreferenceOptions } from "./preference-controls";
-import { download, updateTheme, reconcileOffers, useThemeUpdates, type Entry } from "./theme-updates";
+import { describe, download, updateTheme, reconcileOffers, useThemeUpdates, useVersion, type Entry } from "./theme-updates";
 
 // Always expose the original dashboard, independently of the active pack's
 // layout and the network. Day/Night is a separate preference on Blades.
@@ -26,18 +26,39 @@ function ThemePicker() {
     {installed().map(pack =>
       <button key={pack.name} type="button" role="radio" aria-checked={selected === pack}
         className="pref-option rounded-row"
-        onClick={() => { if (selected !== pack) setPreference("theme", packId(pack)); }}>
+        onClick={() => { if (selected !== pack) setPreference("theme", openingId(packId(pack))); }}>
         <ThemeThumbnail name={pack.name} />{pack.name}
       </button>)}
   </div>;
 }
 
+const patreon = "https://www.patreon.com/dmug";
+
+/** Themes this edition can only look at: what each is, and where to get them. */
+function PatronThemes({ entries }: { entries: Entry[] }) {
+  // Every language says the name, some with an ending of their own.
+  const [before, name, after] = t("themes.patreonOnly").split(/(Patreon\p{L}*)/u);
+  return <section className="theme-patrons" aria-labelledby="theme-patrons">
+    <p id="theme-patrons">{before}<a className="pane-link" href={patreon}>{name}</a>{after}</p>
+    {entries.map(entry => <div key={entry.name} className="theme-locked">
+      <ThemeThumbnail name={entry.name} />
+      <span>
+        <b><svg viewBox="0 0 12 14" role="img" aria-label={t("themes.locked")}>
+          <path d="M3 6V4a3 3 0 0 1 6 0v2h1.500v8h-9V6Zm1.700 0h2.600V4a1.300 1.300 0 0 0-2.600 0Z" />
+        </svg>{entry.name}</b>
+        <small>{describe(entry)}</small>
+      </span>
+    </div>)}
+  </section>;
+}
+
 export function ThemeBrowser() {
-  const { appVersion } = useNative();
+  useNative();
   const { theme } = usePreferences();
   const updates = useThemeUpdates();
   const panel = useMenuBackground(theme);
   const pack = packFor(theme);
+  const { Options } = moduleFor(theme);
   const ambience = useAmbience(theme, pack);
   const density = useStarDensity(theme);
   const { entries, previews, online, refresh } = useGallery();
@@ -56,35 +77,52 @@ export function ThemeBrowser() {
       else setStatus(t("themes.error"));
     } finally { setBusy(false); }
   }
-  function isUpdate(entry: Entry) {
-    const current = packFor("pack:" + entry.name);
-    return current && allowedPack(entry) && supportsAppVersion(entry.minAppVersion, appVersion) &&
-      newer(entry.release, current.release);
-  }
   function chooseFile() {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = ".macxenostheme";
     input.onchange = () => {
       const file = input.files?.[0];
-      if (file) void run(async () => setPreference("theme", await install(file)));
+      if (file) void run(async () => setPreference("theme", openingId(await install(file))));
     };
     input.click();
   }
+  function offer(entry: Entry) {
+    if (keptPack(entry.name)) return null;
+    const incompatible = !entry.versions.length;
+    return <PaneAction key={entry.name} disabled={busy || !online || incompatible}
+      onSelect={() => run(async () => {
+        const file = await download(entry.file, maxThemeBytes, Boolean(entry.experimental));
+        setPreference("theme", openingId(await install(file, entry)));
+      })}><ThemeThumbnail name={entry.name} /><span className="theme-offer">
+        <span>↓ {entry.name} v{entry.release}{incompatible && ` · ${t("themes.requiresApp", { version: entry.minAppVersion! })}`}</span>
+        <small>{describe(entry)}</small>
+      </span></PaneAction>;
+  }
+  const locked = entries.filter(entry => !allowedPack(entry));
+  const listed = pack && entries.find(entry => entry.name === pack.name && allowedPack(entry));
   return <ThemePreviews.Provider value={previews}>
     <ThemePicker />
     {!pack && <PreferenceOptions pref="theme" />}
     <div className="grid gap-1">
       {pack && <span>{pack.name} · v{pack.release}</span>}
-      {updates.filter(isUpdate).map(entry =>
+      {updates.map(entry =>
         <div key={entry.name} className="grid gap-0.5">
           <PaneAction disabled={busy || !online}
             onSelect={() => run(() => updateTheme(entry))}>
-            <ThemeThumbnail name={entry.name} />{t("themes.update")} · {entry.name} v{packFor("pack:" + entry.name)?.release} → v{entry.release}
+            <ThemeThumbnail name={entry.name} />{t("themes.update")} · {entry.name} v{keptPack(entry.name)?.release} → v{entry.release}
           </PaneAction>
           {entry.notes && <small className="break-words opacity-80">{entry.notes}</small>}
         </div>)}
-      {pack?.layout === "tiles" &&
+      {listed && listed.versions.length > 1 &&
+        <div className="flex flex-wrap items-center gap-2 my-1" role="radiogroup" aria-label={t("themes.version")}>
+          <span>{t("themes.version")}</span>
+          {listed.versions.map(version =>
+            <button key={version.release} type="button" className="pref-option rounded-row px-3 py-1" role="radio"
+              aria-checked={version.release === pack.release} disabled={busy || !online}
+              onClick={() => void run(() => useVersion(listed, version))}>{version.release}</button>)}
+        </div>}
+      {pack?.layout === "tiles" && !pack.chrome &&
         <button className="pref-option rounded-row justify-self-start px-3 py-1" type="button"
           role="switch" aria-checked={panel.enabled} onClick={panel.toggle}>
           {t("themes.panel")} · {t(panel.enabled ? "common.on" : "common.off")}
@@ -105,7 +143,7 @@ export function ThemeBrowser() {
             </button>)}
         </div>}
       {ambience.track?.credit && <small className="break-words opacity-80">{ambience.track.credit}</small>}
-      {(pack?.layers.some(l => l.meteor) || pack?.day?.some(l => l.meteor)) &&
+      {[...pack?.layers ?? [], ...pack?.day ?? []].some(l => l.meteor) &&
         <div className="flex flex-wrap items-center gap-2 my-1" role="radiogroup" aria-label={t("themes.stars")}>
           <span>{t("themes.stars")}</span>
           {(["off","low","normal","high"] as const).map((value, index) =>
@@ -114,20 +152,10 @@ export function ThemeBrowser() {
               {[t("common.off"), "½×", "1×", "2×"][index]}
             </button>)}
         </div>}
+      {Options && <Options theme={theme} />}
       {!entries.length && !online && !packFor("pack:" + demo) && <PaneAction disabled onSelect={() => {}}>↓ {demo}</PaneAction>}
-      {entries.map(entry => {
-        if (packFor("pack:" + entry.name)) return null;
-        const locked = !allowedPack(entry);
-        const incompatible = !supportsAppVersion(entry.minAppVersion, appVersion);
-        const tag = incompatible
-          ? ` · ${t("themes.requiresApp", { version: entry.minAppVersion! })}`
-          : locked ? ` · ${t("themes.patreonBadge")}` : "";
-        return <PaneAction key={entry.name} disabled={busy || !online || locked || incompatible}
-          onSelect={() => run(async () => {
-            const file = await download(entry.file, maxBytes, Boolean(entry.experimental));
-            setPreference("theme", await install(file, entry));
-          })}><ThemeThumbnail name={entry.name} />↓ {entry.name}{tag}</PaneAction>;
-      })}
+      {entries.filter(allowedPack).map(offer)}
+      {locked.length > 0 && <PatronThemes entries={locked} />}
       <PaneAction disabled={busy} onSelect={refresh}>{t("themes.browse")}</PaneAction>
       <PaneAction quiet disabled={busy} onSelect={chooseFile}>{t("themes.import")}</PaneAction>
       {removable(theme) && <PaneAction quiet disabled={busy} onSelect={() => run(async () => {
@@ -135,7 +163,7 @@ export function ThemeBrowser() {
         reconcileOffers();
         setPreference("theme", "system");
       })}>{t("themes.remove")}</PaneAction>}
-      {!experimentalEnabled && <a className="pane-link" href="https://www.patreon.com/dmug">{t("themes.support")}</a>}
+      {!locked.length && !experimentalEnabled && <a className="pane-link" href={patreon}>{t("themes.support")}</a>}
       <span role="status">{busy ? t("themes.loading") : status || (online && !entries.length ? t("themes.empty") : "")}</span>
     </div>
   </ThemePreviews.Provider>;

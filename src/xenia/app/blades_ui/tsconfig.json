@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["DOM", "DOM.Iterable", "ES2023"],
+    "lib": [
+      "DOM",
+      "DOM.Iterable",
+      "ES2023"
+    ],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
@@ -9,7 +13,18 @@
     "noEmit": true,
     "skipLibCheck": true,
     "isolatedModules": true,
-    "types": ["vite/client"]
+    "types": [
+      "vite/client",
+      "@webgpu/types"
+    ],
+    "paths": {
+      "macxenos": [
+        "./src/theme-api.ts"
+      ]
+    }
   },
-  "include": ["src"]
+  "include": [
+    "src",
+    "themes"
+  ]
 }

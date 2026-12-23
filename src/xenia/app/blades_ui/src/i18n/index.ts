@@ -99,6 +99,19 @@ export function t(key: MessageKey, params?: MessageParams): string {
   return format(message, params, intlLocale());
 }
 
+/** A theme's own words, by language, as its pack brings them. */
+export type ThemeStrings = Record<string, Record<string, string>>;
+let themeStrings: ThemeStrings = {};
+/** Called when the theme changes (preferences.ts). */
+export function setThemeStrings(strings: ThemeStrings = {}) { themeStrings = strings; }
+
+/** t() for a theme: its own words first, then the dashboard's. */
+export function themeText(key: string, params?: MessageParams): string {
+  const own = themeStrings[active]?.[key] ?? themeStrings.en?.[key];
+  if (own === undefined) return key in en ? t(key as MessageKey, params) : key;
+  return format(active === PSEUDO ? pseudo(themeStrings.en[key]) : own, params, intlLocale());
+}
+
 export function formatNumber(value: number, options?: Intl.NumberFormatOptions): string {
   return new Intl.NumberFormat(intlLocale(), options).format(value);
 }

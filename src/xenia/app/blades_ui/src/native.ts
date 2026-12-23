@@ -61,6 +61,10 @@ export type RecentTitle = {
   lastPlayed: number;
   /** The game's own icon (/title-icons/ID.png), or "" if not seen yet. */
   icon: string;
+  /** The game's pictures in the theme cache (/theme-cache/…), for the games
+      Home shows: from its disc a tile (420x320) and a background (1920x1080),
+      or downloaded a background and the box front (219x300). */
+  art?: { tile?: string; back?: string; box?: string };
   /** The first signed-in player's progress in it, when they have played it. */
   achievements?: { unlocked: number; total: number; score: number; maxScore: number };
   /** Which disc of a multi-disc game this is; 0 (or absent) for one disc. */
@@ -292,6 +296,9 @@ export type NativeState = {
   /** The Mac's preferred languages, most preferred first (BCP 47); empty
       off macOS. The dashboard's "Same as my Mac" picks from these. */
   systemLanguages: string[];
+  /** This Mac: its chip ("Apple M4 Max"; empty when not known) and whether Low
+      Power Mode is on. Animated themes are held to what it can carry. */
+  mac: { chip: string; lowPower: boolean };
   /** The version, "1.0" (or "1.0+3" for a development build), for the
       Dashboard blade. */
   appVersion: string;
@@ -316,7 +323,7 @@ export type NativeMessage =
   | { op: "rebindCancel" }
   | { op: "rebindReset" }
   | { op: "action"; id: string; value?: number }
-  | { op: "sound"; file: string; gain: number; rate?: number }
+  | { op: "sound"; file: string; gain: number; rate?: number; system?: boolean }
   | { op: "dashSounds"; action: "download" | "decline" }
   | { op: "speakerTest"; action: "start" | "stop" }
   | { op: "updateOffer"; schedule: "launch" | "weekly" | "monthly" | "never" }
@@ -324,6 +331,7 @@ export type NativeMessage =
   | { op: "gamerPicturesDownload" }
   | { op: "gamerPicturesReveal" }
   | { op: "gamerPicturesDelete" }
+  | { op: "gameArtClear" }
   | { op: "profilePicture"; xuid: string; picture: string }
   | { op: "gameFolderAdd" }
   | { op: "pickFolder"; name: CvarName; title: string }
@@ -490,6 +498,7 @@ function emptyState(): NativeState {
     dashSounds: { status: "unavailable", error: "", asked: true },
     gamerPictures: { status: "unavailable", error: "", pictures: 0, titles: 0, bytes: 0, received: 0, total: 0 },
     systemLanguages: [],
+    mac: { chip: "", lowPower: false },
     appVersion: "",
     appBuild: "",
     updater: { available: false, asked: true },
