@@ -1,0 +1,11 @@
+# macXenos built-in per-title config: Tony Hawk's Pro Skater HD (5841124A).
+# The title's vertex shaders export to memory with a render target bound
+# (MetalMemexportUnrouted class=rasterizing-vertex, 16+ reports from the
+# title screen on, 4 to 16 KB each). With that export class off (the Metal
+# default), the skater's skin and clothes draw black in Skater Select, and the
+# Warehouse is dark with a yellow cast, blocky floors and scrambled HUD and
+# loading text. Routed, all of these render correctly at the same 30 fps, with
+# 0 unrouted reports and 0 GPU faults.
+# (M6 Mac mini, release/1.4.1-experimental, 1x A/B off vs on, 2026-12-23)
+[GPU]
+metal_memexport_raster = true
