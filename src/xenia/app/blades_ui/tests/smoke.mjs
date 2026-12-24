@@ -487,6 +487,62 @@ const tests = {
     expect(await pick(latest), "newest version back");
     await page.eval("navigator.storage.getDirectory().then(d=>d.removeEntry('themes',{recursive:true}))");
   },
+  async "Choosing an installed theme brings it up to date first"(page, base) {
+    await downloadDemo(page, base);
+    await page.eval("localStorage.setItem('macxenos-theme','system')");
+    await page.open(base, "#system/theme");
+    await page.key("Enter");
+    const latest = await page.eval("fetch('/theme-packs/comet-cat.macxenostheme').then(r=>r.json()).then(pack=>pack.release)");
+    // The installed copy is made older; the server is slow, then broken, then well.
+    await page.eval(`(async () => {
+      const text = await (await fetch("/theme-packs/comet-cat.macxenostheme")).text(), pack = JSON.parse(text);
+      const older = { ...pack, release: "1.0.99", theme: JSON.stringify({ ...JSON.parse(pack.theme), release: "1.0.99" }) };
+      const now = { file: "comet-cat-new.macxenostheme", release: pack.release, minAppVersion: "1.4.1" }, old = { file: "comet-cat-old.macxenostheme", release: "1.0.99", minAppVersion: "1.4.1" };
+      window.fetched = [];
+      window.server = "broken";
+      window.fetch = async url => {
+        const file = url.split("/").pop();
+        fetched.push(file);
+        if (file === "index.json") return Response.json({ version: 1, themes: [{ name: "Comet Cat", ...now, versions: [old] }] });
+        if (file === old.file) return new Response(JSON.stringify(older));
+        if (window.server === "broken") return new Response("", { status: 500 });
+        await new Promise(r => setTimeout(r, 1500));
+        return new Response(text);
+      };
+      const { catalog, useVersion } = await import("/src/ui/theme-updates.ts");
+      const [entry] = await catalog();
+      await useVersion(entry, entry.versions[1]);
+    })()`);
+    const release = () => page.eval("import('/src/ui/theme-pack.ts').then(m => m.keptPack('Comet Cat').release)");
+    const picker = "[...document.querySelectorAll('#system .theme-picker button')]";
+    const pick = at => page.eval(picker + "[" + at + "].click()");
+    const settle = async test => { for (let i = 0; i < 40 && !await page.eval(test); i++) await new Promise(r => setTimeout(r, 100)); return page.eval(test); };
+    expect(await release() === "1.0.99", "older release in place");
+    // Someone who went back on purpose is left there.
+    await page.eval("fetched.length = 0");
+    await pick(1);
+    expect(await settle("!!document.querySelector('.theme-scene')") && await release() === "1.0.99" && await page.eval("!fetched.some(f => f.endsWith('new.macxenostheme'))"), "a chosen older release stays");
+    // Otherwise the newest is fetched; if that fails, the theme still opens.
+    const back = async () => {
+      await pick(0);
+      await settle("!document.querySelector('.theme-scene')");
+      await page.eval("localStorage.removeItem('macxenos-theme-pins'); import('/src/ui/theme-updates.ts').then(m => m.catalog())");
+    };
+    await back();
+    await pick(1);
+    expect(await settle("!!document.querySelector('.theme-scene')") && await release() === "1.0.99" && await page.eval("fetched.some(f => f.endsWith('new.macxenostheme'))"), "opens even when the download fails");
+    await back();
+    await page.eval("window.server = 'well'");
+    await pick(1);
+    expect(await settle(picker + "[1].ariaBusy === 'true' && !document.querySelector('.theme-scene') && !document.querySelector('#theme-update[open]')"), "loads first, without asking");
+    // Another choice meanwhile is the one that counts.
+    await pick(0);
+    for (let i = 0; i < 40 && await release() !== latest; i++) await new Promise(r => setTimeout(r, 100));
+    expect(await release() === latest && await page.eval("!document.querySelector('.theme-scene')"), "updated, but Blades was chosen last");
+    await pick(1);
+    expect(await settle("!!document.querySelector('.theme-scene')") && await page.eval("!document.querySelector('.theme-update-count')"), "opens at once when up to date");
+    await page.eval("navigator.storage.getDirectory().then(d=>d.removeEntry('themes',{recursive:true}))");
+  },
   async "A theme that fails gives way to Blades"(page, base) {
     await downloadDemo(page, base);
     for (const code of ["throw Error('at start')", "return { Scene() { throw Error('drawing'); } }"]) {

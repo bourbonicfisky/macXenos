@@ -1,33 +1,52 @@
 import { useAmbience, useMenuBackground, useStarDensity } from "./theme-options";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { t } from "../i18n";
 import { useNative } from "../native";
 import { PaneAction } from "../content/parts";
 import {
   allowedPack, demo, experimentalEnabled, install, installed, keptPack, maxThemeBytes,
-  moduleFor, openingId, packFor, packId, removable, removePack
+  moduleFor, openingId, packFor, removable, removePack
 } from "./theme-pack";
 import { setPreference, usePreferences } from "./preferences";
 import { ThemePreviews, ThemeThumbnail, useGallery } from "./theme-previews";
 import { PreferenceOptions } from "./preference-controls";
-import { describe, download, updateTheme, reconcileOffers, useThemeUpdates, useVersion, type Entry } from "./theme-updates";
+import { describe, download, freshen, updateTheme, reconcileOffers, useThemeUpdates, useVersion, type Entry } from "./theme-updates";
 
 // Always expose the original dashboard, independently of the active pack's
 // layout and the network. Day/Night is a separate preference on Blades.
 function ThemePicker() {
   const { theme } = usePreferences();
   const selected = packFor(theme);
+  // The last choice wins, however long an earlier one's download takes.
+  const wanted = useRef("");
+  const [fetching, setFetching] = useState("");
+  function choose(name: string) {
+    wanted.current = name;
+    setFetching("");
+    if (!name) { if (selected) setPreference("theme", "system"); return; }
+    if (name === selected?.name) return;
+    const change = () => {
+      if (wanted.current !== name) return;
+      setFetching("");
+      setPreference("theme", openingId(`pack:${name}`));
+    };
+    // A newer release is put in first, without asking.
+    const update = freshen(name);
+    if (!update) return change();
+    setFetching(name);
+    void update.then(change);
+  }
   return <div className="theme-picker" role="radiogroup" aria-label={t("pref.theme")}>
     <button type="button" role="radio" aria-checked={!selected} className="pref-option rounded-row"
-      onClick={() => { if (selected) setPreference("theme", "system"); }}>
+      onClick={() => choose("")}>
       <img className="theme-thumbnail" src="/blades-preview.jpg" alt="" />
       {t("mobileMenu.blades")}
     </button>
     {installed().map(pack =>
       <button key={pack.name} type="button" role="radio" aria-checked={selected === pack}
         className="pref-option rounded-row"
-        onClick={() => { if (selected !== pack) setPreference("theme", openingId(packId(pack))); }}>
-        <ThemeThumbnail name={pack.name} />{pack.name}
+        aria-busy={fetching === pack.name || undefined} onClick={() => choose(pack.name)}>
+        <ThemeThumbnail name={pack.name} />{fetching === pack.name ? t("themes.loading") : pack.name}
       </button>)}
   </div>;
 }

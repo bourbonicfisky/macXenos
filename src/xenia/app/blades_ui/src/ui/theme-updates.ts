@@ -213,6 +213,20 @@ export async function updateTheme(entry: Entry) {
   reconcileOffers();
 }
 
+/** Brings an installed theme up to date as it is chosen; nothing when there is
+    no newer release to fetch. Someone who went back to an older one keeps it, and
+    offline, or on any failure, so does everyone. */
+export function freshen(name: string): Promise<void> | undefined {
+  const offered = () => offers.find(offer => offer.name === name);
+  if (!navigator.onLine || !(pending || offered())) return;
+  return (async () => {
+    // The list is still on its way: wait for it, though not for long.
+    if (pending) await Promise.race([catalog(), new Promise(done => setTimeout(done, 4000))]);
+    const entry = offered();
+    if (entry) await updateTheme(entry);
+  })().catch(() => { /* It stays on offer. */ });
+}
+
 /** Puts another release in place of the installed one, older or newer. */
 export async function useVersion(entry: Entry, version: Version) {
   const current = keptPack(entry.name);
