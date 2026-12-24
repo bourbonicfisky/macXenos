@@ -1,4 +1,4 @@
-import { SHOWN_EVENT, pacer, useStarDensity } from "macxenos";
+import { sceneClock, SHOWN_EVENT, useStarDensity } from "macxenos";
 import { useEffect, useRef } from "react";
 import { aurora } from "./aurora";
 import { gorge } from "./gorge";
@@ -28,29 +28,15 @@ export function CometCatScene({ theme, day }: { theme: string; day: boolean }) {
     const shimmer = curtains.current && aurora(curtains.current);
     const stars = [...scene.current!.querySelectorAll<HTMLCanvasElement>(".stars")]
       .map(canvas => twinkle(canvas, canvas.previousElementSibling as HTMLImageElement));
-    let shown = true;
-    const react = () => {
-      if (shown && !document.hidden && root.dataset.background === "shifting") cat?.listen();
-    };
+    const clock = sceneClock((seconds, level) => {
+      cat?.draw(seconds);
+      shimmer?.draw(seconds);
+      weather?.draw(seconds);
+      terrain?.draw(seconds, level);
+      for (const field of stars) field.draw(seconds);
+    });
+    const react = () => { if (clock.moving()) cat?.listen(); };
     window.addEventListener("tile-change", react);
-    let frame = 0, elapsed = 0;
-    const pace = pacer();
-    function animate(now: number) {
-      const passed = pace.due(now);
-      if (passed) {
-        elapsed += passed * (root.dataset.motion === "slow" ? .0006 : .001);
-        cat?.draw(elapsed);
-        shimmer?.draw(elapsed);
-        terrain?.draw(elapsed);
-        weather?.draw(elapsed);
-        for (const field of stars) field?.draw(elapsed);
-      }
-      frame = requestAnimationFrame(animate);
-    }
-    cat?.draw(0);
-    shimmer?.draw(0);
-    weather?.draw(0);
-    terrain?.draw(0);
     const animations: Animation[] = [];
     layers.forEach(({ frames, seconds, meteor }, i) => {
       const element = scene.current!.children[i] as HTMLElement;
@@ -67,13 +53,9 @@ export function CometCatScene({ theme, day }: { theme: string; day: boolean }) {
         }));
       });
     });
+    // After the clock's own listeners, so that it already knows.
     const sync = () => {
-      const moving = shown && !document.hidden && root.dataset.background === "shifting";
-      cancelAnimationFrame(frame);
-      if (moving && (cat || shimmer || weather || terrain || stars.length)) {
-        pace.restart(performance.now());
-        frame = requestAnimationFrame(animate);
-      }
+      const moving = clock.moving();
       for (const animation of animations) {
         animation.playbackRate = root.dataset.motion === "slow" ? 0.6 : 1;
         const target = (animation.effect as KeyframeEffect | null)?.target as HTMLElement | null;
@@ -82,27 +64,25 @@ export function CometCatScene({ theme, day }: { theme: string; day: boolean }) {
       }
     };
     syncRef.current = sync;
-    const hide = () => { shown = false; sync(); };
-    const show = () => { shown = true; sync(); };
     const observer = new MutationObserver(sync);
     observer.observe(root, { attributes: true, attributeFilter: ["data-background", "data-motion"] });
     document.addEventListener("visibilitychange", sync);
-    window.addEventListener("xenia-hidden", hide);
-    window.addEventListener(SHOWN_EVENT, show);
+    window.addEventListener("xenia-hidden", sync);
+    window.addEventListener(SHOWN_EVENT, sync);
     sync();
     return () => {
       syncRef.current = () => {};
-      cancelAnimationFrame(frame);
+      clock.dispose();
       window.removeEventListener("tile-change", react);
       terrain?.dispose();
       weather?.dispose();
       shimmer?.dispose();
-      for (const field of stars) field?.dispose();
+      for (const field of stars) field.dispose();
       cat?.dispose();
       observer.disconnect();
       document.removeEventListener("visibilitychange", sync);
-      window.removeEventListener("xenia-hidden", hide);
-      window.removeEventListener(SHOWN_EVENT, show);
+      window.removeEventListener("xenia-hidden", sync);
+      window.removeEventListener(SHOWN_EVENT, sync);
       animations.forEach(a => a.cancel());
     };
   }, [layers, day, curtainIndex, cloudIndex, valleyIndex, moonlit]);
@@ -119,7 +99,7 @@ export function CometCatScene({ theme, day }: { theme: string; day: boolean }) {
         {meteor && <img src={image} alt="" hidden={density !== "high"}
           style={{transformOrigin:"inherit", left: "-36%", top:"85%"}} />}
         {i === cloudIndex && <canvas className="cloud-bank" width={1024} height={384} ref={clouds} />}
-        {i === valleyIndex && <canvas className={moonlit ? "moonlit-oak" : "gorge"} width={moonlit ? 2400 : 1600} height={moonlit ? 1350 : 900} ref={valley} />}
+        {i === valleyIndex && <canvas className={moonlit ? "moonlit-oak" : "gorge"} width={1600} height={900} ref={valley} />}
         {i === curtainIndex &&
           <canvas className="aurora" width={1280} height={520} ref={curtains} />}
         {wing && <img src={image} alt="" />}

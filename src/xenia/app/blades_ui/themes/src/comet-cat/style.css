@@ -47,3 +47,60 @@
   &[data-intro="reveal"] .theme-scene [data-depth] { transition: scale 1.6s cubic-bezier(.23,.62,.26,1); }
   &[data-intro="skip"] .theme-scene [data-depth] { transition-duration: .16s; }
 }
+
+/* The castle's inset frame and faint decoration, confined to open menus. */
+:root[data-layout="tiles"] {
+  .deck[data-panel] .blade[data-state="open"] .blade-inner,
+  .deck[data-panel] ~ .subblade-layer .subblade-inner {
+    background: linear-gradient(115deg, #04142bba, #0a233c9e 60%, #0b374569);
+    border: 1px solid #9cdadf70;
+    border-radius: 5px;
+    box-shadow: inset 0 0 0 4px #04142b66, inset 0 0 0 5px #9ff0cc30, 0 1.2dvh 4dvh #0006;
+  }
+  .deck[data-panel="true"] .blade[data-state="open"] .blade-inner,
+  .deck[data-panel="true"] ~ .subblade-layer .subblade-inner {
+    background: linear-gradient(115deg, #04142bf2, #0a233ce0 60%, #0b3745d9);
+  }
+  .deck[data-panel] .blade[data-state="open"] .blade-inner::before,
+  .deck[data-panel] ~ .subblade-layer .subblade-inner::before {
+    content: "";
+    position: absolute;
+    inset: 6px;
+    pointer-events: none;
+    background: radial-gradient(circle at 20% 32%, #fff 0 1px, transparent 1.5px) 0 0 / 83px 91px,
+    radial-gradient(circle at 67% 52%, #aaf6ff 0 1.2px, transparent 1.8px) 0 0 / 117px 69px,
+    radial-gradient(circle at 36% 80%, #fff 0 .75px, transparent 1px) 0 0 / 43px 57px;
+    opacity: .28;
+    mask-image: linear-gradient(155deg, transparent 38%, #000);
+  }
+  /* A long stroke carries the selected row into the scene. */
+  .deck[data-panel] .blade[data-state="open"] .menu-row[data-focused="true"] {
+    position: relative;
+    isolation: isolate;
+    background: none;
+    border-color: transparent;
+    box-shadow: none;
+    filter: none;
+    text-shadow: 0 1px 4px #031323;
+  }
+  .deck[data-panel] .blade[data-state="open"] .menu-row[data-focused="true"]::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 2% -1% 2% 0;
+    width: auto;
+    border-radius: 4px;
+    background: linear-gradient(100deg, #15506e, #106777ce 45%, #3978ae88 84%, transparent);
+    box-shadow: inset 3px 0 #b6f3ff;
+  }
+  .blade-head { border-bottom: 1px solid #9cdadf44; }
+  .menu-item::after { background: linear-gradient(90deg, #9cdadf40, #9ff0cc12); }
+}
+
+/* Keep the category strip transparent even with Menu background on. */
+:root[data-layout="tiles"] .tile-nav[data-panel="true"] button {
+  background: transparent;
+}
+:root[data-layout="tiles"] .tile-nav[data-panel="true"] button[aria-current] {
+  outline: none;
+}

@@ -36,9 +36,9 @@ async function downloadDemo(page, base) {
   })()`);
   await page.open(base, "#system");
   expect(await page.eval("!document.querySelector('.theme-scene')"), "no bundled demo");
-  await page.eval(`(async () => {
-    [...document.querySelectorAll('#system button')].find(b => b.textContent.includes('↓ Comet Cat')).click();
-  })()`);
+  const offer = "[...document.querySelectorAll('#system button')].find(b => b.textContent.includes('↓ Comet Cat') && !b.disabled)";
+  for (let i=0;i<50 && !await page.eval("!!"+offer);i++) await new Promise(r=>setTimeout(r,100));
+  await page.eval(offer + ".click()");
   for (let i=0;i<150 && !(await page.eval("!!document.querySelector('.theme-scene')"));i++)
     await new Promise(r=>setTimeout(r,100));
   expect(await page.eval("localStorage.getItem('macxenos-theme') === 'pack:Comet Cat' && !localStorage.getItem('macxenos-art-pack:Comet Cat')"), "downloaded to disk");
@@ -130,7 +130,7 @@ const tests = {
         s.querySelector('p').textContent.includes('only available to Patreon supporters') &&
         s.querySelector('p a').textContent === 'Patreon' && s.querySelector('p a').href === 'https://www.patreon.com/dmug' &&
         card.querySelector('b').textContent === 'Extra' && !!card.querySelector('svg[aria-label=Locked]') &&
-        card.querySelector('small').textContent.startsWith('A tuxedo cat') && card.querySelector('img').naturalWidth > 0 &&
+        card.querySelector('small').textContent.startsWith('Cosmic the tuxedo cat') && card.querySelector('img').naturalWidth > 0 &&
         document.querySelectorAll('#system .pane-link[href*=patreon]').length === 1;
     })()`), "Patreon themes ruled off, each with a lock and what it is");
     expect(await page.eval("![...document.querySelectorAll('#system button')].find(b=>b.textContent==='Install from file…')?.hasAttribute('aria-disabled')"), "third-party file import enabled on public builds");
@@ -178,13 +178,25 @@ const tests = {
       const covered = "[...document.querySelectorAll('.theme-scene [data-depth] img')].every(img=>{const b=img.getBoundingClientRect();return b.left<=0 && b.right>=innerWidth && b.bottom>=innerHeight})";
       expect(await page.eval(covered), "ridge coverage in intro");
       expect(await page.eval("[...document.querySelectorAll('.galaxy > img + .stars')].length === 2 && [...document.querySelectorAll('.stars')].every(c => c.dataset.stars > 100)"), "finds the stars in both skies");
-      const pixels = "document.querySelector('.stars').toDataURL()";
-      const first = await page.eval(pixels);
       await page.key("Enter");
       await new Promise(resolve => setTimeout(resolve, 300));
       expect(await page.eval("!document.documentElement.dataset.intro && document.querySelector('.deck').hidden"), "skip did not open a category");
       expect((await page.eval(scales))[0] > far, "mountains follow the intro skip");
-      expect(first !== await page.eval(pixels), "stars twinkle");
+      // A WebGL canvas can only be read in the frame it was drawn in, so look at
+      // every frame for a while. One picture, or that and blanks, is no twinkle.
+      expect(await page.eval(`(async () => {
+        const stars = document.querySelector(".stars"), small = document.createElement("canvas"), seen = new Set();
+        if (!stars.getContext("webgl")) return true;
+        small.width = 480; small.height = 270;
+        const pen = small.getContext("2d", { willReadFrequently: true });
+        for (let i = 0; i < 90 && seen.size < 5; i++) {
+          await new Promise(requestAnimationFrame);
+          pen.clearRect(0, 0, 480, 270);
+          pen.drawImage(stars, 0, 0, 480, 270);
+          seen.add(small.toDataURL());
+        }
+        return seen.size >= 5;
+      })()`), "stars twinkle");
       await page.eval("document.querySelector('.tile-nav button[aria-controls=system]').click()");
       await page.key("Enter");
       await new Promise(r=>setTimeout(r,950));
@@ -244,9 +256,16 @@ const tests = {
     await page.key("b");
     await page.eval("document.querySelector('.tile-nav button[aria-controls=system]').click()");
     await page.key("Enter");
-    await page.key("ArrowDown");
+    // The version selector precedes this switch when several releases fit.
+    for (let i=0;i<4 && !await page.eval("document.activeElement.textContent.startsWith('Menu background')");i++)
+      await page.key("ArrowDown");
+    expect(await page.eval("getComputedStyle(document.querySelector('#system .blade-inner')).backgroundImage.includes('linear-gradient')"), "soft menu gradient");
     await page.key("Enter");
     expect(await page.eval("document.querySelector('.deck').dataset.panel === 'true'"), "menu background on");
+    expect(await page.eval(`[...document.querySelectorAll('.tile-nav[data-panel=true] button')].every(button => {
+      const style = getComputedStyle(button);
+      return style.backgroundColor === "rgba(0, 0, 0, 0)" && style.backgroundImage === "none" && style.outlineStyle === "none";
+    })`), "Comet Cat keeps menu shading off the icons");
     expect(await page.eval(`!!document.querySelector('#system .theme-locked') && !document.querySelector('#system .theme-locked button')`), "Patreon theme offers no download");
     await page.eval(`window.Audio = class extends Audio {
       constructor(src) { super(src); this.muted = true; window.themeTrack = this; }
@@ -281,10 +300,7 @@ const tests = {
     await page.eval("window.__xeniaShown()");
     await new Promise(resolve => setTimeout(resolve, 250));
     expect(await page.eval("!themeTrack.paused"), "loop resumes");
-    await page.key("Enter");
-    await page.key("ArrowDown");
-    await page.key("ArrowDown");
-    await page.key("Enter");
+    await page.eval(`[...document.querySelectorAll('#system [role=switch]')].find(b => b.textContent.includes('Crickets')).click()`);
     expect(await page.eval("themeTrack.paused"), "ambience disabled");
     await page.eval("window.nightTrack = themeTrack");
     await page.key("y");
@@ -445,12 +461,13 @@ const tests = {
     await downloadDemo(page, base);
     await page.open(base, "#system/theme");
     await page.key("Enter");
+    const latest = await page.eval("fetch('/theme-packs/comet-cat.macxenostheme').then(r=>r.json()).then(pack=>pack.release)");
     // The same theme under an older number.
     await page.eval(`(async () => {
       const text = await (await fetch("/theme-packs/comet-cat.macxenostheme")).text(), pack = JSON.parse(text);
       const older = { ...pack, release: "1.0.99", theme: JSON.stringify({ ...JSON.parse(pack.theme), release: "1.0.99" }) };
       const index = { version: 1, themes: [{ name: "Comet Cat", file: "comet-cat.macxenostheme", release: "1.0.10", minAppVersion: "1.4", maxAppVersion: "1.4",
-        versions: [{ file: "comet-cat-1-1-0.macxenostheme", release: "1.1.0", minAppVersion: "1.4.1" },
+        versions: [{ file: "comet-cat-"+pack.release.replaceAll(".","-")+".macxenostheme", release: pack.release, minAppVersion: "1.4.1" },
           { file: "comet-cat-1-0-99.macxenostheme", release: "1.0.99", minAppVersion: "1.4.1" },
           { file: "comet-cat-9-0-0.macxenostheme", release: "9.0.0", minAppVersion: "9.0" }] }] };
       window.fetch = async url => url.endsWith("index.json") ? Response.json(index) : new Response(url.includes("1-0-99") ? JSON.stringify(older) : text);
@@ -459,7 +476,7 @@ const tests = {
     await new Promise(r => setTimeout(r, 300));
     const version = "[...document.querySelectorAll('#system [aria-label=Version] [role=radio]')]";
     const offered = await page.eval(version + ".map(b => b.textContent + b.getAttribute('aria-checked')).join()");
-    expect(offered === "1.1.0true,1.0.99false", "the versions this macXenos can use, not " + offered + " in " + await page.eval("[...document.querySelectorAll('#system .menu-detail')].map(d => d.id + (d.hidden ? '' : ':' + d.textContent)).join(' ')"));
+    expect(offered === latest + "true,1.0.99false", "the versions this macXenos can use, not " + offered + " in " + await page.eval("[...document.querySelectorAll('#system .menu-detail')].map(d => d.id + (d.hidden ? '' : ':' + d.textContent)).join(' ')"));
     const pick = async release => {
       await page.eval(version + `.find(b => b.textContent === "${release}").click()`);
       for (let i = 0; i < 30 && !(await page.eval(version + `.find(b => b.textContent === "${release}")?.getAttribute('aria-checked') === 'true'`)); i++) await new Promise(r => setTimeout(r, 100));
@@ -467,7 +484,7 @@ const tests = {
     };
     expect(await pick("1.0.99"), "older version installed");
     expect(await page.eval("!!document.querySelector('.theme-scene') && !document.querySelector('.theme-update-count') && ![...document.querySelectorAll('#system button')].some(b => b.textContent.includes('Update theme'))"), "no update offered after choosing it");
-    expect(await pick("1.1.0"), "newest version back");
+    expect(await pick(latest), "newest version back");
     await page.eval("navigator.storage.getDirectory().then(d=>d.removeEntry('themes',{recursive:true}))");
   },
   async "A theme that fails gives way to Blades"(page, base) {

@@ -1,8 +1,8 @@
 {
   "name": "Comet Cat",
-  "release": "1.1.0",
+  "release": "1.1.4",
   "minAppVersion": "1.4.1",
-  "notes": "Stars twinkle, the aurora dances and the cat has real eyes. The whole theme now comes in one download.",
+  "notes": "The stars always twinkle, and the night sky uses far less of the processor.",
   "vignette": {
     "day": 0.46,
     "night": 0.07

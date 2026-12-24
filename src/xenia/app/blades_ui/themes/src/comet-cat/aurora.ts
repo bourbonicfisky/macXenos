@@ -1,3 +1,5 @@
+import { SCREEN, surface } from "./webgl";
+
 // Curtains of light: each hangs from a slowly folding lower edge, in fine rays
 // that brighten and fade as ripples of light run along it.
 const vertex = `attribute vec2 position; varying vec2 at;
@@ -40,38 +42,16 @@ void main() {
 
 export function aurora(canvas: HTMLCanvasElement) {
   // Without WebGL the layer keeps its own still picture.
-  const gl = canvas.getContext("webgl", { alpha: true, antialias: false, depth: false });
-  if (!gl) return;
-  const program = gl.createProgram()!;
-  for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]] as const) {
-    const shader = gl.createShader(type)!;
-    gl.shaderSource(shader, source);
-    gl.compileShader(shader);
-    gl.attachShader(program, shader);
-    gl.deleteShader(shader);
-  }
-  gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    if (!gl.isContextLost()) console.warn("aurora", gl.getProgramInfoLog(program));
-    return;
-  }
-  gl.useProgram(program);
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-  const position = gl.getAttribLocation(program, "position"), time = gl.getUniformLocation(program, "time");
-  gl.enableVertexAttribArray(position);
-  gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+  const pass = surface(canvas, "aurora", vertex, fragment, { antialias: false, depth: false });
+  if (!pass) return;
+  const { gl } = pass, time = pass.at("time");
+  pass.vertices(SCREEN, [["position", 2]]);
   return {
     draw(seconds: number) {
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.uniform1f(time, seconds + 12);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     },
-    dispose() {
-      // React's development double-mount hands the same context straight back.
-      setTimeout(() => {
-        if (!canvas.isConnected) gl.getExtension("WEBGL_lose_context")?.loseContext();
-      });
-    }
+    dispose: pass.dispose
   };
 }
