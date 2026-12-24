@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -133,6 +134,51 @@ TEST_CASE("a game without readable pictures keeps none", "[app][game_art]") {
   REQUIRE(read(scratch.Write("Broken.iso", "x")) == GameArt::Result::kFailed);
   REQUIRE(read(scratch.Write("Broken.zar", "x")) == GameArt::Result::kFailed);
   REQUIRE(read(xex, 0) == GameArt::Result::kFailed);
+  REQUIRE(cache.Names(ThemeCache::kDiscArt).empty());
+}
+
+// A disc image with one file, nxeart, whose list and data lie where told. A
+// real one is gigabytes; sector 32 and the root folder are all that is read.
+fs::path WriteDisc(const Scratch& scratch, const char* name, size_t size,
+                   uint32_t root_sector, uint32_t art_sector) {
+  constexpr size_t kSector = 2048;
+  std::string image(size, '\0');
+  auto put = [&](size_t at, uint32_t value) {
+    if (at + 4 <= image.size()) std::memcpy(&image[at], &value, 4);
+  };
+  std::memcpy(&image[32 * kSector], "MICROSOFT*XBOX*MEDIA", 20);
+  put(32 * kSector + 20, root_sector);
+  put(32 * kSector + 24, kSector);
+  const size_t entry = root_sector * kSector;
+  put(entry + 4, art_sector);
+  put(entry + 8, 0x10000);
+  if (entry + 20 <= image.size()) {
+    image[entry + 13] = 6;
+    std::memcpy(&image[entry + 14], "nxeart", 6);
+  }
+  return scratch.Write(name, image);
+}
+
+TEST_CASE("a cut-off disc image is left alone", "[app][game_art]") {
+  Scratch scratch;
+  const ThemeCache cache(scratch.root);
+  const auto read = [&](const fs::path& game) {
+    return GameArt::ReadDisc(game, cache, 0x4D5307E6);
+  };
+  constexpr size_t kSector = 2048;
+  // Whole, though its nxeart is no package.
+  REQUIRE(read(WriteDisc(scratch, "Whole.iso", 100 * kSector, 40, 50)) ==
+          GameArt::Result::kNone);
+  // The picture begins past the end, or runs past it.
+  REQUIRE(read(WriteDisc(scratch, "Late.iso", 60 * kSector, 40, 5000)) ==
+          GameArt::Result::kFailed);
+  REQUIRE(read(WriteDisc(scratch, "Short.iso", 60 * kSector, 40, 50)) ==
+          GameArt::Result::kFailed);
+  // So does the list of files.
+  REQUIRE(read(WriteDisc(scratch, "NoList.iso", 60 * kSector, 900000, 50)) ==
+          GameArt::Result::kFailed);
+  REQUIRE(read(WriteDisc(scratch, "CutList.iso", 40 * kSector + 10, 40, 50)) ==
+          GameArt::Result::kFailed);
   REQUIRE(cache.Names(ThemeCache::kDiscArt).empty());
 }
 

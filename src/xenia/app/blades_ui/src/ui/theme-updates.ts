@@ -47,12 +47,26 @@ export async function previewFile(file: string) {
 }
 
 async function fetchUrl(url: string, file: string, limit: number, headers?: Record<string, string>) {
+  // A slow connection may take its time; one that stops sending may not.
+  const quiet = new AbortController();
+  let timer = 0;
+  const heard = () => {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => quiet.abort(), 20000);
+  };
+  heard();
+  try { return await receive(url, file, limit, quiet.signal, heard, headers); }
+  finally { clearTimeout(timer); }
+}
+
+async function receive(url: string, file: string, limit: number, signal: AbortSignal, heard: () => void,
+                       headers?: Record<string, string>) {
   const response = await fetch(url, {
     cache: "no-store",
     credentials: "omit",
     redirect: "error",
     headers,
-    signal: AbortSignal.timeout(20000)
+    signal
   });
   if (!response.ok || !response.body) throw Error("Unavailable");
   const reader = response.body.getReader();
@@ -60,6 +74,7 @@ async function fetchUrl(url: string, file: string, limit: number, headers?: Reco
   const chunks: BlobPart[] = [];
   for (;;) {
     const { value, done } = await reader.read();
+    heard();
     if (done) return new File(chunks, file);
     size += value.byteLength;
     if (size > limit) {

@@ -92,9 +92,11 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
   );
 
   const step = useCallback((dir: -1 | 1, row: number) => {
-    arriving.current = { side: dir > 0 ? "left" : "right", row };
-    open(activeRef.current + dir);
-  }, [open]);
+    const next = activeRef.current + dir;
+    // Past either end nothing opens, so nobody arrives.
+    arriving.current = blades[next] ? { side: dir > 0 ? "left" : "right", row } : null;
+    open(next);
+  }, [open, blades]);
 
   // Preferences apply from the first render on (theme, motion), and the
   // sounds load up front only for people who have turned them on.

@@ -286,6 +286,8 @@ export const demo = "Comet Cat";
 // Packs marked experimental require a Patreon Experimental build.
 export const allowedPack = (pack: { experimental?: boolean }) => !pack.experimental || experimentalEnabled;
 const filenames = new Map<string, string>();
+/** Files in the themes folder that hold no theme this app can use. */
+const unusable = new Set<string>();
 export function nightId(id: string) { return id.replace(/^day:/, "pack:"); }
 export function removable(id: string) { return packs.has(nightId(id)); }
 const usable = (pack: ThemePack) => !pack.retired && allowedPack(pack) &&
@@ -348,13 +350,21 @@ export async function install(
   if (replacing) {
     if (packs.get(id) !== replacing || !(chosen || newer(pack.release, replacing.release))) throw Error("Stale");
   } else if (packs.has(id)) throw Error("Duplicate");
-  const filename = filenames.get(id) ?? expected?.file ?? pack.name + ".macxenostheme";
+  const filename = filenames.get(id) ?? freeName(expected?.file ?? pack.name + ".macxenostheme");
   await themeFile(replacing
     ? { action: "replace", file: filename, text, name: pack.name, release: replacing.release }
     : { action: "create", file: filename, text, name: pack.name });
   filenames.set(id, filename);
   packs.set(id, pack);
   return id;
+}
+
+/** A damaged or outdated file is left alone, and must not keep its theme from
+    being installed again. */
+function freeName(file: string) {
+  let name = file;
+  for (let i = 2; unusable.has(name.toLowerCase()); i++) name = file.replace(/(?=\.macxenostheme$)/, "-" + i);
+  return name;
 }
 
 export async function removePack(id: string) {
@@ -371,6 +381,7 @@ async function loadThemes() {
   const files = await themeFile({ action: "list" });
   if (!Array.isArray(files)) return;
   for (const file of files) {
+    unusable.add(String(file).toLowerCase());
     try {
       const text = await themeFile({ action: "read", file });
       if (typeof text !== "string") continue;
@@ -381,6 +392,7 @@ async function loadThemes() {
       if (!current || newer(pack.release, current.release)) {
         packs.set(id, pack);
         filenames.set(id, file);
+        unusable.delete(file.toLowerCase());
       }
     } catch { /* One damaged file must not block other themes. */ }
   }

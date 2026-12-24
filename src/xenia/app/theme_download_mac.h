@@ -18,8 +18,10 @@ enum class ThemeFetch { kOk, kMissing, kFailed };
 // `done` is called on a background queue. The file is deleted when it returns.
 // kMissing is the server saying there is no such file (404); any other trouble
 // is kFailed and worth another try later.
-void FetchThemeFile(NSURL* url, NSString* host, unsigned long long max_bytes,
-                    void (^done)(ThemeFetch result, NSString* path));
+// The task, to cancel it with; nil if the address was refused.
+NSURLSessionTask* FetchThemeFile(
+    NSURL* url, NSString* host, unsigned long long max_bytes,
+    void (^done)(ThemeFetch result, NSString* path));
 
 // Decodes a picture, shrinks it to `max_pixels` on its longer side and writes
 // it as a new plain JPEG, so only pixels are ever kept. Empty if it is not one.

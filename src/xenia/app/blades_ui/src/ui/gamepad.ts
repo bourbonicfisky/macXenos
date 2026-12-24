@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { inApp, send } from "../native";
 
 /* ==========================================================================
@@ -43,9 +44,10 @@ function press(button: Button, repeat = false) {
     return;
   }
   const key = KEYS[button];
-  // LB / RB change blade even with a sub-menu open: leave it first.
+  // LB / RB change blade even with a sub-menu open: leave it first, and be
+  // out of it before the arrow, which would otherwise change the setting.
   if (button === "lb" || button === "rb") {
-    if (document.documentElement.dataset.submenu === "on") press("b");
+    if (document.documentElement.dataset.submenu === "on") flushSync(() => press("b"));
   }
   // Where ← → walk a hub's tiles (tile-grid.ts), Shift with them changes hub.
   const shiftKey = button === "lb" || button === "rb";

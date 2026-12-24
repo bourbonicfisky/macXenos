@@ -7,8 +7,9 @@
 namespace xe {
 namespace app {
 
-void FetchThemeFile(NSURL* url, NSString* host, unsigned long long max_bytes,
-                    void (^done)(ThemeFetch result, NSString* path)) {
+NSURLSessionTask* FetchThemeFile(
+    NSURL* url, NSString* host, unsigned long long max_bytes,
+    void (^done)(ThemeFetch result, NSString* path)) {
   static NSURLSession* session = [] {
     NSURLSessionConfiguration* config =
         NSURLSessionConfiguration.ephemeralSessionConfiguration;
@@ -18,7 +19,7 @@ void FetchThemeFile(NSURL* url, NSString* host, unsigned long long max_bytes,
   }();
   if (![url.scheme isEqual:@"https"] || ![url.host isEqual:host]) {
     done(ThemeFetch::kFailed, nil);
-    return;
+    return nil;
   }
   NSURLSessionDownloadTask* task = [session
       downloadTaskWithURL:url
@@ -40,6 +41,7 @@ void FetchThemeFile(NSURL* url, NSString* host, unsigned long long max_bytes,
           done(ThemeFetch::kOk, file.path);
         }];
   [task resume];
+  return task;
 }
 
 std::vector<uint8_t> PlainJpeg(NSString* path, int max_pixels) {
@@ -84,7 +86,7 @@ ThemeFetch FetchThemePicture(NSURL* url, NSString* host, int max_pixels,
   __block ThemeFetch outcome = ThemeFetch::kFailed;
   __block std::vector<uint8_t> picture;
   dispatch_semaphore_t finished = dispatch_semaphore_create(0);
-  FetchThemeFile(url, host, kMaxPicture, ^(ThemeFetch result, NSString* path) {
+  NSURLSessionTask* task = FetchThemeFile(url, host, kMaxPicture, ^(ThemeFetch result, NSString* path) {
     @autoreleasepool {
       if (result == ThemeFetch::kOk) {
         picture = PlainJpeg(path, max_pixels);
@@ -98,6 +100,7 @@ ThemeFetch FetchThemePicture(NSURL* url, NSString* host, int max_pixels,
   // The session gives up by itself after 20 seconds without an answer.
   if (dispatch_semaphore_wait(
           finished, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC))) {
+    [task cancel];
     return ThemeFetch::kFailed;
   }
   *jpeg = std::move(picture);

@@ -107,7 +107,8 @@ export function BladeMenu({
     const observer = new ResizeObserver(measure);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, []);
+    // A theme with a Detail of its own keeps the pane elsewhere.
+  }, [Detail]);
 
   useLayoutEffect(() => {
     if (!active || !tiles) return;

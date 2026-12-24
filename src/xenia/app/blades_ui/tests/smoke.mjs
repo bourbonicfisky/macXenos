@@ -54,11 +54,67 @@ async function addTheme(page, base, slug, supporter = true) {
     const { install, openingId } = await import("/src/ui/theme-pack.ts");
     const text = await (await fetch("/theme-packs/${slug}.macxenostheme")).text();
     try { return openingId(await install(new File([text], "${slug}.macxenostheme"))); }
-    catch (e) { return e.message; }
+    // An earlier test may have left it.
+    catch (e) { return e.message === "Duplicate" ? openingId("pack:" + JSON.parse(text).name) : e.message; }
   })()`);
 }
 
 const tests = {
+  async "LB and RB leave an open setting as it is and change blade"(page, base) {
+    for (const theme of ["system", "pack:Comet Cat"]) {
+      if (theme !== "system") await downloadDemo(page, base);
+      await page.open(base, "#system/motion");
+      await page.key("Enter");
+      const at = "document.documentElement.dataset.submenu + ' ' + location.hash.split('/')[0]";
+      expect(await page.eval(at) === "on #system", theme + ": pane open, " + await page.eval(at));
+      const before = await page.eval("JSON.stringify(localStorage)");
+      await page.eval(`(async () => {
+        __xeniaPad("lb", true); await new Promise(r => setTimeout(r, 80));
+        __xeniaPad("lb", false); await new Promise(r => setTimeout(r, 300));
+      })()`);
+      expect(await page.eval(at) === "off #profiles", theme + ": one press goes to the blade before, " + await page.eval(at));
+      expect(await page.eval("JSON.stringify(localStorage)") === before, theme + ": no setting changed");
+    }
+  },
+  async "A theme download may be slow but not silent"(page, base) {
+    await page.open(base, "#home");
+    const got = await page.eval(`(async () => {
+      const { download } = await import('/src/ui/theme-updates.ts');
+      const later = window.setTimeout, original = window.fetch;
+      const wait = ms => new Promise(r => later(r, ms));
+      window.setTimeout = (run, ms, ...rest) => later(run, ms === 20000 ? 300 : ms, ...rest);
+      const serve = parts => window.fetch = async (url, { signal }) => new Response(new ReadableStream({ async start(c) {
+        signal.addEventListener('abort', () => c.error(signal.reason));
+        for (let i = 0; i < parts; i++) { c.enqueue(new Uint8Array(10)); await wait(100); }
+        if (parts > 1) c.close();
+      } }));
+      try {
+        serve(8);
+        const slow = (await download('test.macxenostheme', 1000)).size;
+        serve(1);
+        return [slow, await download('test.macxenostheme', 1000).then(() => 'finished', () => 'stopped')];
+      } finally { window.setTimeout = later; window.fetch = original; }
+    })()`);
+    expect(got.join() === "80,stopped", "got " + got);
+  },
+  async "A damaged theme file does not keep its theme from being installed again"(page, base) {
+    await downloadDemo(page, base);
+    const files = "import('/src/ui/theme-files.ts').then(m => m.themeFile({action:'list'}))";
+    await page.eval(`(async () => {
+      const [file] = await ${files};
+      const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('themes');
+      const out = await (await folder.getFileHandle(file)).createWritable();
+      await out.write('{'); await out.close();
+      localStorage.removeItem('macxenos-theme');
+    })()`);
+    await page.open(base, "#system/theme");
+    await page.eval("[...document.querySelectorAll('#system button')].find(b=>b.textContent.startsWith('↓ Comet Cat')).click()");
+    await new Promise(r => setTimeout(r, 1500));
+    expect(await page.eval("!!document.querySelector('.theme-scene')"), "installed and showing: " + await page.eval("document.querySelector('#system [role=status]')?.textContent"));
+    await page.open(base, "#system/theme");
+    expect(await page.eval("!!document.querySelector('.theme-scene')") && (await page.eval(files)).length === 2, "still there after a restart, beside the damaged file");
+  },
+
   async "Comet Cat previews load only on a Theme visit, persist offline and respect editions"(page, base) {
     await page.open(base, "#home");
     await page.eval("navigator.storage.getDirectory().then(d=>d.removeEntry('themes',{recursive:true})).catch(()=>{});localStorage.clear()");

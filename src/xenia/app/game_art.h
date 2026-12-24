@@ -10,13 +10,14 @@
 #ifndef XENIA_APP_GAME_ART_H_
 #define XENIA_APP_GAME_ART_H_
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <mutex>
-#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -56,7 +57,7 @@ class GameArt {
   GameArt& operator=(const GameArt&) = delete;
 
   // Finds the game's pictures unless they are kept already or were looked for
-  // since the app started. `path` is what RunTitle launches. `online` allows
+  // since the app started; after a failure it looks again a minute later. `path` is what RunTitle launches. `online` allows
   // the download of what the disc does not have.
   void Request(uint32_t title_id, const std::filesystem::path& path,
                bool online);
@@ -75,12 +76,15 @@ class GameArt {
                          const ThemeCache& cache, uint32_t title_id);
 
  private:
+  using Clock = std::chrono::steady_clock;
   struct Job {
     uint32_t title_id;
     std::filesystem::path path;
     bool online;
   };
   void Run();
+  void TryLater(std::map<uint32_t, Clock::time_point>& asked,
+                uint32_t title_id);
   bool Work(const Job& job);
 
   ThemeCache cache_;
@@ -90,8 +94,9 @@ class GameArt {
   std::mutex mutex_;
   std::condition_variable wake_;
   std::deque<Job> queue_;
-  // Title IDs looked for since the app started, on discs and online.
-  std::set<uint32_t> asked_, asked_online_;
+  // Title IDs looked for since the app started, on discs and online, and when
+  // to look again.
+  std::map<uint32_t, Clock::time_point> asked_, asked_online_;
   uint32_t clears_ = 0;
   bool stop_ = false;
   std::thread thread_;

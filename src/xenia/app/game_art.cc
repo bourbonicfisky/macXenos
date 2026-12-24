@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <exception>
 #include <memory>
 #include <string>
 #include <utility>
@@ -20,6 +21,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
 #include "xenia/vfs/devices/disc_image_device.h"
+#include "xenia/vfs/devices/disc_image_entry.h"
 #include "xenia/vfs/devices/disc_zarchive_device.h"
 #include "xenia/vfs/devices/xcontent_container_device.h"
 #include "xenia/vfs/entry.h"
@@ -33,39 +35,53 @@ namespace {
 constexpr std::string_view kArtFile = "nxeart";
 // The largest seen is under 1 MB; anything far past that is not a picture.
 constexpr size_t kMaxPictureSize = 8 * 1024 * 1024;
+// How long a game whose pictures could not be had is left alone.
+constexpr auto kRetryAfter = std::chrono::minutes(1);
 
 std::string Name(uint32_t title_id, const char* picture) {
   return fmt::format("{:08X}/{}", title_id, picture);
 }
 
 // Keeps the JPEG `file_name` from the art package as disc-art/<name>.
-bool Keep(vfs::Device& package, std::string_view file_name,
-          const ThemeCache& cache, const std::string& name) {
+GameArt::Result Keep(vfs::Device& package, std::string_view file_name,
+                     const ThemeCache& cache, const std::string& name) {
   vfs::Entry* entry = package.ResolvePath(file_name);
   if (!entry || !entry->size() || entry->size() > kMaxPictureSize) {
-    return false;
+    return GameArt::Result::kNone;
   }
   vfs::File* file = nullptr;
   if (entry->Open(xe::filesystem::FileAccess::kGenericRead, &file) != 0 ||
       !file) {
-    return false;
+    return GameArt::Result::kFailed;
   }
   std::vector<uint8_t> data(entry->size());
   size_t read = 0;
   const auto status = file->ReadSync(data, 0, &read);
   file->Destroy();
-  return status == 0 && read == data.size() &&
-         cache.Store(ThemeCache::kDiscArt, name, data);
+  if (status != 0 || read != data.size()) {
+    return GameArt::Result::kFailed;
+  }
+  return cache.Store(ThemeCache::kDiscArt, name, data)
+             ? GameArt::Result::kKept
+             : GameArt::Result::kFailed;
 }
 
 GameArt::Result KeepAll(std::unique_ptr<vfs::XContentContainerDevice> package,
                         const ThemeCache& cache, uint32_t title_id) {
-  if (!package || !package->Initialize()) {
+  if (!package) {
     return GameArt::Result::kNone;
   }
-  const bool tile = Keep(*package, "nxeslot.jpg", cache, Name(title_id, "tile"));
-  const bool back = Keep(*package, "nxebg.jpg", cache, Name(title_id, "back"));
-  return tile || back ? GameArt::Result::kKept : GameArt::Result::kNone;
+  if (!package->Initialize()) {
+    return GameArt::Result::kFailed;
+  }
+  const auto tile = Keep(*package, "nxeslot.jpg", cache, Name(title_id, "tile"));
+  const auto back = Keep(*package, "nxebg.jpg", cache, Name(title_id, "back"));
+  for (const auto result : {GameArt::Result::kKept, GameArt::Result::kFailed}) {
+    if (tile == result || back == result) {
+      return result;
+    }
+  }
+  return GameArt::Result::kNone;
 }
 
 GameArt::Result FromDevice(std::unique_ptr<vfs::Device> device,
@@ -74,6 +90,16 @@ GameArt::Result FromDevice(std::unique_ptr<vfs::Device> device,
     return GameArt::Result::kFailed;
   }
   vfs::Entry* art = device->ResolvePath(kArtFile);
+  // Reading past the end of a cut-off image closes the app, as it should when
+  // that is the game being played. A picture is not worth that.
+  if (const auto* on_disc = dynamic_cast<const vfs::DiscImageEntry*>(art)) {
+    const size_t size = on_disc->mmap()->size();
+    if (on_disc->data_offset() > size ||
+        size - on_disc->data_offset() < on_disc->data_size()) {
+      XELOGW("Game art: the disc image of {:08X} is cut off", title_id);
+      return GameArt::Result::kFailed;
+    }
+  }
   return art ? KeepAll(vfs::XContentContainerDevice::CreateContentDevice(
                            "\\Device\\Art", art),
                        cache, title_id)
@@ -141,9 +167,17 @@ void GameArt::Request(uint32_t title_id, const std::filesystem::path& path,
   }
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    const bool disc = asked_.insert(title_id).second;
-    const bool more =
-        online && download_ && asked_online_.insert(title_id).second;
+    const auto now = Clock::now();
+    auto due = [&](std::map<uint32_t, Clock::time_point>& asked) {
+      auto [it, first] = asked.try_emplace(title_id, Clock::time_point::max());
+      if (!first && now < it->second) {
+        return false;
+      }
+      it->second = Clock::time_point::max();
+      return true;
+    };
+    const bool disc = due(asked_);
+    const bool more = online && download_ && due(asked_online_);
     if (!disc && !more) {
       return;
     }
@@ -180,6 +214,12 @@ void GameArt::ClearDownloads() {
   cache_.Clear(ThemeCache::kX360db);
 }
 
+void GameArt::TryLater(std::map<uint32_t, Clock::time_point>& asked,
+                       uint32_t title_id) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  asked[title_id] = Clock::now() + kRetryAfter;
+}
+
 // True if anything new was kept.
 bool GameArt::Work(const Job& job) {
   bool changed = false;
@@ -195,6 +235,8 @@ bool GameArt::Work(const Job& job) {
     // A drive that is not connected says nothing about the game.
     if (result == Result::kNone) {
       cache_.MarkMissing(ThemeCache::kDiscArt, tile);
+    } else if (result == Result::kFailed) {
+      TryLater(asked_, job.title_id);
     }
   }
   if (!job.online || on_disc()) {
@@ -227,6 +269,8 @@ bool GameArt::Work(const Job& job) {
       changed |= cache_.Store(ThemeCache::kX360db, name, jpeg);
     } else if (result == Result::kNone) {
       cache_.MarkMissing(ThemeCache::kX360db, name);
+    } else {
+      asked_online_[job.title_id] = Clock::now() + kRetryAfter;
     }
   }
   return changed;
@@ -242,7 +286,13 @@ void GameArt::Run() {
     const Job job = std::move(queue_.front());
     queue_.pop_front();
     lock.unlock();
-    const bool changed = Work(job);
+    bool changed = false;
+    try {
+      changed = Work(job);
+    } catch (const std::exception& e) {
+      // A damaged package: the reader throws where it finds no such block.
+      XELOGE("Game art: {:08X} could not be read: {}", job.title_id, e.what());
+    }
     if (changed) {
       XELOGI("Game art: kept pictures for {:08X}", job.title_id);
       if (on_changed_) {

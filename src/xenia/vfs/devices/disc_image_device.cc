@@ -171,7 +171,15 @@ DiscImageDevice::Error DiscImageDevice::ReadAllEntries(
 bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
                                 uint16_t entry_ordinal,
                                 DiscImageEntry* parent) {
-  const uint8_t* p = buffer + (entry_ordinal * 4);
+  // An image that was cut off can end before its folder lists do.
+  constexpr size_t kEntryHeaderSize = 14;
+  const size_t list_offset = static_cast<size_t>(buffer - state->ptr);
+  const size_t entry_offset = list_offset + entry_ordinal * size_t(4);
+  if (entry_offset > state->size ||
+      state->size - entry_offset < kEntryHeaderSize) {
+    return false;
+  }
+  const uint8_t* p = state->ptr + entry_offset;
 
   uint16_t node_l = xe::load<uint16_t>(p + 0);
   uint16_t node_r = xe::load<uint16_t>(p + 2);
@@ -179,7 +187,10 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
   size_t length = xe::load<uint32_t>(p + 8);
   uint8_t attributes = xe::load<uint8_t>(p + 12);
   uint8_t name_length = xe::load<uint8_t>(p + 13);
-  auto name_buffer = reinterpret_cast<const char*>(p + 14);
+  auto name_buffer = reinterpret_cast<const char*>(p + kEntryHeaderSize);
+  if (state->size - entry_offset - kEntryHeaderSize < name_length) {
+    return false;
+  }
 
   if (node_l && !ReadEntry(state, buffer, node_l, parent)) {
     return false;
