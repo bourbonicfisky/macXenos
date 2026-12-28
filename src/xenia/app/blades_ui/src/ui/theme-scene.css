@@ -230,6 +230,9 @@
     --b-base: #17385e;
     --b-lo: #071932;
     --emboss: 0 1px 4px #00172c;
+    --card: color-mix(in srgb, var(--b-lo) 66%, transparent);
+    --card-head: color-mix(in srgb, var(--b-hi) 62%, transparent);
+    --card-emboss: var(--emboss);
     text-shadow: 0 1px 5px #001528, 0 0 12px #001528;
   }
   .subblade-layer[data-entered] .subblade { opacity: 1; transform: none; }

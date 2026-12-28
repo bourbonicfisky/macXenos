@@ -112,6 +112,34 @@ const tests = {
     expect(await rows() === "false", "nothing left that isn't needed: " + await rows());
   },
 
+  async "A page made for Blades is readable in every theme, which knows nothing of it"(page, base) {
+    // The color a text really has, as its brightness from 0 to 1.
+    const light = selector => page.eval(`(() => {
+      const paint = new OffscreenCanvas(1, 1).getContext("2d");
+      paint.fillStyle = getComputedStyle(document.querySelector(${JSON.stringify(selector)})).color;
+      paint.fillRect(0, 0, 1, 1);
+      const [r, g, b] = paint.getImageData(0, 0, 1, 1).data;
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    })()`);
+    for (const slug of themes().map(dir => basename(dir))) {
+      const opening = await addTheme(page, base, slug);
+      expect(/^(pack|day):/.test(opening), slug + ": " + opening);
+      for (const look of ["pack:", "day:"]) {
+        await page.eval(`localStorage.setItem("macxenos-theme", ${JSON.stringify(look + opening.replace(/^\w+:/, ""))})`);
+        await page.open(base, "#texture-cache");
+        await page.key("ArrowDown");
+        const row = await light(".texture-cache-row:not([data-focused=true]) .subblade-label");
+        for (const part of [".subblade-section", ".subblade-card-head", ".subblade-card-body", ".texture-cache-button"]) {
+          const text = await light(part);
+          // On one sheet, text is light throughout or dark throughout. A
+          // card's title may be white on a bar of its own.
+          expect(part === ".subblade-card-head" ? text > 0.5 || row < 0.5 : text > 0.5 === row > 0.5,
+            `${look}${slug}: ${part} is ${text.toFixed(2)} beside rows of ${row.toFixed(2)}`);
+        }
+      }
+    }
+  },
+
   async "LB and RB leave an open setting as it is and change blade"(page, base) {
     for (const theme of ["system", "pack:Comet Cat"]) {
       if (theme !== "system") await downloadDemo(page, base);

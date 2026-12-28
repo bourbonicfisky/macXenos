@@ -187,6 +187,7 @@
   --b-title-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
   --b-ink: #262924;
   --b-ink-soft: rgba(38, 41, 36, 0.72);
+  --emboss: 0 1px 0 rgba(255, 255, 255, 0.55);
   --metal-bar-a: #8f958a;
   --metal-bar-b: #697064;
   --metal-glow: #86de55;
@@ -221,7 +222,6 @@
 
 .subblade[data-tone="metal"] .subblade-label {
   font-size: 1.05em;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
 }
 
 .subblade[data-tone="metal"] .subblade-row {
@@ -229,6 +229,7 @@
   min-height: 2.4em;
   border-color: transparent;
   border-radius: 0;
+  text-shadow: var(--emboss);
 }
 
 /* A check box before the text. */
@@ -263,15 +264,16 @@
   bottom: -2px;
 }
 
-/* Inset cards beside the menu, as the gamercard and bio boxes sat. */
+/* Inset cards beside the menu, as the gamercard and bio boxes sat. White
+   glass, unless a layout with light text sets --card and --card-head. */
 .subblade-card {
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.7);
   border-radius: 10px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.1) 100%);
+  background: var(--card, linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.1) 100%));
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18), 0 1px 0 rgba(255, 255, 255, 0.4);
   color: var(--b-ink);
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45);
+  text-shadow: var(--card-emboss, 0 1px 0 rgba(255, 255, 255, 0.45));
 }
 
 .subblade-card--tall {
@@ -280,7 +282,7 @@
 
 .subblade-card-head {
   padding: 0.35em 0.7em;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0.25) 100%);
+  background: var(--card-head, linear-gradient(180deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0.25) 100%));
   border-bottom: 1px solid rgba(0, 0, 0, 0.12);
   font-size: 1.1em;
   font-weight: 600;
@@ -313,8 +315,8 @@
 }
 
 .subblade[data-tone="metal"] .subblade-section {
-  color: rgba(38, 41, 36, 0.62);
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
+  color: var(--b-ink-soft);
+  text-shadow: var(--emboss);
 }
 
 /* The header and legend bars run square into the screen edge; only their

@@ -47,6 +47,7 @@
   --b-title-shadow: none;
   --b-ink: var(--cv-ink);
   --b-ink-soft: var(--cv-soft);
+  --emboss: none;
 }
 /* Solid selection, dashed focus: identifiable without hue differences. */
 :root[data-color-vision]:not([data-color-vision="off"]) :is(.menu-row, .subblade-row, .pref-dropdown-item)[data-focused="true"],
