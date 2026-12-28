@@ -52,6 +52,9 @@ BRANCH_RELEASE_VERSIONS = {
     "release/1.3": "1.3",
     "release/1.3-experimental": "1.3 Experimental",
     "release/1.4": "1.4",
+    "release/1.4-experimental": "1.4 Experimental",
+    "release/1.5": "1.5",
+    "release/1.5-experimental": "1.5 Experimental",
     "patreon-experimental": "1.2 Experimental",
 }
 

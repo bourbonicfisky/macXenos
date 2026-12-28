@@ -194,7 +194,7 @@ smoother.
 | Family Games (demo disc) | The Kung Fu Panda demo, Po on the walkway above the river at first control | 60 <sup>f</sup> | 60 <sup>k</sup> | 60 <sup>k</sup> | – | 60 <sup>k</sup> | Fixed in 1.2: in 1.1 no demo started from the menu. A rare crash in the Kung Fu Panda demo's opening (1 of 7 tests) is fixed with a built-in game patch |
 | Fallout: New Vegas | Doc Mitchell's house | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
 | Far Cry 2 | Opening taxi ride | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>i</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
-| Far Cry 3 | Opening (the cage) | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | At 2x internal resolution a magenta band can smear down from the top of the picture |
+| Far Cry 3 | Opening (the cage) | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> |  |
 | Far Cry 4 | Opening, dinner with Pagan Min | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>b</sup> | 30 <sup>k</sup> |  |
 | FIFA 06: Road to FIFA World Cup | Friendly, England v Germany | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
 | FIFA 07 | The practice arena | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> | Fixed in 1.2: in 1.1 loading a match could crash (the game ran out of memory). A second test plays a Kick-Off match, Arsenal v Tottenham: 60 <sup>f</sup> on the M4 mini, with goal replays at about 35 |
@@ -253,7 +253,7 @@ smoother.
 | Halo Wars | Campaign mission 1, first control | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> | The minimap stays dark at the start of the first mission |
 | Halo: Reach | Campaign, Winter Contingency | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | 30 <sup>k</sup> |  |
 | Handball 16 | Local match, PSG v Kiel | 102 <sup>k</sup> | 99 <sup>k</sup> | 75 <sup>a</sup> | 112 <sup>a</sup> | 145 <sup>k</sup> | Doesn't cap its own frame rate (see below) |
-| Hannah Montana: The Movie | Story mode, the "try again?" prompt over the 3D stage | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> | 3D scenes draw as stretched flat polygons with blocky texture noise (open) |
+| Hannah Montana: The Movie | Story mode, the "try again?" prompt over the 3D stage | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
 | Happy Feet Two | Level 1, the first dialogue over the live level | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
 | Harry Potter and the Deathly Hallows – Part 1 | In the motorbike sidecar above the clouds | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
 | Harry Potter and the Deathly Hallows – Part 2 | The Gringotts caverns ledge | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
@@ -273,7 +273,7 @@ smoother.
 | Hot Wheels: Beat That! | Quick race on the bedroom track, the idle car on the start line | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
 | Hot Wheels: World's Best Driver | First event, the buggy idling on the desert lot | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
 | Hunted: The Demon's Forge | The opening cave, Caddoc with a torch | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
-| Hunter's Trophy 2: Europa | Academy shooting range, waiting on the next turn | 113 <sup>k</sup> | 138 <sup>k</sup> | 104 <sup>a</sup> | 118 <sup>a</sup> | 195 <sup>k</sup> | Doesn't cap its own frame rate (see below). Trees and foliage draw as striped noise (open) |
+| Hunter's Trophy 2: Europa | Academy shooting range, waiting on the next turn | 113 <sup>k</sup> | 138 <sup>k</sup> | 104 <sup>a</sup> | 118 <sup>a</sup> | 195 <sup>k</sup> | Doesn't cap its own frame rate (see below) |
 | Ice Age: Dawn of the Dinosaurs | New story, Sid in the snowy valley at first control | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
 | The Idolmaster 2 | Stage for You!, a concert with the default unit (Japanese release) | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
 | IHF Handball Challenge 14 | Friendly match, Barcelona v Montpellier, CPU vs CPU | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
@@ -284,7 +284,7 @@ smoother.
 | Infinite Undiscovery | Opening scene in the dungeon | 30 <sup>k</sup> | 30 <sup>b</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> |  |
 | Injustice: Gods Among Us | Tutorial in the Batcave, Batman v Superman, the first lesson | 60 <sup>k</sup> | 60 <sup>k</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>k</sup> |  |
 | International Cricket 2010 | 20 Overs, England v Australia at Lord's, CPU vs CPU | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>a</sup> | 29 <sup>k</sup> |  |
-| Inversion | Chapter 1, cover shootout | 60 <sup>k</sup> | 60 <sup>k</sup> | 56 <sup>g</sup> | – | 60 <sup>k</sup> | Severe texture corruption: many surfaces draw flat grey or noisy (open) |
+| Inversion | Chapter 1, cover shootout | 60 <sup>k</sup> | 60 <sup>k</sup> | 56 <sup>g</sup> | – | 60 <sup>k</sup> | Some objects are plain gray for a moment as the scene starts |
 | Iron Man | First mission, Escape | 60 <sup>k</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>j</sup> |  |
 | Iron Man 2 | Mission 1, Stark Archives | 30 <sup>k</sup> | – | 30 <sup>g</sup> | – | 30 <sup>k</sup> | Pressing Start too early during the opening logos can freeze on a black screen |
 | Iron Sky: Invasion | Flying tutorial in Earth orbit near the ISS | 163 <sup>k</sup> | 293 <sup>k</sup> | 144 <sup>g</sup> | – | 315 <sup>k</sup> | Doesn't cap its own frame rate (see below) |
@@ -332,7 +332,7 @@ smoother.
 | The Lord of the Rings: The Battle for Middle-Earth II | Good Campaign, Rivendell | 30 <sup>k</sup> | 30 <sup>g</sup> | 30 <sup>k</sup> | – | 30 <sup>k</sup> |  |
 | The Lord of the Rings: War in the North | Bree, outside the Prancing Pony | 30 <sup>k</sup> | 30 <sup>g</sup> | 30 <sup>k</sup> | – | 30 <sup>k</sup> |  |
 | Lost Odyssey | Disc 1, Highlands of Wohl, first battle | 30 <sup>k</sup> | 30 <sup>g</sup> | 30 <sup>k</sup> | – | 30 <sup>k</sup> |  |
-| Lost Planet 2 | Episode 1-0, snowy plateau | 30 <sup>k</sup> | 30 <sup>g</sup> | 30 <sup>k</sup> | – | 30 <sup>k</sup> | Stretched polygons corrupt the dropship cutscene before the mission; gameplay renders cleanly (open) |
+| Lost Planet 2 | Episode 1-0, snowy plateau | 30 <sup>k</sup> | 30 <sup>g</sup> | 30 <sup>k</sup> | – | 30 <sup>k</sup> |  |
 | Lost Planet 3 | Opening blizzard on E.D.N. III | 30 <sup>k</sup> | 30 <sup>g</sup> | 30 <sup>k</sup> | – | 30 <sup>k</sup> | Blocky horizontal banding shows across the upper blizzard sky (open) |
 | Lost Planet: Colonies | Mission 1, the hangar | 52 <sup>h</sup> | 30 <sup>a</sup> | 58 <sup>k</sup> | 30 <sup>a</sup> | 30 <sup>j</sup> | A late beta of the game. Runs above 30 on the M4 mini and M1 Max, not yet explained. Rarely crashes in play |
 | Lost Planet: Extreme Condition | Mission 1, NEVEC hangar | 30 <sup>k</sup> | 30 <sup>g</sup> | 30 <sup>k</sup> | – | 30 <sup>k</sup> |  |
@@ -449,7 +449,7 @@ smoother.
 | Tony Hawk's American Wasteland | Free Skate, Hollywood | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
 | Tony Hawk's Project 8 | Free Skate, first level | 60 <sup>k</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
 | Ultra Street Fighter IV | Arcade fight | 60 <sup>i</sup> | 60 <sup>a</sup> | 60 <sup>c</sup> | 60 <sup>i</sup> | – | Rarely crashes while starting |
-| Vanquish | Chapter 1, the opening tutorial aboard the ship | 25 <sup>k</sup> | 28 <sup>a</sup> | 16 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> | Runs at about 21, below its 30 limit |
+| Vanquish | Chapter 1, the opening tutorial aboard the ship | 25 <sup>k</sup> | 28 <sup>a</sup> | 16 <sup>a</sup> | 30 <sup>a</sup> | 30 <sup>k</sup> | Fixed in 1.5: 1.4 ran at about 21 on some Macs |
 | Virtua Tennis 4 | Exhibition match, first serve | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |
 | Viva Piñata | Garden | 30 <sup>k</sup> | 30 <sup>k</sup> | 30 <sup>i</sup> | 30 <sup>d</sup> | 30 <sup>j</sup> |  |
 | WALL-E | First level | 60 <sup>a</sup> | 60 <sup>b</sup> | 60 <sup>a</sup> | 60 <sup>a</sup> | 60 <sup>j</sup> |  |

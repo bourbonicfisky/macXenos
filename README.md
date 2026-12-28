@@ -25,8 +25,7 @@ and Xenia Edge contributors. This project covers only the Mac-specific work.
 Website and downloads: [macxenos.com](https://macxenos.com)
 
 Support development and try preliminary experimental builds (with MetalFX frame
-generation and texture upscaling) on
-[Patreon](https://www.patreon.com/dmug).
+generation) on [Patreon](https://www.patreon.com/dmug).
 
 ## About the name
 
@@ -45,6 +44,9 @@ macXenos.
   the picture to your window or display.
 - **Internal resolution scaling.** Games can render at a higher resolution
   than the Xbox 360 did.
+- **High-resolution textures.** Apple MetalFX or a small AI model can double the
+  size of a game's textures as you play, and the dashboard keeps the disk space
+  they take in check.
 - **Mac-to-Mac networking (System Link).** Play LAN multiplayer games between
   Macs over Ethernet or Wi-Fi (see the
   [System Link compatibility list](docs/system_link_compatibility.md)).
@@ -55,8 +57,7 @@ macXenos.
   motor tilt and microphone array support, with an optional live camera/depth
   and skeleton preview overlay in **Controller > Kinect**.
 - **Preliminary experimental builds on [Patreon](https://www.patreon.com/dmug).**
-  Early experimental releases include **MetalFX frame generation** and **texture
-  upscaling**.
+  Early experimental releases include **MetalFX frame generation**.
 
 The older Vulkan renderer (through MoltenVK) is no longer shipped in release
 builds, and stays in the tree as an opt-in CMake build option

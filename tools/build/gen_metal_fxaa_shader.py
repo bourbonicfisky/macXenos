@@ -6,7 +6,9 @@ strings at run time, so it cannot include third_party/fxaa/FXAA3_11.h the way
 fxaa.cs.hlsl does. This runs the C preprocessor over that header with the
 porting macros set for Metal (the "FXAA Quality - PC" path, the same presets
 and thresholds as fxaa.cs.hlsl and fxaa_extreme.cs.hlsl) and writes the
-result as two string constants.
+result as one string constant. The presets differ only in the distances of the
+edge search, which FXAA3_11.h unrolls; here XE_FXAA_SEARCH nests one step
+macro per distance, and XE_FXAA_EXTREME selects the preset.
 
 Luma: the D3D12 and Vulkan paths store perceptual luma in the alpha of the
 gamma pass's output. Here the texture fetch macro computes it from the
@@ -17,6 +19,7 @@ Usage: python3 tools/build/gen_metal_fxaa_shader.py
 """
 
 import os
+import re
 import subprocess
 import sys
 
@@ -65,19 +68,33 @@ fragment float4 xe_fxaa_fs(XeFxaaVOut in [[stage_in]],
   // Alpha is forced to 1: nothing downstream needs the luma.
   return float4(
       FxaaPixelShader(in.pos.xy * size_inv, float4(0.0), t, t, t, size_inv,
-                      float4(0.0), float4(0.0), float4(0.0), %(subpix)s,
-                      %(edge)s, %(edge_min)s, 8.0, 0.125, 0.05, float4(0.0))
+                      float4(0.0), float4(0.0), float4(0.0), XE_FXAA_SUBPIX,
+                      XE_FXAA_EDGE, XE_FXAA_EDGE_MIN, 8.0, 0.125, 0.05, float4(0.0))
           .rgb,
       1.0);
 }
 """
 
-# (constant name, preset, subpix, edge threshold, edge threshold min): the
-# values of fxaa.cs.hlsl and fxaa_extreme.cs.hlsl.
-VARIANTS = [
-    ("kMetalFxaaShader", 12, "0.75", "0.166", "0.0833"),
-    ("kMetalFxaaExtremeShader", 39, "1.0", "0.063", "0.0312"),
-]
+# (preset, subpix, edge threshold, edge threshold min): the values of
+# fxaa_extreme.cs.hlsl and fxaa.cs.hlsl.
+EXTREME = (39, "1.0", "0.063", "0.0312")
+NORMAL = (12, "0.75", "0.166", "0.0833")
+
+ADVANCE = r"""if(!doneN) posN.x -= offNP.x * D;
+if(!doneN) posN.y -= offNP.y * D;
+bool doneNP = (!doneN) || (!doneP);
+if(!doneP) posP.x += offNP.x * D;
+if(!doneP) posP.y += offNP.y * D;"""
+
+# One step of the unrolled search: only while either end is still going.
+STEP = r"""if(doneNP) {
+if(!doneN) lumaEndN = FxaaLuma(xe_fxaa_fetch(tex, posN.xy));
+if(!doneP) lumaEndP = FxaaLuma(xe_fxaa_fetch(tex, posP.xy));
+if(!doneN) lumaEndN = lumaEndN - lumaNN * 0.5;
+if(!doneP) lumaEndP = lumaEndP - lumaNN * 0.5;
+doneN = abs(lumaEndN) >= gradientScaled;
+doneP = abs(lumaEndP) >= gradientScaled;
+""" + ADVANCE.replace("bool ", "")
 
 
 def preprocess(preset):
@@ -88,6 +105,28 @@ def preprocess(preset):
         input=source, capture_output=True, text=True, check=True)
     lines = [line.rstrip() for line in result.stdout.splitlines()]
     return "\n".join(line for line in lines if line.strip()) + "\n"
+
+
+def split_search(source):
+    """Splits a preprocessed shader into the text before the edge search, the
+    search's distances, and the text after it."""
+    lines = source.splitlines()
+    stripped = [line.strip() for line in lines]
+    start = stripped.index("bool doneP = abs(lumaEndP) >= gradientScaled;") + 1
+    end = stripped.index("float dstN = posM.x - posN.x;")
+    distances = re.findall(r"posN\.x -= offNP\.x \* ([\d.]+);",
+                           "\n".join(stripped[start:end]))
+    unrolled = ADVANCE.replace("D;", distances[0] + ";").splitlines()
+    for distance in distances[1:]:
+        unrolled += STEP.replace("D;", distance + ";").splitlines()
+    unrolled += ["}"] * (len(distances) - 1)
+    assert unrolled == stripped[start:end], "FXAA3_11.h's search changed"
+    return lines[:start], distances, lines[end:]
+
+
+def macro(name, lines):
+    return "\n".join(["#define %s" % name] + ["  " + l for l in lines]).replace(
+        "\n", " \\\n") + "\n"
 
 
 def license_notice():
@@ -110,16 +149,29 @@ def license_notice():
 
 
 def main():
-    parts = []
-    for name, preset, subpix, edge, edge_min in VARIANTS:
-        body = HEAD + preprocess(preset) + TAIL % {
-            "subpix": subpix, "edge": edge, "edge_min": edge_min}
-        assert ')METAL"' not in body
-        parts.append('static NSString* const %s = @R"METAL(\n%s)METAL";\n' %
-                     (name, body))
+    defines = []
+    shared = None
+    for preset, subpix, edge, edge_min in (EXTREME, NORMAL):
+        before, distances, after = split_search(preprocess(preset))
+        assert shared in (None, (before, after))
+        shared = before, after
+        defines.append(
+            "#define XE_FXAA_SUBPIX %s\n#define XE_FXAA_EDGE %s\n"
+            "#define XE_FXAA_EDGE_MIN %s\n" % (subpix, edge, edge_min) +
+            macro("XE_FXAA_SEARCH", ["XE_FXAA_ADVANCE(%s)" % distances[0]] +
+                  ["XE_FXAA_STEP(%s," % d for d in distances[1:]] +
+                  [")" * (len(distances) - 1)]))
+    before, after = shared
+    body = (HEAD + "#if XE_FXAA_EXTREME\n" + defines[0] + "#else\n" +
+            defines[1] + "#endif\n" +
+            macro("XE_FXAA_ADVANCE(D)", ADVANCE.splitlines()) +
+            macro("XE_FXAA_STEP(D, NEXT)", STEP.splitlines() + ["NEXT", "}"]) +
+            "\n".join(before + ["    XE_FXAA_SEARCH"] + after) + "\n" + TAIL)
+    assert ')METAL"' not in body
     with open(OUT, "w") as f:
         f.write(HEADER_TOP % {"notice": license_notice()})
-        f.write("\n".join(parts))
+        f.write('static NSString* const kMetalFxaaShader = @R"METAL(\n%s)METAL";\n'
+                % body)
         f.write(HEADER_BOTTOM)
     return 0
 
@@ -143,11 +195,10 @@ HEADER_TOP = r"""/**
 // the Metal Shading Language. Its notice, from that file:
 //
 %(notice)s//
-// kMetalFxaaShader is quality preset 12 (fxaa.cs.hlsl) and
-// kMetalFxaaExtremeShader preset 39 (fxaa_extreme.cs.hlsl). Each has the
-// entry points xe_fxaa_vs and xe_fxaa_fs: a full-target triangle that reads
-// the gamma-encoded guest output from texture 0 through a linear clamp
-// sampler at sampler 0.
+// Quality preset 12 (fxaa.cs.hlsl), or preset 39 (fxaa_extreme.cs.hlsl) when
+// compiled with XE_FXAA_EXTREME=1. The entry points are xe_fxaa_vs and
+// xe_fxaa_fs: a full-target triangle that reads the gamma-encoded guest output
+// from texture 0 through a linear clamp sampler at sampler 0.
 
 #ifndef __OBJC__
 #error "metal_fxaa_shader.h is Objective-C only; include it from .mm"

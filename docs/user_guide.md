@@ -159,6 +159,8 @@ Everything here is on the **Graphics** blade.
   **FXAA, extreme quality**. It costs very little and softens fine detail
   slightly. It helps most on thin things such as fences, wires and foliage,
   which stay jagged even at a higher internal resolution.
+- **High-resolution textures.** Doubles the size of a game's textures as you
+  play. See [High-resolution textures](#high-resolution-textures).
 - **Uncapped games.** A few games, like GTA IV and Mafia II, never set a
   frame rate of their own and run as fast as your Mac can. **60 FPS** holds
   them to your display's rate and saves power.
@@ -180,6 +182,45 @@ Everything here is on the **Graphics** blade.
 - **Refresh rate** and **FPS counter** are here too. In the **Debug** menu,
   **⌘0 / ⌘- / ⌘=** (or **⌃0 / ⌃- / ⌃=**) reset, halve or double game speed
   without needing a numpad.
+
+### High-resolution textures
+
+**Graphics > High-resolution textures** makes the pictures on walls, clothes
+and ground twice as large in each direction. It is off by default and takes
+effect the next time you start a game.
+
+- **2× texture upscaling** picks how. **Apple MetalFX 2×** is the best place
+  to start. **AI Neural 2×** uses a small model you install with one click
+  below it.
+- Each texture is made larger the first time a game shows it, so a new scene
+  can start with the originals. The result is saved to disk and used from then
+  on.
+- **Scan game & upscale** prepares a game's textures ahead of time, straight
+  from the disc image. It can't read every game's files; it says so when it
+  can't, and those are made larger as you play.
+- Larger textures need more memory: up to 1 GB more on a Mac with 16 GB, 2 GB
+  with 24 GB or more, and half a gigabyte with less than 16 GB. When that is
+  full, the ones not seen for a while make room, and what doesn't fit is
+  shown with its original.
+- **Import texture pack** adds a pack other people made, from a .zip or a
+  folder.
+
+Saved textures can take 10 GB or more for one game, so macXenos keeps an eye
+on them:
+
+- **Storage limit** is 50 GB unless you change it. When the saved textures
+  reach it, those of the games you played longest ago are deleted to make
+  room. They are made again the next time you play. macXenos also stops saving
+  when the disk is almost full.
+- **Manage upscaled textures** lists what is saved for each game, how much
+  space it takes and when it was last used. **Everything no longer needed**
+  selects the ones made with another upscaler or for a game no longer in your
+  library. Press **X** twice to delete what is selected.
+- With nothing selected, **X** marks the highlighted textures **Kept**. Kept
+  textures are never deleted to make room. Those from a scan are kept from the
+  start.
+
+Your games, saves and imported packs are never deleted this way.
 
 ## Profiles
 
@@ -212,6 +253,7 @@ Folder…** and paste the path.
 | Shader cache, rebuilt if deleted. A new version of macXenos deletes the compiled shaders and rebuilds them, so the first few minutes of each game after an update may stutter | `cache_host/` | |
 | The log from the last run | `xenia.log` | |
 | Game patches you add | `patches/` | |
+| Upscaled textures and texture packs, one folder per game | `textures/` | **Graphics > High-resolution textures** |
 | Screenshots (**F12**), one folder per game | `~/Pictures/macXenos` | `screenshot_path` in the config file |
 
 Game saves and game installs can go on an external drive. If that drive
