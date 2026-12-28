@@ -41,11 +41,14 @@ async function waitFor(check, what, timeoutMs = 15000) {
   }
 }
 
-function startViteServer(port) {
+// Each run has a cache of its own: in the shared one, another server starting
+// can replace the files under a page that is using them.
+function startViteServer(port, cache) {
   const server = spawn("npx", ["vite", "--port", String(port), "--strictPort"], {
     cwd: ROOT,
     stdio: "ignore",
-    detached: true
+    detached: true,
+    env: { ...process.env, BLADES_VITE_CACHE: cache }
   });
   return server;
 }
@@ -142,7 +145,7 @@ class Page {
 
   async eval(expression) {
     const result = await this.call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-    if (result.exceptionDetails) throw new Error(`${expression}: ${result.exceptionDetails.text}`);
+    if (result.exceptionDetails) throw new Error(`${expression}: ${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
     return result.result.value;
   }
 
@@ -166,7 +169,8 @@ class Page {
 export async function withBlades(body, options = {}) {
   const vitePort = 5300 + Math.floor(Math.random() * 400);
   const debugPort = 9300 + Math.floor(Math.random() * 400);
-  const server = startViteServer(vitePort);
+  const cache = mkdtempSync(join(tmpdir(), "blades-vite-"));
+  const server = startViteServer(vitePort, cache);
   const { browser, profile } = startBrowser(debugPort);
   const base = `http://localhost:${vitePort}`;
   try {
@@ -195,6 +199,7 @@ export async function withBlades(body, options = {}) {
         // Already gone.
       }
     }
-    rmSync(profile, { recursive: true, force: true });
+    // The two may still be letting go of their files.
+    for (const made of [profile, cache]) rmSync(made, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }

@@ -1097,6 +1097,21 @@ button.tray {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
+/* Cosmic’s eyes and the night sky, kept inside the card’s padding. */
+:root[data-layout] img[data-cosmic] {
+  --cosmic-halo: 0 0 0 1px #efffdf, 0 0 5px 2px #adffaf, 0 0 12px 4px #7964ffbb;
+  box-shadow: var(--cosmic-halo);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-motion="fast"][data-background="shifting"] img[data-cosmic] {
+    animation: cosmic-breathe 4.8s ease-in-out infinite alternate;
+  }
+}
+@keyframes cosmic-breathe {
+  from { box-shadow: var(--cosmic-halo); }
+  to { box-shadow: 0 0 0 1px #fff, 0 0 7px 3px #aaffbd, 0 0 16px 5px #956affcc; }
+}
+
 .gamercard-stats {
   font-size: 1.05em;
   font-weight: 600;
@@ -1215,6 +1230,155 @@ button.tray {
 
 .pad-binding[data-capturing] {
   animation: pad-listen 900ms ease-in-out infinite;
+}
+
+/* --- Floating bottom texture upscaling status bar ------------------------- */
+
+.texture-bar-region {
+  bottom: calc(clamp(10px, 2dvh, 20px) + env(safe-area-inset-bottom, 0px));
+  padding-inline: max(16px, var(--field-inset));
+}
+
+.texture-bar {
+  padding: 0.65em 0.95em 0.65em 1.15em;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 14px;
+  background: linear-gradient(
+    180deg,
+    rgba(64, 68, 74, 0.96) 0%,
+    rgba(32, 35, 40, 0.97) 48%,
+    rgba(16, 18, 22, 0.98) 54%,
+    rgba(10, 12, 15, 0.98) 100%
+  );
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.65),
+    0 12px 30px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  color: #f4f6f8;
+  font-size: clamp(0.84rem, 2dvh, 1.04rem);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+}
+
+.texture-bar-message {
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.texture-bar-count {
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 0.9em;
+}
+
+.texture-bar-note {
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 0.8em;
+}
+
+.texture-bar-track {
+  position: relative;
+  height: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+}
+
+.texture-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #56c238 0%, #92e64b 100%);
+  box-shadow: 0 0 10px rgba(130, 224, 64, 0.55);
+  transition: width 180ms ease-out;
+}
+
+.texture-bar-fill--indeterminate {
+  position: absolute;
+  inset-block: 0;
+  width: 38%;
+  animation: texture-bar-indeterminate 1.4s ease-in-out infinite;
+}
+
+@keyframes texture-bar-indeterminate {
+  0% {
+    left: -38%;
+  }
+  100% {
+    left: 100%;
+  }
+}
+
+.texture-bar-cancel {
+  padding: 0.35em 0.9em;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.05));
+  color: #ffffff;
+  font: inherit;
+  font-size: 0.88em;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.texture-bar-cancel:hover,
+.texture-bar-cancel:focus-visible {
+  border-color: rgba(255, 255, 255, 0.65);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.12));
+  outline: none;
+}
+
+/* --- Texture cache manager rows ------------------------------------------- */
+
+.texture-cache-button {
+  padding: 0.35em 0.9em;
+  border: 1px solid color-mix(in srgb, var(--b-ink) 45%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, #ffffff 40%, transparent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.texture-cache-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.texture-cache-box {
+  display: inline-grid;
+  place-items: center;
+  width: 1.15em;
+  height: 1.15em;
+  border: 2px solid color-mix(in srgb, var(--b-ink) 55%, transparent);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.12);
+  color: #ffffff;
+  font-size: 0.78em;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.texture-cache-box[data-checked] {
+  border-color: #3f9c28;
+  background: linear-gradient(180deg, #64cb3e 0%, #3d9824 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.texture-cache-tag {
+  margin-left: 0.6em;
+  padding: 0.05em 0.5em;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--b-ink) 14%, transparent);
+  font-size: 0.86em;
+}
+
+.texture-cache-tag[data-tone="keep"] {
+  background: color-mix(in srgb, #3f9c28 32%, transparent);
+}
+
+.texture-cache-size {
+  font-size: 0.82em;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
 }
 
 } /* @layer components */

@@ -457,3 +457,40 @@ DEFINE_bool(dxbc_implicit_lod, true,
             "carrying per-axis gradient exponent biases keep sample_d.",
             "GPU");
 UPDATE_from_bool(dxbc_implicit_lod, 2026, 12, 21, 3, false);
+
+DEFINE_path(texture_pack_path, "",
+            "Optional custom root folder for texture packs and upscaled caches. "
+            "When empty, macXenos automatically stores textures in "
+            "~/Library/Application Support/macXenos/textures.",
+            "GPU");
+DEFINE_string(texture_pack_name, "",
+              "Selected folder inside the title's packs directory. PNG files "
+              "override matching generated textures. Empty disables custom packs.",
+              "GPU");
+DEFINE_string(texture_generated_filter, "",
+              "Texture upscaling filter or folder inside the title's generated "
+              "directory. Built-in zero-dependency native filters: metalfx-2x, "
+              "sharp-2x, coreml-2x. Empty disables generated replacements.",
+              "GPU");
+DEFINE_bool(texture_auto_upscale, true,
+            "When texture_generated_filter selects a built-in native filter "
+            "(metalfx-2x, sharp-2x, coreml-2x), automatically upscale uncached "
+            "textures 2x in the background during gameplay and cache PNGs "
+            "persistently on disk.",
+            "GPU");
+DEFINE_bool(texture_dump_png, false,
+            "Dump eligible BC1/BC2/BC3 guest textures as PNGs into the title's "
+            "dumps/ folder during gameplay.",
+            "GPU");
+DEFINE_path(texture_upscaler_model, "",
+            "Optional path to a compiled CoreML (.mlmodelc or .mlpackage) 2x "
+            "RGB texture upscaling model used by the coreml-2x filter. "
+            "One-click installed models in ~/Library/Application Support/macXenos/models "
+            "are discovered automatically.",
+            "GPU");
+DEFINE_int32(texture_cache_limit_gb, 50,
+             "Gigabytes of upscaled textures to keep on disk. Above it, the "
+             "games played longest ago lose theirs first, except those marked "
+             "to keep. 0 sets no limit; saving still stops when the disk is "
+             "almost full.",
+             "GPU");

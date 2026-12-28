@@ -344,6 +344,7 @@ void TracePlayer::PlayTraceOnThread(const uint8_t* trace_data,
               if (r.first > addr) next = std::min(next, r.first);
             }
             std::memcpy(dst + i, staged.data() + i, next - addr);
+            command_processor->TracePlaybackWroteMemory(addr, next - addr);
             i = next - cmd->base_ptr;
           }
         } else {
@@ -353,8 +354,10 @@ void TracePlayer::PlayTraceOnThread(const uint8_t* trace_data,
                            cmd->decoded_length);
         }
         trace_ptr += cmd->encoded_length;
-        command_processor->TracePlaybackWroteMemory(cmd->base_ptr,
-                                                    cmd->decoded_length);
+        if (!freerun_overlap) {
+          command_processor->TracePlaybackWroteMemory(cmd->base_ptr,
+                                                      cmd->decoded_length);
+        }
         // Diagnostic: XE_TRACE_WATCH=<hex phys addr> logs each kMemoryRead
         // restore covering that address (what the hardware ACTUALLY read
         // there at capture time) with a data sample — separates "the trace

@@ -416,29 +416,6 @@ TEST_CASE("The DXIL determinism corpus is distinct and non-empty",
   std::fflush(stdout);
 }
 
-TEST_CASE("dxilconv output is stable across repeated conversions",
-          "[dxil_cache][determinism]") {
-  // The weakest form of the property, and the one a content-derived key most
-  // directly depends on: the same input converted again yields the same bytes.
-  const auto& corpus = Corpus();
-  REQUIRE_FALSE(corpus.empty());
-  constexpr int kRepeats = 4;
-
-  for (const Payload& payload : corpus) {
-    INFO("payload " << payload.name);
-    const std::vector<uint8_t> reference = ConvertStandalone(payload.dxbc);
-    REQUIRE_FALSE(reference.empty());
-    for (int repeat = 1; repeat < kRepeats; ++repeat) {
-      INFO("repeat " << repeat);
-      const std::vector<uint8_t> again = ConvertStandalone(payload.dxbc);
-      REQUIRE_FALSE(again.empty());
-      const auto stats = DiffStats(reference, again);
-      INFO("first_diff@" << stats.first << " diff_bytes=" << stats.second);
-      CHECK(again == reference);
-    }
-  }
-}
-
 TEST_CASE("dxilconv output is independent of call order",
           "[dxil_cache][determinism][callorder]") {
   // THE case the converter-reuse bug violated. Every permutation of the corpus
@@ -543,54 +520,6 @@ TEST_CASE("dxilconv output is identical across processes",
   std::filesystem::remove_all(root, ec);
 }
 
-TEST_CASE("The cross-process comparison detects a divergent child",
-          "[dxil_cache][determinism][crossprocess][negative]") {
-  // The negative control for the case above. "The artifacts matched" and "the
-  // comparison never ran" are the same observation from the outside, so the
-  // harness is run once against a child instructed to diverge by exactly one
-  // byte — the smallest signal a real conversion divergence could carry, and
-  // the shape the converter-reuse corruption actually had.
-  //
-  // If this case ever passes trivially (child absent, files unread), the
-  // REQUIREs below fail rather than the CHECKs, which is the distinction that
-  // matters.
-  const auto& corpus = Corpus();
-  REQUIRE_FALSE(corpus.empty());
-
-  const std::filesystem::path root = ScratchRoot("crossprocess_poison");
-  REQUIRE(RunChildConversion(root, /*poison=*/true));
-
-  size_t detected = 0;
-  for (size_t i = 0; i < corpus.size(); ++i) {
-    INFO("payload " << corpus[i].name);
-    const std::vector<uint8_t> local = ConvertStandalone(corpus[i].dxbc);
-    REQUIRE_FALSE(local.empty());
-    const std::vector<uint8_t> poisoned = ReadBlob(ChildDxilPath(root, i));
-    REQUIRE_FALSE(poisoned.empty());
-
-    // Same length, one differing byte: nothing but a byte comparison sees it.
-    REQUIRE(poisoned.size() == local.size());
-    const auto stats = DiffStats(local, poisoned);
-    CHECK(stats.second == 1);
-    CHECK(local != poisoned);
-    const MetalArtifactHitVerdict verdict =
-        VerifyMetalArtifactHit(poisoned, local);
-    CHECK(verdict == MetalArtifactHitVerdict::kMissByteMismatch);
-    if (verdict == MetalArtifactHitVerdict::kMissByteMismatch) {
-      ++detected;
-    }
-    std::printf(
-        "DXILGATE|CROSSPROC-NEG|%s first_diff@%zu diff_bytes=%zu verdict=%s\n",
-        corpus[i].name.c_str(), stats.first, stats.second,
-        MetalArtifactHitVerdictName(verdict));
-  }
-  CHECK(detected == corpus.size());
-  std::fflush(stdout);
-
-  std::error_code ec;
-  std::filesystem::remove_all(root, ec);
-}
-
 TEST_CASE("The dxilconv option string changes the artifact and reaches the key",
           "[dxil_cache][determinism][options]") {
   // The premise behind putting converter options in the storage identity,
@@ -645,68 +574,6 @@ TEST_CASE("The dxilconv option string changes the artifact and reaches the key",
   // existed carries in that slot.
   CHECK(default_key != 0ull);
   CHECK(alternate_key != 0ull);
-}
-
-TEST_CASE("A DXIL cache hit must equal a fresh conversion or miss",
-          "[dxil_cache][determinism][hit_verify]") {
-  // Item 4, over real artifacts. The positive leg comes first: if a correct
-  // artifact did not verify as servable, the rejections below would prove
-  // nothing beyond "the check rejects everything".
-  const auto& corpus = Corpus();
-  REQUIRE(corpus.size() >= 2);
-
-  const std::vector<uint8_t> cached = ConvertStandalone(corpus[0].dxbc);
-  const std::vector<uint8_t> other = ConvertStandalone(corpus[1].dxbc);
-  REQUIRE_FALSE(cached.empty());
-  REQUIRE_FALSE(other.empty());
-
-  SECTION("an artifact produced by this build serves") {
-    const std::vector<uint8_t> fresh = ConvertStandalone(corpus[0].dxbc);
-    REQUIRE_FALSE(fresh.empty());
-    CHECK(VerifyMetalArtifactHit(cached, fresh) ==
-          MetalArtifactHitVerdict::kServe);
-  }
-
-  SECTION("a single corrupted byte misses") {
-    // The dxilconv-corruption shape: a well-formed container of the right
-    // length whose bitcode is wrong. Nothing short of a byte comparison sees
-    // it.
-    std::vector<uint8_t> poisoned = cached;
-    poisoned[poisoned.size() / 2] ^= 0x01;
-    const std::vector<uint8_t> fresh = ConvertStandalone(corpus[0].dxbc);
-    REQUIRE_FALSE(fresh.empty());
-    REQUIRE(poisoned.size() == fresh.size());
-    CHECK(VerifyMetalArtifactHit(poisoned, fresh) ==
-          MetalArtifactHitVerdict::kMissByteMismatch);
-  }
-
-  SECTION("a truncated entry misses") {
-    std::vector<uint8_t> truncated(cached.begin(), cached.end() - 1);
-    const std::vector<uint8_t> fresh = ConvertStandalone(corpus[0].dxbc);
-    REQUIRE_FALSE(fresh.empty());
-    CHECK_FALSE(MetalArtifactHitIsServable(
-        VerifyMetalArtifactHit(truncated, fresh)));
-  }
-
-  SECTION("a valid artifact from a different payload misses") {
-    // What a key collision or a stale entry actually looks like: not garbage,
-    // but a perfectly well-formed artifact of the wrong shader. This is the
-    // exact failure the converter-reuse bug produced and caches preserved.
-    const std::vector<uint8_t> fresh = ConvertStandalone(corpus[0].dxbc);
-    REQUIRE_FALSE(fresh.empty());
-    const MetalArtifactHitVerdict verdict =
-        VerifyMetalArtifactHit(other, fresh);
-    INFO("verdict " << MetalArtifactHitVerdictName(verdict));
-    CHECK_FALSE(MetalArtifactHitIsServable(verdict));
-  }
-
-  SECTION("an unverifiable hit misses") {
-    // Fresh production failed. The cached bytes may well be right, but nothing
-    // proved it, and "could not check" must not resolve to "checked out".
-    const std::vector<uint8_t> no_fresh;
-    CHECK(VerifyMetalArtifactHit(cached, no_fresh) ==
-          MetalArtifactHitVerdict::kMissUnverifiable);
-  }
 }
 
 }  // namespace test

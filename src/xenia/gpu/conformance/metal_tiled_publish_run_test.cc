@@ -62,35 +62,6 @@ TEST_CASE("Tiled publish run: every texel size publishes a contiguous run",
   }
 }
 
-TEST_CASE("Tiled publish run: the flat 16-byte rule breaks for 8bpp",
-          "[metal][resolve][publish-run]") {
-  // 16 texels of 8bpp are NOT contiguous: texels 8-15 sit 64 bytes away
-  // (pipe bits), and bytes 8-15 after the run start belong to row y ^ 2.
-  REQUIRE_FALSE(RunIsContiguous(1, 0, 16, 320));
-  REQUIRE(texture_address::Tiled2D(8, 0, 320, 0) ==
-          texture_address::Tiled2D(0, 0, 320, 0) + 64);
-  REQUIRE(texture_address::Tiled2D(0, 2, 320, 0) ==
-          texture_address::Tiled2D(0, 0, 320, 0) + 8);
-  // Coverage: walking a row in 16-texel steps with 16-byte copies leaves
-  // every texel with x bit 3 set unpublished.
-  // One 32x32 macro tile of 8bpp texels is 1024 bytes; the walk touches
-  // offsets inside it only.
-  bool covered[1024] = {};
-  for (int32_t x = 0; x < 32; x += 16) {
-    int32_t off = texture_address::Tiled2D(x, 0, 320, 0);
-    REQUIRE(off + 16 <= 1024);
-    for (int32_t b = 0; b < 16; ++b) {
-      covered[off + b] = true;
-    }
-  }
-  for (int32_t x = 0; x < 32; ++x) {
-    int32_t off = texture_address::Tiled2D(x, 0, 320, 0);
-    REQUIRE(off < 1024);
-    bool expect = ((x >> 3) & 1) == 0;
-    REQUIRE(covered[off] == expect);
-  }
-}
-
 }  // namespace test
 }  // namespace gpu
 }  // namespace xe

@@ -16,7 +16,7 @@ import { Options, Value } from "../ui/settings-controls";
 import { updateSchedule } from "../ui/update-offer";
 import { openAcknowledgements } from "../ui/acknowledgements";
 import { dashboardShortcuts } from "./home";
-import { AVAILABLE, LOCALES, PSEUDO, t, useLanguage } from "../i18n";
+import { AVAILABLE, LOCALES, PSEUDO, t, themeText, useLanguage } from "../i18n";
 import { getPreferences, usePreferences } from "../ui/preferences";
 
 /** The official website, on About macXenos. */
@@ -142,7 +142,7 @@ export function dashboard(state: NativeState): BladeDef {
         heading: t("dashboard.theme.heading"),
         detail: (
           <>
-            <p>{t("dashboard.theme.detail")}</p>
+            <p>{themeText("dashboard.theme.detail")}</p>
             <ThemeBrowser />
           </>
         )
@@ -287,7 +287,7 @@ export function dashboard(state: NativeState): BladeDef {
                 t("dashboard.shortcuts.options"),
                 t("dashboard.shortcuts.back"),
                 t("dashboard.shortcuts.hide"),
-                t("dashboard.shortcuts.theme"),
+                themeText("dashboard.shortcuts.theme"),
                 t("dashboard.shortcuts.show", { ways: dashboardShortcuts(state) })
               ]}
             />

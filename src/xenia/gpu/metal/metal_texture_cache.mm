@@ -366,10 +366,11 @@ MetalTextureCache::MetalTextureCache(void* device, Memory* memory,
   view_heap_managed_ = heap && heap.storageMode == MTLStorageModeManaged;
   id<MTLDevice> mtl_device = (__bridge id<MTLDevice>)device_;
   bc_supported_ = [mtl_device supportsBCTextureCompression];
-  // XE_METAL_PACKED16_FALLBACK=1 takes the non-Apple path on Apple GPUs too
-  // (to check the CPU expansion against the native format).
-  packed16_supported_ = [mtl_device supportsFamily:MTLGPUFamilyApple1] &&
-                        !GetMetalEnvFlags().packed16_fallback;
+  packed16_supported_ = [mtl_device supportsFamily:MTLGPUFamilyApple1];
+  enhancement_.SetRetire([this](uint32_t slot, void* texture) {
+    RetireSlot(RetireSubmission(), slot);
+    retired_textures_.emplace_back(RetireSubmission(), texture);
+  });
   if (shared_memory_) {
     shared_memory_watch_ = shared_memory_->RegisterGlobalWatch(
         SharedMemoryGlobalWatchCallback, this);
@@ -386,20 +387,16 @@ void MetalTextureCache::EnableTextureHeaps() {
   if (!device) {
     return;
   }
-  // Default ON on discrete GPUs (eliminates per-draw useResource) and on
-  // Apple Silicon macOS 15+ (allows MTLResidencySet to coalesce all private
-  // textures & resolve snapshots onto their owning MTLHeap, eliminating
-  // per-frame IOGPUResourceGroupUpdateResources commit traps).
-  // XE_METAL_TEXTURE_HEAPS=0 restores standalone device allocations.
+  // Default ON on discrete GPUs (eliminates per-draw useResource) and on Apple
+  // Silicon macOS 15+ (allows MTLResidencySet to coalesce all private textures
+  // & resolve snapshots onto their owning MTLHeap, eliminating per-frame
+  // IOGPUResourceGroupUpdateResources commit traps).
   bool enabled = !device.hasUnifiedMemory &&
                  ![device supportsFamily:MTLGPUFamilyApple7];
   if (@available(macOS 15.0, *)) {
     if ([device supportsFamily:MTLGPUFamilyApple7]) {
       enabled = true;
     }
-  }
-  if (const char* v = std::getenv("XE_METAL_TEXTURE_HEAPS")) {
-    enabled = v[0] == '1';
   }
   if (!enabled) {
     return;
@@ -480,11 +477,7 @@ void* MetalTextureCache::NewHeapTexture(void* descriptor) {
   return (__bridge_retained void*)texture;
 }
 
-MetalTextureCache::~MetalTextureCache() {
-  if (shared_memory_watch_) {
-    shared_memory_->UnregisterGlobalWatch(shared_memory_watch_);
-    shared_memory_watch_ = nullptr;
-  }
+void MetalTextureCache::ReleaseEntries() {
   for (auto& pair : cache_) {
     if (pair.second.texture) {
       id<MTLTexture> released = (__bridge_transfer id<MTLTexture>)pair.second.texture;
@@ -501,6 +494,14 @@ MetalTextureCache::~MetalTextureCache() {
   parked_.clear();
   parked_lru_.clear();
   parked_bytes_ = 0;
+}
+
+MetalTextureCache::~MetalTextureCache() {
+  if (shared_memory_watch_) {
+    shared_memory_->UnregisterGlobalWatch(shared_memory_watch_);
+    shared_memory_watch_ = nullptr;
+  }
+  ReleaseEntries();
   for (auto& sv : null_swizzle_views_) {
     if (sv.second.view) {
       id<MTLTexture> released = (__bridge_transfer id<MTLTexture>)sv.second.view;
@@ -525,20 +526,24 @@ MetalTextureCache::~MetalTextureCache() {
       }
     }
     pair.second.tip_swizzle_views.clear();
-    if (pair.second.fitted.texture) {
-      id<MTLTexture> released =
-          (__bridge_transfer id<MTLTexture>)pair.second.fitted.texture;
-      (void)released;
-    }
-    for (auto& sv : pair.second.fitted.swizzle_views) {
-      if (sv.second.view) {
-        id<MTLTexture> released = (__bridge_transfer id<MTLTexture>)sv.second.view;
-        (void)released;
+    auto release_fitted = [](ResolvedTarget::FittedView& fitted) {
+      if (fitted.texture) {
+        CFRelease(fitted.texture);
       }
+      for (auto& sv : fitted.swizzle_views) {
+        if (sv.second.view) {
+          CFRelease(sv.second.view);
+        }
+      }
+      fitted = ResolvedTarget::FittedView{};
+    };
+    release_fitted(pair.second.fitted);
+    for (auto& fit : pair.second.covered_fits) {
+      release_fitted(fit);
     }
-    pair.second.fitted = ResolvedTarget::FittedView{};
   }
   resolved_targets_.clear();
+  fit_uses_.clear();
   ClearResolvedTargetBloom();
   for (auto& pair : scaled_assemblies_) {
     for (auto& sv : pair.second.swizzle_views) {
@@ -690,23 +695,15 @@ void MetalTextureCache::ClearCache() {
     }
     free_slots_.push_back(slot);
   };
+  enhancement_.Clear(free_slot, [this](void* texture) {
+    if (residency_release_) {
+      residency_release_(texture);
+    }
+  });
   for (auto& pair : cache_) {
     free_slot(pair.second.slot);
-    if (pair.second.texture) {
-      id<MTLTexture> released = (__bridge_transfer id<MTLTexture>)pair.second.texture;
-      (void)released;
-    }
   }
-  cache_.clear();
-  ++binding_generation_;
-  ClearEntryIndex();
-  for (auto& pair : parked_) {
-    id<MTLTexture> released = (__bridge_transfer id<MTLTexture>)pair.second.texture;
-    (void)released;
-  }
-  parked_.clear();
-  parked_lru_.clear();
-  parked_bytes_ = 0;
+  ReleaseEntries();
   active_textures_.clear();
   // The retire lists exist to hold objects until the submissions that may read
   // them complete. At the clear boundary every submission HAS completed, so
@@ -782,16 +779,8 @@ namespace {
 thread_local bool t_draw_invalidation_latch_owner = false;
 }  // namespace
 
-bool MetalTextureCache::DrawInvalidationLatchEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_TEX_INVAL_LATCH");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
 void MetalTextureCache::BeginDrawInvalidationLatch() {
-  if (trace_playback_ || !DrawInvalidationLatchEnabled()) {
+  if (trace_playback_) {
     return;
   }
   DrainLatchedSelfInvalidations();
@@ -825,20 +814,6 @@ void MetalTextureCache::QueueInvalidation(uint32_t address_first,
                                           uint32_t address_last) {
   if (address_last < address_first) {
     return;
-  }
-  // XE_METAL_LINEAGE=<base>: who queues invalidations over the watched base
-  // (the thread, and whether a draw latch deferred it).
-  const uint32_t s_lineage_queue = GetMetalEnvFlags().lineage_base;
-  if (s_lineage_queue && s_lineage_queue >= address_first &&
-      s_lineage_queue <= address_last) {
-    char thread_name[64] = {};
-    pthread_getname_np(pthread_self(), thread_name, sizeof(thread_name));
-    XELOGW(
-        "MetalLineage QUEUE-INVAL base={:08X} range={:08X}-{:08X} thread='{}' "
-        "latched={} self={}",
-        s_lineage_queue, address_first, address_last, thread_name,
-        draw_invalidation_latch_.load(std::memory_order_acquire) ? 1 : 0,
-        t_draw_invalidation_latch_owner ? 1 : 0);
   }
   if (t_draw_invalidation_latch_owner &&
       draw_invalidation_latch_.load(std::memory_order_relaxed)) {
@@ -904,22 +879,6 @@ void MetalTextureCache::DrainPendingInvalidations() {
     XELOGI("MetalTextureCache: CPU/GPU writes refreshed {} cached texture{}",
            evicted, evicted == 1 ? "" : "s");
   }
-}
-
-// --- Snapshot-bridge temporal-loop lineage probe (XE_METAL_LINEAGE=<base hex>,
-// e.g. 11849000 = JC2's composite temporal history buffer). One probe that
-// tags every event on the watched base with the shared draw-index clock, a raw
-// guest-RAM content hash, and the reader's cache HIT/MISS + RAM/bridge decision,
-// so the whole Frame-N-resolve -> RAM-scatter -> Frame-N+1-fetch chain is
-// visible in one run and the failing edge is identified (not iterated visually).
-static uint32_t xe_lineage_base() {
-  return GetMetalEnvFlags().lineage_base;
-}
-static uint32_t xe_lineage_fnv(const void* p, size_t n) {
-  const uint8_t* b = static_cast<const uint8_t*>(p);
-  uint32_t h = 2166136261u;
-  for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 16777619u;
-  return h;
 }
 
 // The single texture-key definition. Any producer that pre-populates an
@@ -1002,11 +961,6 @@ static uint64_t MakeTextureKey(const xenos::xe_gpu_texture_fetch_t& fetch,
   return MakeMetalTextureKey(inputs);
 }
 
-
-namespace {
-bool SnapshotFitEnabled();
-}  // namespace
-
 // Shared service-classification input builder: the ONE place the
 // exact-cover and bridge inputs are computed. GetTextureSlot's serve chain
 // (and any future consumer deciding how a resolve-backed fetch is served)
@@ -1016,13 +970,6 @@ bool SnapshotFitEnabled();
 bool MetalTextureCache::BuildResolvedServiceInputs(
     const xenos::xe_gpu_texture_fetch_t& fetch, bool is_signed,
     ResolvedFetchServiceInputs* out) const {
-  // Stage 3 is DEFAULT ON (XE_METAL_STAGE3=0 disables) — keep in sync with
-  // the writeback-cap reader in metal_command_processor.mm.
-  const bool s_stage3 = GetMetalEnvFlags().stage3;
-  static const bool s_color_bridge =
-      !s_stage3 || std::getenv("XE_METAL_COLOR_BRIDGE") != nullptr;
-  static const bool s_tip_ram_fetch =
-      std::getenv("XE_METAL_TIP_RAM_FETCH") != nullptr;
   out->has_resolved_target = false;
   const uint32_t fetch_base = fetch.base_address << 12;
   if (!MayHaveResolvedTarget(fetch_base)) {
@@ -1050,12 +997,6 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
       !rt.is_depth && !rt.ram_backed && rt.width >= fetch_w &&
       rt.height >= fetch_h &&
       rt.texture_pixel_format == MTLPixelFormatR32Float;
-  // DIAGNOSTIC (stabilize 6.6): XE_METAL_TIP_RAM_FETCH=1 forces 1x1 R32F
-  // fetches (the exposure tips) down the RAM path.
-  if (s_tip_ram_fetch && covered_r32f && fetch_w == 1 && fetch_h == 1 &&
-      !rt.is_depth && !s_color_bridge && rt.ram_backed) {
-    covered_r32f = false;
-  }
   // Exact-cover serves rt.texture directly without a fitted copy, so the
   // backing texture's guest dimensions must match BOTH the registered writeback
   // extent and the fetch dimensions. Otherwise a 1280x704 resolve stored in a
@@ -1066,7 +1007,7 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
   SnapshotObjectDims(rt, &snap_w, &snap_h);
   out->exact = ExactCoverInputs{
       rt.is_depth,
-      s_color_bridge,
+      false,
       rt.ram_backed,
       rt.full_rect,
       is_signed,
@@ -1087,37 +1028,23 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
   out->covered_r32f = covered_r32f;
   out->depth_fetch_composite = DepthFetchIsComposite(
       rt, fetch.base_address << 12, fetch_w, fetch_h, uint32_t(fetch.pitch) << 5);
-  // XE_METAL_SCALED_COVER=0: exact rollback of scaled-cover serving (scaled
-  // sessions then serve these fetches from 1x RAM, as before it existed).
-  static const bool s_scaled_cover_enabled =
-      ParseMetalEnvironmentFlag(std::getenv("XE_METAL_SCALED_COVER"), true);
-  if (IsDrawResolutionScaled() && s_scaled_cover_enabled) {
+  if (IsDrawResolutionScaled()) {
     // Snapshot formats whose texels are exactly what the RAM upload of the
     // fetch format decodes to.
     MTLPixelFormat snapshot_format = MTLPixelFormat(rt.texture_pixel_format);
     // GTA IV's full-screen HDR chain uses EXPAND. Refusing this alias loses
     // scaled scene detail before FXAA. Set to 0 for the pre-fix RAM fallback.
-    static const bool s_expand_cover = ParseMetalEnvironmentFlag(
-        std::getenv("XE_METAL_SCALED_COVER_EXPAND"), true);
     const bool fetch_is_rgba16_float =
-        ScaledCoverRGBA16FloatFormat(fetch.format, s_expand_cover);
-    const auto& env = GetMetalEnvFlags();
-    const bool s_packed_cover = env.scaled_packed_color;
-    const bool s_16bit_cover = env.scaled_16bit_color;
-    const bool s_ext_fmt_cover = env.scaled_cover_extended_fmt;
-    static const bool s_aligned_pitch_cover = ParseMetalEnvironmentFlag(
-        std::getenv("XE_METAL_SCALED_COVER_ALIGNED_PITCH"), true);
+        ScaledCoverRGBA16FloatFormat(fetch.format, true);
     const bool fetch_is_packed_color =
-        ScaledCoverPackedColorFormat(fetch.format, s_packed_cover);
+        ScaledCoverPackedColorFormat(fetch.format, true);
     const bool fetch_is_rg16_float =
         fetch.format == xenos::TextureFormat::k_16_16_FLOAT ||
-        (s_expand_cover &&
-         fetch.format == xenos::TextureFormat::k_16_16_EXPAND);
+        fetch.format == xenos::TextureFormat::k_16_16_EXPAND;
     const bool fetch_is_8888 =
         fetch.format == xenos::TextureFormat::k_8_8_8_8 ||
-        (s_ext_fmt_cover &&
-         (fetch.format == xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16 ||
-          fetch.format == xenos::TextureFormat::k_8_8_8_8_A));
+        (fetch.format == xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16 ||
+          fetch.format == xenos::TextureFormat::k_8_8_8_8_A);
     auto match_scaled_format = [&](MTLPixelFormat fmt, bool* native_signed) {
       *native_signed = false;
       if (fmt == MTLPixelFormatRGB10A2Unorm && fetch_is_packed_color) {
@@ -1126,12 +1053,12 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
       if (fmt == MTLPixelFormatRGBA8Unorm && fetch_is_8888 && !is_signed) {
         return true;
       }
-      if (s_ext_fmt_cover && fmt == MTLPixelFormatRGBA8Snorm && fetch_is_8888 &&
+      if (fmt == MTLPixelFormatRGBA8Snorm && fetch_is_8888 &&
           is_signed) {
         *native_signed = true;
         return true;
       }
-      if (s_ext_fmt_cover && fmt == MTLPixelFormatR8Unorm &&
+      if (fmt == MTLPixelFormatR8Unorm &&
           fetch.format == xenos::TextureFormat::k_8 && !is_signed) {
         return true;
       }
@@ -1145,50 +1072,48 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
           fetch.format == xenos::TextureFormat::k_32_FLOAT) {
         return true;
       }
-      if (s_ext_fmt_cover && fmt == MTLPixelFormatRG32Float &&
+      if (fmt == MTLPixelFormatRG32Float &&
           fetch.format == xenos::TextureFormat::k_32_32_FLOAT) {
         return true;
       }
-      if (s_16bit_cover) {
-        const bool fetch_is_10_11_11 =
-            fetch.format == xenos::TextureFormat::k_10_11_11 ||
-            fetch.format == xenos::TextureFormat::k_10_11_11_AS_16_16_16_16;
-        const bool fetch_is_11_11_10 =
-            fetch.format == xenos::TextureFormat::k_11_11_10 ||
-            fetch.format == xenos::TextureFormat::k_11_11_10_AS_16_16_16_16;
-        const uint32_t wb_fmt = rt.wb_format;
-        const bool wb_is_10_11_11 =
-            wb_fmt == uint32_t(xenos::ColorFormat::k_10_11_11) ||
-            wb_fmt == uint32_t(xenos::ColorFormat::k_10_11_11_AS_16_16_16_16);
-        const bool wb_is_11_11_10 =
-            wb_fmt == uint32_t(xenos::ColorFormat::k_11_11_10) ||
-            wb_fmt == uint32_t(xenos::ColorFormat::k_11_11_10_AS_16_16_16_16);
-        const bool wb_is_16_16_16_16 =
-            wb_fmt == 0u ||
-            wb_fmt == uint32_t(xenos::ColorFormat::k_16_16_16_16) ||
-            wb_fmt == uint32_t(xenos::TextureFormat::k_16_16_16_16_EDRAM);
-        const bool rgba16_format_ok =
-            (fetch.format == xenos::TextureFormat::k_16_16_16_16 &&
-             wb_is_16_16_16_16) ||
-            (fetch_is_10_11_11 && wb_is_10_11_11) ||
-            (fetch_is_11_11_10 && wb_is_11_11_10);
-        if (fmt == MTLPixelFormatRGBA16Unorm && rgba16_format_ok &&
-            !is_signed) {
-          return true;
-        }
-        if (fmt == MTLPixelFormatRGBA16Snorm && rgba16_format_ok && is_signed) {
-          *native_signed = true;
-          return true;
-        }
-        if (fmt == MTLPixelFormatRG16Unorm &&
-            fetch.format == xenos::TextureFormat::k_16_16 && !is_signed) {
-          return true;
-        }
-        if (fmt == MTLPixelFormatRG16Snorm &&
-            fetch.format == xenos::TextureFormat::k_16_16 && is_signed) {
-          *native_signed = true;
-          return true;
-        }
+      const bool fetch_is_10_11_11 =
+          fetch.format == xenos::TextureFormat::k_10_11_11 ||
+          fetch.format == xenos::TextureFormat::k_10_11_11_AS_16_16_16_16;
+      const bool fetch_is_11_11_10 =
+          fetch.format == xenos::TextureFormat::k_11_11_10 ||
+          fetch.format == xenos::TextureFormat::k_11_11_10_AS_16_16_16_16;
+      const uint32_t wb_fmt = rt.wb_format;
+      const bool wb_is_10_11_11 =
+          wb_fmt == uint32_t(xenos::ColorFormat::k_10_11_11) ||
+          wb_fmt == uint32_t(xenos::ColorFormat::k_10_11_11_AS_16_16_16_16);
+      const bool wb_is_11_11_10 =
+          wb_fmt == uint32_t(xenos::ColorFormat::k_11_11_10) ||
+          wb_fmt == uint32_t(xenos::ColorFormat::k_11_11_10_AS_16_16_16_16);
+      const bool wb_is_16_16_16_16 =
+          wb_fmt == 0u ||
+          wb_fmt == uint32_t(xenos::ColorFormat::k_16_16_16_16) ||
+          wb_fmt == uint32_t(xenos::TextureFormat::k_16_16_16_16_EDRAM);
+      const bool rgba16_format_ok =
+          (fetch.format == xenos::TextureFormat::k_16_16_16_16 &&
+           wb_is_16_16_16_16) ||
+          (fetch_is_10_11_11 && wb_is_10_11_11) ||
+          (fetch_is_11_11_10 && wb_is_11_11_10);
+      if (fmt == MTLPixelFormatRGBA16Unorm && rgba16_format_ok &&
+          !is_signed) {
+        return true;
+      }
+      if (fmt == MTLPixelFormatRGBA16Snorm && rgba16_format_ok && is_signed) {
+        *native_signed = true;
+        return true;
+      }
+      if (fmt == MTLPixelFormatRG16Unorm &&
+          fetch.format == xenos::TextureFormat::k_16_16 && !is_signed) {
+        return true;
+      }
+      if (fmt == MTLPixelFormatRG16Snorm &&
+          fetch.format == xenos::TextureFormat::k_16_16 && is_signed) {
+        *native_signed = true;
+        return true;
       }
       return false;
     };
@@ -1202,25 +1127,20 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
     // A signed fetch of a float or packed 2_10_10_10 format reads the same
     // texels as an unsigned one (no SNORM view exists in Metal; the RAM upload
     // makes one RGBA16Float, R32Float, or RGB10A2Unorm texture for both), so
-    // the snapshot stands in for it too.
-    // Project Gotham Racing 3 binds its 1024x600 RGBA16F scene copy signed
-    // for the tone-map chain: served from 1x RAM, the whole picture at a 2x
-    // draw scale was the 1x image with every pixel doubled.
-    // Far Cry 3 binds its 1280x704 k_2_10_10_10 scene copy both signed and
-    // unsigned in the same post-process chain: refusing the signed fetch mixed
-    // a 1x RAM copy with the 2x RGB10A2Unorm snapshot and forced a 3.6 MB
-    // FAMILY-LOAD every frame.
-    // XE_METAL_SCALED_COVER_SIGNED_FLOAT=0 restores the refusal.
-    static const bool s_signed_float_cover = ParseMetalEnvironmentFlag(
-        std::getenv("XE_METAL_SCALED_COVER_SIGNED_FLOAT"), true);
+    // the snapshot stands in for it too. Project Gotham Racing 3 binds its
+    // 1024x600 RGBA16F scene copy signed for the tone-map chain: served from 1x
+    // RAM, the whole picture at a 2x draw scale was the 1x image with every
+    // pixel doubled. Far Cry 3 binds its 1280x704 k_2_10_10_10 scene copy both
+    // signed and unsigned in the same post-process chain: refusing the signed
+    // fetch mixed a 1x RAM copy with the 2x RGB10A2Unorm snapshot and forced a
+    // 3.6 MB FAMILY-LOAD every frame.
     const bool fetch_has_no_snorm_view =
-        ScaledCoverFetchHasNoSnormView(fetch.format, s_expand_cover,
-                                       s_packed_cover) ||
+        ScaledCoverFetchHasNoSnormView(fetch.format, true,
+                                       true) ||
         fetch_is_rg16_float ||
-        (s_ext_fmt_cover &&
-         fetch.format == xenos::TextureFormat::k_32_32_FLOAT);
+        fetch.format == xenos::TextureFormat::k_32_32_FLOAT;
     scaled.is_signed =
-        is_signed && !(s_signed_float_cover && fetch_has_no_snorm_view) &&
+        is_signed && !fetch_has_no_snorm_view &&
         !native_signed_snapshot;
     scaled.snapshot_format_matches_fetch = format_matches;
     scaled.fetch_tiled = bool(fetch.tiled);
@@ -1238,7 +1158,7 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
     scaled.rows_written = rt.scaled_rows_written;
     scaled.fetch_endianness = uint32_t(fetch.endianness);
     scaled.wb_endian = rt.wb_endian;
-    scaled.wb_pitch_texels = s_aligned_pitch_cover ? rt.wb_pitch_texels : 0u;
+    scaled.wb_pitch_texels = rt.wb_pitch_texels;
     // A fetch wider than the base's own snapshot may span a column assembly
     // at this base (columns of a wider destination).
     auto assembly_it = scaled_assemblies_.find(fetch.base_address << 12);
@@ -1253,7 +1173,7 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
       scaled.snapshot_format_matches_fetch =
           match_scaled_format(assembly_format, &assembly_native_signed);
       scaled.is_signed =
-          is_signed && !(s_signed_float_cover && fetch_has_no_snorm_view) &&
+          is_signed && !fetch_has_no_snorm_view &&
           !assembly_native_signed;
       scaled.snapshot_width = assembly.width;
       scaled.snapshot_height = assembly.height;
@@ -1264,28 +1184,30 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
       scaled.wb_pitch_texels = 0u;
       scaled.from_assembly = true;
     }
-    // Quarter-resolution post-process chains (the depth-of-field blur of
-    // Ultra Street Fighter IV's fighter intros and Madden NFL 25's
-    // presentation shots, 320x180/160x90) resolve 8-row-aligned rectangles
-    // (320x184) and fetch the unaligned size. Requiring equal
-    // heights served those from 1x RAM, so at a draw resolution scale the
-    // blurred layer was the 1x image stretched (bilinear kinks every
-    // 4*scale host pixels). Serve them from a fetch-sized fitted copy of the
-    // snapshot's top rows instead. XE_METAL_SCALED_COVER_FIT=0 restores the
-    // RAM path.
-    static const bool s_scaled_cover_fit = ParseMetalEnvironmentFlag(
-        std::getenv("XE_METAL_SCALED_COVER_FIT"), true);
-    scaled.allow_taller_snapshot = s_scaled_cover_fit &&
-                                   !scaled.from_assembly &&
-                                   SnapshotFitEnabled() &&
+    // Quarter-resolution post-process chains (the depth-of-field blur of Ultra
+    // Street Fighter IV's fighter intros and Madden NFL 25's presentation
+    // shots, 320x180/160x90) resolve 8-row-aligned rectangles (320x184) and
+    // fetch the unaligned size. Requiring equal heights served those from 1x
+    // RAM, so at a draw resolution scale the blurred layer was the 1x image
+    // stretched (bilinear kinks every 4*scale host pixels). Serve them from a
+    // fetch-sized fitted copy of the snapshot's top rows instead.
+    scaled.allow_taller_snapshot = !scaled.from_assembly &&
                                    bool(snapshot_fit_blit_);
+    if (!scaled.from_assembly && !format_matches &&
+        scaled.allow_taller_snapshot &&
+        FitPixelFormat(rt, fetch.format) != rt.texture_pixel_format) {
+      scaled.snapshot_format_matches_fetch = true;
+      scaled.reinterpret_bits = true;
+    }
     // Scaled raw packed D24S8/D24FS8 RGBA8Unorm companion for depth resolves
     // fetched as k_8_8_8_8 color (e.g. Far Cry 3 / GTA IV depth+stencil
-    // restores). XE_METAL_SCALED_RAW_DEPTH_COVER=0 restores 1x RAM.
-    const bool s_scaled_raw_depth_cover =
-        GetMetalEnvFlags().scaled_raw_depth_cover;
-    if (s_scaled_raw_depth_cover && rt.is_depth && rt.raw_depth_texture &&
-        fetch.format == xenos::TextureFormat::k_8_8_8_8) {
+    // restores).
+    const bool raw_depth_fetch =
+        rt.is_depth && fetch.format == xenos::TextureFormat::k_8_8_8_8;
+    if (raw_depth_fetch) {
+      raw_fetched_depth_bases_.insert(fetch.base_address << 12);
+    }
+    if (raw_depth_fetch && rt.raw_depth_texture) {
       scaled.from_raw_depth = true;
       scaled.from_assembly = false;
       scaled.is_signed = is_signed;
@@ -1339,35 +1261,6 @@ ResolvedFetchService MetalTextureCache::ClassifyFetchService(
   ResolvedFetchServiceInputs in;
   BuildResolvedServiceInputs(fetch, is_signed, &in);
   const ResolvedFetchService service = ClassifyResolvedFetch(in);
-  static const bool s_miss_log =
-      std::getenv("XE_METAL_SCALED_COVER_MISS_LOG") != nullptr;
-  if (s_miss_log && service == ResolvedFetchService::kRamContent &&
-      in.scaled.scaled_session) {
-    static std::unordered_set<uint64_t> s_logged_misses;
-    const uint32_t base_addr = fetch.base_address << 12;
-    const uint64_t miss_key =
-        (uint64_t(base_addr) << 16u) | (uint64_t(fetch.format) << 1u) |
-        uint64_t(is_signed ? 1u : 0u);
-    if (s_logged_misses.size() < 64u &&
-        s_logged_misses.insert(miss_key).second) {
-      const ScaledCoverInputs& sc = in.scaled;
-      auto rit = resolved_targets_.find(base_addr);
-      const uint64_t snap_mtl =
-          rit != resolved_targets_.end() ? rit->second.texture_pixel_format : 0;
-      XELOGW(
-          "MetalScaledMiss base={:08X} fetch_fmt={} snap_mtl={} signed={}/{} "
-          "depth={} comp={} fetch={}x{} snap={}x{} rows={} pitch={}/{} "
-          "tiled={} dim={} stacked={} mips={}-{} endian={}/{} fmt_ok={}",
-          base_addr, uint32_t(fetch.format), snap_mtl, is_signed ? 1 : 0,
-          sc.is_signed ? 1 : 0, sc.rt_is_depth ? 1 : 0,
-          in.depth_fetch_composite ? 1 : 0, sc.fetch_width, sc.fetch_height,
-          sc.snapshot_width, sc.snapshot_height, sc.rows_written,
-          sc.fetch_pitch_texels, sc.wb_pitch_texels, sc.fetch_tiled ? 1 : 0,
-          uint32_t(sc.fetch_dimension), sc.fetch_stacked ? 1 : 0,
-          sc.fetch_mip_min_level, sc.fetch_mip_max_level, sc.fetch_endianness,
-          sc.wb_endian, sc.snapshot_format_matches_fetch ? 1 : 0);
-    }
-  }
   return service;
 }
 
@@ -1422,30 +1315,12 @@ uint32_t MetalTextureCache::GetSwizzledSnapshotSlot(
   if (!view_slot) {
     return 0;
   }
-  auto* entries = static_cast<IRDescriptorTableEntry*>(view_heap_contents_);
   WriteSlotDescriptor(view_slot, (__bridge void*)view);
   void* view_ptr = (__bridge_retained void*)view;
   views.emplace(guest_swizzle, ResolvedTarget::SwizzleView{view_ptr, view_slot});
   active_textures_.push_back(view_ptr);
   return view_slot;
 }
-
-namespace {
-bool DepthBridgeOff() {
-  static const bool s_off = [] {
-    const char* v = std::getenv("XE_METAL_DEPTH_BRIDGE");
-    return v && v[0] == '0';
-  }();
-  return s_off;
-}
-bool SnapshotFitEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_SNAPSHOT_FIT");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-}  // namespace
 
 // The snapshot OBJECT's guest dims. Not the registered rt.width/height: a
 // strip-resolved depth target (JC2/RDR/LEGO 1280x384 + 1280x336 strips) is
@@ -1469,10 +1344,7 @@ void MetalTextureCache::SnapshotObjectDims(const ResolvedTarget& rt,
 bool MetalTextureCache::SnapshotFitApplies(const ResolvedTarget& rt,
                                            uint32_t fetch_w, uint32_t fetch_h,
                                            bool covered_r32f) const {
-  if (!SnapshotFitEnabled() || !snapshot_fit_blit_ || !rt.texture) {
-    return false;
-  }
-  if (DepthBridgeOff() && rt.is_depth) {
+  if (!snapshot_fit_blit_ || !rt.texture) {
     return false;
   }
   if (!fetch_w || !fetch_h || fetch_w > 8192 || fetch_h > 8192) {
@@ -1494,11 +1366,7 @@ bool MetalTextureCache::DepthFetchIsComposite(const ResolvedTarget& rt,
                                               uint32_t base, uint32_t fetch_w,
                                               uint32_t fetch_h,
                                               uint32_t fetch_pitch) const {
-  // XE_METAL_DEPTH_COMPOSITE_RAM=0: rollback (the snapshot at the fetch base
-  // serves every depth fetch, fitted when the sizes differ).
-  static const bool s_enabled = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_DEPTH_COMPOSITE_RAM"), true);
-  if (!s_enabled || !rt.is_depth || !rt.texture) {
+  if (!rt.is_depth || !rt.texture) {
     return false;
   }
   uint32_t snap_w = 0, snap_h = 0;
@@ -1570,12 +1438,6 @@ inline bool ScaledSnapshotFormatAllowsPrefilter(MTLPixelFormat fmt) {
          fmt == MTLPixelFormatRG16Snorm;
 }
 
-inline bool ScaledExactPrefilterEnabled() {
-  static const bool enabled = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_SCALED_EXACT_PREFILTER"), true);
-  return enabled;
-}
-
 inline bool FetchFormatHasOpaqueAlpha(xenos::TextureFormat fmt) {
   return fmt == xenos::TextureFormat::k_10_11_11 ||
          fmt == xenos::TextureFormat::k_10_11_11_AS_16_16_16_16 ||
@@ -1598,12 +1460,124 @@ inline uint32_t ForceOpaqueAlphaGuestSwizzle(uint32_t guest_swizzle) {
 }
 }  // namespace
 
-bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
-                                             uint32_t fetch_w,
-                                             uint32_t fetch_h,
-                                             bool point_sampled) {
+uint32_t MetalTextureCache::FitPixelFormat(const ResolvedTarget& rt,
+                                           xenos::TextureFormat fetch_format) {
+  return !rt.is_depth && rt.texture_pixel_format == MTLPixelFormatRGBA8Unorm &&
+                 ScaledCoverPackedColorFormat(fetch_format, true)
+             ? uint32_t(MTLPixelFormatRGB10A2Unorm)
+             : rt.texture_pixel_format;
+}
+
+bool MetalTextureCache::FitWantsPrefilter(const ResolvedTarget& rt,
+                                          uint32_t fetch_w, uint32_t fetch_h,
+                                          bool point_sampled,
+                                          uint32_t view_format) const {
+  return view_format == rt.texture_pixel_format &&
+         ScaledSnapshotFormatAllowsPrefilter(
+             MTLPixelFormat(rt.texture_pixel_format)) &&
+         metal::MetalScaledSnapshotFitWantsPrefilter(
+             rt.is_depth, fetch_w, fetch_h, draw_resolution_scale_x_,
+             draw_resolution_scale_y_, point_sampled);
+}
+
+bool MetalTextureCache::EnsureCoveredFit(ResolvedTarget& rt, uint32_t fetch_w,
+                                         uint32_t fetch_h, bool prefilter,
+                                         uint32_t view_format) {
   const uint32_t sx = draw_resolution_scale_x_, sy = draw_resolution_scale_y_;
-  const MTLPixelFormat src_format = MTLPixelFormat(rt.texture_pixel_format);
+  ResolvedTarget::FittedView* view = nullptr;
+  for (auto& fit : rt.covered_fits) {
+    if (fit.texture && fit.width == fetch_w && fit.height == fetch_h &&
+        fit.prefiltered == prefilter && fit.pixel_format == view_format) {
+      if (fit.source == rt.texture && fit.source_generation == rt.generation) {
+        return true;
+      }
+      view = &fit;
+      break;
+    }
+  }
+  id<MTLTexture> src = (__bridge id<MTLTexture>)rt.texture;
+  const bool src_has_swizzle = src.swizzle.red != MTLTextureSwizzleRed ||
+                               src.swizzle.green != MTLTextureSwizzleGreen ||
+                               src.swizzle.blue != MTLTextureSwizzleBlue ||
+                               src.swizzle.alpha != MTLTextureSwizzleAlpha;
+  const bool reinterpret = view_format != src.pixelFormat;
+  if (reinterpret && src_has_swizzle) {
+    return false;  // the words are not in the order of the guest's
+  }
+  if (!view) {
+    // A free one, or the one of the oldest generation.
+    view = &rt.covered_fits[0];
+    for (auto& fit : rt.covered_fits) {
+      if (!fit.texture) {
+        view = &fit;
+        break;
+      }
+      if (fit.source_generation < view->source_generation) {
+        view = &fit;
+      }
+    }
+  }
+  if (!view->texture || view->width != fetch_w || view->height != fetch_h ||
+      view->prefiltered != prefilter || view->pixel_format != view_format) {
+    const uint32_t slot = AllocateSlot();
+    if (!slot) {
+      return false;
+    }
+    MTLTextureDescriptor* desc = [[MTLTextureDescriptor alloc] init];
+    desc.textureType = MTLTextureType2DArray;
+    desc.pixelFormat = src.pixelFormat;
+    desc.width = fetch_w * sx;
+    desc.height = fetch_h * sy;
+    desc.usage =
+        MTLTextureUsageShaderRead |
+        (prefilter || src_has_swizzle ? MTLTextureUsageShaderWrite : 0) |
+        (reinterpret ? MTLTextureUsagePixelFormatView : 0);
+    desc.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> texture = nil;
+    if (heaps_enabled_) {
+      texture = (__bridge_transfer id<MTLTexture>)NewHeapTexture(
+          (__bridge void*)desc);
+    }
+    if (!texture) {
+      texture = [src.device newTextureWithDescriptor:desc];
+    }
+    if (reinterpret) {
+      texture =
+          [texture newTextureViewWithPixelFormat:MTLPixelFormat(view_format)];
+    }
+    if (!texture) {
+      free_slots_.push_back(slot);
+      return false;
+    }
+    RetireFittedView(*view);
+    WriteSlotDescriptor(slot, (__bridge void*)texture);
+    view->texture = (__bridge_retained void*)texture;
+    view->slot = slot;
+    view->width = fetch_w;
+    view->height = fetch_h;
+    view->prefiltered = prefilter;
+    view->pixel_format = view_format;
+  }
+  id<MTLTexture> copy = (__bridge id<MTLTexture>)view->texture;
+  if (reinterpret) {
+    copy = copy.parentTexture;
+  }
+  if (!snapshot_fit_blit_(rt.texture, (__bridge void*)copy, fetch_w * sx,
+                          fetch_h * sy, prefilter)) {
+    view->source = nullptr;
+    return false;
+  }
+  view->source = rt.texture;
+  view->source_generation = rt.generation;
+  view->used_since_refresh = false;
+  return true;
+}
+
+bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
+                                             uint32_t fetch_w, uint32_t fetch_h,
+                                             bool point_sampled,
+                                             uint32_t view_format) {
+  const uint32_t sx = draw_resolution_scale_x_, sy = draw_resolution_scale_y_;
   // Small (<= 320x256) linearly sampled scaled color fitted views (e.g. USF4 /
   // Madden / Halo 3 quarter- and eighth-res DoF/bloom blur chains: 320x180,
   // 288x160, 160x90, 144x80) are sampled by fixed-tap guest blur shaders whose
@@ -1613,16 +1587,18 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
   // preserving full scaled resolution. Never prefilter point-sampled targets
   // (e.g. GTA V's Hi-Z min/max depth pyramid), where linear blending corrupts
   // discrete bounds.
-  const bool allow_prefilter_fmt =
-      ScaledSnapshotFormatAllowsPrefilter(src_format);
   const bool may_prefilter =
-      allow_prefilter_fmt &&
-      metal::MetalScaledSnapshotFitWantsPrefilter(rt.is_depth, fetch_w, fetch_h,
-                                                  sx, sy, false);
+      FitWantsPrefilter(rt, fetch_w, fetch_h, false, view_format);
   const bool want_prefilter =
-      allow_prefilter_fmt &&
-      metal::MetalScaledSnapshotFitWantsPrefilter(rt.is_depth, fetch_w, fetch_h,
-                                                  sx, sy, point_sampled);
+      FitWantsPrefilter(rt, fetch_w, fetch_h, point_sampled, view_format);
+  uint32_t rt_w = 0, rt_h = 0;
+  SnapshotObjectDims(rt, &rt_w, &rt_h);
+  if (rt_w >= fetch_w && rt_h >= fetch_h) {
+    return EnsureCoveredFit(rt, fetch_w, fetch_h, want_prefilter, view_format);
+  }
+  if (view_format != rt.texture_pixel_format) {
+    return false;
+  }
   ResolvedTarget::FittedView& current = rt.fitted;
   // Steady state (every draw sampling a fitted view): the view already holds
   // this snapshot generation at these dims and prefilter mode. A view is only
@@ -1650,6 +1626,21 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
         fv = ResolvedTarget::FittedView{};
       } else {
         RetireFittedView(fv);
+      }
+    }
+  }
+  void* covered_before = nullptr;
+  uint32_t covered_before_w = 0, covered_before_h = 0;
+  if (!fv.texture && !carried.texture) {
+    uint32_t newest = 0;
+    for (const auto& fit : rt.covered_fits) {
+      if (fit.texture && fit.source_generation >= newest &&
+          ((__bridge id<MTLTexture>)fit.texture).pixelFormat ==
+              src.pixelFormat) {
+        newest = fit.source_generation;
+        covered_before = fit.texture;
+        covered_before_w = fit.width;
+        covered_before_h = fit.height;
       }
     }
   }
@@ -1729,6 +1720,10 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
                          std::min(carried.width, fetch_w) * sx,
                          std::min(carried.height, fetch_h) * sy, false);
       RetireFittedView(carried);
+    } else if (covered_before) {
+      snapshot_fit_blit_(covered_before, fv.texture,
+                         std::min(covered_before_w, fetch_w) * sx,
+                         std::min(covered_before_h, fetch_h) * sy, false);
     }
     static uint32_t s_fit_logs = 0;
     if (s_fit_logs < 16) {
@@ -1758,10 +1753,26 @@ bool MetalTextureCache::EnsureFittedSnapshot(ResolvedTarget& rt,
   return true;
 }
 
+// A target that is resolved in parts is used after the last, and one that isn't
+// used any more should not cost a copy for every resolve.
+static constexpr uint32_t kMaxUnusedFits = 4;
+
+void MetalTextureCache::NoteResolvedTargetPieceWritten(void* texture) {
+  bool found = false;
+  for (auto& [base, target] : resolved_targets_) {
+    if (target.texture == texture) {
+      found = true;
+      ++target.generation;
+      RefreshExistingFittedSnapshot(base);
+    }
+  }
+  if (found) {
+    ++registry_epoch_;
+  }
+}
+
 void MetalTextureCache::RefreshExistingFittedSnapshot(uint32_t base) {
-  static const bool s_eager = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_EAGER_SNAPSHOT_FIT"), true);
-  if (!s_eager || !SnapshotFitEnabled() || !snapshot_fit_blit_) {
+  if (!snapshot_fit_blit_) {
     return;
   }
   auto rit = resolved_targets_.find(base);
@@ -1769,6 +1780,19 @@ void MetalTextureCache::RefreshExistingFittedSnapshot(uint32_t base) {
     return;
   }
   ResolvedTarget& rt = rit->second;
+  auto uses = fit_uses_.find(base);
+  if (rt.texture && uses != fit_uses_.end()) {
+    uint32_t rt_w = 0, rt_h = 0;
+    SnapshotObjectDims(rt, &rt_w, &rt_h);
+    for (FitUse& use : uses->second) {
+      if (use.unused < kMaxUnusedFits && use.width <= rt_w &&
+          use.height <= rt_h && use.pixel_format == rt.texture_pixel_format &&
+          EnsureCoveredFit(rt, use.width, use.height, use.prefilter,
+                           use.view_format)) {
+        ++use.unused;
+      }
+    }
+  }
   ResolvedTarget::FittedView& fv = rt.fitted;
   if (!rt.texture || !fv.texture || !fv.used_since_refresh) {
     return;
@@ -1802,29 +1826,72 @@ void MetalTextureCache::RefreshExistingFittedSnapshot(uint32_t base) {
   }
 }
 
-uint32_t MetalTextureCache::ServeFittedSnapshot(ResolvedTarget& rt,
-                                                uint32_t fetch_w,
-                                                uint32_t fetch_h,
-                                                uint32_t guest_swizzle,
-                                                bool identity) {
-  ResolvedTarget::FittedView& fv = rt.fitted;
+void MetalTextureCache::NoteFitUse(uint32_t base, const ResolvedTarget& rt,
+                                   const ResolvedTarget::FittedView& fit) {
+  std::vector<FitUse>& uses = fit_uses_[base];
+  for (FitUse& use : uses) {
+    if (use.width == fit.width && use.height == fit.height &&
+        use.prefilter == fit.prefiltered &&
+        use.pixel_format == rt.texture_pixel_format &&
+        use.view_format == fit.pixel_format) {
+      use.unused = 0;
+      return;
+    }
+  }
+  const FitUse use{fit.width,        fit.height,
+                   fit.prefiltered,  rt.texture_pixel_format,
+                   fit.pixel_format, 0};
+  if (uses.size() < rt.covered_fits.size()) {
+    uses.push_back(use);
+  } else {
+    *std::max_element(uses.begin(), uses.end(),
+                      [](const FitUse& a, const FitUse& b) {
+                        return a.unused < b.unused;
+                      }) = use;
+  }
+}
+
+uint32_t MetalTextureCache::ServeFittedSnapshot(
+    uint32_t base, ResolvedTarget& rt, uint32_t fetch_w, uint32_t fetch_h,
+    bool point_sampled, uint32_t guest_swizzle, bool identity,
+    uint32_t view_format) {
   // Bind time never blits (the draw's encoder is open): serve only a view
   // prepared for exactly this snapshot generation and these dims.
-  if (!fv.texture || fv.width != fetch_w || fv.height != fetch_h ||
-      fv.source != rt.texture || fv.source_generation != rt.generation) {
+  auto current = [&](const ResolvedTarget::FittedView& view) {
+    return view.texture && view.width == fetch_w && view.height == fetch_h &&
+           view.source == rt.texture && view.source_generation == rt.generation;
+  };
+  ResolvedTarget::FittedView* view = nullptr;
+  const bool prefilter =
+      FitWantsPrefilter(rt, fetch_w, fetch_h, point_sampled, view_format);
+  for (auto& fit : rt.covered_fits) {
+    if (current(fit) && fit.prefiltered == prefilter &&
+        fit.pixel_format == view_format) {
+      view = &fit;
+      break;
+    }
+  }
+  if (view) {
+    if (!view->used_since_refresh) {
+      NoteFitUse(base, rt, *view);
+    }
+  } else if (view_format == rt.texture_pixel_format && current(rt.fitted)) {
+    view = &rt.fitted;
+  } else {
     return 0;
   }
-  fv.used_since_refresh = true;
+  view->used_since_refresh = true;
   if (identity) {
-    active_textures_.push_back(fv.texture);
-    return fv.slot;
+    active_textures_.push_back(view->texture);
+    return view->slot;
   }
-  return GetSwizzledSnapshotSlot(fv.texture, guest_swizzle, fv.swizzle_views);
+  return GetSwizzledSnapshotSlot(view->texture, guest_swizzle,
+                                 view->swizzle_views);
 }
 
 void MetalTextureCache::PrepareSnapshotFit(
     const xenos::xe_gpu_texture_fetch_t& fetch, bool is_signed) {
-  if (!SnapshotFitEnabled() || !snapshot_fit_blit_) {
+  if (!snapshot_fit_blit_) {
     return;
   }
   if (fetch.dimension != xenos::DataDimension::k2DOrStacked ||
@@ -1844,14 +1911,15 @@ void MetalTextureCache::PrepareSnapshotFit(
       fetch.min_filter == xenos::TextureFilter::kPoint;
   const bool exact_size = (fetch_w == snap_w && fetch_h == snap_h);
   const bool may_exact_prefilter =
-      exact_size && ScaledExactPrefilterEnabled() &&
-      metal::MetalScaledSnapshotFitPrefilterMode() > 0u &&
+      exact_size && metal::MetalScaledSnapshotFitPrefilterMode() > 0u &&
       ScaledSnapshotFormatAllowsPrefilter(
           MTLPixelFormat(rit->second.texture_pixel_format)) &&
       metal::MetalScaledSnapshotFitWantsPrefilter(
           rit->second.is_depth, fetch_w, fetch_h, draw_resolution_scale_x_,
           draw_resolution_scale_y_, point_sampled);
-  if (exact_size && !may_exact_prefilter) {
+  const uint32_t view_format = FitPixelFormat(rit->second, fetch.format);
+  const bool reinterpret = view_format != rit->second.texture_pixel_format;
+  if (exact_size && !may_exact_prefilter && !reinterpret) {
     return;  // the common case: nothing to prepare
   }
   ResolvedFetchServiceInputs in;
@@ -1873,16 +1941,37 @@ void MetalTextureCache::PrepareSnapshotFit(
   if (service != ResolvedFetchService::kBridgeSnapshot && !scaled_cover_fit) {
     return;
   }
-  if (!exact_prefilter &&
+  if (!exact_prefilter && !reinterpret &&
       !SnapshotFitApplies(rit->second, fetch_w, fetch_h, in.covered_r32f)) {
     return;
   }
-  EnsureFittedSnapshot(rit->second, fetch_w, fetch_h, point_sampled);
+  EnsureFittedSnapshot(rit->second, fetch_w, fetch_h, point_sampled,
+                       view_format);
 }
 
 uint32_t MetalTextureCache::GetTextureSlot(
-    const xenos::xe_gpu_texture_fetch_t& fetch, bool is_signed) {
+    const xenos::xe_gpu_texture_fetch_t& fetch, bool is_signed, bool enhancement_allowed, bool* enhanced_out) {
+  if (enhanced_out) *enhanced_out = false;
   uint32_t slot = GetTextureSlotUnswizzledNull(fetch, is_signed);
+  if (slot && !enhancement_allowed && enhancement_.Candidate(fetch, is_signed)) {
+    enhancement_.NoteSamplingRejected(slot, fetch);
+  }
+  if (slot && enhancement_allowed && enhancement_.Candidate(fetch,is_signed) &&
+      !resolved_targets_.count(fetch.base_address << 12)) {
+    const uint32_t original_slot = slot;
+    slot = enhancement_.Select(
+        slot, fetch, device_,
+        [this](void* texture) {
+          uint32_t enhanced_slot = AllocateSlot();
+          if (enhanced_slot) WriteSlotDescriptor(enhanced_slot, texture);
+          // Optional allocation failure never turns a valid original into a
+          // failed draw.
+          binding_allocation_failed_ = false;
+          return enhanced_slot;
+        },
+        active_textures_, fetch.mip_min_level == 0 && fetch.mip_max_level == 0);
+    if (enhanced_out) *enhanced_out = slot != original_slot;
+  }
   if (slot || binding_allocation_failed_ || !null_texture_ ||
       !IsTextureFetchConstantServable(
           fetch.type, cvars::gpu_allow_invalid_fetch_constants)) {
@@ -1969,12 +2058,7 @@ bool MetalTextureCache::TryServeResolvedBridge(
     const xenos::xe_gpu_texture_fetch_t& fetch, bool is_signed,
     uint32_t* slot_out) {
   auto rit = resolved_targets_.find(fetch.base_address << 12);
-  // XE_METAL_DEPTH_BRIDGE=0 (diagnostic, 2026-09-19): serve depth resolve
-  // destinations from guest RAM (the k_24_8 CPU decode) instead of the
-  // depth snapshot, to attribute Gears of War 3's zero occlusion counts.
-  const bool s_depth_bridge_off = DepthBridgeOff();
-  if (rit != resolved_targets_.end() && rit->second.texture &&
-      !(s_depth_bridge_off && rit->second.is_depth)) {
+  if (rit != resolved_targets_.end() && rit->second.texture) {
     const ResolvedTarget& rt = rit->second;
     uint32_t fetch_w = fetch.size_2d.width + 1;
     uint32_t fetch_h = fetch.size_2d.height + 1;
@@ -1983,35 +2067,9 @@ bool MetalTextureCache::TryServeResolvedBridge(
     ResolvedFetchServiceInputs service_in;
     BuildResolvedServiceInputs(fetch, is_signed, &service_in);
     ResolvedFetchService service = ClassifyResolvedFetch(service_in);
-    if (service == ResolvedFetchService::kRamContent && xe_lineage_base() &&
-        (fetch.base_address << 12) == xe_lineage_base() &&
-        service_in.scaled.scaled_session) {
-      const ScaledCoverInputs& sc = service_in.scaled;
-      XELOGW(
-          "MetalLineage SCALED-RAM draw={} base={:08X} fetch {}x{} pitch={} "
-          "snapshot {}x{} rows={} fmt_match={} assembly={} endian {}/{}",
-          lineage_draw_, fetch.base_address << 12, sc.fetch_width,
-          sc.fetch_height, sc.fetch_pitch_texels, sc.snapshot_width,
-          sc.snapshot_height, sc.rows_written,
-          sc.snapshot_format_matches_fetch, sc.from_assembly,
-          sc.fetch_endianness, sc.wb_endian);
-    }
     bool covered_r32f = service_in.covered_r32f;
     if (service == ResolvedFetchService::kExactCoverSnapshot ||
         service == ResolvedFetchService::kScaledCoverSnapshot) {
-      // Exact-cover RGBA8 fast path: the snapshot is provably the same
-      // content the RAM upload would produce (per-condition rationale in
-      // metal_exact_cover_predicate.h and the design doc). Scaled cover
-      // (draw resolution scaling only) serves the same way: guest RAM holds
-      // the snapshot's representative pixels (metal_scaled_cover_predicate.h).
-      if (xe_lineage_base() &&
-          (fetch.base_address << 12) == xe_lineage_base()) {
-        XELOGW(
-            "MetalLineage EXACT-COVER draw={} base={:08X} served snapshot "
-            "{}x{} endian={} (RAM upload avoided)",
-            lineage_draw_, fetch.base_address << 12, rt.width, rt.height,
-            rt.wb_endian);
-      }
       // The raw snapshot slot carries no swizzle; the ordinary RAM upload
       // bakes the fetch swizzle into a texture view (FinalizeTexture). Serve
       // the identity case from the raw slot, and every nonidentity guest
@@ -2035,7 +2093,6 @@ bool MetalTextureCache::TryServeResolvedBridge(
           !service_in.scaled.from_assembly &&
           !service_in.scaled.from_raw_depth &&
           !ScaledCoverNeedsFit(service_in.scaled) &&
-          ScaledExactPrefilterEnabled() && SnapshotFitEnabled() &&
           bool(snapshot_fit_blit_) &&
           metal::MetalScaledSnapshotFitPrefilterMode() > 0u &&
           ScaledSnapshotFormatAllowsPrefilter(
@@ -2068,14 +2125,6 @@ bool MetalTextureCache::TryServeResolvedBridge(
         if (assembly_it != scaled_assemblies_.end() &&
             assembly_it->second.texture) {
           ScaledAssembly& assembly = assembly_it->second;
-          if (xe_lineage_base() &&
-              (fetch.base_address << 12) == xe_lineage_base()) {
-            XELOGW(
-                "MetalLineage SCALED-ASSEMBLY draw={} base={:08X} served "
-                "{}x{} assembly (covered {})",
-                lineage_draw_, fetch.base_address << 12, assembly.width,
-                assembly.height, assembly.covered_width);
-          }
           if (identity_swizzle) {
             active_textures_.push_back(assembly.texture);
             *slot_out = assembly.slot;
@@ -2095,7 +2144,8 @@ bool MetalTextureCache::TryServeResolvedBridge(
         // linearly sampled exact-size color snapshot whose fixed-tap guest
         // blur needs scale-matched prefiltering.
         uint32_t fit_slot = ServeFittedSnapshot(
-            rit->second, fetch_w, fetch_h, guest_swizzle, identity_swizzle);
+            rit->first, rit->second, fetch_w, fetch_h, point_sampled,
+            guest_swizzle, identity_swizzle, FitPixelFormat(rt, fetch.format));
         if (fit_slot) {
           *slot_out = fit_slot;
           return true;
@@ -2167,13 +2217,6 @@ bool MetalTextureCache::TryServeResolvedBridge(
       // GPU-ordered like the snapshot itself.
       if (covered_r32f && fetch_w == 1 && fetch_h == 1 &&
           (rt.width > 1 || rt.height > 1) && rt.tip_texture) {
-        if (xe_lineage_base() &&
-            (fetch.base_address << 12) == xe_lineage_base()) {
-          XELOGW(
-              "MetalLineage TIP-VIEW draw={} base={:08X} served derived 1x1 "
-              "(snapshot texel 0,0; rt={}x{})",
-              lineage_draw_, fetch.base_address << 12, rt.width, rt.height);
-        }
         if (identity) {
           active_textures_.push_back(rt.tip_texture);
           *slot_out = rt.tip_slot;
@@ -2193,18 +2236,13 @@ bool MetalTextureCache::TryServeResolvedBridge(
         *slot_out = 0;
         return true;
       }
-      if (xe_lineage_base() && (fetch.base_address << 12) == xe_lineage_base()) {
-        XELOGW(
-            "MetalLineage BRIDGE draw={} base={:08X} served SNAPSHOT rt={}x{} "
-            "fetch={}x{} is_depth={} ram_backed={} covered_r32f={} "
-            "(RAM bypassed)",
-            lineage_draw_, fetch.base_address << 12, rt.width, rt.height,
-            fetch_w, fetch_h, rt.is_depth, rt.ram_backed, covered_r32f);
-      }
       if (SnapshotFitApplies(rt, fetch_w, fetch_h, covered_r32f)) {
-        uint32_t fit_slot = ServeFittedSnapshot(rit->second, fetch_w,
-                                                fetch_h, guest_swizzle,
-                                                identity);
+        const bool point_sampled =
+            fetch.mag_filter == xenos::TextureFilter::kPoint &&
+            fetch.min_filter == xenos::TextureFilter::kPoint;
+        uint32_t fit_slot = ServeFittedSnapshot(
+            rit->first, rit->second, fetch_w, fetch_h, point_sampled,
+            guest_swizzle, identity, rt.texture_pixel_format);
         if (fit_slot) {
           *slot_out = fit_slot;
           return true;
@@ -2387,7 +2425,6 @@ uint32_t MetalTextureCache::UntileAndUploadTexture(
     const TextureUploadParams& p) {
   const auto& fetch = p.fetch;
   const bool is_signed = p.is_signed;
-  const bool is_1d = p.is_1d;
   const bool is_3d = p.is_3d;
   const bool is_cube = p.is_cube;
   const bool is_stacked = p.is_stacked;
@@ -2396,7 +2433,6 @@ uint32_t MetalTextureCache::UntileAndUploadTexture(
   const uint32_t height = p.height;
   const uint32_t depth = p.depth;
   const uint32_t pitch_texels = p.pitch_texels;
-  const uint32_t normalized_mip_min = p.normalized_mip_min;
   const uint32_t normalized_mip_max = p.normalized_mip_max;
   const uint64_t key = p.key;
   const FormatPlan& plan = p.plan;
@@ -2814,23 +2850,11 @@ uint32_t MetalTextureCache::UntileAndUploadTexture(
     host_levels = std::min<uint32_t>(
         normalized_mip_max + 1,
         xe::log2_floor(std::max(width, height)) + 1);
-    // Capture-completeness guard, TRACE PLAYBACK ONLY: single-frame captures
-    // never recorded mip memory, so the restored pages are ZEROS and uploading
-    // them would black out every minified surface in a replay. If the first
-    // 4KB at mip_address is all-zero, serve the base level only.
-    //
-    // Live, guest RAM is authoritative (2026-09-18): a black mip tail is data
-    // — an explicit-LOD or minified fetch of it must read black, as it does on
-    // hardware and on D3D12/Vulkan, which upload whatever is there. The
-    // content test must not change valid texture semantics, so it is confined
-    // to playback. XE_METAL_MIP_ZERO_GUARD_LIVE=1 restores the previous
-    // content-based demotion everywhere (exact rollback).
-    const bool s_zero_guard_live = GetMetalEnvFlags().mip_zero_guard_live;
     const uint32_t* probe = reinterpret_cast<const uint32_t*>(
         memory_->TranslatePhysical(mip_addr));
     if (!probe) {
       host_levels = 1;
-    } else if (trace_playback_ || s_zero_guard_live) {
+    } else if (trace_playback_) {
       uint32_t probe_words =
           std::min<uint32_t>(1024, (kPhysicalSize - mip_addr) / 4);
       bool any_nonzero = false;
@@ -3029,10 +3053,13 @@ uint32_t MetalTextureCache::UntileAndUploadTexture(
   if (!entry_mip_bytes) {
     pending_guest_hash_ = base_hash_ok ? HashGuestMips(base_hash, 0, 0) : 0;
   }
-  return FinalizeTexture(key, fetch, (__bridge void*)texture,
+  uint32_t original_slot = FinalizeTexture(key, fetch, (__bridge void*)texture,
                          uint64_t(plan.host_format), plan.host_swizzle,
                          is_cube, host_levels, base, watched_base_bytes,
                          entry_mip_bytes ? mip_addr : 0, entry_mip_bytes);
+  if (enhancement_.Candidate(fetch,is_signed) && !resolved_targets_.count(base))
+    enhancement_.Observe(original_slot, fetch, (__bridge void*)texture);
+  return original_slot;
 }
 
 uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
@@ -3052,12 +3079,6 @@ uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
           fetch.type, cvars::gpu_allow_invalid_fetch_constants)) {
     LogNullTextureFetch(fetch, "fetch-type");
     return 0;
-  }
-  if (xe_lineage_base() && (fetch.base_address << 12) == xe_lineage_base()) {
-    XELOGW("MetalLineage ENTER draw={} base={:08X} signed={} fmt={} filters={}/{} aniso={}",
-           lineage_draw_, fetch.base_address << 12, is_signed,
-           uint32_t(fetch.format), uint32_t(fetch.mag_filter),
-           uint32_t(fetch.min_filter), uint32_t(fetch.aniso_filter));
   }
   uint32_t bridge_slot = 0;
   if (TryServeResolvedBridge(fetch, is_signed, &bridge_slot)) {
@@ -3166,36 +3187,7 @@ uint32_t MetalTextureCache::GetTextureSlotUnswizzledNull(
   uint64_t key =
       MakeTextureKey(fetch, is_signed, base, width, height, depth,
                      pitch_texels, &normalized_mip_min, &normalized_mip_max);
-  auto it = cache_.find(key);
 
-  // Lineage probe: this fetch of the watched base is the composite's temporal
-  // read. A cache HIT means the untile is SKIPPED and the STALE cached upload is
-  // served -- the freshly-resolved guest RAM never reaches the composite (the
-  // invalidation/ordering break). ramHash is a strided hash of the guest RAM the
-  // untile WOULD read; compare across frames vs the DRAIN ramHash to see whether
-  // this reads last frame's resolve (correct temporal) or something stale.
-  if (xe_lineage_base() && base == xe_lineage_base()) {
-    const uint8_t* g =
-        static_cast<const uint8_t*>(memory_->TranslatePhysical(base));
-    uint32_t rh = 0;
-    if (g) {
-      size_t region = std::min<size_t>(size_t(pitch_texels) * height * 4u,
-                                       size_t(kPhysicalSize - base));
-      uint32_t h = 2166136261u;
-      for (size_t i = 0; i < region; i += 37) h = (h ^ g[i]) * 16777619u;
-      rh = h;
-    }
-    bool ram_backed = false;
-    auto rit = resolved_targets_.find(base);
-    if (rit != resolved_targets_.end()) ram_backed = rit->second.ram_backed;
-    XELOGW(
-        "MetalLineage FETCH draw={} base={:08X} {}x{} pitch={} fmt={} tiled={} "
-        "endian={} cache={} ram_backed={} ramHash={:08x}",
-        lineage_draw_, base, width, height, pitch_texels,
-        uint32_t(fetch.format), uint32_t(fetch.tiled),
-        uint32_t(fetch.endianness), it != cache_.end() ? "HIT" : "MISS",
-        ram_backed, rh);
-  }
   TextureUploadParams params{fetch};
   params.is_signed = is_signed;
   params.is_1d = is_1d;
@@ -3327,7 +3319,6 @@ uint32_t MetalTextureCache::FinalizeTexture(
   if (!slot) {
     return 0;
   }
-  auto* entries = static_cast<IRDescriptorTableEntry*>(view_heap_contents_);
   WriteSlotDescriptor(slot, (__bridge void*)sampled);
   // Retain the sampled view (or the base texture if identity) for the descriptor
   // and residency. A view keeps its base alive, so this covers both.
@@ -3371,7 +3362,6 @@ void MetalTextureCache::RegisterResolvedTarget(uint32_t base, void* texture,
   if (!texture) {
     return;
   }
-  auto* entries = static_cast<IRDescriptorTableEntry*>(view_heap_contents_);
   auto it = resolved_targets_.find(base);
   if (it != resolved_targets_.end()) {
     auto guest_extent = metal::GuestRange::FromBaseLength(
@@ -3517,7 +3507,6 @@ void MetalTextureCache::RegisterResolvedTipView(uint32_t base, void* texture) {
     retired_textures_.emplace_back(RetireSubmission(), sv.second.view);
   }
   it->second.tip_swizzle_views.clear();
-  auto* entries = static_cast<IRDescriptorTableEntry*>(view_heap_contents_);
   WriteSlotDescriptor(new_slot, texture);
   it->second.tip_texture = texture;
   it->second.tip_slot = new_slot;
@@ -3553,6 +3542,15 @@ uint32_t MetalTextureCache::GetMaxDepthFetchHeight(uint32_t base) const {
   return (it != resolved_targets_.end() && it->second.is_depth)
              ? it->second.max_depth_fetch_height
              : 0u;
+}
+
+uint32_t MetalTextureCache::GetResolvedRowsWritten(void* texture) const {
+  for (const auto& pair : resolved_targets_) {
+    if (pair.second.texture == texture) {
+      return pair.second.scaled_rows_written;
+    }
+  }
+  return 0;
 }
 
 void MetalTextureCache::ExtendResolvedTargetCoverage(void* texture,
@@ -3641,6 +3639,9 @@ MetalTextureCache::ByteCensus MetalTextureCache::CensusBytes() const {
     c.resolved_bytes += bytes(pair.second.texture) +
                         bytes(pair.second.tip_texture) +
                         bytes(pair.second.fitted.texture);
+    for (const auto& fit : pair.second.covered_fits) {
+      c.resolved_bytes += bytes(fit.texture);
+    }
     ++c.resolved_count;
   }
   for (const auto& entry : retired_textures_) {
@@ -3651,6 +3652,7 @@ MetalTextureCache::ByteCensus MetalTextureCache::CensusBytes() const {
 }
 
 void MetalTextureCache::AppendAllTextures(std::vector<void*>& out) const {
+  enhancement_.AppendTextures(out);
   for (const auto& pair : cache_) {
     if (pair.second.texture) {
       out.push_back(pair.second.texture);
@@ -3673,13 +3675,19 @@ void MetalTextureCache::AppendAllTextures(std::vector<void*>& out) const {
         out.push_back(sv.second.view);
       }
     }
-    if (pair.second.fitted.texture) {
-      out.push_back(pair.second.fitted.texture);
-    }
-    for (const auto& sv : pair.second.fitted.swizzle_views) {
-      if (sv.second.view) {
-        out.push_back(sv.second.view);
+    auto append_fitted = [&](const ResolvedTarget::FittedView& fitted) {
+      if (fitted.texture) {
+        out.push_back(fitted.texture);
       }
+      for (const auto& sv : fitted.swizzle_views) {
+        if (sv.second.view) {
+          out.push_back(sv.second.view);
+        }
+      }
+    };
+    append_fitted(pair.second.fitted);
+    for (const auto& fit : pair.second.covered_fits) {
+      append_fitted(fit);
     }
   }
   for (const auto& pair : scaled_assemblies_) {
@@ -3698,7 +3706,6 @@ void MetalTextureCache::BindExternalSlot(uint32_t slot, void* texture_bridge) {
   if (!slot || slot >= view_heap_slots_) {
     return;
   }
-  auto* entries = static_cast<IRDescriptorTableEntry*>(view_heap_contents_);
   WriteSlotDescriptor(slot, texture_bridge);
 }
 
@@ -3722,34 +3729,13 @@ uint32_t MetalTextureCache::AllocateSlot() {
   return next_slot_++;
 }
 
-
-
 void MetalTextureCache::WriteSlotDescriptor(uint32_t slot,
                                             void* texture_bridge) {
+  enhancement_.ForgetSlot(slot);
   ++binding_generation_;
   auto* entries = static_cast<IRDescriptorTableEntry*>(view_heap_contents_);
   if (!entries || !slot || slot >= view_heap_slots_) {
     return;
-  }
-  if (SlotAuditEnabled()) {
-    if (audit_slot_texture_.size() < view_heap_slots_) {
-      audit_slot_texture_.resize(view_heap_slots_, nullptr);
-      audit_slot_last_ref_.resize(view_heap_slots_, 0);
-    }
-    void* old_texture = audit_slot_texture_[slot];
-    if (old_texture && old_texture != texture_bridge &&
-        audit_slot_last_ref_[slot] > audit_completed_) {
-      ++audit_live_rewrites_;
-      if (audit_live_rewrites_ <= 64 || !(audit_live_rewrites_ & 1023)) {
-        XELOGE("MetalSlotAudit: LIVE SLOT REWRITE #{} slot={} last_ref={} "
-               "completed={} old={} new={} caller={}",
-               audit_live_rewrites_, slot, audit_slot_last_ref_[slot],
-               audit_completed_, DescribeAuditTexture(old_texture),
-               DescribeAuditTexture(texture_bridge),
-               DescribeAuditCaller(__builtin_return_address(0)));
-      }
-    }
-    audit_slot_texture_[slot] = texture_bridge;
   }
   IRDescriptorTableSetTexture(&entries[slot],
                               (__bridge id<MTLTexture>)texture_bridge, 0.0f, 0);
@@ -3761,88 +3747,6 @@ void MetalTextureCache::WriteSlotDescriptor(uint32_t slot,
   if (residency_add_ && texture_bridge) {
     residency_add_(texture_bridge);
   }
-}
-
-bool MetalTextureCache::SlotAuditEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_SLOT_AUDIT");
-    return v && v[0] == '1';
-  }();
-  return s_enabled;
-}
-
-void MetalTextureCache::AuditDrawSlots(const uint32_t* slots, size_t count,
-                                       uint64_t submission) {
-  if (audit_slot_texture_.size() < view_heap_slots_) {
-    audit_slot_texture_.resize(view_heap_slots_, nullptr);
-    audit_slot_last_ref_.resize(view_heap_slots_, 0);
-  }
-  static uint64_t s_audited = 0;
-  if (!(s_audited & 0xFFFF) && count) {
-    XELOGI("MetalSlotAudit: {} slots audited, {} undeclared, {} live "
-           "rewrites, completed={}",
-           s_audited, audit_unresident_, audit_live_rewrites_,
-           audit_completed_);
-  }
-  s_audited += count;
-  for (size_t i = 0; i < count; ++i) {
-    const uint32_t slot = slots[i];
-    if (!slot || slot >= view_heap_slots_) {
-      continue;
-    }
-    audit_slot_last_ref_[slot] =
-        std::max(audit_slot_last_ref_[slot], submission);
-    void* texture = audit_slot_texture_[slot];
-    if (!texture ||
-        std::find(active_textures_.begin(), active_textures_.end(), texture) !=
-            active_textures_.end()) {
-      continue;
-    }
-    __unsafe_unretained id<MTLTexture> t = (__bridge id<MTLTexture>)texture;
-    bool heap_backed = false;
-    for (uint32_t depth = 0; t && depth < 4 && !heap_backed; ++depth) {
-      heap_backed = t.heap != nil;
-      t = t.parentTexture;
-    }
-    if (heap_backed && heaps_enabled_) {
-      continue;
-    }
-    ++audit_unresident_;
-    if (audit_unresident_ <= 64 || !(audit_unresident_ & 1023)) {
-      XELOGE("MetalSlotAudit: UNDECLARED #{} slot={} submission={} {} "
-             "(heap={}, {} active)",
-             audit_unresident_, slot, submission,
-             DescribeAuditTexture(texture), heap_backed,
-             active_textures_.size());
-    }
-  }
-}
-
-std::string MetalTextureCache::DescribeAuditTexture(void* texture_bridge) {
-  if (!texture_bridge) {
-    return "null";
-  }
-  __unsafe_unretained id<MTLTexture> t = (__bridge id<MTLTexture>)texture_bridge;
-  __unsafe_unretained id<MTLTexture> root = t;
-  while (root.parentTexture) {
-    root = root.parentTexture;
-  }
-  return fmt::format("{:p} {}x{}x{} L{} fmt={} type={} storage={} view={} "
-                     "heap={}",
-                     texture_bridge, uint32_t(t.width), uint32_t(t.height),
-                     uint32_t(t.depth > 1 ? t.depth : t.arrayLength),
-                     uint32_t(t.mipmapLevelCount), uint32_t(t.pixelFormat),
-                     uint32_t(t.textureType), uint32_t(root.storageMode),
-                     t.parentTexture != nil, root.heap != nil);
-}
-
-std::string MetalTextureCache::DescribeAuditCaller(void* address) {
-  Dl_info info;
-  if (dladdr(address, &info) && info.dli_fbase) {
-    return fmt::format("+0x{:x}", uintptr_t(address) -
-                                      uintptr_t(info.dli_fbase));
-  }
-  return fmt::format("{:p}", address);
 }
 
 void MetalTextureCache::ReclaimStaleSlots(uint64_t completed_submission) {
@@ -3965,6 +3869,9 @@ void MetalTextureCache::RetireResolvedTarget(ResolvedTarget& target) {
   }
   target.tip_swizzle_views.clear();
   RetireFittedView(target.fitted);
+  for (auto& fit : target.covered_fits) {
+    RetireFittedView(fit);
+  }
   RetireRawDepthView(target);
 }
 
@@ -4100,11 +4007,6 @@ uint32_t MetalTextureCache::InvalidateRange(uint32_t base, uint32_t length,
           it->second.scaled_extent_start, it->second.scaled_extent_length);
       if ((guest_extent && invalidation->Overlaps(*guest_extent)) ||
           (scaled_extent && invalidation->Overlaps(*scaled_extent))) {
-        if (xe_lineage_base() && it->first == xe_lineage_base()) {
-          XELOGW(
-              "MetalLineage RETIRE base={:08X} draw={} by {:08X}+{:X} site={}",
-              it->first, lineage_draw_, base, length, site ? site : "other");
-        }
         RetireResolvedTarget(it->second);
         ++registry_epoch_;
         it = resolved_targets_.erase(it);
@@ -4298,19 +4200,7 @@ uint64_t MetalTextureCache::HashGuestMips(uint64_t base_hash,
 uint64_t MetalTextureCache::ParkedBudgetBytes() const {
   // Byte cap on parked (revalidation) textures, scaled by unified working set
   // so 8 GB Macs (base M1 / MacBook Neo) don't accumulate hundreds of MiB of
-  // parked textures and swap. XE_METAL_PARKED_BUDGET_MB=0 disables the byte
-  // cap (count-only 4,096 rollback); positive values set an explicit MiB cap.
-  static const int64_t s_override_mb = []() -> int64_t {
-    const char* v = std::getenv("XE_METAL_PARKED_BUDGET_MB");
-    if (!v || !v[0]) return -1;
-    return std::strtoll(v, nullptr, 10);
-  }();
-  if (s_override_mb == 0) {
-    return 0;
-  }
-  if (s_override_mb > 0) {
-    return uint64_t(s_override_mb) * 1024ull * 1024ull;
-  }
+  // parked textures and swap.
   id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
   const uint64_t working_set =
       device ? uint64_t(device.recommendedMaxWorkingSetSize) : 0ull;

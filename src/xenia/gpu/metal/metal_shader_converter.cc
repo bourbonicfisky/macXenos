@@ -251,16 +251,9 @@ bool MetalShaderConverter::Convert(Stage stage,
   IRCompilerSetCompatibilityFlags(
       compiler, static_cast<IRCompatibilityFlags>(
                     IRCompatibilityFlagForceTextureArray |
-                    (MetalNoBoundsCheckEnabled()
-                         ? IRCompatibilityFlagNone
-                         : IRCompatibilityFlagBoundsCheck) |
+                    (IRCompatibilityFlagBoundsCheck) |
                     IRCompatibilityFlagVertexPositionInfToNan |
-                    (MetalPositionInvarianceEnabled()
-                         ? IRCompatibilityFlagPositionInvariance
-                         : IRCompatibilityFlagNone)));
-  if (MetalApple9IrEnabled()) {
-    IRCompilerSetMinimumGPUFamily(compiler, IRGPUFamilyApple9);
-  }
+                    (IRCompatibilityFlagNone)));
   // We supply our own root signature; ignore any embedded in the DXIL.
   IRCompilerIgnoreRootSignature(compiler, true);
   IRCompilerSetFunctionConstantResourceSpace(
@@ -361,16 +354,9 @@ bool MetalShaderConverter::ConvertForGeometryEmulation(
   IRCompilerSetCompatibilityFlags(
       compiler, static_cast<IRCompatibilityFlags>(
                     IRCompatibilityFlagForceTextureArray |
-                    (MetalNoBoundsCheckEnabled()
-                         ? IRCompatibilityFlagNone
-                         : IRCompatibilityFlagBoundsCheck) |
+                    (IRCompatibilityFlagBoundsCheck) |
                     IRCompatibilityFlagVertexPositionInfToNan |
-                    (MetalPositionInvarianceEnabled()
-                         ? IRCompatibilityFlagPositionInvariance
-                         : IRCompatibilityFlagNone)));
-  if (MetalApple9IrEnabled()) {
-    IRCompilerSetMinimumGPUFamily(compiler, IRGPUFamilyApple9);
-  }
+                    (IRCompatibilityFlagNone)));
   IRCompilerIgnoreRootSignature(compiler, true);
   IRCompilerSetFunctionConstantResourceSpace(
       compiler, kMetalFunctionConstantRegisterSpace);
@@ -491,7 +477,6 @@ bool MetalShaderConverter::ConvertForGeometryEmulation(
       hs_info.version = IRReflectionVersion_1_0;
       if (IRShaderReflectionCopyHullInfo(reflection, IRReflectionVersion_1_0,
                                          &hs_info)) {
-        result.has_hull_info = true;
         result.hs_max_patches_per_object_threadgroup =
             hs_info.info_1_0.max_patches_per_object_threadgroup;
         result.hs_max_object_threads_per_patch =
@@ -520,7 +505,6 @@ bool MetalShaderConverter::ConvertForGeometryEmulation(
       ds_info.version = IRReflectionVersion_1_0;
       if (IRShaderReflectionCopyDomainInfo(reflection, IRReflectionVersion_1_0,
                                            &ds_info)) {
-        result.has_domain_info = true;
         result.ds_max_input_prims_per_mesh_threadgroup =
             ds_info.info_1_0.max_input_prims_per_mesh_threadgroup;
         result.ds_input_control_point_count =

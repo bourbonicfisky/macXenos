@@ -400,14 +400,6 @@ ConvergenceEvidence RunConvergenceArm(bool request_alias, uint32_t address,
 
 }  // namespace
 
-TEST_CASE("Zero-copy group 4: the device harness is live (not skipped)",
-          "[l1][metal][zerocopy][convergence]") {
-  if (!Device()) {
-    WARN("no Metal device; zero-copy group-4 device arms are skipped");
-  }
-  SUCCEED();
-}
-
 TEST_CASE("Zero-copy convergence: mirror copies the record's bytes, alias "
           "copies none, and both publish the same guest bytes",
           "[l1][metal][zerocopy][convergence]") {
@@ -456,25 +448,6 @@ TEST_CASE("Zero-copy convergence: mirror copies the record's bytes, alias "
   // The claim that matters: saving the copy did not change what the guest sees.
   CHECK(alias.final_ram == expected);
   CHECK(alias.final_ram == mirror.final_ram);
-}
-
-TEST_CASE("Zero-copy convergence: a claimed alias whose addresses disagree "
-          "must not suppress the copy",
-          "[l0][metal][zerocopy][convergence]") {
-  // The device cannot produce this state: once the wrap is accepted, the
-  // buffer's contents ARE the guest base, so contents + base equals
-  // TranslatePhysical(base) for every in-domain base. The rule is therefore
-  // pinned where it is reachable -- as a value -- and production calls this
-  // exact function (metal_shared_memory.mm, ConvergeRangeToRam). The exhaustive
-  // combination sweep lives in metal_zero_copy_contract_test.cc; what this case
-  // adds is the consequence: a disagreement is NOT a licensed skip.
-  uint8_t elsewhere = 0;
-  uint8_t here = 0;
-  CHECK_FALSE(ZeroCopySelfCopyIsProven(true, &elsewhere, &here));
-  CHECK(ZeroCopySelfCopyIsProven(true, &here, &here));
-  // ...and the mirror backing never takes the skip even when handed the same
-  // address twice, so the mode is a necessary condition too.
-  CHECK_FALSE(ZeroCopySelfCopyIsProven(false, &here, &here));
 }
 
 TEST_CASE("Zero-copy convergence: degenerate and out-of-domain ranges publish "

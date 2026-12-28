@@ -192,6 +192,166 @@ TEST_CASE(
   CHECK_FALSE(cache.WasDepthTargetFetched(kStrip));
 }
 
+TEST_CASE(
+    "A color strip joined into a taller snapshot stops the older snapshot at "
+    "its own base being served above 1x",
+    "[l1][metal][reader][service][draw_resolution_scale]") {
+  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+  Memory* memory = conformance::TestPhysicalMemory();
+  if (!device || !memory) {
+    SUCCEED("no Metal device");
+    return;
+  }
+  id<MTLBuffer> heap =
+      [device newBufferWithLength:16 * 1024
+                          options:MTLResourceStorageModeShared];
+  REQUIRE(heap != nil);
+  MetalTextureCache cache((__bridge void*)device, memory, nullptr,
+                          (__bridge void*)heap, 64);
+  cache.SetSubmissionProvider([]() { return uint64_t(1); });
+  cache.SetDrawResolutionScale(2, 2);
+  cache.SetSnapshotFitBlitter(
+      [](void*, void*, uint32_t, uint32_t, bool) { return true; });
+
+  // Madden NFL 13's uniforms: a 1024x1024 surface, then a 1024x2048 one whose
+  // row 1024 is the same address, then a 1024x512 layer resolved to it.
+  constexpr uint32_t kParent = 0x12232000;
+  constexpr uint32_t kStrip = 0x12632000;
+  constexpr uint32_t kEndian = uint32_t(xenos::Endian::k8in32);
+  auto make_color = [&](uint32_t w, uint32_t h) {
+    MTLTextureDescriptor* d = [MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                     width:w * 2
+                                    height:h * 2
+                                 mipmapped:NO];
+    d.textureType = MTLTextureType2DArray;
+    d.usage = MTLTextureUsageShaderRead;
+    d.storageMode = MTLStorageModePrivate;
+    return [device newTextureWithDescriptor:d];
+  };
+  id<MTLTexture> old_strip = make_color(1024, 1024);
+  id<MTLTexture> parent = make_color(1024, 2048);
+  REQUIRE(old_strip != nil);
+  REQUIRE(parent != nil);
+
+  cache.RegisterResolvedTarget(kStrip, (__bridge void*)old_strip, 1024, 1024,
+                               /*is_depth=*/false,
+                               /*requires_fetch_swizzle=*/true, kStrip,
+                               1024 * 1024 * 4);
+  cache.MarkResolvedTargetRamBacked(kStrip, 1024, 1024, true, kEndian, 1024);
+  cache.RegisterResolvedTarget(kParent, (__bridge void*)parent, 1024, 2048,
+                               /*is_depth=*/false,
+                               /*requires_fetch_swizzle=*/true, kParent,
+                               1024 * 2048 * 4);
+  cache.MarkResolvedTargetRamBacked(kParent, 1024, 2048, true, kEndian, 1024);
+
+  auto fetch = [](uint32_t base, uint32_t h) {
+    xenos::xe_gpu_texture_fetch_t f = {};
+    f.type = xenos::FetchConstantType::kTexture;
+    f.format = xenos::TextureFormat::k_8_8_8_8;
+    f.endianness = xenos::Endian::k8in32;
+    f.tiled = 1;
+    f.dimension = xenos::DataDimension::k2DOrStacked;
+    f.base_address = base >> 12;
+    f.pitch = 1024 >> 5;
+    f.size_2d.width = 1024 - 1;
+    f.size_2d.height = h - 1;
+    f.swizzle = 0x688u;  // RGBA
+    return f;
+  };
+  // The strip's write-back marks its base. Were the old registration still
+  // there, the top of the old snapshot would stand in for the new layer.
+  cache.MarkResolvedTargetRamBacked(kStrip, 1024, 512, true, kEndian, 1024);
+  CHECK(cache.ClassifyFetchService(fetch(kStrip, 512), false) ==
+        ResolvedFetchService::kScaledCoverSnapshot);
+
+  // The join retires it before the write-back, so guest RAM serves the layer.
+  cache.RetireResolvedTargetAtBase(kStrip, (__bridge void*)parent);
+  cache.MarkResolvedTargetRamBacked(kStrip, 1024, 512, true, kEndian, 1024);
+  cache.ExtendResolvedTargetCoverage((__bridge void*)parent, 1024, 512, kStrip,
+                                     1024 * 512 * 4, kEndian);
+  CHECK(cache.ClassifyFetchService(fetch(kStrip, 512), false) ==
+        ResolvedFetchService::kNotResolveBacked);
+  CHECK(cache.ClassifyFetchService(fetch(kParent, 2048), false) ==
+        ResolvedFetchService::kExactCoverSnapshot);
+}
+
+TEST_CASE("A copy fitted to a depth fetch follows every column of the resolve",
+          "[l1][metal][reader][service]") {
+  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+  Memory* memory = conformance::TestPhysicalMemory();
+  if (!device || !memory) {
+    SUCCEED("no Metal device");
+    return;
+  }
+  id<MTLBuffer> heap =
+      [device newBufferWithLength:16 * 1024
+                          options:MTLResourceStorageModeShared];
+  REQUIRE(heap != nil);
+  MetalTextureCache cache((__bridge void*)device, memory, nullptr,
+                          (__bridge void*)heap, 64);
+  cache.SetSubmissionProvider([]() { return uint64_t(1); });
+  uint32_t copies = 0;
+  cache.SetSnapshotFitBlitter([&](void*, void*, uint32_t, uint32_t, bool) {
+    ++copies;
+    return true;
+  });
+
+  // Far Cry 3: 1280x704 of depth in columns of 864 and 416, in a snapshot of
+  // 720 rows, fetched as 1280x704.
+  constexpr uint32_t kBase = 0x147C0000;
+  MTLTextureDescriptor* desc = [MTLTextureDescriptor
+      texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float
+                                   width:1280
+                                  height:720
+                               mipmapped:NO];
+  desc.textureType = MTLTextureType2DArray;
+  desc.usage = MTLTextureUsageShaderRead;
+  desc.storageMode = MTLStorageModePrivate;
+  id<MTLTexture> snapshot = [device newTextureWithDescriptor:desc];
+  REQUIRE(snapshot != nil);
+  auto resolve_first_column = [&] {
+    cache.RegisterResolvedTarget(kBase, (__bridge void*)snapshot, 864, 704,
+                                 /*is_depth=*/true,
+                                 /*requires_fetch_swizzle=*/true, kBase,
+                                 0x363000);
+    cache.RefreshExistingFittedSnapshot(kBase);
+  };
+  xenos::xe_gpu_texture_fetch_t fetch = {};
+  fetch.type = xenos::FetchConstantType::kTexture;
+  fetch.format = xenos::TextureFormat::k_24_8_FLOAT;
+  fetch.endianness = xenos::Endian::k8in32;
+  fetch.tiled = 1;
+  fetch.dimension = xenos::DataDimension::k2DOrStacked;
+  fetch.base_address = kBase >> 12;
+  fetch.pitch = 1280 >> 5;
+  fetch.size_2d.width = 1280 - 1;
+  fetch.size_2d.height = 704 - 1;
+  fetch.swizzle = 0x688u;
+
+  resolve_first_column();
+  cache.NoteResolvedTargetPieceWritten((__bridge void*)snapshot);
+  cache.PrepareSnapshotFit(fetch, false);
+  REQUIRE(cache.GetTextureSlot(fetch) != 0);
+  REQUIRE(copies == 1);
+
+  // The next frame's first column refreshes the copy; the second one must too,
+  // and before the fetch, so that no pass is split for it.
+  resolve_first_column();
+  const uint32_t after_first_column = copies;
+  cache.NoteResolvedTargetPieceWritten((__bridge void*)snapshot);
+  CHECK(copies == after_first_column + 1);
+  const uint32_t after_second_column = copies;
+  cache.PrepareSnapshotFit(fetch, false);
+  CHECK(copies == after_second_column);
+
+  // A piece written into some other snapshot leaves it alone.
+  id<MTLTexture> other = [device newTextureWithDescriptor:desc];
+  cache.NoteResolvedTargetPieceWritten((__bridge void*)other);
+  cache.PrepareSnapshotFit(fetch, false);
+  CHECK(copies == after_second_column);
+}
+
 }  // namespace metal
 }  // namespace gpu
 }  // namespace xe

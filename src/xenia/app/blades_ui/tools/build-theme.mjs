@@ -49,7 +49,7 @@ export async function makeTheme(dir, { key } = {}) {
   const { outputFiles } = await build({
     entryPoints: [join(dir, "index.tsx")], bundle: true, write: false, outdir: "/out", minify: true, charset: "utf8",
     format: "iife", globalName: "theme", target: "safari18", jsx: "automatic", legalComments: "none", logLevel: "error",
-    loader: { ".jpg": "dataurl", ".webp": "dataurl", ".png": "dataurl", ".svg": "dataurl" },
+    loader: { ".jpg": "dataurl", ".webp": "dataurl", ".png": "dataurl", ".svg": "dataurl", ".bin": "dataurl" },
     define: { "import.meta.env.DEV": String(!key) }, plugins: [provided(dir)]
   });
   const text = ext => outputFiles.find(file => extname(file.path) === ext)?.text;

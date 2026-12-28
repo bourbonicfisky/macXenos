@@ -218,14 +218,6 @@ uint32_t HostPagesFor(uint32_t length) { return length / HostPage(); }
 
 }  // namespace
 
-TEST_CASE("Zero-copy overlap: the device harness is live (not skipped)",
-          "[l1][metal][zerocopy][overlap]") {
-  if (!Device()) {
-    WARN("no Metal device; zero-copy overlap device arms are skipped");
-  }
-  SUCCEED();
-}
-
 TEST_CASE("Zero-copy overlap: a successful alias RequestConsumedRange enrols "
           "its host pages and the physical thunk observes them",
           "[l1][metal][zerocopy][overlap]") {

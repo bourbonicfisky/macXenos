@@ -1,0 +1,9 @@
+# macXenos built-in per-title config: Hunter's Trophy 2: Europa (573607D5).
+# The title draws the scene with depth, resolves the depth buffer, renders its
+# shadow maps over the same EDRAM, paints the saved 24-bit depth back as color
+# and then draws the scene again with an EQUAL depth test. With host float32
+# depth the second pass matched the restored 24-bit values (D24FS8) only in
+# thin bands: trees, characters and the ground were striped or missing.
+# Converting depth to float24 in the pixel shader makes the two passes match.
+[GPU]
+depth_float24_convert_in_pixel_shader = true

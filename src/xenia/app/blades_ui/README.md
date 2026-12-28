@@ -332,7 +332,7 @@ It crossfades the recording, adjusts its level and layers three pitch-shifted
 bird calls from the same recording into quieter stretches.
 The Night crickets are synthesized.
 
-Press Y or click Day to switch to the sleeping cat. Press Y again for Night. Each scene keeps
+Press Y or click Day to see Cosmic asleep. Press Y again for Night. Each scene keeps
 the same menus and controller bindings. Animation → Still or Reduced Motion
 stops scene animation. The built-in Day, Night and system choices remain
 available in the picker.
@@ -423,7 +423,7 @@ as the manifest and files.
 
 
 Themes built for 1.4 whose scenes were part of the app (`gorge`, `oak`, `clouds`,
-`character`) cannot be shown from 1.4.1 on. An installed Comet Cat updates itself
+`character`) cannot be shown from 1.5 on. An installed Comet Cat updates itself
 at the next launch online; Blades stands in until then.
 
 When a scheduled check finds an installed theme update, the dashboard shows

@@ -256,18 +256,6 @@ class GuestRangeSet {
     return false;
   }
 
-  // Collect the stored ranges (in stored order) that share a byte with the
-  // query -- the selective-drain primitive: only intersecting producer records.
-  std::vector<GuestRange> CollectOverlapping(const GuestRange& query) const {
-    std::vector<GuestRange> out;
-    for (const GuestRange& r : ranges_) {
-      if (r.Overlaps(query)) {
-        out.push_back(r);
-      }
-    }
-    return out;
-  }
-
  private:
   std::vector<GuestRange> ranges_;
 };

@@ -38,10 +38,7 @@ XE_TEXTURE_LOAD_ENTRY(16)
         byte_buffer_align16_load16_xe(xe_texture_load_source,
                                       block_offset_guest),
         load_info.endian_32);
-    // Shared block->four-RGBA8-rows decode (single source, also used by
-    // texture_load_dxt5_rgba8_direct). Behavior-neutral vs the previous inline
-    // decode: identical endpoint/weight/row expressions, only hoisted into the
-    // helper (rows beyond the height are still not stored).
+    // Rows beyond the height are not stored.
     XeDXT5Rgba8Rows rows = XeDXT5BlockToRGBA8Rows(block);
     byte_buffer_align16_store16_xe(xe_texture_load_dest, block_offset_host,
                                    rows.row0);

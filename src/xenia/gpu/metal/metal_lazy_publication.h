@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "third_party/fmt/include/fmt/format.h"
@@ -65,6 +66,39 @@ inline uint64_t CopyChangedWords(uint8_t* dst, const uint8_t* src,
     }
   }
   return copied;
+}
+
+// Whether the (start, length) `ranges`, together, hold all of [base, base +
+// size).
+inline bool RangesCover(
+    const std::vector<std::pair<uint32_t, uint32_t>>& ranges, uint32_t base,
+    uint32_t size) {
+  const uint64_t end = uint64_t(base) + size;
+  uint64_t covered = base;
+  for (bool more = true; more && covered < end;) {
+    more = false;
+    for (const auto& [start, length] : ranges) {
+      if (start <= covered && uint64_t(start) + length > covered) {
+        covered = uint64_t(start) + length;
+        more = true;
+      }
+    }
+  }
+  return covered >= end;
+}
+
+// Adds the part of [start, start + length) inside [base, base + size) to
+// `ranges`, unless they already cover it.
+inline void AddClippedRange(std::vector<std::pair<uint32_t, uint32_t>>& ranges,
+                            uint32_t base, uint32_t size, uint32_t start,
+                            uint32_t length) {
+  const uint64_t first = std::max(base, start);
+  const uint64_t end =
+      std::min(uint64_t(base) + size, uint64_t(start) + length);
+  if (first < end &&
+      !RangesCover(ranges, uint32_t(first), uint32_t(end - first))) {
+    ranges.emplace_back(uint32_t(first), uint32_t(end - first));
+  }
 }
 
 // Stage 2 of optimize-metal-gpu-resident-resolve-coherence: demand-driven RAM
@@ -135,11 +169,9 @@ class MetalLazyPublication {
     // Owners that left their page while an access waited for them. Replaced
     // by a newer record that still owns the page: copied (superseded).
     // Published by a drain or another access, no owner left: not copied
-    // again (already_published), or, with XE_METAL_LAZY_CLAIM=0, copied a
-    // second time (raced).
+    // again (already_published).
     uint64_t superseded_copies = 0;
     uint64_t already_published = 0;
-    uint64_t raced_copies = 0;
     // Accesses that waited for another access to finish copying their pages.
     uint64_t in_flight_waits = 0;
   };
@@ -469,55 +501,6 @@ class MetalLazyPublication {
       }
     }
     return false;
-  }
-
-  // Returns the oldest armed owner registered before `sequence` whose byte
-  // range overlaps [phys_start, phys_start + length), or 0. Such an owner's
-  // first-access copy would land over a newer record's bytes published to RAM
-  // in that range (memexport/resolve ordering census).
-  uint64_t OldestOwnerBefore(uint32_t phys_start, uint32_t length,
-                             uint64_t sequence) const {
-    if (!length) {
-      return 0;
-    }
-    std::lock_guard<std::mutex> lock(mutex_);
-    uint64_t oldest = 0;
-    uint64_t end = uint64_t(phys_start) + length;
-    uint32_t first = phys_start >> kPageShift;
-    uint32_t last = uint32_t((end - 1) >> kPageShift);
-    auto check_seq = [&](uint64_t seq) {
-      if (seq >= sequence || (oldest && seq >= oldest)) {
-        return;
-      }
-      auto oit = owners_by_seq_.find(seq);
-      if (oit == owners_by_seq_.end()) {
-        return;
-      }
-      const Owner& owner = oit->second.owner;
-      uint64_t owner_end = uint64_t(owner.guest_addr) + owner.range_bytes;
-      if (owner.guest_addr < end && phys_start < owner_end) {
-        oldest = seq;
-      }
-    };
-    for (uint32_t page = first; page <= last; ++page) {
-      if (page < flat_masks_.size()) {
-        uint64_t m = flat_masks_[page];
-        while (m) {
-          const uint32_t s = uint32_t(__builtin_ctzll(m));
-          m &= m - 1;
-          check_seq(slot_seq_[s]);
-        }
-      }
-      if (!overflow_pages_.empty()) {
-        auto oit = overflow_pages_.find(page);
-        if (oit != overflow_pages_.end()) {
-          for (uint32_t i = 0; i < oit->second.size(); ++i) {
-            check_seq(oit->second[i]);
-          }
-        }
-      }
-    }
-    return oldest;
   }
 
   // Fault path. `wait_for_submission(submission)` returns true once the

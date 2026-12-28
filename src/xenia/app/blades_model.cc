@@ -68,6 +68,7 @@
 #include "xenia/config.h"
 #include "xenia/emulator.h"
 #include "xenia/gpu/graphics_system.h"
+#include "xenia/gpu/gpu_flags.h"
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/nui/kinect_camera.h"
@@ -91,6 +92,10 @@ DEFINE_bool(
     "Whether the first-launch question about macOS Local Network access for "
     "System Link has been answered.",
     "Network");
+#endif
+
+#if XE_PLATFORM_MAC
+#include "xenia/app/texture_job_mac.h"
 #endif
 
 namespace xe {
@@ -237,14 +242,16 @@ bool KeptByResetAll(const cvar::IConfigVar* var) {
   return category == "Profiles" || category == "Config" ||
          name == "storage_root" || name == "content_root" ||
          name == "cache_root" || name == "install_root" ||
-         name == "save_root" || name == "show_advanced_tab";
+         name == "save_root" || name == "texture_pack_path" ||
+         name == "texture_upscaler_model" || name == "show_advanced_tab";
 }
 
 // Folder settings a pane may set through the system folder picker.
 bool IsFolderSetting(const std::string& name) {
   return name == "install_root" || name == "save_root" ||
          name == "content_root" ||
-         name == "cache_root" || name == "storage_root";
+         name == "cache_root" || name == "storage_root" ||
+         name == "texture_pack_path" || name == "texture_upscaler_model";
 }
 
 std::filesystem::path PathSettingValue(const std::string& name) {
@@ -533,6 +540,8 @@ void BladesModel::WriteRenderer(StateWriter& w) {
     w.String("metalfx_temporal");
   }
   w.EndArray();
+  w.Key("metal4Supported");
+  w.Bool(presenter && presenter->SupportsMetal4());
 }
 
 void BladesModel::WriteSettings(StateWriter& w) {
@@ -1818,6 +1827,8 @@ std::string BladesModel::BuildStateJson() {
   WriteProfiles(w);
   WriteApp(w);
 #if XE_PLATFORM_MAC
+  texture_job_sent_ = TextureJobState();
+  w.Key("textureJob"); w.RawValue(texture_job_sent_.data(), texture_job_sent_.size(), rapidjson::kObjectType);
   {
     const auto st = apu::coreaudio::CoreAudioSpeakerTest::Get().status();
     last_speaker_test_running_ = st.running;
@@ -1896,6 +1907,11 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
     return Result::kPush;
   }
   if (op == "close") {
+#if XE_PLATFORM_MAC
+    if (IsTextureJobRunning()) {
+      return Result::kPush;
+    }
+#endif
     return Result::kClose;
   }
 
@@ -1984,7 +2000,6 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
     window_.ApplyDisplayConfigForCvars();
     window_.SyncShowAdvancedTabMenuItem();
 #if XE_PLATFORM_MAC
-    apu::coreaudio::CoreAudioSpeakerTest::Get().Stop();
     if (emulator && emulator->audio_system() &&
         emulator->audio_system()->name() == "CoreAudio") {
       auto* coreaudio = static_cast<apu::coreaudio::CoreAudioSystem*>(
@@ -2116,6 +2131,9 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
   if (op == "launch") {
 #if XE_PLATFORM_MAC
     apu::coreaudio::CoreAudioSpeakerTest::Get().Stop();
+    if (IsTextureJobRunning()) {
+      return Result::kPush;
+    }
 #endif
     const std::string path = string_member("path");
     if (path.empty()) {
@@ -2197,8 +2215,16 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
         // Auto-sign into Player 1 when slot 0 is empty (especially first-run
         // profile creation, matching CreateProfileUI's autologin).
         const bool autologin = !profiles->GetProfile(uint8_t(0));
-        if (profiles->CreateProfile(gamertag, autologin) && autologin) {
-          config::SaveConfig();
+        // A vacant Player 1 slot can also mean everyone signed out.
+        const bool first_account = profiles->GetAccountCount() == 0;
+        if (profiles->CreateProfile(gamertag, autologin)) {
+          if (first_account && profiles->GetAccountCount() == 1) {
+            SetProfilePicture(profiles->GetAccounts()->begin()->first,
+                              "/gamer-pictures/cosmic.png");
+          }
+          if (autologin) {
+            config::SaveConfig();
+          }
         }
       }
     } else if (!account) {
@@ -2282,6 +2308,91 @@ BladesModel::Result BladesModel::HandleMessage(const std::string& json) {
     return Result::kPush;
   }
 
+#if XE_PLATFORM_MAC
+  if (op == "textureReveal") {
+    const auto root = EffectiveTexturePackRoot();
+    if (!root.empty()) {
+      std::error_code ec;
+      std::filesystem::create_directories(root, ec);
+      LaunchFileExplorer(root);
+    }
+    return Result::kNone;
+  }
+  if (op == "textureCancel") { CancelTextureJob(); return Result::kPush; }
+  if (op == "textureInstallModel") {
+    InstallUpscalerModel(string_member("modelId"));
+    return Result::kPush;
+  }
+  if (op == "textureSelectModel") {
+    SelectUpscalerModel(string_member("modelId"));
+    if (ApplyPendingTextureSettings()) {
+      config::SaveConfig();
+    }
+    return Result::kPush;
+  }
+  if (op == "textureRemoveModel") {
+    RemoveUpscalerModel(string_member("modelId"));
+    if (ApplyPendingTextureSettings()) {
+      config::SaveConfig();
+    }
+    return Result::kPush;
+  }
+  if (op == "textureKeep") {
+    auto keep = message.FindMember("keep");
+    KeepTextureSet(string_member("titleFolder"), string_member("filter"),
+                   keep != message.MemberEnd() && keep->value.IsTrue());
+    return Result::kPush;
+  }
+  if (op == "textureDeleteCacheEntries") {
+    std::vector<std::pair<std::string, std::string>> entries;
+    auto it = message.FindMember("entries");
+    if (it != message.MemberEnd() && it->value.IsArray()) {
+      for (const auto& item : it->value.GetArray()) {
+        if (!item.IsObject()) continue;
+        auto tf = item.FindMember("titleFolder");
+        auto fl = item.FindMember("filter");
+        if (tf != item.MemberEnd() && tf->value.IsString() &&
+            fl != item.MemberEnd() && fl->value.IsString()) {
+          entries.emplace_back(tf->value.GetString(), fl->value.GetString());
+        }
+      }
+    }
+    DeleteTextureCacheEntries(entries);
+    return Result::kPush;
+  }
+  if (op == "textureImportPack") {
+    EmulatorWindow* window = &window_;
+    window_.app_context().CallInUIThreadDeferred([window]() {
+      PickAndImportTexturePack();
+      if (window->blades_overlay_ && window->blades_model_) {
+        window->blades_overlay_->PushState(
+            window->blades_model_->BuildStateJson());
+      }
+    });
+    return Result::kNone;
+  }
+  if (op == "textureScanGame" || op == "textureScanOnly") {
+    if (emulator && emulator->is_title_open()) return Result::kNone;
+    const bool upscale = (op == "textureScanGame");
+    EmulatorWindow* window = &window_;
+    window_.app_context().CallInUIThreadDeferred([window, upscale]() {
+      PickAndScanGameForTextures(upscale);
+      if (window->blades_overlay_ && window->blades_model_) {
+        window->blades_overlay_->PushState(
+            window->blades_model_->BuildStateJson());
+      }
+    });
+    return Result::kNone;
+  }
+  if (op == "textureScan" || op == "texturePrepare" || op == "textureDumpOnly" || op == "textureDumpScale") {
+    if (emulator && emulator->is_title_open()) return Result::kNone;
+    const std::string texture_mode =
+        (op == "texturePrepare" || op == "textureDumpScale") ? "prepare" :
+        op == "textureDumpOnly" ? "dump_only" : "scan";
+    StartTextureJob(texture_mode);
+    return Result::kPush;
+  }
+#endif
   if (op == "installedContentReveal" || op == "installedContentDelete" ||
       op == "installedContentRefresh") {
     if (op == "installedContentRefresh") {
@@ -2642,6 +2753,13 @@ bool BladesModel::Poll() {
   Emulator* emulator = window_.emulator();
   hid::InputSystem* input = emulator ? emulator->input_system() : nullptr;
   bool push = false;
+#if XE_PLATFORM_MAC
+  if (ApplyPendingTextureSettings()) {
+    config::SaveConfig();
+    push = true;
+  }
+  if (TextureJobState() != texture_job_sent_) push = true;
+#endif
   if (input && !capturing_output_.empty()) {
     auto lock = input->lock();
     std::string binding;

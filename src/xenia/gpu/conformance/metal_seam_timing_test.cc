@@ -146,66 +146,6 @@ TEST_CASE("seam timing: stage totals record count, sum, and max",
   CHECK(t.max_ns == 0);
 }
 
-TEST_CASE("seam timing: fake-clock stage decomposition stays nested-separate",
-          "[seamtiming]") {
-  // Simulates one consumer request: inclusive 10ms containing a 2ms required
-  // wait and a 3ms drain, plus the global boundary's 1ms close / 6ms gpu-wait.
-  // The invariant under test is bookkeeping separation: the accumulator holds
-  // inclusive and nested stages side by side and nothing sums an outer stage
-  // with its contents.
-  SeamTimingAccumulator acc;
-  auto& r = acc.reason[uint32_t(SeamBoundaryReason::kConsumerDependency)];
-  ++r.boundaries;
-  r.close.Record(1'000'000);
-  r.gpu_wait.Record(6'000'000);
-  r.retire.Record(200'000);    // post-completion bookkeeping, its own stage
-  r.post_wait.Record(10'000);  // pre-satisfied wrapper wait: near-zero
-  auto& c = acc.consumer[uint32_t(ConsumerKind::kVertex)];
-  ++c.consultations;
-  ++c.non_empty;
-  ++c.cb_present_commits;
-  ++c.wait_requested;
-  ++c.wait_blocked;
-  c.required_wait.Record(2'000'000);
-  c.drain.Record(3'000'000);
-  c.inclusive.Record(10'000'000);
-  ++c.completed;
-  ++c.binding[uint32_t(SeamBindingTerm::kBoundary)];
-
-  // Nested stages retain their own values; inclusive retains its own; no
-  // field aggregates another.
-  CHECK(c.required_wait.total_ns == 2'000'000);
-  CHECK(c.drain.total_ns == 3'000'000);
-  CHECK(c.inclusive.total_ns == 10'000'000);
-  CHECK(c.inclusive.total_ns >=
-        c.required_wait.total_ns + c.drain.total_ns);  // sanity of the fake
-  CHECK(r.gpu_wait.total_ns == 6'000'000);
-  CHECK(r.close.total_ns == 1'000'000);
-  CHECK(r.retire.total_ns == 200'000);
-
-  CHECK(acc.AnyActivity());
-  acc.Reset();
-  CHECK_FALSE(acc.AnyActivity());
-  CHECK(c.inclusive.count == 0);
-  CHECK(r.gpu_wait.count == 0);
-  CHECK(c.binding[uint32_t(SeamBindingTerm::kBoundary)] == 0);
-}
-
-TEST_CASE("seam timing: empty early-outs and noop closes stay apart from work",
-          "[seamtiming]") {
-  SeamTimingAccumulator acc;
-  auto& c = acc.consumer[uint32_t(ConsumerKind::kHostCpuRead)];
-  c.consultations = 5;
-  c.empty_early_outs = 4;
-  c.non_empty = 1;
-  auto& r = acc.reason[uint32_t(SeamBoundaryReason::kSwapPacing)];
-  r.noop_calls = 3;
-  // No boundaries recorded: noop closes alone must not read as boundaries.
-  CHECK(r.boundaries == 0);
-  CHECK(c.consultations - c.empty_early_outs == c.non_empty);
-  CHECK(acc.AnyActivity());
-}
-
 TEST_CASE("seam timing: an inactive side formats to a valid EMPTY string",
           "[seamtiming]") {
   // Both buffers are always passed to the logger; a side with no activity

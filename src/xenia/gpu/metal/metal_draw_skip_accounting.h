@@ -237,13 +237,6 @@ class MetalDrawSkipAccounting {
     frame_by_severity_[0] = frame_by_severity_[1] = frame_by_severity_[2] = 0;
   }
 
-  void ResetSession() {
-    EndFrame();
-    session_.clear();
-    session_by_severity_[0] = session_by_severity_[1] =
-        session_by_severity_[2] = 0;
-  }
-
  private:
   static void Touch(std::map<std::string, SiteRecord>& records,
                     const char* site, MetalDrawSkipReason reason,

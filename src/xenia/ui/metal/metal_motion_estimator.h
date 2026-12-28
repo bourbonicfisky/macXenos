@@ -18,8 +18,8 @@ namespace ui {
 namespace metal {
 
 // Shared GPU optical-flow, hybrid guest-depth, reactive-mask, and scene-cut
-// estimator for Metal temporal consumers (MetalFX Temporal Upscaling, MetalFX
-// Frame Interpolation, and any future temporal upscaler).
+// estimator for Metal temporal consumers (MetalFX Temporal Upscaling and any
+// future temporal upscaler).
 //
 // Produces per-frame:
 //  - motion_texture (RG16Float, full input resolution): pixel-space motion
@@ -42,6 +42,7 @@ class MetalMotionEstimator {
     void* motion_texture = nullptr;         // id<MTLTexture> RG16Float
     void* depth_texture = nullptr;          // id<MTLTexture> R32Float
     void* reactive_mask_texture = nullptr;  // id<MTLTexture> R8Unorm
+    void* diff_buffer = nullptr;            // id<MTLBuffer> (1 float MAD)
     // True on first frame after reset/resize or when the previous frame's
     // async MAD exceeded the scene-cut threshold.
     bool history_reset = true;
@@ -67,14 +68,13 @@ class MetalMotionEstimator {
   bool IsGuestDepthEnabled() const;
 
   void SetReactiveMaskEnabled(bool enabled);
-  bool IsReactiveMaskEnabled() const;
 
   // Snapshots `color_texture` (`width`x`height` RGBA8Unorm) into internal
   // ping-pong history and encodes the optical-flow + hybrid depth + reactive
   // mask + scene-cut diff passes into `command_buffer`.
   //
   // `extra_motion_usage`, `extra_depth_usage`, `extra_reactive_usage` let
-  // consumers (such as MTLFXTemporalScaler or MTLFXFrameInterpolator) OR in
+  // consumers (such as MTLFXTemporalScaler) OR in
   // their required MTLTextureUsage bits when textures are allocated.
   bool EncodeEstimate(void* command_buffer, void* color_texture, uint32_t width,
                       uint32_t height, bool force_reset, Output& out,
@@ -82,7 +82,8 @@ class MetalMotionEstimator {
                       bool guest_depth_reversed = true,
                       uint64_t extra_motion_usage = 0,
                       uint64_t extra_depth_usage = 0,
-                      uint64_t extra_reactive_usage = 0);
+                      uint64_t extra_reactive_usage = 0,
+                      uint64_t extra_color_usage = 0);
 
  private:
   struct Impl;

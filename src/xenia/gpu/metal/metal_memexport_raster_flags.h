@@ -79,26 +79,6 @@ enum class MetalMemexportRasterRoute : uint32_t {
   kUnroutedNoRanges,
 };
 
-inline const char* MetalMemexportRasterRouteName(
-    MetalMemexportRasterRoute route) {
-  switch (route) {
-    case MetalMemexportRasterRoute::kNotRasterizing:
-      return "not-rasterizing";
-    case MetalMemexportRasterRoute::kRouted:
-      return "routed";
-    case MetalMemexportRasterRoute::kUnroutedGateOff:
-      return "unrouted-gate-off";
-    case MetalMemexportRasterRoute::kUnroutedPixelStage:
-      return "unrouted-pixel-stage";
-    case MetalMemexportRasterRoute::kUnroutedTessellated:
-      return "unrouted-tessellated";
-    case MetalMemexportRasterRoute::kUnroutedNoRanges:
-      return "unrouted-no-ranges";
-    default:
-      return "unknown";
-  }
-}
-
 inline bool MetalMemexportRasterRouteRoutes(MetalMemexportRasterRoute route) {
   return route == MetalMemexportRasterRoute::kRouted;
 }
@@ -148,19 +128,6 @@ inline MetalMemexportRasterRoute DecideMetalMemexportRoute(
     return MetalMemexportRasterRoute::kUnroutedGateOff;
   }
   return MetalMemexportRasterRoute::kRouted;
-}
-
-// The vertex-stage decision with the pixel-stage gate off: the original
-// contract, kept so its matrix stays pinned (pixel-stage export never routes
-// here, whatever the vertex gate says).
-inline MetalMemexportRasterRoute DecideMetalMemexportRasterRoute(
-    bool gate_engaged, bool render_target_bound,
-    bool vertex_export_ranges_present, bool pixel_stage_exports,
-    bool tessellated_draw) {
-  return DecideMetalMemexportRoute(
-      gate_engaged, /*pixel_gate_engaged=*/false, render_target_bound,
-      vertex_export_ranges_present, pixel_stage_exports,
-      /*pixel_export_ranges_present=*/false, tessellated_draw);
 }
 
 // The stage mask a routed producer's WRITABLE shared-memory UAV must be
@@ -235,23 +202,6 @@ inline MetalGuestStreamExtent ComputeMetalIndexStreamExtent(
   return extent;
 }
 
-// True when the tessellation route's HOST stream extent reads bytes the guest
-// index_count interval does not cover -- i.e. when adding the host extent to
-// the consumer request is load-bearing rather than redundant.
-inline bool MetalTessFactorStreamUnderCovered(uint32_t guest_base,
-                                              uint32_t guest_index_count,
-                                              uint32_t host_vertex_count,
-                                              bool index_32bit) {
-  MetalGuestStreamExtent guest =
-      ComputeMetalIndexStreamExtent(guest_base, guest_index_count, index_32bit);
-  MetalGuestStreamExtent host =
-      ComputeMetalIndexStreamExtent(guest_base, host_vertex_count, index_32bit);
-  if (!host.valid) {
-    return false;
-  }
-  return !guest.valid || host.size > guest.size;
-}
-
 // True when `outer` fully contains `inner`. Keeps the consumer request free of
 // REDUNDANT intervals: the tessellation factor extent is added only when the
 // guest-index interval does not already cover the bytes the backend reads.
@@ -322,28 +272,6 @@ inline bool MetalStreamReadWouldBeStale(const MetalGuestStreamExtent& extent,
   }
   return MetalGuestRangesOverlap(extent.base, extent.size, pending_base,
                                  pending_size);
-}
-
-// Fault injection for the backstop's own oracle (default kNone, set only by
-// XE_METAL_MEMEXPORT_RASTER_FAULT). A safety net that is never observed firing
-// is not evidence of safety, and the only honest way to observe this one is to
-// break the mechanism it backs up. kNoTessRange removes the consumer-range
-// mutation entirely; kUndersizeTessRange keeps it but shrinks it to the first
-// element, modelling a mutation that exists but under-covers.
-enum class MetalMemexportRasterFault { kNone, kNoTessRange, kUndersizeTessRange };
-
-inline MetalMemexportRasterFault ParseMetalMemexportRasterFault(
-    const char* value) {
-  if (!value || !value[0] || !std::strcmp(value, "0")) {
-    return MetalMemexportRasterFault::kNone;
-  }
-  if (!std::strcmp(value, "no-tess-range")) {
-    return MetalMemexportRasterFault::kNoTessRange;
-  }
-  if (!std::strcmp(value, "undersize-tess-range")) {
-    return MetalMemexportRasterFault::kUndersizeTessRange;
-  }
-  return MetalMemexportRasterFault::kNone;
 }
 
 }  // namespace metal

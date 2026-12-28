@@ -181,8 +181,7 @@ struct ConsumerDecision {
   ConsumerKind consumer = ConsumerKind::kTexture;
   AuthorityAction action = AuthorityAction::kNoDependency;
   // Filled by DecideConsumer below. The command processor's indexed and
-  // fast-empty paths leave it empty (XE_METAL_LEAN_DECISION, default on):
-  // nothing in production reads it.
+  // fast-empty paths leave it empty: nothing in production reads it.
   GuestRangeSet requested;
   std::vector<PendingProducer> selected;
   bool await = false;                  // any selected producer incomplete.
@@ -397,21 +396,6 @@ inline AuthorityAction DecideWriterPublication(WriterKind writer) {
     case WriterKind::kTraceRestore:
     default:
       return AuthorityAction::kInvalidateRamWrite;
-  }
-}
-
-// The transit state a writer's range occupies while a pending record owns it
-// (kRamCurrent for the RAM writers whose publication is immediate).
-inline TransitState WriterTransitState(WriterKind writer) {
-  switch (writer) {
-    case WriterKind::kResolve:
-      return TransitState::kPendingResolve;
-    case WriterKind::kMemexport:
-      return TransitState::kPendingMemexport;
-    case WriterKind::kGuestCpu:
-    case WriterKind::kTraceRestore:
-    default:
-      return TransitState::kRamCurrent;
   }
 }
 

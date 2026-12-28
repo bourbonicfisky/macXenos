@@ -60,6 +60,58 @@ async function addTheme(page, base, slug, supporter = true) {
 }
 
 const tests = {
+  async "Texture jobs show progress and guard unavailable tools and gameplay"(page, base) {
+    await page.open(base, "#graphics");
+    await downTo(page, "High-resolution textures");
+    await page.key("Enter");
+    const tools = () => page.eval("[...document.querySelectorAll('button')].filter(b => /^(Scan game|Upscale dumped|Convert captures)/.test(b.textContent)).map(b => b.getAttribute('aria-disabled') === 'true')");
+    const job = (editable, textureJob) => page.eval(`(async () => {
+      const n = await import('/src/native.ts');
+      const state = structuredClone(n.getNative());
+      state.console.editable = ${editable};
+      state.textureJob = { ...state.textureJob, ...${JSON.stringify(textureJob)} };
+      window.__xeniaReceive(JSON.stringify(state));
+      await new Promise(r => setTimeout(r, 150));
+    })()`);
+    await job(true, { available: false, running: false });
+    expect((await tools()).join() === "true,true,true,true", "unconfigured worker actions are unavailable");
+    await job(true, { available: true, running: false });
+    expect((await tools()).join() === "false,false,false,false", "available once configured");
+    await job(true, { available: true, running: true, state: "running", message: "Upscaling textures…", completed: 100, total: 6662, phase: "upscaling" });
+    expect((await tools()).every(Boolean), "no second job during one");
+    const bar = "document.querySelector('.texture-bar')";
+    expect(await page.eval(bar + ".querySelector('[role=progressbar]').getAttribute('aria-valuenow') === '100' && " + bar + ".textContent.includes('100 / 6662')"), "worker progress is displayed");
+    expect(await page.eval(bar + ".querySelector('button').textContent === 'Cancel' && !" + bar + ".querySelector('button').disabled"), "the job can be canceled");
+    await job(false, { available: true, running: false });
+    expect(await page.eval("!" + bar), "the bar goes with the job");
+    expect((await tools()).every(Boolean), "gameplay prevents preparation");
+  },
+
+  async "Saved textures: what isn't needed goes in three presses, and a set can be kept"(page, base) {
+    await page.open(base, "#texture-cache");
+    const rows = () => page.eval("[...document.querySelectorAll('.texture-cache-row')].map(r => r.getAttribute('aria-checked')).join()");
+    const sets = () => page.eval("import('/src/native.ts').then(n => n.getNative().textureJob.cacheEntries.map(e => e.filter + (e.keep ? ' kept' : '')).join())");
+    const all = "metalfx-2x kept,coreml-2x-PiperSR_2x";
+    expect(await rows() === "false,false,false", "a row for what isn't needed, then the sets: " + await rows());
+    // X keeps or lets go the highlighted set while nothing is picked.
+    await page.key("ArrowDown");
+    await page.key("x");
+    expect(await sets() === "metalfx-2x,coreml-2x-PiperSR_2x", "no longer kept: " + await sets());
+    await page.key("x");
+    expect(await sets() === all, "kept again: " + await sets());
+    await page.key("ArrowUp");
+    await page.key("Enter");
+    expect(await rows() === "true,false,true", "only the unused set is picked: " + await rows());
+    await page.key("x");
+    expect(await sets() === all, "one press deletes nothing");
+    await page.key("ArrowDown");
+    await page.key("x");
+    expect(await sets() === all, "moving away takes the first press back");
+    await page.key("x");
+    expect(await sets() === "metalfx-2x kept", "deleted: " + await sets());
+    expect(await rows() === "false", "nothing left that isn't needed: " + await rows());
+  },
+
   async "LB and RB leave an open setting as it is and change blade"(page, base) {
     for (const theme of ["system", "pack:Comet Cat"]) {
       if (theme !== "system") await downloadDemo(page, base);
@@ -115,22 +167,24 @@ const tests = {
     expect(await page.eval("!!document.querySelector('.theme-scene')") && (await page.eval(files)).length === 2, "still there after a restart, beside the damaged file");
   },
 
-  async "Comet Cat previews load only on a Theme visit, persist offline and respect editions"(page, base) {
+  async "Comet Cat list rows load only on a Theme visit, persist offline and respect editions"(page, base) {
     await page.open(base, "#home");
     await page.eval("navigator.storage.getDirectory().then(d=>d.removeEntry('themes',{recursive:true})).catch(()=>{});localStorage.clear()");
     expect(await page.eval("themeRequests.length === 0"), "no browsing on Home");
     await page.open(base, "#system");
     const cards = "[...document.querySelectorAll('#system button')].filter(b=>b.textContent.startsWith('↓ '))";
-    expect(await page.eval("themeRequests.join() === 'index.json,comet-cat-night.jpg'"), "catalog and preview only");
-    expect(await page.eval(cards + ".every(b=>b.querySelector('img')?.naturalWidth>0)"), "preview displayed");
+    expect(await page.eval("themeRequests.join() === 'index.json,comet-cat-night.jpg'"), "catalog and one shared preview");
+    expect(await page.eval(cards + ".every(b=>b.querySelector('img')?.naturalWidth > 0 && b.querySelector('.theme-release')?.textContent.startsWith('v') && b.querySelector('small')?.textContent==='Cosmic rests on an oak branch beneath the northern lights.')"), "version and short description displayed");
     expect(await page.eval(cards + ".map(b=>b.getAttribute('aria-disabled')).join() === '' && " + cards + ".length === 1"), "only the free demo can be downloaded");
     expect(await page.eval(`(() => {
       const s = document.querySelector('.theme-patrons'), card = s.querySelector('.theme-locked');
       return !s.contains(${cards}[0]) && !s.querySelector('button') && s.querySelectorAll('.theme-locked').length === 1 &&
-        s.querySelector('p').textContent.includes('only available to Patreon supporters') &&
-        s.querySelector('p a').textContent === 'Patreon' && s.querySelector('p a').href === 'https://www.patreon.com/dmug' &&
+        document.querySelector('.theme-picker').compareDocumentPosition(${cards}[0]) & Node.DOCUMENT_POSITION_FOLLOWING &&
+        ${cards}[0].compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING &&
+        s.querySelector('h3').textContent === 'Patreon Only' &&
+        s.querySelector('h3 a').href === 'https://www.patreon.com/dmug' &&
         card.querySelector('b').textContent === 'Extra' && !!card.querySelector('svg[aria-label=Locked]') &&
-        card.querySelector('small').textContent.startsWith('Cosmic the tuxedo cat') && card.querySelector('img').naturalWidth > 0 &&
+        card.querySelector('small').textContent.startsWith('Cosmic the tuxedo cat') && card.querySelector('img')?.naturalWidth > 0 && !!card.querySelector('.theme-release') &&
         document.querySelectorAll('#system .pane-link[href*=patreon]').length === 1;
     })()`), "Patreon themes ruled off, each with a lock and what it is");
     expect(await page.eval("![...document.querySelectorAll('#system button')].find(b=>b.textContent==='Install from file…')?.hasAttribute('aria-disabled')"), "third-party file import enabled on public builds");
@@ -138,10 +192,10 @@ const tests = {
     expect(await page.eval("themeRequests.length===2"), "locked package not requested");
     await page.eval("localStorage.setItem('test-no-network','1')");
     await page.open(base, "#system");
-    expect(await page.eval(cards + ".length===1 && " + cards + ".every(b=>b.getAttribute('aria-disabled')==='true' && b.querySelector('img')?.naturalWidth>0)"), "offline cache and unavailable downloads");
+    expect(await page.eval(cards + ".length===1 && " + cards + ".every(b=>b.getAttribute('aria-disabled')==='true' && b.querySelector('img')?.naturalWidth > 0 && b.querySelector('.theme-release')?.textContent.startsWith('v') && b.querySelector('small')?.textContent==='Cosmic rests on an oak branch beneath the northern lights.')"), "offline cache and unavailable downloads");
     await page.eval("localStorage.removeItem('test-no-network');localStorage.setItem('test-supporter','1')");
     await page.open(base, "#system");
-    expect(await page.eval("themeRequests.join()==='index.json' && " + cards + ".length===2 && " + cards + ".every(b=>!b.hasAttribute('aria-disabled'))"), "supporter access and preview cache hit");
+    expect(await page.eval("themeRequests.join()==='index.json' && " + cards + ".length===2 && " + cards + ".every(b=>!b.hasAttribute('aria-disabled'))"), "supporter access without image requests");
     expect(await page.eval("!document.querySelector('.theme-patrons')"), "no such division for supporters");
     await page.eval("window.dispatchEvent(new Event('offline'))");
     expect(await page.eval(cards + ".every(b=>b.hasAttribute('aria-disabled'))"), "offline locks both downloads");
@@ -155,9 +209,11 @@ const tests = {
     await page.open(base, "#system/theme");
     await page.key("Enter");
     const picker = "document.querySelector('#system .theme-picker')";
-    expect(await page.eval(picker+".firstElementChild.textContent === 'Blades' && document.activeElement.textContent==='Comet Cat'"), "Blades first and active theme focused");
-    await page.key("ArrowLeft");
-    expect(await page.eval("document.activeElement.textContent==='Blades' && !!document.querySelector('.theme-scene')"), "preview before applying");
+    expect(await page.eval(picker+".firstElementChild.querySelector('b').textContent === 'Blades' && document.activeElement.querySelector('b').textContent==='Comet Cat'"), "Blades first and active theme focused");
+    expect(await page.eval(picker+".querySelectorAll('img').length === 2 && [..."+picker+".querySelectorAll('img')].every(img => img.naturalWidth > 0)"), "Blades and installed theme previews offline");
+    expect(await page.eval(picker+".firstElementChild.getBoundingClientRect().bottom <= document.activeElement.getBoundingClientRect().top && document.activeElement.querySelector('.theme-release').textContent.startsWith('v')"), "one theme per row with installed version");
+    await page.key("ArrowUp");
+    expect(await page.eval("document.activeElement.querySelector('b').textContent==='Blades' && !!document.querySelector('.theme-scene')"), "preview before applying");
     await page.key("Enter");
     expect(await page.eval("!document.querySelector('.theme-scene') && !localStorage.getItem('macxenos-theme')"), "Blades restored");
     await page.eval(picker + ".lastElementChild.click()");
@@ -285,7 +341,9 @@ const tests = {
     await page.key("ArrowLeft");
     await page.key("ArrowLeft");
     expect(await page.eval(cricket + "?.textContent === '½×' && themeTrack.src !== defaultLoop && themeTrack.src !== denseLoop && themeTrack.playbackRate === 1"), "sparse loop at original speed");
-    await page.key("ArrowDown");
+    // Beside the theme's own settings, above the ambience ones.
+    for (let i=0;i<12 && !await page.eval("document.activeElement.closest('[role=radiogroup]')?.getAttribute('aria-label') === 'Shooting stars'");i++)
+      await page.key("ArrowUp");
     const stars = "document.querySelectorAll('.theme-scene div:has(img:nth-child(2)) img:not([hidden])').length";
     expect(await page.eval(stars) === 2, "normal frequency");
     await page.key("ArrowRight");
@@ -308,7 +366,7 @@ const tests = {
     expect(await page.eval("themeTrack === nightTrack && themeTrack.paused"), "day defaults silent");
     await page.eval(`[...document.querySelectorAll('#system [role=switch]')].find(b => b.textContent.includes('Water and birds')).click()`);
     await new Promise(resolve => setTimeout(resolve, 400));
-    expect(await page.eval("document.querySelector('#system .menu-detail:not([hidden]) small')?.textContent.includes('tim.kahn')"), "day recording credit");
+    expect(await page.eval("[...document.querySelectorAll('#system .menu-detail:not([hidden]) small')].some(s=>s.textContent.includes('tim.kahn'))"), "day recording credit");
     expect(await page.eval("themeTrack !== nightTrack && themeTrack.loop && themeTrack.currentTime > 0"), "water plays");
     await page.key("y");
     expect(await page.eval("themeTrack.paused"), "night stays silent");
@@ -480,7 +538,7 @@ const tests = {
     const pick = async release => {
       await page.eval(version + `.find(b => b.textContent === "${release}").click()`);
       for (let i = 0; i < 30 && !(await page.eval(version + `.find(b => b.textContent === "${release}")?.getAttribute('aria-checked') === 'true'`)); i++) await new Promise(r => setTimeout(r, 100));
-      return page.eval(`document.querySelector('#system .menu-detail').textContent.includes("Comet Cat · v${release}")`);
+      return page.eval(`document.querySelector('#system .theme-list [aria-checked=true] .theme-release')?.textContent === "v${release}" `);
     };
     expect(await pick("1.0.99"), "older version installed");
     expect(await page.eval("!!document.querySelector('.theme-scene') && !document.querySelector('.theme-update-count') && ![...document.querySelectorAll('#system button')].some(b => b.textContent.includes('Update theme'))"), "no update offered after choosing it");
@@ -734,6 +792,36 @@ const tests = {
       "#advanced remained visible after turning off");
     expect((await page.eval("document.querySelector('.blade[data-state=open]')?.id")) === "system",
       "hiding active Advanced blade did not fall back to system");
+  },
+
+  async "The Metal 4 choice is only on Macs that support it"(page, base) {
+    for (const supported of [true, false]) {
+      await page.open(base, "#graphics");
+      await page.eval(`import('/src/mock.ts').then(({ mockState }) => {
+        const state = mockState();
+        state.cvars.show_advanced_tab.value = true;
+        state.metal4Supported = ${supported};
+        window.__xeniaReceive(JSON.stringify(state));
+      })`);
+      await page.eval("new Promise((r) => setTimeout(r, 100))");
+      const rows = "[...document.querySelectorAll('#graphics .menu-row')].some((e) => e.textContent.startsWith('Renderer'))";
+      expect((await page.eval(rows)) === supported, `Graphics, supported ${supported}`);
+      await page.eval("window.location.hash = '#advanced/category-gpu'");
+      await page.eval("new Promise((r) => setTimeout(r, 100))");
+      const gpu = await page.eval("[...document.querySelectorAll('#advanced .setting-name')].map((e) => e.textContent)");
+      expect(gpu.length > 10 && gpu.includes("metal4") === supported, `Advanced GPU, supported ${supported}: ${gpu.length}`);
+      await page.eval("window.location.hash = '#advanced/find'");
+      await page.eval("new Promise((r) => setTimeout(r, 100))");
+      await page.eval(`(() => {
+        const input = document.querySelector('#advanced input[type=search]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "metal4");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await page.eval("new Promise((r) => setTimeout(r, 100))");
+      const found = await page.eval(`[...document.querySelector('#advanced input[type=search]').closest('.menu-detail')
+        .querySelectorAll('.setting-name')].map((e) => e.textContent)`);
+      expect(found.includes("metal4") === supported, `Advanced search, supported ${supported}: ${found}`);
+    }
   },
 
   async "B on a blade goes back to Home"(page, base) {
@@ -1042,6 +1130,85 @@ const tests = {
     expect((await page.eval("document.querySelector('.subblade-row[data-focused=true] .subblade-sub')?.textContent")) === "Downloading: 35%", "row does not show progress");
   },
 
+  async "Cosmic glow follows the active pairing even after the achievement unlocks"(page, base) {
+    await page.open(base, "#profiles");
+    const set = (gamertag, picture) => page.eval(`(async () => {
+      const { getNative } = await import("/src/native.ts");
+      const state = structuredClone(getNative());
+      Object.assign(state.profiles[0], ${JSON.stringify({gamertag, picture})});
+      window.__xeniaReceive(JSON.stringify(state));
+      await new Promise(r => setTimeout(r, 100));
+    })()`);
+    const icon = "/gamer-pictures/cosmic.png";
+    const glowing = "document.querySelector('.gamercard-picture[data-cosmic]')";
+    await set("Player", icon);
+    expect(await page.eval("!" + glowing), "avatar alone");
+    await set("Cosmic", icon);
+    expect(await page.eval("!!" + glowing), "matching profile glows");
+    await page.call("Emulation.setEmulatedMedia", { features: [{name: "prefers-reduced-motion", value: "reduce"}] });
+    try {
+      expect(await page.eval(`(() => {
+        const style = getComputedStyle(${glowing});
+        return style.animationName === "none" && style.boxShadow.includes("173, 255, 175");
+      })()`), "steady halo under reduced motion");
+    } finally { await page.call("Emulation.setEmulatedMedia", { features: [] }); }
+    await set("Cosmic", "/gamer-pictures/robot.png");
+    expect(await page.eval("!" + glowing), "changing picture ends glow");
+    await set("Cosmic", icon);
+    expect(await page.eval("!!" + glowing), "restoring the picture brings back the halo");
+    await set("Player", icon);
+    expect(await page.eval("!" + glowing), "renaming ends glow");
+  },
+
+  async "Cosmic Easter egg stays hidden until one profile matches both requirements"(page, base) {
+    const toast = "document.querySelector('.toast-detail')?.textContent === 'The Real Cosmic'";
+    const badge = "document.querySelector('.subblade')?.innerText.includes('The Real Cosmic')";
+    const push = (profiles, notify = true) => page.eval(`(async () => {
+      const { getNative } = await import("/src/native.ts");
+      const state = structuredClone(getNative());
+      state.profiles = ${JSON.stringify(profiles)};
+      state.cvars.show_achievement_notification.value = ${notify};
+      state.achievementTitles = [];
+      window.__xeniaReceive(JSON.stringify(state));
+      await new Promise(r => setTimeout(r, 180));
+    })()`);
+    await page.open(base, "#achievements");
+    const first = { xuid: "E030000000000001", gamertag: "Cosmic", slot: 0, picture: "/content/tile_64.png?v=1" };
+    const second = { xuid: "E030000000000002", gamertag: "Player", slot: 1, picture: "/gamer-pictures/cosmic.png" };
+    await page.eval(`(() => {
+      const original = window.fetch;
+      window.fetch = (url, opts) => original(url === "/content/tile_64.png?v=1" ? "/gamer-pictures/robot.png" :
+        url === "/content/tile_64.png?v=2" ? "/gamer-pictures/cosmic.png" : url, opts);
+    })()`);
+    await push([first, second]);
+    expect(!(await page.eval(toast)) && !(await page.eval(badge)), "different players cannot combine requirements");
+    first.picture = "/content/tile_64.png?v=2";
+    await push([first, second]);
+    expect(await page.eval(toast) && await page.eval(badge), "copied Cosmic tile earns the hidden badge");
+    await page.open(base, "#achievements");
+    await push([{ ...first, gamertag: "Changed", picture: "" }]);
+    expect(await page.eval(badge) && !(await page.eval(toast)), "award survives restart and profile edits");
+    await push([{ ...first, picture: second.picture }]);
+    expect(!(await page.eval(toast)), "qualifying again does not repeat the toast");
+    await push([second]);
+    expect(!(await page.eval(badge)), "award belongs to the first profile only");
+    await push([{ ...second, gamertag: "cosmic" }], false);
+    expect(await page.eval(badge) && !(await page.eval(toast)), "renaming after picking the picture honors muted notifications");
+  },
+
+  async "only the first profile gets Cosmic by default"(page, base) {
+    await page.open(base, "#profiles");
+    expect(await page.eval(`(async () => {
+      const { mockState, mockApply } = await import("/src/mock.ts");
+      const create = (state, gamertag) => mockApply(state, { op: "profileCreate", gamertag });
+      const first = create({ ...mockState(), profiles: [] }, "First");
+      if (first.profiles[0].picture !== "/gamer-pictures/cosmic.png") return false;
+      const existing = { ...first.profiles[0], slot: -1, picture: "/gamer-pictures/robot.png" };
+      const second = create({ ...first, profiles: [existing] }, "Second");
+      return second.profiles[0].picture === existing.picture && second.profiles[1].picture === "";
+    })()`), "first account only, even with Player 1 signed out");
+  },
+
   async "the picture picker sets a profile's gamer picture"(page, base) {
     await page.open(base, "#profiles");
     await page.key("Enter");
@@ -1050,7 +1217,7 @@ const tests = {
     await page.eval("new Promise((r) => setTimeout(r, 300))");
     expect((await page.eval("document.querySelector('.subblade h2')?.textContent")) === "Gamer Picture", "picker not open");
     await page.key("Enter");
-    expect((await page.eval("document.querySelectorAll('.subblade-tile').length")) === 175, "macXenos grid is not 175 pictures");
+    expect((await page.eval("document.querySelectorAll('.subblade-tile').length")) === 176, "macXenos grid is not 176 pictures");
     const index = "[...document.querySelectorAll('.subblade-tile')].findIndex((t) => t.dataset.focused === 'true')";
     const start = await page.eval(index);
     expect(

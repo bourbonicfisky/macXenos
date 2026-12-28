@@ -33,17 +33,12 @@ MetalUploadArena::~MetalUploadArena() {
 
 bool MetalUploadArena::Initialize() {
   id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
-  // On discrete GPUs (AMD Mac Pro / eGPU), use MTLResourceStorageModeManaged
-  // so CPU writes hit L1/L2 cached host memory and the GPU fetches per-draw
+  // On discrete GPUs (AMD Mac Pro / eGPU), use MTLResourceStorageModeManaged so
+  // CPU writes hit L1/L2 cached host memory and the GPU fetches per-draw
   // constants and argument buffers from GDDR6 VRAM / Infinity Cache instead of
   // crossing PCIe 3.0 on every shader wave. Apple Silicon (hasUnifiedMemory)
   // stays on StorageModeShared | WriteCombined unchanged.
-  // XE_METAL_DISCRETE_VRAM_BUFFERS=0 rolls back to StorageModeShared.
-  static const bool s_discrete_vram_buffers = [] {
-    const char* v = std::getenv("XE_METAL_DISCRETE_VRAM_BUFFERS");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  managed_ = device && !device.hasUnifiedMemory && s_discrete_vram_buffers;
+  managed_ = device && !device.hasUnifiedMemory;
   const MTLResourceOptions options =
       managed_ ? MTLResourceStorageModeManaged
                : (MTLResourceStorageModeShared |

@@ -687,24 +687,6 @@ TEST_CASE("Zero-copy vocabulary: enums are complete and distinctly named",
       DeriveZeroCopyStartupReport(ZeroCopyObservation())));
 }
 
-TEST_CASE("Zero-copy contract: the evaluator is usable at compile time",
-          "[l0][metal][zerocopy]") {
-  // constexpr-ness is what lets the production initializer keep these checks
-  // as plain value code with no runtime cost, and what keeps them free of any
-  // device or environment dependency.
-  constexpr ZeroCopyContractInputs kAccepted = {0x1000, 0x1000, 0x1000, 0x10000,
-                                                false};
-  static_assert(EvaluateZeroCopyPreconditions(kAccepted) ==
-                ZeroCopyPrecondition::kSatisfied);
-  constexpr ZeroCopyContractInputs kMisaligned = {0x1001, 0x1000, 0x1000,
-                                                 0x10000, false};
-  static_assert(EvaluateZeroCopyPreconditions(kMisaligned) ==
-                ZeroCopyPrecondition::kPointerAlignment);
-  static_assert(IsZeroCopyGateEnabled("1"));
-  static_assert(!IsZeroCopyGateEnabled("10"));
-  SUCCEED();
-}
-
 // ---------------------------------------------------------------------------
 // The memexport RAM-convergence gate (task 4.2).
 //

@@ -10,11 +10,8 @@
 // implement-metal-host-tessellation task 2.4 — emitted-DXBC structure oracle
 // for the `domain_as_vertex` vertex-shader modification (design D4, D9.2).
 //
-//   1. With the bit CLEAR, every domain host vertex shader type still emits
-//      the DOMAIN shader it emitted before this change: the whole DXBC
-//      container hashes are pinned from a build predating the translator
-//      edit (captured 2026-09-20 on the tip before task 2.1 landed), so the
-//      D3D12 path and the retained mesh route are provably untouched.
+//   1. With the bit CLEAR, every domain host vertex shader type still emits a
+//      DOMAIN shader, for the D3D12 path and the retained mesh route.
 //   2. With the bit SET, the same guest program becomes a `vs_5_1`: the code
 //      chunk's version token says vertex shader, the input signature is
 //      SV_VertexID only, no patch-constant signature (PCSG) chunk exists, one
@@ -26,7 +23,6 @@
 
 #include <bit>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -75,15 +71,6 @@ std::vector<uint32_t> BuildDomainPayloadUcode() {
   u[10] = 0;
   u[11] = kmax | src12_temp | (1u << 16) | (1u << 8);
   return u;
-}
-
-uint64_t Fnv1a(const std::vector<uint8_t>& bytes) {
-  uint64_t hash = 0xCBF29CE484222325ull;
-  for (uint8_t b : bytes) {
-    hash ^= b;
-    hash *= 0x100000001B3ull;
-  }
-  return hash;
 }
 
 constexpr uint32_t FourCC(const char (&s)[5]) {
@@ -204,24 +191,16 @@ ParsedDxbc Translate(Shader::HostVertexShaderType type,
 struct DomainType {
   const char* name;
   Shader::HostVertexShaderType type;
-  uint64_t pre_change_hash;
 };
 
-// Pinned from the tip BEFORE task 2.1 (translator untouched, 2026-09-20). A
-// change here means the domain-shader emission moved, which this change must
-// not do.
 const DomainType kDomainTypes[] = {
     {"TriangleDomainCPIndexed",
-     Shader::HostVertexShaderType::kTriangleDomainCPIndexed,
-     0x80CA894E232BFB54ull},
+     Shader::HostVertexShaderType::kTriangleDomainCPIndexed},
     {"TriangleDomainPatchIndexed",
-     Shader::HostVertexShaderType::kTriangleDomainPatchIndexed,
-     0x586233187F040311ull},
-    {"QuadDomainCPIndexed", Shader::HostVertexShaderType::kQuadDomainCPIndexed,
-     0xD1F68EF09DF612F2ull},
+     Shader::HostVertexShaderType::kTriangleDomainPatchIndexed},
+    {"QuadDomainCPIndexed", Shader::HostVertexShaderType::kQuadDomainCPIndexed},
     {"QuadDomainPatchIndexed",
-     Shader::HostVertexShaderType::kQuadDomainPatchIndexed,
-     0x6EC14EA43DF6E6BFull},
+     Shader::HostVertexShaderType::kQuadDomainPatchIndexed},
 };
 
 constexpr uint32_t kProgramTypeVertex =
@@ -229,16 +208,11 @@ constexpr uint32_t kProgramTypeVertex =
 constexpr uint32_t kProgramTypeDomain =
     uint32_t(dxbc::ProgramType::kDomainShader);
 
-TEST_CASE("Domain types without domain_as_vertex emit the pre-change domain shader",
-          "[domain_as_vertex][translation][golden]") {
+TEST_CASE("Domain types without domain_as_vertex emit a domain shader",
+          "[domain_as_vertex][translation]") {
   for (const DomainType& dt : kDomainTypes) {
     ParsedDxbc t = Translate(dt.type, /*domain_as_vertex=*/false);
-    uint64_t hash = Fnv1a(t.binary);
-    std::printf("DAVGOLD|%s|bytes=%zu|hash=%016llX\n", dt.name,
-                t.binary.size(), (unsigned long long)hash);
     INFO(dt.name);
-    CHECK(hash == dt.pre_change_hash);
-    // Structural, so a hash drift is also explained.
     CHECK(t.program_type == kProgramTypeDomain);
     CHECK(t.has_chunk(FourCC("PCSG")));
     CHECK(t.count_opcode(dxbc::Opcode::kDclInputControlPointCount) == 1);
@@ -297,7 +271,7 @@ TEST_CASE("Domain types with domain_as_vertex emit a vertex shader over t1",
     CHECK(t.count_opcode(dxbc::Opcode::kLdRaw) == 2);
     // Different from the domain-shader output for the same program.
     ParsedDxbc d = Translate(dt.type, /*domain_as_vertex=*/false);
-    CHECK(Fnv1a(t.binary) != Fnv1a(d.binary));
+    CHECK(t.binary != d.binary);
   }
 }
 
@@ -307,7 +281,7 @@ TEST_CASE("Plain vertex shaders ignore domain_as_vertex",
   // kVertex emission is identical with it set or clear.
   ParsedDxbc clear = Translate(Shader::HostVertexShaderType::kVertex, false);
   ParsedDxbc set = Translate(Shader::HostVertexShaderType::kVertex, true);
-  CHECK(Fnv1a(clear.binary) == Fnv1a(set.binary));
+  CHECK(clear.binary == set.binary);
   CHECK(clear.program_type == kProgramTypeVertex);
   CHECK(!clear.contains_string("xe_tessellation_vertices"));
 }

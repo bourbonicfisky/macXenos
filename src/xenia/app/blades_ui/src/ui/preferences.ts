@@ -1,6 +1,6 @@
-import { packFor, type PackId } from "./theme-pack";
+import { themeTitle, packFor, type PackId } from "./theme-pack";
 import { useSyncExternalStore } from "react";
-import { AVAILABLE, LOCALES, PSEUDO, setLanguageChoice, setThemeStrings, t, type LanguageChoice, type MessageKey } from "../i18n";
+import { AVAILABLE, LOCALES, PSEUDO, setLanguageChoice, setThemeStrings, t, themeText, type LanguageChoice, type MessageKey } from "../i18n";
 
 /**
  * The Preferences blade's settings, kept in localStorage and applied to the
@@ -97,7 +97,10 @@ export type ChoicePref = Exclude<keyof Preferences, "motionOverride">;
 /** Text on an option: a catalog key, or (a language's own name) as is, with
     the language it is written in, so it is read and set as that language. */
 export type ChoiceText = MessageKey | { raw: string; lang?: string };
-export const choiceText = (text: ChoiceText) => (typeof text === "string" ? t(text) : text.raw);
+export function choiceText(text: ChoiceText) {
+  if (typeof text !== "string") return text.raw;
+  return text === "legend.day" || text === "legend.night" ? themeText(text) : t(text);
+}
 
 export type Choice<K extends keyof Preferences> = {
   value: Preferences[K];
@@ -183,7 +186,7 @@ export function describePreference<K extends keyof Preferences>(
   if (key === "motionOverride") {
     return t("toast.preferenceValue", { name, value: t(value === "on" ? "common.on" : "common.off") });
   }
-  if (key === "theme" && packFor(value)) return t("toast.preferenceValue", { name, value: packFor(value)!.name });
+  if (key === "theme" && packFor(value)) return t("toast.preferenceValue", { name, value: themeTitle(packFor(value)!) });
   const choice = (PREFERENCE_CHOICES[key as ChoicePref] as Choice<K>[]).find(
     (c) => c.value === value
   );

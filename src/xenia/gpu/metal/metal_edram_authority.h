@@ -78,21 +78,6 @@ inline uint32_t ComputeCanonicalRangeTextureRowStart(
   return uint32_t(std::min<uint64_t>(pixel_rows, texture_height));
 }
 
-// Chooses the height for a real-MSAA working view that resolves into the
-// persistent single-sample render target. Metal requires the multisample and
-// resolve attachments to have identical dimensions, so any non-empty use must
-// allocate the full companion height.
-inline uint32_t ComputeMsaaCompanionAllocationHeight(
-    uint32_t current_height, uint32_t requested_touched_height,
-    uint32_t max_height, uint32_t tile_row_height) {
-  (void)current_height;
-  (void)tile_row_height;
-  if (!requested_touched_height || !max_height) {
-    return 0u;
-  }
-  return max_height;
-}
-
 // Submission-ordered authority for the physical EDRAM tile space. This class
 // deliberately contains no Metal objects: it decides which exact overlapping
 // intervals need attachment->canonical packing or canonical->attachment
@@ -126,6 +111,28 @@ class MetalEdramAuthorityTracker {
     AttachmentId authority_attachment = 0;
     AttachmentId clean_attachment = 0;
     uint64_t submission_order = 0;
+    // If not 0, the authority attachment only holds the tile's pixels to the
+    // left of this column of the attachment, and canonical has the newest value
+    // of the others: a surface narrower than its pitch ends within the last
+    // tile of each row, and clearing it leaves the rest of that tile alone.
+    uint16_t split_x = 0;
+    uint16_t split_pitch = 0;
+    uint16_t split_column = 0;  // of the tile in the attachment, in tiles
+
+    // The attachment holding the newest value of the whole tile, if any.
+    AttachmentId newest_attachment() const {
+      return newest_attachment(UINT32_MAX);
+    }
+    // The same, for the pixels to the left of column `right` of the attachment.
+    AttachmentId newest_attachment(uint32_t right) const {
+      return split_x && right > split_x ? 0 : any_newest_attachment();
+    }
+    // The attachment holding the newest value of any pixel of the tile.
+    AttachmentId any_newest_attachment() const {
+      return location == Location::kAttachment  ? authority_attachment
+             : location == Location::kCanonical ? clean_attachment
+                                                : 0;
+    }
   };
 
   struct SyncOperation {
@@ -135,10 +142,13 @@ class MetalEdramAuthorityTracker {
     uint32_t end_tiles;
     uint64_t producer_order;
     uint64_t consumer_order;
+    // For a pack, the column of the attachment it ends at, 0 for all.
+    uint32_t split_x = 0;
   };
 
   void ResetUnknown() {
     tiles_.fill(TileState{});
+    has_split_tiles_ = false;
     ++version_;
   }
 
@@ -167,6 +177,7 @@ class MetalEdramAuthorityTracker {
         state.location = Location::kUnknown;
         state.authority_attachment = 0;
         state.clean_attachment = 0;
+        state.split_x = 0;
         changed = true;
       } else if (state.clean_attachment == attachment) {
         state.clean_attachment = 0;
@@ -191,6 +202,7 @@ class MetalEdramAuthorityTracker {
         state.authority_attachment = 0;
         // A canonical write invalidates every previously materialized view.
         state.clean_attachment = 0;
+        state.split_x = 0;
         state.submission_order = submission_order;
         changed = true;
       }
@@ -201,8 +213,10 @@ class MetalEdramAuthorityTracker {
     }
   }
 
+  // `keep_split` for a write to the pixels the attachment already holds.
   void MarkAttachment(AttachmentId attachment, uint32_t start_tiles,
-                      uint32_t end_tiles, uint64_t submission_order) {
+                      uint32_t end_tiles, uint64_t submission_order,
+                      bool keep_split = false) {
     if (!attachment) {
       return;
     }
@@ -217,6 +231,11 @@ class MetalEdramAuthorityTracker {
             state.authority_attachment != attachment ||
             state.clean_attachment != attachment) {
           changed = true;
+          state.split_x = 0;
+        }
+        if (state.split_x && !keep_split) {
+          changed = true;
+          state.split_x = 0;
         }
         state.location = Location::kAttachment;
         state.authority_attachment = attachment;
@@ -230,6 +249,27 @@ class MetalEdramAuthorityTracker {
     }
   }
 
+  // Makes the attachment, `pitch` tiles wide from tile `base`, hold only the
+  // pixels of the tile to the left of column `split_x`. Canonical must be
+  // current for the others.
+  void MarkAttachmentSplit(AttachmentId attachment, uint32_t tile,
+                           uint32_t split_x, uint32_t base, uint32_t pitch,
+                           uint64_t submission_order) {
+    MarkAttachment(attachment, tile, tile + 1, submission_order,
+                   /*keep_split=*/true);
+    TileState& state = tiles_[tile];
+    if (state.split_x != split_x) {
+      state.split_x = uint16_t(split_x);
+      state.split_pitch = uint16_t(pitch);
+      state.split_column = uint16_t((tile - base) % pitch);
+      has_split_tiles_ = true;
+      ++version_;
+    }
+  }
+
+  // Whether tiles may have been split, until everything is forgotten.
+  bool has_split_tiles() const { return has_split_tiles_; }
+
   // Makes canonical current for the requested interval. Only tiles whose
   // newest value resides in an attachment generate pack operations; unknown
   // and already-canonical tiles are untouched.
@@ -238,7 +278,8 @@ class MetalEdramAuthorityTracker {
     std::vector<SyncOperation> operations;
     auto pack = [&](uint32_t start, uint32_t end) {
       SynchronizeCanonicalImpl(start, end, consumer_order,
-                               /*compatible_attachment=*/0, operations);
+                               /*compatible_attachment=*/0, 0, nullptr,
+                               operations);
     };
     ForEachPhysicalRange(start_tiles, end_tiles, pack);
     return operations;
@@ -248,17 +289,22 @@ class MetalEdramAuthorityTracker {
   // values in any other attachment are packed first, then only canonical tiles
   // not already cached by this attachment are materialized. Returned operation
   // order is therefore directly encodable in one Metal command stream.
+  //
+  // Only the pixels to the left of column `right` of the attachment are needed.
+  // If that leaves tiles split, `right_limit` is lowered to the first column
+  // that isn't synchronized.
   std::vector<SyncOperation> SynchronizeAttachment(
       AttachmentId attachment, uint32_t start_tiles, uint32_t end_tiles,
-      uint64_t consumer_order) {
+      uint64_t consumer_order, uint32_t right = UINT32_MAX,
+      uint32_t* right_limit = nullptr) {
     if (!attachment) {
       return {};
     }
     // Every pack first, then every materialize, also across the wrap.
     std::vector<SyncOperation> operations;
     auto pack = [&](uint32_t start, uint32_t end) {
-      SynchronizeCanonicalImpl(start, end, consumer_order, attachment,
-                               operations);
+      SynchronizeCanonicalImpl(start, end, consumer_order, attachment, right,
+                               right_limit, operations);
     };
     ForEachPhysicalRange(start_tiles, end_tiles, pack);
     bool materialized_any = false;
@@ -313,25 +359,54 @@ class MetalEdramAuthorityTracker {
   void SynchronizeCanonicalImpl(uint32_t start_tiles, uint32_t end_tiles,
                                 uint64_t consumer_order,
                                 AttachmentId compatible_attachment,
+                                uint32_t right, uint32_t* right_limit,
                                 std::vector<SyncOperation>& operations) {
     bool packed_any = false;
     for (uint32_t tile = start_tiles; tile < end_tiles;) {
       TileState& state = tiles_[tile];
       if (state.location != Location::kAttachment ||
-          state.authority_attachment == compatible_attachment ||
+          (state.authority_attachment == compatible_attachment &&
+           (!state.split_x || right <= state.split_x)) ||
           state.submission_order > consumer_order) {
+        if (state.split_x && right_limit &&
+            state.location == Location::kAttachment &&
+            state.authority_attachment == compatible_attachment) {
+          *right_limit = std::min(*right_limit, uint32_t(state.split_x));
+        }
         ++tile;
         continue;
       }
       const AttachmentId source = state.authority_attachment;
+      // One pack ends at one column, so all tiles in the column of a split tile
+      // must be split there, and none may be to the right of it.
+      uint32_t split_x = state.split_x;
+      uint32_t split_tile = tile;
       uint64_t producer_order = state.submission_order;
       uint32_t operation_end = tile + 1;
       while (operation_end < end_tiles) {
         const TileState& next = tiles_[operation_end];
         if (next.location != Location::kAttachment ||
             next.authority_attachment != source ||
-            next.submission_order > consumer_order) {
+            next.submission_order > consumer_order ||
+            (source == compatible_attachment && next.split_x == 0)) {
           break;
+        }
+        if (next.split_x) {
+          if (split_x ? next.split_x != split_x ||
+                            (operation_end - split_tile) %
+                                tiles_[split_tile].split_pitch
+                      : operation_end - tile > next.split_column) {
+            break;
+          }
+          split_x = next.split_x;
+          split_tile = operation_end;
+        } else if (split_x) {
+          const TileState& split = tiles_[split_tile];
+          if ((split.split_column + operation_end - split_tile) %
+                  split.split_pitch >=
+              split.split_column) {
+            break;
+          }
         }
         producer_order =
             producer_order > next.submission_order ? producer_order
@@ -339,12 +414,14 @@ class MetalEdramAuthorityTracker {
         ++operation_end;
       }
       operations.push_back({SyncKind::kPackToCanonical, source, tile,
-                            operation_end, producer_order, consumer_order});
+                            operation_end, producer_order, consumer_order,
+                            split_x});
       for (uint32_t packed = tile; packed < operation_end; ++packed) {
         TileState& packed_state = tiles_[packed];
         packed_state.location = Location::kCanonical;
         packed_state.authority_attachment = 0;
-        packed_state.clean_attachment = source;
+        packed_state.clean_attachment = packed_state.split_x ? 0 : source;
+        packed_state.split_x = 0;
         packed_state.submission_order = consumer_order;
       }
       packed_any = true;
@@ -376,6 +453,7 @@ class MetalEdramAuthorityTracker {
 
   std::array<TileState, xenos::kEdramTileCount> tiles_{};
   uint64_t version_ = 0;
+  bool has_split_tiles_ = false;
 };
 
 }  // namespace metal

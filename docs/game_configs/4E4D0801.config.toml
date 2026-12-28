@@ -1,0 +1,16 @@
+# macXenos built-in per-title config: Inversion (4E4D0801).
+# The title writes its textures through vertex shaders that export to memory
+# while a render target is bound (34 MetalMemexportUnrouted
+# class=rasterizing-vertex reports at load, whose ranges are the addresses and
+# sizes of its DXT textures). Without that export class the ground, cars and
+# armor render as multicoloured noise.
+# It also leaves out the material pass of objects whose occlusion query reads
+# zero. With the default fast queries (a guess until the GPU's result arrives)
+# buildings, cars and people flicker to flat gray; strict queries wait for the
+# real result.
+# Each setting fixes only its own fault, so both are needed. 2026-12-27, at 2x:
+# M4 Pro 60 fps, the title's cap, on both renderers; M4 mini with Metal 4
+# 42 fps with the exports alone, 40 with both.
+[GPU]
+occlusion_query = "strict"
+metal_memexport_raster = true

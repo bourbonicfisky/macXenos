@@ -5,7 +5,7 @@ import type { ThemeModule } from "./theme-module";
 import { toggleTheme, useTheme } from "./theme";
 import { send } from "../native";
 import { LegendStack } from "./legend";
-import { t } from "../i18n";
+import { t, themeText } from "../i18n";
 
 export type BladeTone = "green" | "orange" | "amber" | "blue" | "purple" | "teal" | "rose" | "steel" | "indigo";
 
@@ -137,7 +137,7 @@ export function Blade({ blade, state, side, depth, onOpen, tileMode, look, colla
           <span className="flex items-center gap-[clamp(14px,2vw,28px)]">
             <LegendStack
               side="left"
-              entries={[{ button: "y", label: t(theme === "dark" ? "legend.day" : "legend.night"), onClick: toggleTheme }]}
+              entries={[{ button: "y", label: themeText(theme === "dark" ? "legend.day" : "legend.night"), onClick: toggleTheme }]}
             />
             <span className="legend-hint inline-flex items-center gap-1.5 text-[0.78em] max-[560px]:hidden">
               <kbd className="legend-key font-ui grid h-[1.4em] min-w-[1.4em] place-items-center rounded-[5px] px-1 leading-none">

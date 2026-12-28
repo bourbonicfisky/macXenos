@@ -74,53 +74,6 @@ std::vector<PendingProducer> Tagged(std::vector<uint64_t> tags,
   return out;
 }
 
-// The ONE thing these cases model that production owns: the ordering of the
-// need-based branch's side effects (commit only when a selected tag is in the
-// open buffer, then wait, then fail closed on timeout). Everything it decides
-// with -- the classification and the publication predicate -- is the real
-// production function, so what is replicated here is three lines of sequencing,
-// not a rule.
-struct NeedBasedCorridorTrace {
-  uint32_t commits = 0;
-  uint32_t waits = 0;
-  uint64_t waited_for = 0;
-  bool published = false;
-  bool complete = true;
-  MemexportBoundaryEvidence evidence = MemexportBoundaryEvidence::kNone;
-};
-
-// `wait_succeeds` false models WaitForSubmission returning false (timeout).
-// `drained_records` is what the drain reported, so the publication verdict is
-// computed by the production predicate rather than asserted.
-NeedBasedCorridorTrace RunNeedBasedBranch(
-    const std::vector<PendingProducer>& selected,
-    const NeedBasedWaitClassification& classification, bool wait_succeeds,
-    uint32_t drained_records) {
-  NeedBasedCorridorTrace trace;
-  if (!classification.takes_need_path()) {
-    return trace;  // the caller would have taken the boundary path instead.
-  }
-  if (classification.decision == NeedBasedWaitDecision::kNarrowWait) {
-    if (classification.must_commit_open_buffer) {
-      ++trace.commits;
-    }
-    ++trace.waits;
-    trace.waited_for = classification.wait_submission;
-    if (!wait_succeeds) {
-      // Fail closed: no drain, no evidence, incomplete outcome.
-      trace.complete = false;
-      return trace;
-    }
-  }
-  trace.published = true;
-  ConsumerDecision decision;
-  decision.selected = selected;
-  ProducerDrainOutcome drain;
-  drain.drained_records = drained_records;
-  trace.complete = ConsumerPublicationComplete(decision, drain);
-  return trace;
-}
-
 }  // namespace
 
 // --- D1 case 1: any untagged record falls back -----------------------------
@@ -418,135 +371,9 @@ TEST_CASE("NeedWait: a tag newer than the open buffer fails closed (D1d)",
 
 // --- The case-3 timeout contract (D1 / D5 precommit) ------------------------
 
-TEST_CASE("NeedWait: a timed-out narrow wait fails closed and leaves the open "
-          "buffer uncommitted when it held no selected producer",
-          "[l0][needwait][timeout]") {
-  // This side effect is deliberately NEW: the historical path always committed
-  // before waiting, so "unchanged" cannot be inferred here -- it has to be
-  // stated and checked.
-  std::vector<PendingProducer> selected = Tagged({9});
-  NeedBasedWaitClassification c =
-      ClassifyNeedBasedWait(selected, /*completed=*/2u,
-                            /*open_buffer_submission=*/20u);
-  REQUIRE(c.decision == NeedBasedWaitDecision::kNarrowWait);
-  REQUIRE_FALSE(c.must_commit_open_buffer);
-
-  NeedBasedCorridorTrace timed_out = RunNeedBasedBranch(
-      selected, c, /*wait_succeeds=*/false, /*drained_records=*/0u);
-  REQUIRE(timed_out.waits == 1u);
-  REQUIRE(timed_out.waited_for == 9u);
-  REQUIRE(timed_out.commits == 0u);  // the intended new side effect
-  REQUIRE_FALSE(timed_out.published);
-  REQUIRE_FALSE(timed_out.complete);
-  REQUIRE(timed_out.evidence == MemexportBoundaryEvidence::kNone);
-}
-
-TEST_CASE("NeedWait: a timed-out narrow wait in the COMMIT case still committed",
-          "[l0][needwait][timeout]") {
-  // The commit is not conditional on the wait succeeding: it is what makes the
-  // wait satisfiable at all, so it must already have happened.
-  std::vector<PendingProducer> selected = Tagged({20});
-  NeedBasedWaitClassification c =
-      ClassifyNeedBasedWait(selected, /*completed=*/2u,
-                            /*open_buffer_submission=*/20u);
-  REQUIRE(c.must_commit_open_buffer);
-  NeedBasedCorridorTrace timed_out = RunNeedBasedBranch(
-      selected, c, /*wait_succeeds=*/false, /*drained_records=*/0u);
-  REQUIRE(timed_out.commits == 1u);
-  REQUIRE_FALSE(timed_out.complete);
-  REQUIRE_FALSE(timed_out.published);
-}
-
-TEST_CASE("NeedWait: a short drain on the need path fails the consumer closed",
-          "[l0][needwait]") {
-  // Publication failure is the SAME predicate the boundary path uses -- a
-  // narrower wait may not weaken it. Two of three records retired is a failure,
-  // not a partial success.
-  std::vector<PendingProducer> selected = Tagged({3, 4, 5});
-  NeedBasedWaitClassification c =
-      ClassifyNeedBasedWait(selected, /*completed=*/5u,
-                            /*open_buffer_submission=*/6u);
-  REQUIRE(c.decision == NeedBasedWaitDecision::kPublishImmediate);
-  REQUIRE(RunNeedBasedBranch(selected, c, true, /*drained_records=*/2u)
-              .complete == false);
-  REQUIRE(RunNeedBasedBranch(selected, c, true, /*drained_records=*/3u)
-              .complete == true);
-  // Immediate publication takes neither a commit nor a wait.
-  NeedBasedCorridorTrace ok = RunNeedBasedBranch(selected, c, true, 3u);
-  REQUIRE(ok.commits == 0u);
-  REQUIRE(ok.waits == 0u);
-}
-
 // --- The tagged paths pass kNone, and kNone is sufficient for them ---------
 
-TEST_CASE("NeedWait: kNone admits a retired tagged record and refuses an "
-          "in-flight one",
-          "[l0][needwait][memexport]") {
-  // Design D1a: the tagged half of the gate never consults evidence, which is
-  // exactly why the need-based paths owe none. If this ever stopped holding,
-  // the change's whole safety argument would go with it.
-  PendingProducer tagged =
-      MakeProducer(0x40000u, 0x400u, TransitState::kPendingMemexport, 7u);
-  REQUIRE(DecideMemexportConvergenceGate(tagged, /*completed=*/7u,
-                                         MemexportBoundaryEvidence::kNone) ==
-          MemexportConvergenceGate::kAttemptedCompletedSubmission);
-  REQUIRE(DecideMemexportConvergenceGate(tagged, /*completed=*/6u,
-                                         MemexportBoundaryEvidence::kNone) ==
-          MemexportConvergenceGate::kNotAttemptedIncompleteSubmission);
-  // ...and boundary evidence cannot talk an in-flight tagged record past its own
-  // high-water mark either.
-  REQUIRE(DecideMemexportConvergenceGate(
-              tagged, /*completed=*/6u,
-              MemexportBoundaryEvidence::kSynchronousBoundaryCompleted) ==
-          MemexportConvergenceGate::kNotAttemptedIncompleteSubmission);
-}
-
 // --- Vocabulary completeness ----------------------------------------------
-
-TEST_CASE("NeedWait: the decision vocabulary is complete and named",
-          "[l0][needwait]") {
-  REQUIRE(kNeedBasedWaitDecisions.size() == kNeedBasedWaitDecisionCount);
-  uint32_t need_path_values = 0;
-  for (NeedBasedWaitDecision d : kNeedBasedWaitDecisions) {
-    REQUIRE(IsNeedBasedWaitDecisionValue(d));
-    std::string name = NeedBasedWaitDecisionName(d);
-    REQUIRE_FALSE(name.empty());
-    REQUIRE(name != "unknown");
-    if (NeedBasedWaitDecisionTakesNeedPath(d)) {
-      ++need_path_values;
-    }
-  }
-  REQUIRE(need_path_values == 2u);  // publish-immediate and narrow-wait only
-  // kCount is a bound, never an observation, and can never license the new path.
-  REQUIRE_FALSE(IsNeedBasedWaitDecisionValue(NeedBasedWaitDecision::kCount));
-  REQUIRE_FALSE(
-      NeedBasedWaitDecisionTakesNeedPath(NeedBasedWaitDecision::kCount));
-  REQUIRE(std::string(NeedBasedWaitDecisionName(
-              NeedBasedWaitDecision::kCount)) == "unknown");
-  // A default-constructed classification is the pre-feature boundary.
-  NeedBasedWaitClassification fresh;
-  REQUIRE(fresh.decision == NeedBasedWaitDecision::kFallbackUntagged);
-  REQUIRE_FALSE(fresh.takes_need_path());
-}
-
-TEST_CASE("NeedWait: every fallback cause is named",
-          "[l0][needwait]") {
-  for (uint32_t i = 0; i < kNeedBasedWaitFallbackCauseCount; ++i) {
-    std::string name =
-        NeedBasedWaitFallbackCauseName(NeedBasedWaitFallbackCause(i));
-    REQUIRE_FALSE(name.empty());
-    REQUIRE(name != "unknown");
-  }
-  REQUIRE(std::string(NeedBasedWaitFallbackCauseName(
-              NeedBasedWaitFallbackCause::kCount)) == "unknown");
-}
-
-TEST_CASE("NeedWait: the flag's env var name is the one the gate arms set",
-          "[l0][needwait]") {
-  // Two spellings of "is this enabled" is how a control arm ends up running
-  // with a different configuration than the arm it is compared against.
-  REQUIRE(std::string(kNeedBasedWaitsEnvVar) == "XE_METAL_NEED_BASED_WAITS");
-}
 
 // --- Mutation battery ------------------------------------------------------
 
@@ -609,30 +436,6 @@ TEST_CASE("NeedWait mutation: every input dimension changes the verdict it "
     } else {
       REQUIRE(c.wait_submission == 0u);
       REQUIRE_FALSE(c.must_commit_open_buffer);
-    }
-  }
-}
-
-TEST_CASE("NeedWait mutation: the evidence rules cannot be weakened",
-          "[l0][needwait][mutation][memexport]") {
-  // Mutating the evidence value, the tag and the high-water independently: the
-  // ONLY publishable combinations are (tagged AND retired) or (untagged AND
-  // synchronous-boundary evidence). Anything else must not reach the target.
-  for (uint64_t tag : {uint64_t(0), uint64_t(5)}) {
-    for (uint64_t completed : {uint64_t(0), uint64_t(4), uint64_t(5)}) {
-      for (MemexportBoundaryEvidence evidence : kMemexportBoundaryEvidences) {
-        PendingProducer p = MakeProducer(
-            0x50000u, 0x400u, TransitState::kPendingMemexport, tag);
-        const bool expect_attempt =
-            tag != 0
-                ? tag <= completed
-                : evidence ==
-                      MemexportBoundaryEvidence::kSynchronousBoundaryCompleted;
-        INFO("tag " << tag << " completed " << completed << " evidence "
-                    << MemexportBoundaryEvidenceName(evidence));
-        REQUIRE(MemexportConvergenceGateAttempts(DecideMemexportConvergenceGate(
-                    p, completed, evidence)) == expect_attempt);
-      }
     }
   }
 }

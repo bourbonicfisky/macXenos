@@ -139,6 +139,7 @@ class BladesModel {
   std::string capturing_output_;
   int capturing_slot_ = -1;
   std::string last_controllers_;
+  std::string texture_job_sent_;
   std::string last_audio_outputs_;
   std::string last_audio_inputs_;
   std::string last_kinect_;

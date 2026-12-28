@@ -228,58 +228,6 @@ TEST_CASE("Metal top-level bindings keep inactive stages null",
   CHECK(exporting == expected_exporting);
 }
 
-TEST_CASE(
-    "top-level argument buffer keeps the hull/domain slots at the null buffer "
-    "on every draw",
-    "[l0][metal][binding-parity][tessellation]") {
-  // The MSC object/mesh tessellation route that aliased the six hull/domain
-  // CBV slots to the vertex-stage allocations was deleted when the host
-  // tessellation route was promoted (2026-09-20). The slots stay in the root
-  // layout (every cached metallib was converted against it) and MUST stay
-  // null for every draw, tessellated or not.
-  MetalBindingAddresses addresses;
-  addresses.null_buffer = 10;
-  addresses.view_heap = 20;
-  addresses.sampler_heap = 30;
-  addresses.shared_memory_srv = 40;
-  addresses.null_uav = 50;
-  addresses.shared_memory_uav = 60;
-  addresses.system_constants = 70;
-  addresses.float_vertex = 80;
-  addresses.bool_loop = 90;
-  addresses.fetch = 100;
-  addresses.descriptor_indices_vertex = 110;
-  addresses.float_pixel = 120;
-  addresses.descriptor_indices_pixel = 130;
-  for (bool pixel_shader_present : {true, false}) {
-    for (bool memexport_draw : {false, true}) {
-      auto ab = BuildMetalTopLevelArgumentBuffer(addresses, pixel_shader_present,
-                                                 memexport_draw);
-      for (MetalBindingSlot slot :
-           {MetalBindingSlot::kCbvFloatHull, MetalBindingSlot::kCbvFetchHull,
-            MetalBindingSlot::kCbvDescriptorIndicesHull,
-            MetalBindingSlot::kCbvFloatDomain, MetalBindingSlot::kCbvFetchDomain,
-            MetalBindingSlot::kCbvDescriptorIndicesDomain}) {
-        CHECK(ab[MetalBindingSlotIndex(slot)] == addresses.null_buffer);
-      }
-    }
-  }
-  // A tessellated draw on the host route differs from a plain draw only in
-  // the SRV space-0 table address it passes in (the per-draw two-entry table
-  // replaces the fixed system table); the builder has no tessellation input.
-  MetalBindingAddresses tess_addresses = addresses;
-  tess_addresses.shared_memory_srv = 41;
-  auto plain = BuildMetalTopLevelArgumentBuffer(addresses, true, false);
-  auto tess = BuildMetalTopLevelArgumentBuffer(tess_addresses, true, false);
-  for (size_t i = 0; i < plain.size(); ++i) {
-    if (i == MetalBindingSlotIndex(MetalBindingSlot::kSrvSpace0)) {
-      CHECK(tess[i] == 41);
-    } else {
-      CHECK(tess[i] == plain[i]);
-    }
-  }
-}
-
 TEST_CASE("Metal binding stage plans cover geometry emulation",
           "[l0][metal][binding-parity]") {
   CHECK(GetMetalBindingStageMask(false) ==

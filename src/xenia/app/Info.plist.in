@@ -59,5 +59,11 @@
 	<string>macXenos uses your microphone for games that support a USB microphone, such as Rock Band and Guitar Hero.</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.games</string>
+	<!-- Full screen turns on Game Mode. macOS 27 does so for the category
+	     above alone; these say it outright. macOS 14 and 15 read the GC key. -->
+	<key>LSSupportsGameMode</key>
+	<true/>
+	<key>GCSupportsGameMode</key>
+	<true/>
 </dict>
 </plist>

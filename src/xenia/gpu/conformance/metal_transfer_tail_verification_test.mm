@@ -34,6 +34,7 @@
 #import <Metal/Metal.h>
 
 #include "third_party/catch/include/catch.hpp"
+#include "xenia/gpu/conformance/metal_edram_test_functions.h"
 #include "xenia/gpu/edram_layout.h"
 #include "xenia/gpu/metal/metal_edram_msl.h"
 
@@ -62,23 +63,6 @@ uint32_t My7e3(float value) {
   uint32_t mantissa =
       uint32_t((mantissa_scale - 1.0f) * 128.0f + 0.5f) & 0x7F;
   return (uint32_t(exponent + 3) << 7) | mantissa;
-}
-
-// 20e4 (bias 15, 20-bit mantissa) -> float.
-float My20e4ToFloat(uint32_t code) {
-  uint32_t exponent = (code >> 20) & 0xF;
-  uint32_t mantissa = code & 0xFFFFF;
-  if (exponent == 0) {
-    return float(mantissa) / 1048576.0f / 16384.0f;
-  }
-  return (1.0f + float(mantissa) / 1048576.0f) *
-         float(1u << exponent) / 32768.0f;
-}
-
-// unorm24 decode (the biased-numerator Xenia mapping).
-float MyUNorm24(uint32_t n24) {
-  n24 &= 0xFFFFFF;
-  return float(n24 + (n24 >> 23)) / 16777216.0f;
 }
 
 // fixed16 (guest snorm carrying -32..32) decode to host value.
@@ -149,18 +133,21 @@ fragment half4 fill_fs(VOut in [[stage_in]], uint sid [[sample_id]]) {
 
   MTLRenderPipelineDescriptor* fill_desc =
       [[MTLRenderPipelineDescriptor alloc] init];
-  fill_desc.vertexFunction = [fill_lib newFunctionWithName:@"fill_vs"];
-  fill_desc.fragmentFunction = [fill_lib newFunctionWithName:@"fill_fs"];
+  fill_desc.vertexFunction =
+      xe::gpu::conformance::EdramTestFunction(fill_lib, @"fill_vs");
+  fill_desc.fragmentFunction =
+      xe::gpu::conformance::EdramTestFunction(fill_lib, @"fill_fs");
   fill_desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
   fill_desc.rasterSampleCount = 2;
   NSError* error = nil;
   id<MTLRenderPipelineState> fill_pipeline =
       [device newRenderPipelineStateWithDescriptor:fill_desc error:&error];
   REQUIRE(fill_pipeline != nil);
-  id<MTLComputePipelineState> pack = [device
-      newComputePipelineStateWithFunction:
-          [prod_lib newFunctionWithName:@"pack_color_ms_range"]
-                                    error:&error];
+  id<MTLComputePipelineState> pack =
+      [device newComputePipelineStateWithFunction:
+                  xe::gpu::conformance::EdramTestFunction(
+                      prod_lib, @"pack_color_ms_range")
+                                            error:&error];
   REQUIRE(pack != nil);
 
   constexpr uint32_t kWords = 2 * 1280;
@@ -300,8 +287,10 @@ fragment DOut d_fs(VOut in [[stage_in]]) {
   REQUIRE(stencil_view != nil);
 
   MTLRenderPipelineDescriptor* dp = [[MTLRenderPipelineDescriptor alloc] init];
-  dp.vertexFunction = [depth_lib newFunctionWithName:@"d_vs"];
-  dp.fragmentFunction = [depth_lib newFunctionWithName:@"d_fs"];
+  dp.vertexFunction =
+      xe::gpu::conformance::EdramTestFunction(depth_lib, @"d_vs");
+  dp.fragmentFunction =
+      xe::gpu::conformance::EdramTestFunction(depth_lib, @"d_fs");
   dp.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
   dp.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
   NSError* error = nil;
@@ -316,13 +305,14 @@ fragment DOut d_fs(VOut in [[stage_in]]) {
 
   id<MTLComputePipelineState> pack_depth = [device
       newComputePipelineStateWithFunction:
-          [prod_lib newFunctionWithName:@"pack_depth"]
+          xe::gpu::conformance::EdramTestFunction(prod_lib, @"pack_depth")
                                     error:&error];
   REQUIRE(pack_depth != nil);
-  id<MTLComputePipelineState> mat_color = [device
-      newComputePipelineStateWithFunction:
-          [prod_lib newFunctionWithName:@"materialize_color"]
-                                    error:&error];
+  id<MTLComputePipelineState> mat_color =
+      [device newComputePipelineStateWithFunction:
+                  xe::gpu::conformance::EdramTestFunction(prod_lib,
+                                                          @"materialize_color")
+                                            error:&error];
   REQUIRE(mat_color != nil);
 
   constexpr uint32_t kWords = 1280;  // one tile: 80x16 at 1x

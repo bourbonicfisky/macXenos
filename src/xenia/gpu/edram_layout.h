@@ -103,10 +103,6 @@ constexpr uint32_t PackEdramDepthStencil(uint32_t depth24,
 }
 
 constexpr uint32_t GetEdramDepth24(uint32_t word) { return word >> 8u; }
-constexpr uint32_t GetEdramStencil(uint32_t word) { return word & 0xFFu; }
-constexpr uint32_t GetEdramStencilBitMask(uint32_t bit_index) {
-  return 1u << (bit_index & 7u);
-}
 
 // CPU mirror of the canonical Metal SurfaceParams constant-buffer ABI.
 struct EdramSurfaceParams {

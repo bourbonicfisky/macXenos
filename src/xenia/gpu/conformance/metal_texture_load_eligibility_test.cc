@@ -51,36 +51,6 @@ xenos::xe_gpu_texture_fetch_t EligibleFetch() {
 bool Eligible(const xenos::xe_gpu_texture_fetch_t& fetch,
               bool is_signed = false, uint32_t width = 256,
               uint32_t height = 128, uint32_t pitch = 256) {
-  return IsStrictRgba8Eligible(fetch, is_signed, width, height, pitch);
-}
-
-TEST_CASE("StrictRgba8Eligibility: baseline and gamma signs pass",
-          "[texture_load_eligibility]") {
-  auto fetch = EligibleFetch();
-  REQUIRE(Eligible(fetch));
-  // 5R amendment (user-approved 2026-07-18): gamma-corrected component
-  // signs sample the same unorm bytes — eligible. The live JC2
-  // resolve-backed pool is entirely gamma-signed.
-  fetch.sign_x = xenos::TextureSign::kGamma;
-  fetch.sign_y = xenos::TextureSign::kGamma;
-  fetch.sign_z = xenos::TextureSign::kGamma;
-  fetch.sign_w = xenos::TextureSign::kGamma;
-  REQUIRE(Eligible(fetch));
-  // Unsigned-biased components sample the same unorm bytes too: the
-  // translator decodes the bias in the shader from the fetch constant's sign
-  // bits (098b82d60; excluding it sent Tomb Raider's RGBA8 post-process
-  // buffers to the CPU path).
-  fetch.sign_w = xenos::TextureSign::kUnsignedBiased;
-  REQUIRE(Eligible(fetch));
-}
-
-TEST_CASE("StrictRgba8Eligibility: every guard falls one perturbation",
-          "[texture_load_eligibility]") {
-  SECTION("format must be k_8_8_8_8 exactly") {
-    auto fetch = EligibleFetch();
-    fetch.format = xenos::TextureFormat::k_8_8_8_8_A;
-    REQUIRE(!Eligible(fetch));
-  }
   SECTION("signed binding excluded") {
     auto fetch = EligibleFetch();
     REQUIRE(!Eligible(fetch, /*is_signed=*/true));
@@ -178,32 +148,6 @@ TEST_CASE("StrictRgba8SourceRange: rejects impossible inputs",
     REQUIRE(
         !ComputeStrictRgba8SourceRange(base, 256, 128, 256, kPhysicalSize)
              .valid);
-  }
-}
-
-TEST_CASE("TextureLoadDestLayout: 256-aligned rows, exact guard split",
-          "[texture_load_eligibility]") {
-  SECTION("odd width pads to the 8-block stride then to 256") {
-    TextureLoadDestLayout l = ComputeTextureLoadDestLayout(33, 17);
-    REQUIRE(l.logical_row_bytes == 33u * 4);
-    REQUIRE(l.written_row_bytes == 40u * 4);
-    REQUIRE(l.host_pitch == 256u);
-    REQUIRE(l.rows == 17u);
-    REQUIRE(l.tail_guard_bytes == 256u);
-    REQUIRE(l.total_size == 256u * 17 + 256u);
-  }
-  SECTION("invariants hold across shapes") {
-    for (uint32_t w : {1u, 5u, 8u, 33u, 64u, 640u, 1280u}) {
-      for (uint32_t h : {1u, 3u, 17u, 128u, 720u}) {
-        TextureLoadDestLayout l = ComputeTextureLoadDestLayout(w, h);
-        REQUIRE(l.logical_row_bytes <= l.written_row_bytes);
-        REQUIRE(l.written_row_bytes <= l.host_pitch);
-        REQUIRE(l.host_pitch % 256u == 0);
-        REQUIRE(l.written_row_bytes % 32u == 0);  // round8(w) * 4.
-        REQUIRE(l.rows == h);
-        REQUIRE(l.total_size == l.host_pitch * l.rows + l.tail_guard_bytes);
-      }
-    }
   }
 }
 

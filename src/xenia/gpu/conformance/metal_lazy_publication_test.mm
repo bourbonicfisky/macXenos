@@ -112,6 +112,49 @@ TEST_CASE("lazy publication: physical read watch fires on the first CPU read",
   memory->UnregisterPhysicalMemoryReadCallback(handle);
 }
 
+// The GPU may finish a copy into memory the guest has just freed, where no
+// watch can be set. The next allocation there ends the GPU's claim to it.
+TEST_CASE("lazy publication: an allocation ends ownership armed while free",
+          "[l0][metal][lazypub]") {
+  Memory* memory = conformance::TestPhysicalMemory();
+  REQUIRE(memory);
+  BaseHeap* heap = memory->LookupHeap(0xE0000000u);
+  REQUIRE(heap);
+  constexpr uint32_t kSize = 0x6000;
+  constexpr uint32_t kAccess = kMemoryProtectRead | kMemoryProtectWrite;
+  constexpr uint32_t kAllocate =
+      kMemoryAllocationReserve | kMemoryAllocationCommit;
+  uint32_t address = 0;
+  REQUIRE(heap->Alloc(kSize, 0x10000, kAllocate, kAccess, false, &address));
+  const uint32_t physical = memory->GetPhysicalAddress(address);
+  REQUIRE(heap->Release(address));
+
+  MetalLazyPublication table;
+  MetalLazyPublication::Owner owner;
+  owner.authority_sequence = 1;
+  owner.submission = 1;
+  owner.guest_addr = physical + 0x5000;
+  owner.range_bytes = 0x3000;  // The last two pages are not in the block.
+  owner.linear = true;
+  table.Arm(owner, nullptr, nullptr);
+  memory->EnablePhysicalMemoryAccessCallbacks(owner.guest_addr,
+                                              owner.range_bytes, false, true);
+  void* handle = memory->RegisterPhysicalMemoryReadCallback(
+      [](void* context, uint32_t start, uint32_t length,
+         Memory::PhysicalAccess access) {
+        if (access == Memory::PhysicalAccess::kDiscard) {
+          static_cast<MetalLazyPublication*>(context)->DropRange(start, length);
+        }
+      },
+      &table);
+  REQUIRE(heap->AllocFixed(address, kSize, 0x1000, kAllocate, kAccess));
+  CHECK(!table.OwnsAny(physical, kSize));
+  CHECK(table.OwnsAny(physical + 0x6000, 0x1000));
+  CHECK(table.OwnsAny(physical + 0x7000, 0x1000));
+  memory->UnregisterPhysicalMemoryReadCallback(handle);
+  REQUIRE(heap->Release(address));
+}
+
 TEST_CASE("lazy publication: OnAccess copies the touched page of a tiled owner",
           "[l0][metal][lazypub]") {
   // Owner: a 256x64 RGBA8 tiled rectangle at guest 0x10000, pitch 256.
@@ -339,40 +382,41 @@ TEST_CASE("lazy publication: two accesses to one page copy it once",
   CHECK(!table.Owns(41));
 }
 
-TEST_CASE("lazy publication: OldestOwnerBefore finds older overlapping owners",
-          "[l0][metal][lazypub]") {
-  MetalLazyPublication table;
-  auto linear = [](uint64_t sequence, uint32_t addr, uint32_t bytes) {
-    MetalLazyPublication::Owner owner;
-    owner.authority_sequence = sequence;
-    owner.submission = 1;
-    owner.guest_addr = addr;
-    owner.range_bytes = bytes;
-    owner.linear = true;
-    return owner;
-  };
-  // Partial-page owners accumulate; a whole-page linear owner would replace.
-  table.Arm(linear(5, 0x10100, 0x1E00), nullptr, nullptr);
-  table.Arm(linear(3, 0x10800, 0x100), nullptr, nullptr);
-  table.Arm(linear(9, 0x30000, 0x100), nullptr, nullptr);
+TEST_CASE(
+    "lazy publication: a deferred copy is dead once all of it is discarded",
+    "[l0][metal][lazypub]") {
+  using metal::AddClippedRange;
+  using metal::RangesCover;
+  constexpr uint32_t kBase = 0x11D7D000, kSize = 0x140000;
+  std::vector<std::pair<uint32_t, uint32_t>> discarded;
+  AddClippedRange(discarded, kBase, kSize, kBase - 0x40000, 0x40000);
+  AddClippedRange(discarded, kBase, kSize, kBase + kSize, 0x1000);
+  REQUIRE(discarded.empty());
+  // Two file reads, each running past the copy.
+  AddClippedRange(discarded, kBase, kSize, kBase - 0x40000, 0x100000);
+  REQUIRE(discarded ==
+          std::vector<std::pair<uint32_t, uint32_t>>{{kBase, 0xC0000}});
+  REQUIRE_FALSE(RangesCover(discarded, kBase, kSize));
+  AddClippedRange(discarded, kBase, kSize, kBase + 0x1000, 0x2000);
+  REQUIRE(discarded.size() == 1);
+  AddClippedRange(discarded, kBase, kSize, kBase + 0xC0000, 0x200000);
+  REQUIRE(RangesCover(discarded, kBase, kSize));
+}
 
-  // Overlapping and older: the oldest of the two wins.
-  REQUIRE(table.OldestOwnerBefore(0x10800, 0x80, 7) == 3);
-  REQUIRE(table.OldestOwnerBefore(0x11000, 0x80, 7) == 5);
-  // Not older (equal or newer sequence) is never reported.
-  REQUIRE(table.OldestOwnerBefore(0x11000, 0x80, 5) == 0);
-  REQUIRE(table.OldestOwnerBefore(0x30000, 0x100, 9) == 0);
-  // Same page, disjoint bytes: byte overlap, not page overlap, decides.
-  REQUIRE(table.OldestOwnerBefore(0x30800, 0x100, 10) == 0);
-  REQUIRE(table.OldestOwnerBefore(0x300F0, 0x100, 10) == 9);
-  // Adjacent past the end.
-  REQUIRE(table.OldestOwnerBefore(0x11F00, 0x100, 7) == 0);
-  REQUIRE(table.OldestOwnerBefore(0x11000, 0, 7) == 0);
-  // Retired owners stop being reported.
-  table.Retire(3);
-  REQUIRE(table.OldestOwnerBefore(0x10800, 0x80, 7) == 5);
-  table.Retire(5);
-  REQUIRE(table.OldestOwnerBefore(0x10800, 0x80, 7) == 0);
+TEST_CASE("lazy publication: RangesCover needs every byte of the range",
+          "[metal_lazy_publication]") {
+  using Ranges = std::vector<std::pair<uint32_t, uint32_t>>;
+  // Owned ranges are whole pages, the export's need not be.
+  REQUIRE(RangesCover(Ranges{{0x1000, 0x3000}}, 0x1400, 0x2000));
+  REQUIRE(RangesCover(Ranges{{0x1000, 0x1000}}, 0x1000, 0x1000));
+  REQUIRE(RangesCover(Ranges{{0x2000, 0x1000}, {0x1000, 0x1000}}, 0x1000,
+                      0x2000));
+  REQUIRE_FALSE(RangesCover(Ranges{}, 0x1000, 0x1000));
+  REQUIRE_FALSE(RangesCover(Ranges{{0x1000, 0x1000}}, 0x1000, 0x1001));
+  REQUIRE_FALSE(RangesCover(Ranges{{0x2000, 0x1000}}, 0x1FFF, 0x100));
+  // A published page in the middle.
+  REQUIRE_FALSE(RangesCover(Ranges{{0x1000, 0x1000}, {0x3000, 0x1000}}, 0x1000,
+                            0x3000));
 }
 
 }  // namespace metal

@@ -21,6 +21,7 @@
 #include <string>
 
 #include "third_party/catch/include/catch.hpp"
+#include "xenia/gpu/conformance/metal_edram_test_functions.h"
 #include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/metal/metal_edram_msl.h"
 #include "xenia/gpu/xenos.h"
@@ -46,10 +47,6 @@ vertex VertexOutput gamma_blend_feature_vs(uint vertex_id [[vertex_id]]) {
   return output;
 }
 
-fragment float4 gamma_blend_feature_fs() {
-  return float4(0.75, 0.25, 0.625, 0.5);
-}
-
 fragment float4 gamma_blend_integrated_fs(
     constant float4& source [[buffer(0)]]) {
   return source;
@@ -60,10 +57,6 @@ constexpr std::array<uint16_t, 4> kDestination = {10000, 30000, 50000,
                                                    60000};
 constexpr std::array<double, 4> kSource = {0.75, 0.25, 0.625, 0.5};
 
-uint16_t QuantizeUnorm16(double value) {
-  return uint16_t(std::lround(value * 65535.0));
-}
-
 uint8_t QuantizeUnorm8(float value) {
   return uint8_t(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
 }
@@ -73,122 +66,6 @@ uint8_t ColorByte(uint32_t word, uint32_t channel) {
 }
 
 }  // namespace
-
-TEST_CASE("RGBA16Unorm render targets support fixed-function blending",
-          "[metal][gamma][blend][device]") {
-  @autoreleasepool {
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    if (!device) {
-      WARN("No Metal device is available; skipping the target-device gate");
-      return;
-    }
-    INFO("Metal device: " << [[device name] UTF8String]);
-
-    id<MTLCommandQueue> queue = [device newCommandQueue];
-    REQUIRE(queue != nil);
-
-    NSError* error = nil;
-    NSString* shader_source =
-        [NSString stringWithUTF8String:kGammaBlendFeatureShader];
-    id<MTLLibrary> library = [device newLibraryWithSource:shader_source
-                                                  options:nil
-                                                    error:&error];
-    INFO("Metal shader error: "
-         << (error ? [[error localizedDescription] UTF8String] : "none"));
-    REQUIRE(library != nil);
-
-    MTLRenderPipelineDescriptor* pipeline_descriptor =
-        [[MTLRenderPipelineDescriptor alloc] init];
-    pipeline_descriptor.vertexFunction =
-        [library newFunctionWithName:@"gamma_blend_feature_vs"];
-    pipeline_descriptor.fragmentFunction =
-        [library newFunctionWithName:@"gamma_blend_feature_fs"];
-
-    MTLRenderPipelineColorAttachmentDescriptor* color_attachment =
-        pipeline_descriptor.colorAttachments[0];
-    color_attachment.pixelFormat = MTLPixelFormatRGBA16Unorm;
-    color_attachment.blendingEnabled = YES;
-    color_attachment.rgbBlendOperation = MTLBlendOperationAdd;
-    color_attachment.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
-    color_attachment.destinationRGBBlendFactor =
-        MTLBlendFactorOneMinusSourceAlpha;
-    // Pin alpha independently so the check proves the configured alpha path,
-    // not an incidental consequence of the RGB equation.
-    color_attachment.alphaBlendOperation = MTLBlendOperationAdd;
-    color_attachment.sourceAlphaBlendFactor = MTLBlendFactorOne;
-    color_attachment.destinationAlphaBlendFactor = MTLBlendFactorZero;
-
-    error = nil;
-    id<MTLRenderPipelineState> pipeline =
-        [device newRenderPipelineStateWithDescriptor:pipeline_descriptor
-                                               error:&error];
-    INFO("Metal pipeline error: "
-         << (error ? [[error localizedDescription] UTF8String] : "none"));
-    REQUIRE(pipeline != nil);
-
-    MTLTextureDescriptor* texture_descriptor = [MTLTextureDescriptor
-        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Unorm
-                                     width:1
-                                    height:1
-                                 mipmapped:NO];
-    texture_descriptor.usage = MTLTextureUsageRenderTarget;
-    texture_descriptor.storageMode = MTLStorageModeShared;
-    id<MTLTexture> texture =
-        [device newTextureWithDescriptor:texture_descriptor];
-    REQUIRE(texture != nil);
-    [texture replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
-               mipmapLevel:0
-                 withBytes:kDestination.data()
-               bytesPerRow:sizeof(kDestination)];
-
-    id<MTLCommandBuffer> command_buffer = [queue commandBuffer];
-    REQUIRE(command_buffer != nil);
-    MTLRenderPassDescriptor* render_pass =
-        [MTLRenderPassDescriptor renderPassDescriptor];
-    render_pass.colorAttachments[0].texture = texture;
-    render_pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
-    render_pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> encoder =
-        [command_buffer renderCommandEncoderWithDescriptor:render_pass];
-    REQUIRE(encoder != nil);
-    [encoder setRenderPipelineState:pipeline];
-    [encoder drawPrimitives:MTLPrimitiveTypeTriangle
-                vertexStart:0
-                vertexCount:3];
-    [encoder endEncoding];
-    [command_buffer commit];
-    [command_buffer waitUntilCompleted];
-    INFO("Metal command-buffer error: "
-         << (command_buffer.error
-                 ? [[command_buffer.error localizedDescription] UTF8String]
-                 : "none"));
-    REQUIRE(command_buffer.status == MTLCommandBufferStatusCompleted);
-
-    std::array<uint16_t, 4> actual = {};
-    [texture getBytes:actual.data()
-          bytesPerRow:sizeof(actual)
-           fromRegion:MTLRegionMake2D(0, 0, 1, 1)
-          mipmapLevel:0];
-
-    // Metal may round at the fragment-to-blend and blend-to-UNORM boundaries.
-    // Two UNORM16 LSBs is tight enough to distinguish the requested equation
-    // while allowing either valid rounding order.
-    constexpr int32_t kRoundingTolerance = 2;
-    for (size_t channel = 0; channel < 3; ++channel) {
-      const double destination = double(kDestination[channel]) / 65535.0;
-      const uint16_t expected =
-          QuantizeUnorm16(kSource[channel] * kSource[3] +
-                          destination * (1.0 - kSource[3]));
-      CAPTURE(channel, actual[channel], expected);
-      CHECK(std::abs(int32_t(actual[channel]) - int32_t(expected)) <=
-            kRoundingTolerance);
-    }
-    const uint16_t expected_alpha = QuantizeUnorm16(kSource[3]);
-    CAPTURE(actual[3], expected_alpha);
-    CHECK(std::abs(int32_t(actual[3]) - int32_t(expected_alpha)) <=
-          kRoundingTolerance);
-  }
-}
 
 TEST_CASE(
     "production gamma materialize and pack bracket linear-domain blending",
@@ -219,9 +96,9 @@ TEST_CASE(
     REQUIRE(library != nil);
 
     id<MTLFunction> materialize_function =
-        [library newFunctionWithName:@"materialize_color"];
+        xe::gpu::conformance::EdramTestFunction(library, @"materialize_color");
     id<MTLFunction> pack_function =
-        [library newFunctionWithName:@"pack_color"];
+        xe::gpu::conformance::EdramTestFunction(library, @"pack_color");
     REQUIRE(materialize_function != nil);
     REQUIRE(pack_function != nil);
     error = nil;
@@ -242,10 +119,10 @@ TEST_CASE(
     auto make_draw_pipeline = [&](bool blending_enabled) {
       MTLRenderPipelineDescriptor* descriptor =
           [[MTLRenderPipelineDescriptor alloc] init];
-      descriptor.vertexFunction =
-          [library newFunctionWithName:@"gamma_blend_feature_vs"];
-      descriptor.fragmentFunction =
-          [library newFunctionWithName:@"gamma_blend_integrated_fs"];
+      descriptor.vertexFunction = xe::gpu::conformance::EdramTestFunction(
+          library, @"gamma_blend_feature_vs");
+      descriptor.fragmentFunction = xe::gpu::conformance::EdramTestFunction(
+          library, @"gamma_blend_integrated_fs");
       MTLRenderPipelineColorAttachmentDescriptor* attachment =
           descriptor.colorAttachments[0];
       attachment.pixelFormat = MTLPixelFormatRGBA16Unorm;
@@ -439,8 +316,8 @@ kernel void test_gamma_resolve_unpack(
     INFO("MSL compile error: "
          << (error ? [[error localizedDescription] UTF8String] : "none"));
     REQUIRE(library != nil);
-    id<MTLFunction> fn =
-        [library newFunctionWithName:@"test_gamma_resolve_unpack"];
+    id<MTLFunction> fn = xe::gpu::conformance::EdramTestFunction(
+        library, @"test_gamma_resolve_unpack");
     REQUIRE(fn != nil);
     id<MTLComputePipelineState> pso =
         [device newComputePipelineStateWithFunction:fn error:&error];

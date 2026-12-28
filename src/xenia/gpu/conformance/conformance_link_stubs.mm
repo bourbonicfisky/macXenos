@@ -14,6 +14,7 @@
 #import <Metal/Metal.h>
 
 #include "xenia/gpu/command_processor.h"
+#include "xenia/gpu/metal/metal_texture_enhancement.h"
 #include "xenia/ui/metal/metal_provider.h"
 
 // Translator cvars the durable cache identity (metal_pipeline_storage.mm)
@@ -27,12 +28,44 @@ DEFINE_bool(dxbc_assume_unsigned_fetches, false,
             "Conformance stub; see dxbc_shader_translator.cc.", "GPU");
 DEFINE_bool(dxbc_switch, true,
             "Conformance stub; see dxbc_shader_translator.cc.", "GPU");
+// Read by metal4_pipelines.mm.
+DEFINE_bool(metal4, false, "Conformance stub; see metal_provider.mm.", "GPU");
 
 namespace xe {
 namespace gpu {
 
 // The guest RAM write watch is a live diagnostic; no test arms it.
 bool GuestRamWatchOverlaps(uint32_t base, uint32_t length) { return false; }
+
+namespace metal {
+
+// Experimental texture enhancement is inactive in L0/L1 GPU conformance.
+struct TextureEnhancement::Impl {};
+TextureEnhancement::TextureEnhancement() = default;
+TextureEnhancement::~TextureEnhancement() = default;
+void TextureEnhancement::SetTitle(uint32_t, const std::string&) {}
+bool TextureEnhancement::Candidate(const xenos::xe_gpu_texture_fetch_t&,
+                                   bool) const {
+  return false;
+}
+void TextureEnhancement::Observe(uint32_t, const xenos::xe_gpu_texture_fetch_t&,
+                                 void*) {}
+void TextureEnhancement::ForgetSlot(uint32_t) {}
+bool TextureEnhancement::HasReplacement(uint32_t) const { return false; }
+void TextureEnhancement::NoteSamplingRejected(
+    uint32_t, const xenos::xe_gpu_texture_fetch_t&) {}
+void TextureEnhancement::SetRetire(std::function<void(uint32_t, void*)>) {}
+uint32_t TextureEnhancement::Select(uint32_t original,
+                                    const xenos::xe_gpu_texture_fetch_t&, void*,
+                                    const std::function<uint32_t(void*)>&,
+                                    std::vector<void*>&, bool) {
+  return original;
+}
+void TextureEnhancement::AppendTextures(std::vector<void*>&) const {}
+void TextureEnhancement::Clear(const std::function<void(uint32_t)>&,
+                               const std::function<void(void*)>&) {}
+
+}  // namespace metal
 
 }  // namespace gpu
 

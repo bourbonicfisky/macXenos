@@ -684,6 +684,21 @@ uint32_t IntegerScaleBits(const xenos::xe_gpu_texture_fetch_t& fetch,
   return scale_bits;
 }
 
+bool CanFormatHoldInfinity(xenos::TextureFormat format) {
+  switch (GetBaseFormat(format)) {
+    case xenos::TextureFormat::k_16_FLOAT:
+    case xenos::TextureFormat::k_16_16_FLOAT:
+    case xenos::TextureFormat::k_16_16_16_16_FLOAT:
+    case xenos::TextureFormat::k_32_FLOAT:
+    case xenos::TextureFormat::k_32_32_FLOAT:
+    case xenos::TextureFormat::k_32_32_32_FLOAT:
+    case xenos::TextureFormat::k_32_32_32_32_FLOAT:
+      return true;
+    default:
+      return false;
+  }
+}
+
 void GetClampModesForDimension(const xenos::xe_gpu_texture_fetch_t& fetch,
                                xenos::ClampMode& clamp_x_out,
                                xenos::ClampMode& clamp_y_out,

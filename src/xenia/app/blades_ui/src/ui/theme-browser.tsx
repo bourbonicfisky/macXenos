@@ -1,10 +1,10 @@
 import { useAmbience, useMenuBackground, useStarDensity } from "./theme-options";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { t } from "../i18n";
 import { useNative } from "../native";
 import { PaneAction } from "../content/parts";
 import {
-  allowedPack, demo, experimentalEnabled, install, installed, keptPack, maxThemeBytes,
+  themeTitle, allowedPack, demo, experimentalEnabled, install, installed, keptPack, maxThemeBytes,
   moduleFor, openingId, packFor, removable, removePack
 } from "./theme-pack";
 import { setPreference, usePreferences } from "./preferences";
@@ -12,9 +12,35 @@ import { ThemePreviews, ThemeThumbnail, useGallery } from "./theme-previews";
 import { PreferenceOptions } from "./preference-controls";
 import { describe, download, freshen, updateTheme, reconcileOffers, useThemeUpdates, useVersion, type Entry } from "./theme-updates";
 
+function summary(name: string, entry?: Entry) {
+  switch (name) {
+    case "Comet Cat": return t("themes.comet");
+    case "Neon Rain": return t("themes.avenue");
+    case "Metro": return t("themes.metro");
+    case "Hotaru Castle": return t("themes.hotaru");
+    case "Snow Leopard": return t("themes.leopard");
+    case "Origins": return t("themes.origins");
+    case "Monument": return t("themes.monument");
+    default: return (entry && describe(entry)) || t("themes.custom");
+  }
+}
+
+function ThemeRow({ name, fallback, title, description, version }: {
+  name?: string; fallback?: string;
+  title: ReactNode; description: string; version: string;
+}) {
+  return <span className="theme-row">
+    <ThemeThumbnail name={name} fallback={fallback} />
+    <b>{title}</b>
+    <small>{description}</small>
+    <span className="theme-release">{version}</span>
+  </span>;
+}
+
 // Always expose the original dashboard, independently of the active pack's
 // layout and the network. Day/Night is a separate preference on Blades.
-function ThemePicker() {
+function ThemePicker({ entries }: { entries: Entry[] }) {
+  const { appVersion } = useNative();
   const { theme } = usePreferences();
   const selected = packFor(theme);
   // The last choice wins, however long an earlier one's download takes.
@@ -36,17 +62,19 @@ function ThemePicker() {
     setFetching(name);
     void update.then(change);
   }
-  return <div className="theme-picker" role="radiogroup" aria-label={t("pref.theme")}>
+  return <div className="theme-picker theme-list" role="radiogroup" aria-orientation="vertical" aria-label={t("pref.theme")}>
     <button type="button" role="radio" aria-checked={!selected} className="pref-option rounded-row"
       onClick={() => choose("")}>
-      <img className="theme-thumbnail" src="/blades-preview.jpg" alt="" />
-      {t("mobileMenu.blades")}
+      <ThemeRow title={t("mobileMenu.blades")} description={t("themes.blades")}
+        version={appVersion ? `v${appVersion}` : "—"} />
     </button>
     {installed().map(pack =>
       <button key={pack.name} type="button" role="radio" aria-checked={selected === pack}
         className="pref-option rounded-row"
         aria-busy={fetching === pack.name || undefined} onClick={() => choose(pack.name)}>
-        <ThemeThumbnail name={pack.name} />{fetching === pack.name ? t("themes.loading") : pack.name}
+        <ThemeRow name={pack.name} fallback={pack.layers.find(layer => layer.image)?.image}
+          title={themeTitle(pack)} version={`v${pack.release}`}
+          description={fetching === pack.name ? t("themes.loading") : summary(pack.name, entries.find(e => e.name === pack.name))} />
       </button>)}
   </div>;
 }
@@ -55,24 +83,18 @@ const patreon = "https://www.patreon.com/dmug";
 
 /** Themes this edition can only look at: what each is, and where to get them. */
 function PatronThemes({ entries }: { entries: Entry[] }) {
-  // Every language says the name, some with an ending of their own.
-  const [before, name, after] = t("themes.patreonOnly").split(/(Patreon\p{L}*)/u);
   return <section className="theme-patrons" aria-labelledby="theme-patrons">
-    <p id="theme-patrons">{before}<a className="pane-link" href={patreon}>{name}</a>{after}</p>
+    <h3 id="theme-patrons"><a className="pane-link" href={patreon}>{t("themes.patreonOnly")}</a></h3>
     {entries.map(entry => <div key={entry.name} className="theme-locked">
-      <ThemeThumbnail name={entry.name} />
-      <span>
-        <b><svg viewBox="0 0 12 14" role="img" aria-label={t("themes.locked")}>
+      <ThemeRow name={entry.name} version={`v${entry.release}`} description={summary(entry.name,entry)}
+        title={<><svg viewBox="0 0 12 14" role="img" aria-label={t("themes.locked")}>
           <path d="M3 6V4a3 3 0 0 1 6 0v2h1.500v8h-9V6Zm1.700 0h2.600V4a1.300 1.300 0 0 0-2.600 0Z" />
-        </svg>{entry.name}</b>
-        <small>{describe(entry)}</small>
-      </span>
+        </svg>{themeTitle(entry)}</>} />
     </div>)}
   </section>;
 }
 
 export function ThemeBrowser() {
-  useNative();
   const { theme } = usePreferences();
   const updates = useThemeUpdates();
   const panel = useMenuBackground(theme);
@@ -113,23 +135,26 @@ export function ThemeBrowser() {
       onSelect={() => run(async () => {
         const file = await download(entry.file, maxThemeBytes, Boolean(entry.experimental));
         setPreference("theme", openingId(await install(file, entry)));
-      })}><ThemeThumbnail name={entry.name} /><span className="theme-offer">
-        <span>↓ {entry.name} v{entry.release}{incompatible && ` · ${t("themes.requiresApp", { version: entry.minAppVersion! })}`}</span>
-        <small>{describe(entry)}</small>
-      </span></PaneAction>;
+      })}><ThemeRow name={entry.name} title={<>↓ {themeTitle(entry)}</>} version={`v${entry.release}`}
+        description={incompatible ? t("themes.requiresApp", { version: entry.minAppVersion! }) : summary(entry.name,entry)} /></PaneAction>;
   }
   const locked = entries.filter(entry => !allowedPack(entry));
   const listed = pack && entries.find(entry => entry.name === pack.name && allowedPack(entry));
   return <ThemePreviews.Provider value={previews}>
-    <ThemePicker />
+    <ThemePicker entries={entries} />
+    <div className="grid gap-1">
+      {entries.filter(allowedPack).map(offer)}
+      {locked.length > 0 && <PatronThemes entries={locked} />}
+    </div>
     {!pack && <PreferenceOptions pref="theme" />}
     <div className="grid gap-1">
-      {pack && <span>{pack.name} · v{pack.release}</span>}
+      {Options && <Options theme={theme} />}
       {updates.map(entry =>
         <div key={entry.name} className="grid gap-0.5">
           <PaneAction disabled={busy || !online}
             onSelect={() => run(() => updateTheme(entry))}>
-            <ThemeThumbnail name={entry.name} />{t("themes.update")} · {entry.name} v{keptPack(entry.name)?.release} → v{entry.release}
+            <ThemeRow name={entry.name} title={<>{t("themes.update")} · {themeTitle(entry)}</>} description={summary(entry.name,entry)}
+              version={`v${keptPack(entry.name)?.release} → v${entry.release}`} />
           </PaneAction>
           {entry.notes && <small className="break-words opacity-80">{entry.notes}</small>}
         </div>)}
@@ -171,10 +196,7 @@ export function ThemeBrowser() {
               {[t("common.off"), "½×", "1×", "2×"][index]}
             </button>)}
         </div>}
-      {Options && <Options theme={theme} />}
       {!entries.length && !online && !packFor("pack:" + demo) && <PaneAction disabled onSelect={() => {}}>↓ {demo}</PaneAction>}
-      {entries.filter(allowedPack).map(offer)}
-      {locked.length > 0 && <PatronThemes entries={locked} />}
       <PaneAction disabled={busy} onSelect={refresh}>{t("themes.browse")}</PaneAction>
       <PaneAction quiet disabled={busy} onSelect={chooseFile}>{t("themes.import")}</PaneAction>
       {removable(theme) && <PaneAction quiet disabled={busy} onSelect={() => run(async () => {

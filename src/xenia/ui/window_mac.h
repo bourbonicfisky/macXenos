@@ -69,6 +69,7 @@ class MacWindow : public Window {
 
   // Called by the Cocoa window delegate (defined in the .mm).
   void HandleResize();
+  void HandleScreenChange();
   void HandleNativeClose();
   void HandleFocus(bool has_focus);
   void HandleNativeFullscreenWillChange(bool entering);

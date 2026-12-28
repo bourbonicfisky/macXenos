@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include "xenia/gpu/conformance/test_shared_physical_memory.h"
 #include "xenia/gpu/shader_interpreter.h"
 
 #include <cstdint>
@@ -61,8 +62,10 @@ void SetVertexFetchConstant(RegisterFile& regs, uint32_t byte_address,
 
 TEST_CASE("ShaderInterpreter clamps vertex fetches to 512 MiB physical memory",
           "[gpu][shader_interpreter]") {
-  Memory memory;
-  REQUIRE(memory.Initialize());
+  // The process has one Memory: a second one can't install its fault handler.
+  Memory* const memory_ptr = conformance::TestPhysicalMemory();
+  REQUIRE(memory_ptr);
+  Memory& memory = *memory_ptr;
 
   RegisterFile regs;
   uint32_t ucode[6];
@@ -92,12 +95,15 @@ TEST_CASE("ShaderInterpreter clamps vertex fetches to 512 MiB physical memory",
   SECTION("Fetch straddling 512 MiB boundary reads valid prefix and zeroes tail") {
     const uint32_t base = SharedMemory::kBufferSize - 8u;
     float* tail = memory.TranslatePhysical<float*>(base);
+    const float saved[2] = {tail[0], tail[1]};
     tail[0] = 1.25f;
     tail[1] = -3.5f;
 
     SetVertexFetchConstant(regs, base, 16u);
     interpreter.temp_registers()[0] = 0.0f;
     interpreter.Execute();
+    tail[0] = saved[0];
+    tail[1] = saved[1];
 
     REQUIRE(interpreter.temp_registers()[4] == 1.25f);
     REQUIRE(interpreter.temp_registers()[5] == -3.5f);

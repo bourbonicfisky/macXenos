@@ -357,6 +357,11 @@ constexpr uint32_t kIntegerScaleSnapMipsBit = UINT32_C(1) << 27;
 // (grad_exp_adjust_h/v != 0) or non-zero fetch-constant lod_bias, respectively.
 constexpr uint32_t kIntegerScaleGradExpBiasBit = UINT32_C(1) << 28;
 constexpr uint32_t kIntegerScaleLodBiasBit = UINT32_C(1) << 29;
+// Set in FetchStaticInfo::integer_scale_bits for textures that can contain
+// infinity or NaN.
+constexpr uint32_t kIntegerScaleNonfiniteBit = UINT32_C(1) << 30;
+// Whether the texels of a format can be infinite or NaN.
+bool CanFormatHoldInfinity(xenos::TextureFormat format);
 
 // Returns the packed conversion the translator applies to normalized host
 // samples of fixed formats, after signs/gamma and before exp_adjust. Zero means

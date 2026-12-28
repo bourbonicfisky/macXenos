@@ -1,4 +1,3 @@
-import { t } from "../i18n";
 import { MenuPresentation } from "./menu-presentation";
 import { useMenuBackground } from "./theme-options";
 import { moduleFor, packFor } from "./theme-pack";
@@ -14,13 +13,16 @@ import { getPreferences, usePreferences } from "./preferences";
 import { loadSounds, playSound, switchSound } from "./sound";
 import { toggleTheme } from "./theme";
 import { getNative, send } from "../native";
-import { Toast } from "./toast";
+import { showToast, Toast } from "./toast";
 import { AllGames } from "./all-games";
 import { Achievements } from "./achievements";
 import { FolderEditor } from "./folder-editor";
 import { InstalledContent } from "./installed-content";
 import { Acknowledgements } from "./acknowledgements";
 import { PicturePicker } from "./picture-picker";
+import { TextureProgressBar } from "./texture-progress-bar";
+import { TextureCacheManager } from "./texture-cache-manager";
+import { t } from "../i18n";
 
 /**
  * The dashboard's mechanism, and only the mechanism: which blade is open, how
@@ -149,6 +151,11 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
       const dashboardKey = String(getNative().cvars.preferences_key?.value ?? "F6");
       if (dashboardKey !== "none" && event.key === dashboardKey) {
         event.preventDefault();
+        if (getNative().textureJob?.running) {
+          playSound("bump");
+          showToast(t("textures.pausedToastTitle"), t("textures.pausedToastDetail"));
+          return;
+        }
         send({ op: "close" });
         return;
       }
@@ -180,6 +187,11 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
         // The keyboard has no Guide button: Escape at the top hides the
         // dashboard (in a sub-menu it goes back, like B).
         event.preventDefault();
+        if (getNative().textureJob?.running) {
+          playSound("bump");
+          showToast(t("textures.pausedToastTitle"), t("textures.pausedToastDetail"));
+          return;
+        }
         playSound("back");
         send({ op: "close" });
       } else if ((event.key === "b" || event.key === "B") && !inSubmenu && !event.repeat) {
@@ -249,9 +261,11 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
       <AllGames tone="amber" />
       <Achievements tone="green" />
       <FolderEditor />
+      <TextureCacheManager />
       <InstalledContent />
       <Acknowledgements />
       <PicturePicker tone="indigo" />
+      <TextureProgressBar />
     </GlyphSet.Provider>
   );
 }

@@ -14,19 +14,13 @@ namespace gpu {
 namespace metal {
 
 namespace {
-// A resolve joining a parent snapshot as a vertical strip: FindContainingSnapshot
-// gives the row of the strip's adjusted destination base, which draw_util
-// aligns down to a 32-row tile row, leaving the rest of the start row in the
-// destination offset. Adds that offset to strip_y; false (no join) for an x
-// offset, which is not a vertical strip. XE_METAL_STRIP_DEST_OFFSET=0 restores
-// joining at the base row.
+// A resolve joining a parent snapshot as a vertical strip:
+// FindContainingSnapshot gives the row of the strip's adjusted destination
+// base, which draw_util aligns down to a 32-row tile row, leaving the rest of
+// the start row in the destination offset. Adds that offset to strip_y; false
+// (no join) for an x offset, which is not a vertical strip.
 inline bool ApplyStripJoinDestOffset(const draw_util::ResolveInfo& resolve_info,
                               uint32_t& strip_y) {
-  static const bool s_enabled = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_STRIP_DEST_OFFSET"), true);
-  if (!s_enabled) {
-    return true;
-  }
   const auto& dest = resolve_info.copy_dest_coordinate_info;
   if (dest.offset_x_div_8) {
     return false;
@@ -35,26 +29,66 @@ inline bool ApplyStripJoinDestOffset(const draw_util::ResolveInfo& resolve_info,
   return true;
 }
 
+uint32_t ResolveSourceX(const draw_util::ResolveInfo& info) {
+  return uint32_t(info.coordinate_info.edram_offset_x_div_8) << 3;
+}
+uint32_t ResolveSourceY(const draw_util::ResolveInfo& info) {
+  return uint32_t(info.coordinate_info.edram_offset_y_div_8) << 3;
+}
+uint32_t ResolveSampleSelect(const draw_util::ResolveInfo& info) {
+  return uint32_t(info.copy_dest_coordinate_info.copy_sample_select);
+}
+
+bool ResolveColorSnapshot(MetalRenderTargetCache& cache,
+                          const void* command_buffer,
+                          const draw_util::ResolveInfo& info, bool raw_copy,
+                          void* snapshot, uint64_t pixel_format, uint32_t width,
+                          uint32_t height, uint32_t x_offset, uint32_t y_offset,
+                          float exp_bias_scale, uint32_t dest_int_bits) {
+  const auto& edram = info.color_edram_info;
+  return cache.ResolveCanonicalToSnapshot(
+      command_buffer, /*is_depth=*/false, edram.base_tiles, edram.pitch_tiles,
+      uint32_t(edram.msaa_samples), edram.format, edram.format_is_64bpp != 0,
+      ResolveSourceX(info), ResolveSourceY(info), ResolveSampleSelect(info),
+      info.copy_dest_info.copy_dest_swap != 0, raw_copy, snapshot, pixel_format,
+      width, height, y_offset, exp_bias_scale, x_offset, dest_int_bits,
+      /*depth_pass_direction=*/0, edram.fill_half_pixel_offset != 0);
+}
+
+bool ResolveDepthSnapshot(MetalRenderTargetCache& cache,
+                          const void* command_buffer,
+                          const draw_util::ResolveInfo& info, void* snapshot,
+                          uint32_t width, uint32_t height, uint32_t x_offset,
+                          uint32_t y_offset, uint32_t depth_pass_direction) {
+  const auto& edram = info.depth_edram_info;
+  return cache.ResolveCanonicalToSnapshot(
+      command_buffer, /*is_depth=*/true, edram.base_tiles, edram.pitch_tiles,
+      uint32_t(edram.msaa_samples), edram.format, /*is_64bpp=*/false,
+      ResolveSourceX(info), ResolveSourceY(info), ResolveSampleSelect(info),
+      /*dest_swap=*/false, /*raw_copy=*/false, snapshot, MTLPixelFormatR32Float,
+      width, height, y_offset, 1.0f, x_offset, /*dest_int_bits=*/0,
+      depth_pass_direction, edram.fill_half_pixel_offset != 0);
+}
+
+MetalRenderTargetCache::CanonicalScatterDest ScatterDestination(
+    const draw_util::ResolveInfo& info, uint32_t width, uint32_t height,
+    uint32_t extent_bytes) {
+  const auto& dest = info.copy_dest_coordinate_info;
+  // A zero aligned pitch means "derive it from the width", as for the CPU
+  // scatter; passed on as zero, it would drop every outer-tile term.
+  const uint32_t pitch = uint32_t(dest.pitch_aligned_div_32) << 5;
+  const uint32_t aligned_height = uint32_t(dest.height_aligned_div_32) << 5;
+  return {info.copy_dest_base,
+          pitch ? pitch : ((width + 31u) & ~31u),
+          uint32_t(dest.offset_x_div_8) << 3,
+          uint32_t(dest.offset_y_div_8) << 3,
+          extent_bytes,
+          info.copy_dest_info.copy_dest_array != 0,
+          aligned_height ? aligned_height : ((height + 31u) & ~31u),
+          uint32_t(info.copy_dest_info.copy_dest_slice)};
+}
 
 }  // namespace
-
-// IssueCopy's diagnostic log switches, read once: getenv on every resolve
-// showed in the CP-thread profile (GTA IV on the Mac Pro).
-static bool IssueCopyWbGateLog() {
-  static const bool s_enabled = std::getenv("XE_METAL_WB_GATE_LOG") != nullptr;
-  return s_enabled;
-}
-static bool IssueCopyGpuResolveLog() {
-  static const bool s_enabled =
-      std::getenv("XE_METAL_GPU_RESOLVE_LOG") != nullptr;
-  return s_enabled;
-}
-static bool IssueCopyResolveForwardLog() {
-  return metal::GetMetalEnvFlags().resolve_forward_log;
-}
-static bool IssueCopyCanonicalSyncLog() {
-  return metal::GetMetalEnvFlags().canonical_sync_log;
-}
 
 struct MetalCommandProcessor::ColorResolveWritebackContext {
   uint32_t rw = 0;
@@ -94,7 +128,6 @@ struct MetalCommandProcessor::DepthResolveWritebackContext {
   bool is_float24 = false;
   bool resolved = false;
   bool lazy_wb_depth = false;
-  bool s_no_writeback_d = false;
   bool depth_snap_deferred = false;
   uint32_t lazy_d_extent_bytes = 0;
   uint32_t lazy_d_pitch_aligned = 0;
@@ -108,10 +141,6 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
     const ColorResolveWritebackContext& ctx) {
   const uint32_t rw = ctx.rw;
   const uint32_t rh = ctx.rh;
-  const uint32_t span_base = ctx.span_base;
-  const uint32_t span_row_length = ctx.span_row_length;
-  const uint32_t span_rows = ctx.span_rows;
-  const uint32_t span_pitch = ctx.span_pitch;
   const uint32_t strip_y_offset = ctx.strip_y_offset;
   const uint32_t dest_int_bits = ctx.dest_int_bits;
   const uint64_t dest_pixel_format = ctx.dest_pixel_format;
@@ -134,20 +163,13 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
   const uint32_t assembly_pitch = ctx.assembly_pitch;
   const uint32_t assembly_x = ctx.assembly_x;
   const auto& dc_lazy = resolve_info.copy_dest_coordinate_info;
-  // Stage-3 slice: SMALL resolves also write back into REAL guest memory
-  // at frame end. JC2's auto-exposure loop is CPU-side: the game reads
-  // the resolved 1x1 luminance from RAM to compute the next frame's
-  // exposure constant — snapshot-only resolves leave that RAM unwritten.
-  const bool s_no_writeback = metal::GetMetalEnvFlags().no_writeback;
-  // STAGE 3 (default ON; XE_METAL_STAGE3=0 disables): write back at
-  // EVERY size — the composite's temporal history buffer (3.7MB) and
-  // the G-buffer dests all live in guest RAM; fetches read RAM (color
-  // bridge retired). Viable since the copy_dest_swap fix: the scatter
-  // now matches hardware channel order, and SF4's x-offset column
-  // resolves REQUIRE exact-address placement (the bridge can't).
-  const bool s_stage3 = metal::GetMetalEnvFlags().stage3;
+  // STAGE 3 (default ON): write back at EVERY size — the composite's temporal
+  // history buffer (3.7MB) and the G-buffer dests all live in guest RAM;
+  // fetches read RAM (color bridge retired). Viable since the copy_dest_swap
+  // fix: the scatter now matches hardware channel order, and SF4's x-offset
+  // column resolves REQUIRE exact-address placement (the bridge can't).
   const uint64_t wb_cap =
-      s_stage3 ? UINT32_MAX : 256u * 1024u;
+      UINT32_MAX;
   const uint32_t dest_format =
       uint32_t(resolve_info.copy_dest_info.copy_dest_format);
   const FormatInfo& wb_format_info =
@@ -175,45 +197,6 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
       canonical_packed ||
       (resolved && snap && snap_identity_swizzle && legacy_blit_format &&
        draw_resolution_scale_x_ == 1 && draw_resolution_scale_y_ == 1);
-  // TASK 6.3: which gate decides whether the INCUMBENT writes this
-  // destination. The byte comparison showed Metal leaves the implicated
-  // wide-pitch dest ~98.7% zero, so "baseline" there may be UNWRITTEN
-  // memory rather than correct output -- in which case the shared route
-  // is not producing wrong pixels, it is producing pixels where the
-  // incumbent produces none.
-  if (IssueCopyWbGateLog()) {
-    // Materialization coverage: what Metal PREPARED for this resolve
-    // versus the source rect the shared shader will read. If the shader
-    // reads tiles outside the prepared span, it reads whatever the
-    // canonical buffer happens to hold.
-    XELOGW(
-        "MetalWbSpan dest={:08X} prepared_span(base={} row_len={} "
-        "rows={} pitch={}) edram(base={} pitch={}) src_off=({},{}) "
-        "rect={}x{}",
-        resolve_info.copy_dest_base, span_base, span_row_length,
-        span_rows, span_pitch,
-        uint32_t(resolve_info.color_edram_info.base_tiles),
-        uint32_t(resolve_info.color_edram_info.pitch_tiles),
-        uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8) << 3,
-        uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8) << 3,
-        rw, rh);
-  }
-  if (IssueCopyWbGateLog()) {
-    const uint64_t wb_bytes = uint64_t(rw) * rh * wb_bpp;
-    XELOGW(
-        "MetalWbGate dest={:08X} {}x{} bpp={} bytes={} cap={} "
-        "src_avail={} canonical_packed={} resolved={} snap={} "
-        "legacy_fmt={} no_wb={} size_ok={} => encodes={}",
-        resolve_info.copy_dest_base, rw, rh, wb_bpp, wb_bytes, wb_cap,
-        writeback_source_available ? 1 : 0, canonical_packed ? 1 : 0,
-        resolved ? 1 : 0, snap ? 1 : 0, legacy_blit_format ? 1 : 0,
-        s_no_writeback ? 1 : 0, wb_bytes <= wb_cap ? 1 : 0,
-        (writeback_source_available && !s_no_writeback &&
-         wb_bytes <= wb_cap &&
-         (canonical_packed || legacy_blit_format))
-            ? 1
-            : 0);
-  }
   if (lazy_wb_color && resolved) {
     DeferredSnapshotWriteback rec;
     rec.snapshot = snap;
@@ -234,9 +217,7 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
     rec.dest_endian =
         uint32_t(resolve_info.copy_dest_info.copy_dest_endian);
     rec.dest_number =
-        ResolveNumberFormatEnabled()
-            ? uint32_t(resolve_info.copy_dest_info.copy_dest_number)
-            : 0u;
+        uint32_t(resolve_info.copy_dest_info.copy_dest_number);
     rec.layout_swap_rb =
         uint32_t(resolve_info.copy_dest_info.copy_dest_swap);
     rec.is_depth = 0u;
@@ -272,8 +253,7 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
             resolve_info.copy_dest_extent_length, rec.dest_endian);
       }
     }
-  } else if (writeback_source_available && !s_no_writeback &&
-             uint64_t(rw) * rh * wb_bpp <= wb_cap &&
+  } else if (writeback_source_available && uint64_t(rw) * rh * wb_bpp <= wb_cap &&
              (canonical_packed || legacy_blit_format)) {
     id<MTLDevice> wb_device = (__bridge id<MTLDevice>)
         static_cast<xe::ui::metal::MetalProvider*>(
@@ -287,20 +267,9 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
     // uncommitted destination, pipelines unavailable) the existing paths
     // below run unchanged.
     bool shared_resolve_dispatched = false;
-    if (!canonical_packed && IssueCopyGpuResolveLog()) {
-      // The legacy-blit writeback: never GPU-current, so every draw
-      // sampling its range commits and waits (Tomb Raider: 32 a frame).
-      XELOGW(
-          "MetalLegacyWriteback draw={} base={:08X} {}x{} bpp={} fmt={} "
-          "canonical_resolve={} canonical_prepared={} legacy_blit={}",
-          trace_draw_index_, resolve_info.copy_dest_base, rw, rh, wb_bpp,
-          dest_format, canonical_resolve ? 1 : 0,
-          canonical_prepared ? 1 : 0, legacy_blit_format ? 1 : 0);
-    }
-    // Array / slice destinations cannot take the canonical scatter;
-    // they take the shared resolve shaders even with the general
-    // switch off (XE_METAL_SHARED_RESOLVE_ARRAYS=0 drops them back to
-    // the CPU writeback). Decided above, before the canonical pack.
+    // Array / slice destinations cannot take the canonical scatter; they take
+    // the shared resolve shaders even with the general switch off. Decided
+    // above, before the canonical pack.
     if (shared_resolve_route) {
       if (canonical_prepared) {
         shared_resolve_dispatched =
@@ -318,27 +287,19 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
     // STAGE B eligibility (XE_METAL_GPU_RESOLVE, default OFF). Every
     // condition is a proof obligation; anything unproven falls back to
     // the staging + CPU-scatter path, which is always correct.
-    const auto& dc_pre = resolve_info.copy_dest_coordinate_info;
     uint32_t scatter_extent_bytes =
         resolve_info.copy_dest_extent_start -
         resolve_info.copy_dest_base +
         resolve_info.copy_dest_extent_length;
     bool scatter_eligible = false;
     id<MTLBuffer> shared_scatter_buffer = nil;
-    // Wave 4C: 3D/array/slice GPU resolve scatter (XE_METAL_GPU_RESOLVE_3D=0
-    // rolls back to CPU staging for 3D destinations at scale > 1).
-    const bool s_gpu_resolve_3d = metal::GetMetalEnvFlags().gpu_resolve_3d;
-    const bool allow_3d_scatter =
-        s_gpu_resolve_3d ||
-        (!resolve_info.copy_dest_info.copy_dest_array &&
-         !resolve_info.copy_dest_info.copy_dest_slice);
-    // The shared route already wrote the destination; the bespoke
-    // scatter must not also run for the same resolve (nor for
-    // kConvertTo1111, which only has a shared compute shader).
+    // Wave 4C: 3D/array/slice GPU resolve scatter. The shared route already
+    // wrote the destination; the bespoke scatter must not also run for the same
+    // resolve (nor for kConvertTo1111, which only has a shared compute shader).
     if (!shared_resolve_dispatched && !convert_to_1111 &&
         GpuResolveScatterEnabled() &&
         canonical_packed && shared_memory_ &&
-        scatter_extent_bytes && allow_3d_scatter) {
+        scatter_extent_bytes) {
       shared_scatter_buffer =
           (__bridge id<MTLBuffer>)shared_memory_->GetBuffer();
       auto dest_range = metal::GuestRange::FromBaseLength(
@@ -348,82 +309,38 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
               shared_scatter_buffer.length) {
         // WRITER ORDERING, the same precondition a memexport store must
         // satisfy: this scatter writes the shared buffer, so an older
-        // overlapping producer whose drain lands afterwards would
-        // overwrite it (unrecoverably when the buffer aliases RAM).
-        // Conservative: ANY overlapping pending producer disqualifies
-        // the scatter rather than trying to order against it here.
-        // Stage 2 (optimize-metal-gpu-resident-resolve-coherence): an
-        // unpublished GPU-resident record under the destination no
-        // longer refuses the scatter. Both writers land in the shared
-        // buffer in command order, publication walks records in
-        // authority-sequence order (older first), the validity bits keep
-        // RequestRange from uploading stale RAM over the older bytes,
-        // and the straddler refresh already excludes pending
-        // GPU-current spans. Staging resolves and memexports still
-        // refuse (their bytes are not in the buffer in command order).
-        // XE_METAL_GPU_RESOLVE_OVERLAP=0 restores the old refusal.
-        static const bool s_overlap_gpu_current = [] {
-          const char* v = std::getenv("XE_METAL_GPU_RESOLVE_OVERLAP");
-          return !(v && v[0] == '0' && !v[1]);
-        }();
-        // A pending memexport under the destination is buffer-resident
-        // in command order too (the export wrote the shared buffer on
-        // the GPU; its RAM convergence copies from the buffer), so it
-        // orders the same way. Without this the JC2 lighting chain's
-        // resolve into the export region took the host-staged path and
-        // every consumer of it awaited the frame (one 6 ms boundary
-        // per frame). XE_METAL_GPU_RESOLVE_OVERLAP_MEMEXPORT=0 refuses.
-        static const bool s_overlap_memexport = [] {
-          const char* v =
-              std::getenv("XE_METAL_GPU_RESOLVE_OVERLAP_MEMEXPORT");
-          return !(v && v[0] == '0' && !v[1]);
-        }();
+        // overlapping producer whose drain lands afterwards would overwrite it
+        // (unrecoverably when the buffer aliases RAM). Conservative: ANY
+        // overlapping pending producer disqualifies the scatter rather than
+        // trying to order against it here. Stage 2
+        // (optimize-metal-gpu-resident-resolve-coherence): an unpublished
+        // GPU-resident record under the destination no longer refuses the
+        // scatter. Both writers land in the shared buffer in command order,
+        // publication walks records in authority-sequence order (older first),
+        // the validity bits keep RequestRange from uploading stale RAM over the
+        // older bytes, and the straddler refresh already excludes pending
+        // GPU-current spans. Staging resolves and memexports still refuse
+        // (their bytes are not in the buffer in command order). A pending
+        // memexport under the destination is buffer-resident in command order
+        // too (the export wrote the shared buffer on the GPU; its RAM
+        // convergence copies from the buffer), so it orders the same way.
+        // Without this the JC2 lighting chain's resolve into the export region
+        // took the host-staged path and every consumer of it awaited the frame
+        // (one 6 ms boundary per frame).
         bool overlapping_pending = false;
         for (const metal::PendingProducer& p :
              SnapshotPendingProducers()) {
           if (!p.range.Overlaps(*dest_range)) {
             continue;
           }
-          if (s_overlap_gpu_current &&
-              p.state == metal::TransitState::kGpuCurrentShared) {
-            continue;
-          }
-          if (s_overlap_gpu_current && s_overlap_memexport &&
+          if (p.state == metal::TransitState::kGpuCurrentShared ||
               p.state == metal::TransitState::kPendingMemexport) {
             continue;
           }
           overlapping_pending = true;
           break;
         }
-        // DIAGNOSTIC BISECT (XE_METAL_GPU_RESOLVE_FULLRECT=1): restrict
-        // the scatter to full-rect, offset-zero destinations to test
-        // whether offset/strip destinations are the divergence source.
-        static const bool s_fullrect_only =
-            std::getenv("XE_METAL_GPU_RESOLVE_FULLRECT") != nullptr;
-        const bool full_rect_dest =
-            dc_pre.offset_x_div_8 == 0 && dc_pre.offset_y_div_8 == 0 &&
-            (uint32_t(dc_pre.pitch_aligned_div_32) << 5) == rw;
-        // Bisect lever: XE_METAL_SCATTER_SKIP_BASE=<hex,...> sends the
-        // named destinations to the staging + CPU-scatter path.
-        static const char* s_scatter_skip_env =
-            std::getenv("XE_METAL_SCATTER_SKIP_BASE");
-        bool scatter_skipped = false;
-        if (s_scatter_skip_env) {
-          for (const char* sp = s_scatter_skip_env; *sp;) {
-            char* end;
-            uint32_t v = uint32_t(strtoul(sp, &end, 16));
-            if (end == sp) {
-              break;
-            }
-            if (v == resolve_info.copy_dest_base) {
-              scatter_skipped = true;
-              break;
-            }
-            sp = (*end == ',') ? end + 1 : end;
-          }
-        }
-        scatter_eligible = !overlapping_pending && !scatter_skipped &&
-                           (!s_fullrect_only || full_rect_dest);
+        scatter_eligible = !overlapping_pending;
         if (scatter_eligible &&
             !shared_memory_->RequestRange(
                 resolve_info.copy_dest_extent_start,
@@ -435,25 +352,6 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
           // edge-sampling consumers read (SF4 10581: a deterministic
           // 74-px route-only residual).
           scatter_eligible = false;
-        }
-        if (IssueCopyGpuResolveLog()) {
-          XELOGW(
-              "MetalGpuScatter draw={} base={:08X} {}x{} bpp={} "
-              "bpp_log2={} pitch_aligned={} off=({},{}) extent={} "
-              "endian={} swap={} fmt={} raw={} 64bpp={} msaa={} "
-              "sample_select={} eligible={} full_rect={}",
-              trace_draw_index_, resolve_info.copy_dest_base, rw, rh,
-              wb_bpp, wb_bpp_log2,
-              uint32_t(dc_pre.pitch_aligned_div_32) << 5,
-              uint32_t(dc_pre.offset_x_div_8) << 3,
-              uint32_t(dc_pre.offset_y_div_8) << 3, scatter_extent_bytes,
-              uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
-              uint32_t(resolve_info.copy_dest_info.copy_dest_swap),
-              dest_format, canonical_raw_copy ? 1 : 0,
-              resolve_info.color_edram_info.format_is_64bpp ? 1 : 0,
-              uint32_t(resolve_info.color_edram_info.msaa_samples),
-              uint32_t(dc_pre.copy_sample_select),
-              scatter_eligible ? 1 : 0, full_rect_dest ? 1 : 0);
         }
       }
     }
@@ -469,23 +367,8 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
             ? nil
             : [wb_device newBufferWithLength:size_t(rw) * rh * wb_bpp
                                      options:MTLResourceStorageModeShared];
-    MetalRenderTargetCache::CanonicalScatterDest scatter_dest{
-        resolve_info.copy_dest_base,
-        // SAME fallback the CPU scatter applies: a zero aligned pitch
-        // means "derive it from the width". Passing the raw zero through
-        // makes every outer-tile term vanish and scatters the whole
-        // surface to wrong addresses.
-        (uint32_t(dc_pre.pitch_aligned_div_32) << 5)
-            ? (uint32_t(dc_pre.pitch_aligned_div_32) << 5)
-            : ((rw + 31u) & ~31u),
-        uint32_t(dc_pre.offset_x_div_8) << 3,
-        uint32_t(dc_pre.offset_y_div_8) << 3,
-        scatter_extent_bytes,
-        resolve_info.copy_dest_info.copy_dest_array != 0,
-        (uint32_t(dc_pre.height_aligned_div_32) << 5)
-            ? (uint32_t(dc_pre.height_aligned_div_32) << 5)
-            : ((rh + 31u) & ~31u),
-        uint32_t(resolve_info.copy_dest_info.copy_dest_slice)};
+    const MetalRenderTargetCache::CanonicalScatterDest scatter_dest =
+        ScatterDestination(resolve_info, rw, rh, scatter_extent_bytes);
     PrepareTransferCommandBuffer(uint32_t(metal::MetalTransferSite::kResolve));
     // Resolve forwarding: the scatter also writes the shared texture
     // cache's texture of this destination, which then needs no reload.
@@ -499,23 +382,10 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
             wb_bpp_log2, scatter_dest.dest_offset_x,
             scatter_dest.dest_offset_y, rw, rh,
             scatter_dest.dest_extent_bytes, &forward_target);
-    if (!forwarding && IssueCopyResolveForwardLog()) {
-      static uint32_t s_forward_logs = 0;
-      if (s_forward_logs++ < 300 || (s_forward_logs & 31u) == 0) {
-        XELOGI("MetalResolveForward path dest={:08X} {}x{} scatter={} "
-               "canonical_packed={} shared_dispatched={}",
-               resolve_info.copy_dest_base, rw, rh,
-               scatter_eligible ? 1 : 0, canonical_packed ? 1 : 0,
-               shared_resolve_dispatched ? 1 : 0);
-      }
-    }
     if (forwarding) {
-      forward.texture = forward_target.mtl_texture;
-      forward.kind = forward_target.kind;
-      forward.endian = forward_target.endian;
-      forward.width = forward_target.width;
-      forward.height = forward_target.height;
-      forward.origin_y = forward_target.origin_y;
+      forward = {forward_target.mtl_texture, forward_target.kind,
+                 forward_target.endian, forward_target.width,
+                 forward_target.height, forward_target.origin_y};
     }
     if (staging || gpu_resident_resolve) {
       bool writeback_encoded = false;
@@ -534,24 +404,16 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
                   uint32_t(resolve_info.color_edram_info.msaa_samples),
                   resolve_info.color_edram_info.format,
                   resolve_info.color_edram_info.format_is_64bpp != 0,
-                  uint32_t(resolve_info.coordinate_info
-                               .edram_offset_x_div_8)
-                      << 3,
-                  uint32_t(resolve_info.coordinate_info
-                               .edram_offset_y_div_8)
-                      << 3,
-                  uint32_t(resolve_info.copy_dest_coordinate_info
-                               .copy_sample_select),
+                  ResolveSourceX(resolve_info), ResolveSourceY(resolve_info),
+                  ResolveSampleSelect(resolve_info),
                   resolve_info.copy_dest_info.copy_dest_swap != 0,
                   exp_bias_scale, dest_format, wb_bpp_log2,
                   uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
                   canonical_raw_copy, snap, dest_pixel_format,
                   strip_y_offset, (__bridge void*)shared_scatter_buffer,
                   rw, rh, scatter_dest,
-                  ResolveNumberFormatEnabled()
-                      ? uint32_t(resolve_info.copy_dest_info
-                                     .copy_dest_number)
-                      : 0u,
+                  uint32_t(resolve_info.copy_dest_info
+                                     .copy_dest_number),
                   forwarding ? &forward : nullptr,
                   resolve_info.color_edram_info.fill_half_pixel_offset !=
                       0);
@@ -560,24 +422,9 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
           }
         }
         if (color_snap_deferred_outer) {
-          render_target_cache_->ResolveCanonicalToSnapshot(
-              frame_command_buffer_, /*is_depth=*/false,
-              resolve_info.color_edram_info.base_tiles,
-              resolve_info.color_edram_info.pitch_tiles,
-              uint32_t(resolve_info.color_edram_info.msaa_samples),
-              resolve_info.color_edram_info.format,
-              resolve_info.color_edram_info.format_is_64bpp != 0,
-              uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8)
-                  << 3,
-              uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8)
-                  << 3,
-              uint32_t(resolve_info.copy_dest_coordinate_info
-                           .copy_sample_select),
-              resolve_info.copy_dest_info.copy_dest_swap != 0,
-              canonical_raw_copy, snap, dest_pixel_format, rw, rh,
-              strip_y_offset, exp_bias_scale, /*dest_x_offset=*/0,
-              dest_int_bits, /*depth_pass_direction=*/0,
-              resolve_info.color_edram_info.fill_half_pixel_offset != 0);
+          ResolveColorSnapshot(*render_target_cache_, frame_command_buffer_,
+              resolve_info, canonical_raw_copy, snap, dest_pixel_format, rw,
+              rh, 0, strip_y_offset, exp_bias_scale, dest_int_bits);
           color_snap_deferred_outer = false;
         }
         if (!writeback_encoded) {
@@ -589,14 +436,8 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
                   uint32_t(resolve_info.color_edram_info.msaa_samples),
                   resolve_info.color_edram_info.format,
                   resolve_info.color_edram_info.format_is_64bpp != 0,
-                  uint32_t(resolve_info.coordinate_info
-                               .edram_offset_x_div_8)
-                      << 3,
-                  uint32_t(resolve_info.coordinate_info
-                               .edram_offset_y_div_8)
-                      << 3,
-                  uint32_t(resolve_info.copy_dest_coordinate_info
-                               .copy_sample_select),
+                  ResolveSourceX(resolve_info), ResolveSourceY(resolve_info),
+                  ResolveSampleSelect(resolve_info),
                   resolve_info.copy_dest_info.copy_dest_swap != 0,
                   exp_bias_scale, dest_format, wb_bpp_log2,
                   uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
@@ -605,12 +446,8 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
                                    : (__bridge void*)staging,
                   rw, rh,
                   scatter_eligible ? &scatter_dest : nullptr,
-                  // XE_METAL_RESOLVE_NUMBER_FORMAT=0: pack every fixed
-                  // destination as an unsigned fraction (the old way).
-                  ResolveNumberFormatEnabled()
-                      ? uint32_t(
-                            resolve_info.copy_dest_info.copy_dest_number)
-                      : 0u,
+                  uint32_t(
+                            resolve_info.copy_dest_info.copy_dest_number),
                   forwarding ? &forward : nullptr);
         }
       } else {
@@ -640,21 +477,6 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
           dest_pixel_format == MetalRenderTargetCache::kColorFormat &&
           !canonical_resolve &&
           resolve_info.copy_dest_info.copy_dest_swap;
-      if (writeback_encoded && !gpu_resident_resolve &&
-          IssueCopyGpuResolveLog()) {
-        // A CPU-staged color writeback (never GPU-current): the draws
-        // that sample its range commit and wait on it.
-        XELOGW(
-            "MetalCpuWriteback draw={} base={:08X} {}x{} bpp={} fmt={} "
-            "slice={} array={} canonical_packed={} shared_dispatched={} "
-            "scatter_eligible={}",
-            trace_draw_index_, resolve_info.copy_dest_base, rw, rh,
-            wb_bpp, dest_format,
-            uint32_t(resolve_info.copy_dest_info.copy_dest_slice),
-            uint32_t(resolve_info.copy_dest_info.copy_dest_array),
-            canonical_packed ? 1 : 0, shared_resolve_dispatched ? 1 : 0,
-            scatter_eligible ? 1 : 0);
-      }
       if (writeback_encoded) {
         const uint32_t wb_w = convert_to_1111 ? ((rw + 3u) >> 2) : rw;
         const uint32_t wb_h = convert_to_1111 ? ((rh + 3u) >> 2) : rh;
@@ -744,49 +566,20 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
               uint32_t(resolve_info.copy_dest_info.copy_dest_endian));
         }
       }
-      if (writeback_encoded && xe_lineage_base() &&
-          resolve_info.copy_dest_base == xe_lineage_base()) {
-        XELOGW(
-            "MetalLineage WB-ENQUEUE draw={} base={:08X} {}x{} bpp={} "
-            "endian={} swap_rb={} pitch={} off=({},{}) (queued -> RAM at "
-            "drain; ram_backed=true)",
-            trace_draw_index_, resolve_info.copy_dest_base, rw, rh, wb_bpp,
-            uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
-            wb_swap_rb, uint32_t(dc.pitch_aligned_div_32) << 5,
-            uint32_t(dc.offset_x_div_8) << 3,
-            uint32_t(dc.offset_y_div_8) << 3);
-      }
     }
   }
   if (color_snap_deferred_outer && snap && canonical_prepared) {
     PrepareTransferCommandBuffer(
         uint32_t(metal::MetalTransferSite::kResolve));
-    render_target_cache_->ResolveCanonicalToSnapshot(
-        frame_command_buffer_, /*is_depth=*/false,
-        resolve_info.color_edram_info.base_tiles,
-        resolve_info.color_edram_info.pitch_tiles,
-        uint32_t(resolve_info.color_edram_info.msaa_samples),
-        resolve_info.color_edram_info.format,
-        resolve_info.color_edram_info.format_is_64bpp != 0,
-        uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8) << 3,
-        uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8) << 3,
-        uint32_t(resolve_info.copy_dest_coordinate_info
-                     .copy_sample_select),
-        resolve_info.copy_dest_info.copy_dest_swap != 0,
-        canonical_raw_copy, snap, dest_pixel_format, rw, rh,
-        strip_y_offset, exp_bias_scale, /*dest_x_offset=*/0,
-        dest_int_bits, /*depth_pass_direction=*/0,
-        resolve_info.color_edram_info.fill_half_pixel_offset != 0);
+    ResolveColorSnapshot(*render_target_cache_, frame_command_buffer_,
+        resolve_info, canonical_raw_copy, snap, dest_pixel_format, rw, rh, 0,
+        strip_y_offset, exp_bias_scale, dest_int_bits);
     color_snap_deferred_outer = false;
   }
 }
 
 void MetalCommandProcessor::IssueCopyColor(
     const draw_util::ResolveInfo& resolve_info) {
-  last_color_resolve_base_ = resolve_info.copy_dest_base;
-  last_color_resolve_start_ = resolve_info.copy_dest_extent_start;
-  last_color_resolve_length_ = resolve_info.copy_dest_extent_length;
-
   uint32_t rw = resolve_info.coordinate_info.width_div_8 * 8;
   uint32_t rh = resolve_info.height_div_8 * 8;
   if (rw && rh && render_target_cache_ && texture_cache_ &&
@@ -817,67 +610,22 @@ void MetalCommandProcessor::IssueCopyColor(
     const bool canonical_resolve =
         render_target_cache_->sample_edram_raster_enabled();
     if (probe || canonical_resolve) {
-      // Diagnostic: XE_METAL_PROBE_RESOLVE=<hex dest base> reads back the
-      // OWNER texture's top-left region at resolve time (forces a mid-frame
-      // commit) — splits "the producing draw rendered zero" from "the
-      // resolve remap reads the wrong place".
-      const auto& env_probe = metal::GetMetalEnvFlags();
-      if (probe && env_probe.probe_resolve &&
-          env_probe.probe_resolve_base == resolve_info.copy_dest_base) {
-        EndFrameEncoderAndWait(metal::SeamBoundaryReason::kDebugProbe);
-        PrepareTransferCommandBuffer(uint32_t(metal::MetalTransferSite::kResolve));
-        id<MTLTexture> owner_tex = (__bridge id<MTLTexture>)probe;
-        uint32_t pw = std::min<uint32_t>(uint32_t(owner_tex.width), 64);
-        id<MTLBuffer> pstage =
-            [owner_tex.device newBufferWithLength:pw * 4 * 4
-                                          options:MTLResourceStorageModeShared];
-        if (pstage) {
-          id<MTLCommandQueue> pq =
-              (__bridge id<MTLCommandQueue>)static_cast<xe::ui::metal::MetalProvider*>(
-                  graphics_system_->provider())->command_queue();
-          id<MTLCommandBuffer> pcb = [pq commandBuffer];
-          id<MTLBlitCommandEncoder> pbl = [pcb blitCommandEncoder];
-          [pbl copyFromTexture:owner_tex
-                    sourceSlice:0
-                    sourceLevel:0
-                   sourceOrigin:MTLOriginMake(0, 0, 0)
-                     sourceSize:MTLSizeMake(pw, 4, 1)
-                       toBuffer:pstage
-              destinationOffset:0
-         destinationBytesPerRow:pw * 4
-       destinationBytesPerImage:pw * 4 * 4];
-          [pbl endEncoding];
-          [pcb commit];
-          [pcb waitUntilCompleted];
-          const uint32_t* w = static_cast<const uint32_t*>(pstage.contents);
-          XELOGW(
-              "MetalProbeResolve {:08X}: owner {}x{} row0 {:08X} {:08X} "
-              "{:08X} {:08X} row2 {:08X} {:08X}",
-              resolve_info.copy_dest_base, uint32_t(owner_tex.width),
-              uint32_t(owner_tex.height), w[0], w[1], w[8], w[32],
-              w[pw * 2], w[pw * 2 + 8]);
-        }
-      }
-      // Honor the GUEST's copy_dest_format: the Xenos resolve CONVERTS. The
-      // auto-exposure luminance pyramid resolves k_8_8_8_8 EDRAM into
-      // k_32_FLOAT (fmt 36) textures the game (and the next pyramid level)
-      // reads as f32 — registering a BGRA8-content snapshot instead made
-      // consumers decode BGRA8 bytes as floats (denormals ≈ 0): pyramid
-      // levels 2+ rendered genuinely black and the CPU exposure loop read
-      // ~0 (the black flicker/darkness). R32Float attachments keep .r of
+      // Honor the GUEST's copy_dest_format: the
+      // Xenos resolve CONVERTS. The auto-exposure luminance pyramid resolves
+      // k_8_8_8_8 EDRAM into k_32_FLOAT (fmt 36) textures the game (and the
+      // next pyramid level) reads as f32 — registering a BGRA8-content snapshot
+      // instead made consumers decode BGRA8 bytes as floats (denormals ≈ 0):
+      // pyramid levels 2+ rendered genuinely black and the CPU exposure loop
+      // read ~0 (the black flicker/darkness). R32Float attachments keep .r of
       // the sampled float4 — exactly the hardware's 8888→k_32_FLOAT rule.
       uint64_t dest_pixel_format = src_pixel_format;
-      const auto& env_scaled = metal::GetMetalEnvFlags();
-      const bool s_scaled_packed_color = env_scaled.scaled_packed_color;
-      const bool s_scaled_16bit_color = env_scaled.scaled_16bit_color;
-      const bool s_scaled_ext_fmt = env_scaled.scaled_cover_extended_fmt;
       const bool scaled_snapshot_mode =
           canonical_resolve &&
           (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1);
       switch (resolve_info.copy_dest_info.copy_dest_format) {
         case xenos::ColorFormat::k_2_10_10_10:
         case xenos::ColorFormat::k_2_10_10_10_AS_16_16_16_16:
-          if (s_scaled_packed_color && scaled_snapshot_mode &&
+          if (scaled_snapshot_mode &&
               resolve_info.copy_dest_info.copy_dest_number ==
                   xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction) {
             dest_pixel_format = uint64_t(MTLPixelFormatRGB10A2Unorm);
@@ -886,7 +634,7 @@ void MetalCommandProcessor::IssueCopyColor(
         case xenos::ColorFormat::k_8_8_8_8:
         case xenos::ColorFormat::k_8_8_8_8_A:
         case xenos::ColorFormat::k_8_8_8_8_AS_16_16_16_16:
-          if (s_scaled_ext_fmt && scaled_snapshot_mode &&
+          if (scaled_snapshot_mode &&
               resolve_info.copy_dest_info.copy_dest_number ==
                   xenos::SurfaceNumberFormat::kSignedRepeatingFraction) {
             dest_pixel_format = uint64_t(MTLPixelFormatRGBA8Snorm);
@@ -895,7 +643,7 @@ void MetalCommandProcessor::IssueCopyColor(
           }
           break;
         case xenos::ColorFormat::k_8:
-          if (s_scaled_ext_fmt && scaled_snapshot_mode &&
+          if (scaled_snapshot_mode &&
               !resolve_info.copy_dest_info.copy_dest_swap &&
               resolve_info.copy_dest_info.copy_dest_number ==
                   xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction) {
@@ -903,7 +651,7 @@ void MetalCommandProcessor::IssueCopyColor(
           }
           break;
         case xenos::ColorFormat::k_16_16:
-          if (s_scaled_16bit_color && scaled_snapshot_mode) {
+          if (scaled_snapshot_mode) {
             if (resolve_info.copy_dest_info.copy_dest_number ==
                 xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction) {
               dest_pixel_format = uint64_t(MTLPixelFormatRG16Unorm);
@@ -918,7 +666,7 @@ void MetalCommandProcessor::IssueCopyColor(
         case xenos::ColorFormat::k_10_11_11_AS_16_16_16_16:
         case xenos::ColorFormat::k_11_11_10:
         case xenos::ColorFormat::k_11_11_10_AS_16_16_16_16:
-          if (s_scaled_16bit_color && scaled_snapshot_mode) {
+          if (scaled_snapshot_mode) {
             if (resolve_info.copy_dest_info.copy_dest_number ==
                 xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction) {
               dest_pixel_format = uint64_t(MTLPixelFormatRGBA16Unorm);
@@ -938,7 +686,7 @@ void MetalCommandProcessor::IssueCopyColor(
           dest_pixel_format = uint64_t(MTLPixelFormatR32Float);
           break;
         case xenos::ColorFormat::k_32_32_FLOAT:
-          if (s_scaled_ext_fmt && scaled_snapshot_mode) {
+          if (scaled_snapshot_mode) {
             dest_pixel_format = uint64_t(MTLPixelFormatRG32Float);
           }
           break;
@@ -952,46 +700,31 @@ void MetalCommandProcessor::IssueCopyColor(
       void* parent_snap = render_target_cache_->FindContainingSnapshot(
           resolve_info.copy_dest_base, dest_pixel_format, &strip_y_offset, rw,
           rh + strip_dest_offset_y);
-      // Half-pass placement audit (XE_METAL_RESOLVE_LOG=1): the guest splits
-      // 720p into EDRAM-capacity halves; each half's resolve must land at
-      // its own dest rows. Log the raw placement inputs for big resolves.
-      const auto& env_rlog = metal::GetMetalEnvFlags();
-      if ((env_rlog.resolve_log && rw * rh * 4 >= 1024 * 1024) ||
-          env_rlog.resolve_log_all) {
-        XELOGW(
-            "MetalResolve @draw {}: dest base={:08X} extent=[{:08X},+{}] "
-            "rect={}x{} edram_base={} pitch={} msaa={} sample={} dest_pitch={} "
-            "off_x={} off_y={} dest_fmt={} dest_num={} swap={} endian={} "
-            "exp_bias={} parent={} strip_y={}",
-            trace_draw_index_, resolve_info.copy_dest_base,
-            resolve_info.copy_dest_extent_start,
-            resolve_info.copy_dest_extent_length, rw, rh,
-            resolve_info.color_edram_info.base_tiles,
-            resolve_info.color_edram_info.pitch_tiles,
-            uint32_t(resolve_info.color_edram_info.msaa_samples),
-            uint32_t(resolve_info.copy_dest_coordinate_info
-                         .copy_sample_select),
-            uint32_t(resolve_info.copy_dest_coordinate_info.pitch_aligned_div_32)
-                * 32,
-            uint32_t(resolve_info.copy_dest_coordinate_info.offset_x_div_8)
-                * 8,
-            uint32_t(resolve_info.copy_dest_coordinate_info.offset_y_div_8)
-                * 8,
-            uint32_t(resolve_info.copy_dest_info.copy_dest_format),
-            uint32_t(resolve_info.copy_dest_info.copy_dest_number),
-            uint32_t(resolve_info.copy_dest_info.copy_dest_swap),
-            uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
-            int32_t(resolve_info.copy_dest_info.copy_dest_exp_bias),
-            parent_snap != nullptr, strip_y_offset);
-      }
-      // The strip's rows start at its destination offset below the
-      // adjusted base: draw_util aligns copy_dest_base down to a 32-row
-      // tile row and leaves the rest in offset_y (Tiger Woods PGA Tour 06
-      // tiles 720p 4x as 240-row strips; the middle one lands at base row
-      // 224 with offset 16 and joined at 224, so rows 464-479 stayed
-      // stale). An x offset is not a vertical strip: no join.
+      // Half-pass placement audit: the guest splits 720p into EDRAM-capacity
+      // halves; each half's resolve must land at its own dest rows. Log the raw
+      // placement inputs for big resolves. The strip's rows start at its
+      // destination offset below the adjusted base: draw_util aligns
+      // copy_dest_base down to a 32-row tile row and leaves the rest in
+      // offset_y (Tiger Woods PGA Tour 06 tiles 720p 4x as 240-row strips; the
+      // middle one lands at base row 224 with offset 16 and joined at 224, so
+      // rows 464-479 stayed stale). An x offset is not a vertical strip: no
+      // join.
       if (parent_snap &&
           !ApplyStripJoinDestOffset(resolve_info, strip_y_offset)) {
+        parent_snap = nullptr;
+        strip_y_offset = 0;
+      }
+      // Above 1x the parent must hold content right up to the strip. Snapshots
+      // 1280 wide are padded to 720 rows, and F1 2011's 1280x720 scene starts
+      // 384 rows after an unrelated 1280x360 copy: its first strip went into
+      // that copy's padding, and the scene's own snapshot, which the fetches
+      // read, kept 256 stale rows.
+      if (parent_snap &&
+          (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) &&
+          strip_y_offset >
+              texture_cache_->GetResolvedRowsWritten(
+                  render_target_cache_->GetActiveSnapshotConsumerView(
+                      parent_snap))) {
         parent_snap = nullptr;
         strip_y_offset = 0;
       }
@@ -1029,43 +762,14 @@ void MetalCommandProcessor::IssueCopyColor(
         }
       }
       void* snap = parent_snap;
-      bool is_new_snapshot = false;
       // Colour snapshots are only read by presentation (the frontbuffer),
       // exact-cover fetches (guest RAM holds the same bytes) and bridges of
-      // resolves that wrote no guest copy. With the canonical write-back on
-      // at 1x, a resolve that does not overlap a recent frontbuffer and has
-      // no snapshot yet skips creating one: its write-back is the only copy
+      // resolves that wrote no guest copy. With the canonical write-back on at
+      // 1x, a resolve that does not overlap a recent frontbuffer and has no
+      // snapshot yet skips creating one: its write-back is the only copy
       // anything needs, and fetches load it from guest memory. USF4 does 38
       // colour resolves a frame, 1 into the frontbuffer
-      // (reduce-edram-pass-traffic Lever 3). XE_METAL_SNAPSHOT_ALL=1 is the
-      // exact rollback.
-      const bool s_snapshot_writeback =
-          metal::GetMetalEnvFlags().stage3 &&
-          !metal::GetMetalEnvFlags().no_writeback;
-      // XE_METAL_SEED_FRONTBUFFER=<hexbase>,<hexlen> (trace replay): a
-      // single-frame replay has no previous swap, so every resolve keeps a
-      // snapshot and the write-back-only path live runs takes is never
-      // exercised. Seeding the frontbuffer range the live run used puts the
-      // replay on the same policy.
-      if (!last_frontbuffer_bytes_) {
-        static const std::pair<uint32_t, uint32_t> s_seed_frontbuffer = [] {
-          std::pair<uint32_t, uint32_t> seed = {0, 0};
-          const char* value = std::getenv("XE_METAL_SEED_FRONTBUFFER");
-          if (value) {
-            char* end = nullptr;
-            seed.first = uint32_t(std::strtoul(value, &end, 16));
-            if (end && *end == ',') {
-              seed.second = uint32_t(std::strtoul(end + 1, nullptr, 16));
-            }
-          }
-          return seed;
-        }();
-        if (s_seed_frontbuffer.second) {
-          last_frontbuffer_base_ = s_seed_frontbuffer.first;
-          last_frontbuffer_bytes_ = s_seed_frontbuffer.second;
-          recent_frontbuffers_[0] = s_seed_frontbuffer;
-        }
-      }
+      // (reduce-edram-pass-traffic Lever 3).
       const bool convert_to_1111 =
           resolve_info.rb_copy_control.copy_command ==
           xenos::CopyCommand::kConvertTo1111;
@@ -1076,9 +780,8 @@ void MetalCommandProcessor::IssueCopyColor(
       }
       const bool skip_snapshot =
           convert_to_1111 ||
-          (!snap && last_frontbuffer_bytes_ && !ResolveSnapshotsForAllEnabled() &&
-           canonical_resolve &&
-           s_snapshot_writeback && draw_resolution_scale_x_ == 1 &&
+          (!snap && last_frontbuffer_bytes_ && canonical_resolve &&
+           draw_resolution_scale_x_ == 1 &&
            draw_resolution_scale_y_ == 1 &&
            !ResolveOverlapsRecentFrontbuffer(
                resolve_info.copy_dest_extent_start,
@@ -1118,7 +821,6 @@ void MetalCommandProcessor::IssueCopyColor(
             resolve_info.copy_dest_base, rw, rh, dest_pixel_format,
             /*full_overwrite=*/true, /*observed_max_fetch_height=*/0,
             /*strip_base_was_fetched=*/nullptr, resolve_dest_bpp);
-        is_new_snapshot = snap != nullptr;
         strip_y_offset = 0;
       }
       // A coalesced parent strip may predate the format decision — always
@@ -1169,24 +871,13 @@ void MetalCommandProcessor::IssueCopyColor(
       const bool array_dest =
           resolve_info.copy_dest_info.copy_dest_array ||
           resolve_info.copy_dest_info.copy_dest_slice;
-      // The shared copy shaders run here in their unscaled variants only,
-      // against the 1x guest destination. At a draw resolution scale the
-      // shared selector still sizes the dispatch for scaled pixels, so the
-      // unscaled shader resolves the wrong EDRAM samples and writes past
-      // the destination (Dead Space 3 builds its 32x32x32 colour-grading
-      // LUT from slice resolves; at 2x and 3x every 3D scene was false
-      // colour). Scaled sessions take the CPU writeback, which picks the
-      // representative sample. XE_METAL_SHARED_RESOLVE_SCALED=1 restores
-      // the shared route at scale.
-      static const bool s_shared_resolve_scaled = ParseMetalEnvironmentFlag(
-          std::getenv("XE_METAL_SHARED_RESOLVE_SCALED"), false);
       const bool resolve_scaled =
           draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1;
       const bool shared_resolve_route =
           convert_to_1111 ||
-          ((!resolve_scaled || s_shared_resolve_scaled) &&
+          (!resolve_scaled &&
            (SharedResolveShadersEnabled() ||
-            (array_dest && SharedResolveArraysEnabled())));
+            array_dest));
       const auto& dc_lazy = resolve_info.copy_dest_coordinate_info;
       const uint32_t lazy_extent_bytes =
           resolve_info.copy_dest_extent_start -
@@ -1226,25 +917,17 @@ void MetalCommandProcessor::IssueCopyColor(
                 resolve_info.color_edram_info.format,
                 resolve_info.color_edram_info.format_is_64bpp != 0,
                 span_base, span_row_length, span_rows, span_pitch,
-                uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8)
-                    << 3,
-                uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8)
-                    << 3,
+                ResolveSourceX(resolve_info), ResolveSourceY(resolve_info),
                 rw, rh,
-                uint32_t(resolve_info.copy_dest_coordinate_info
-                             .copy_sample_select),
+                ResolveSampleSelect(resolve_info),
                 snap);
         canonical_prepared =
             direct_color ||
             render_target_cache_->PrepareCanonicalEdramForResolve(
                 span_base, span_row_length, span_rows, span_pitch);
-        const auto& env_pre = metal::GetMetalEnvFlags();
-        const bool s_resolve_fused_c = env_pre.resolve_fused;
-        const bool s_no_writeback_pre = env_pre.no_writeback;
-        const bool s_stage3_pre = env_pre.stage3;
         if (LazyWritebackEnabled() && snap && canonical_prepared &&
             !shared_resolve_route && GpuResolveScatterEnabled() &&
-            !s_no_writeback_pre && s_stage3_pre && dest_int_bits == 0 &&
+            dest_int_bits == 0 &&
             shared_memory_ &&
             !trace_writer_.is_open() && !trace_playback_context() &&
             lazy_read_callback_handle_ != nullptr && !array_dest &&
@@ -1289,32 +972,22 @@ void MetalCommandProcessor::IssueCopyColor(
           }
         }
         color_snap_deferred_outer =
-            !lazy_wb_color && s_resolve_fused_c && snap &&
+            !lazy_wb_color && snap &&
             (((__bridge id<MTLTexture>)snap).usage &
              MTLTextureUsageShaderWrite) &&
             canonical_prepared && !shared_resolve_route &&
-            GpuResolveScatterEnabled() && !s_no_writeback_pre &&
-            s_stage3_pre && dest_int_bits == 0 &&
+            GpuResolveScatterEnabled() && dest_int_bits == 0 &&
             shared_memory_ && !resolve_info.copy_dest_info.copy_dest_array &&
             !resolve_info.copy_dest_info.copy_dest_slice;
         if (color_snap_deferred_outer) {
           resolved = true;
         } else if (snap && canonical_prepared) {
-          const uint32_t src_x =
-              uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8)
-              << 3;
-          const uint32_t src_y =
-              uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8)
-              << 3;
-          const uint32_t sample_sel =
-              uint32_t(resolve_info.copy_dest_coordinate_info
-                           .copy_sample_select);
           if (direct_color && resolve_info.IsClearingColor() &&
               !parent_snap && strip_y_offset == 0u && !array_dest &&
               render_target_cache_->TrySwapDirectColorResolveSnapshot(
                   frame_command_buffer_, resolve_info.copy_dest_base,
-                  resolve_info.color_edram_info.format, src_x, src_y,
-                  sample_sel,
+                  resolve_info.color_edram_info.format, ResolveSourceX(resolve_info),
+                  ResolveSourceY(resolve_info), ResolveSampleSelect(resolve_info),
                   resolve_info.copy_dest_info.copy_dest_swap != 0,
                   canonical_raw_copy, dest_pixel_format, rw, rh,
                   exp_bias_scale, dest_int_bits,
@@ -1322,20 +995,10 @@ void MetalCommandProcessor::IssueCopyColor(
                   &snap)) {
             resolved = true;
           } else {
-            resolved = render_target_cache_->ResolveCanonicalToSnapshot(
-                         frame_command_buffer_, /*is_depth=*/false,
-                         resolve_info.color_edram_info.base_tiles,
-                         resolve_info.color_edram_info.pitch_tiles,
-                         uint32_t(resolve_info.color_edram_info.msaa_samples),
-                         resolve_info.color_edram_info.format,
-                         resolve_info.color_edram_info.format_is_64bpp != 0,
-                         src_x, src_y, sample_sel,
-                         resolve_info.copy_dest_info.copy_dest_swap != 0,
-                         canonical_raw_copy, snap, dest_pixel_format, rw, rh,
-                         strip_y_offset, exp_bias_scale, /*dest_x_offset=*/0,
-                         dest_int_bits, /*depth_pass_direction=*/0,
-                         resolve_info.color_edram_info
-                                 .fill_half_pixel_offset != 0);
+            resolved = ResolveColorSnapshot(*render_target_cache_,
+                frame_command_buffer_, resolve_info, canonical_raw_copy, snap,
+                dest_pixel_format, rw, rh, 0, strip_y_offset, exp_bias_scale,
+                dest_int_bits);
             if (resolved) {
               snap = render_target_cache_->GetActiveSnapshotConsumerView(snap);
             }
@@ -1372,22 +1035,20 @@ void MetalCommandProcessor::IssueCopyColor(
                 xenos::ColorFormat::k_11_11_10_AS_16_16_16_16;
         uint32_t bpp_log2 =
             (dest_pixel_format == uint64_t(MTLPixelFormatRGBA16Float) ||
-             (s_scaled_16bit_color && !is_packed_11_11_10 &&
+             (!is_packed_11_11_10 &&
               (dest_pixel_format == uint64_t(MTLPixelFormatRGBA16Unorm) ||
                dest_pixel_format == uint64_t(MTLPixelFormatRGBA16Snorm))))
                 ? 3u
             : (dest_pixel_format == uint64_t(MTLPixelFormatRGBA8Unorm) ||
                dest_pixel_format == uint64_t(MTLPixelFormatR32Float) ||
                dest_pixel_format == uint64_t(MTLPixelFormatRG16Float) ||
-               (s_scaled_packed_color &&
-                dest_pixel_format == uint64_t(MTLPixelFormatRGB10A2Unorm)) ||
-               (s_scaled_16bit_color &&
-                (dest_pixel_format == uint64_t(MTLPixelFormatRG16Unorm) ||
+               dest_pixel_format == uint64_t(MTLPixelFormatRGB10A2Unorm) ||
+               (dest_pixel_format == uint64_t(MTLPixelFormatRG16Unorm) ||
                  dest_pixel_format == uint64_t(MTLPixelFormatRG16Snorm) ||
                  (is_packed_11_11_10 &&
                   (dest_pixel_format == uint64_t(MTLPixelFormatRGBA16Unorm) ||
                    dest_pixel_format ==
-                       uint64_t(MTLPixelFormatRGBA16Snorm))))))
+                       uint64_t(MTLPixelFormatRGBA16Snorm)))))
                 ? 2u
                 : 0u;
         if (bpp_log2 && dest_pitch > rw && !dca.offset_x_div_8 &&
@@ -1418,27 +1079,10 @@ void MetalCommandProcessor::IssueCopyColor(
           if (assembly_snap) {
             scaled_assembly_pitches_[assembly_base] = dest_pitch;
             assembly_pitch = dest_pitch;
-            if (!render_target_cache_->ResolveCanonicalToSnapshot(
-                    frame_command_buffer_, /*is_depth=*/false,
-                    resolve_info.color_edram_info.base_tiles,
-                    resolve_info.color_edram_info.pitch_tiles,
-                    uint32_t(resolve_info.color_edram_info.msaa_samples),
-                    resolve_info.color_edram_info.format,
-                    resolve_info.color_edram_info.format_is_64bpp != 0,
-                    uint32_t(resolve_info.coordinate_info
-                                 .edram_offset_x_div_8)
-                        << 3,
-                    uint32_t(resolve_info.coordinate_info
-                                 .edram_offset_y_div_8)
-                        << 3,
-                    uint32_t(resolve_info.copy_dest_coordinate_info
-                                 .copy_sample_select),
-                    resolve_info.copy_dest_info.copy_dest_swap != 0,
-                    canonical_raw_copy, assembly_snap, dest_pixel_format, rw,
-                    rh, /*dest_y_offset=*/0, exp_bias_scale, assembly_x,
-                    dest_int_bits, /*depth_pass_direction=*/0,
-                    resolve_info.color_edram_info.fill_half_pixel_offset !=
-                        0)) {
+            if (!ResolveColorSnapshot(*render_target_cache_,
+                frame_command_buffer_, resolve_info, canonical_raw_copy,
+                assembly_snap, dest_pixel_format, rw, rh, assembly_x, 0,
+                exp_bias_scale, dest_int_bits)) {
               assembly_snap = nullptr;
             } else {
               assembly_snap =
@@ -1503,26 +1147,16 @@ void MetalCommandProcessor::IssueCopyColor(
                 resolve_info.copy_dest_base, tip);
           }
         }
-        if (xe_lineage_base() &&
-            resolve_info.copy_dest_base == xe_lineage_base()) {
-          XELOGW(
-              "MetalLineage RESOLVE-REG draw={} base={:08X} {}x{} fmt={} "
-              "(re-registers dims; coverage for the composite fetch)",
-              trace_draw_index_, resolve_info.copy_dest_base, rw, rh,
-              dest_pixel_format == MetalRenderTargetCache::kColorFormat
-                  ? 0u
-                  : uint32_t(dest_pixel_format));
-        }
-      }
-      if (metal::GetMetalEnvFlags().resolve_log &&
-          (!resolved || (!is_new_snapshot && !parent_snap))) {
-        XELOGW(
-            "MetalResolve @draw {} COLOR {:08X} {}x{}: resolved={} snap={} "
-            "new={} parent={} (bridge {})",
-            trace_draw_index_, resolve_info.copy_dest_base, rw, rh,
-            resolved, snap != nullptr, is_new_snapshot,
-            parent_snap != nullptr,
-            resolved && is_new_snapshot ? "registered" : "NOT registered");
+      } else if (resolved && snap) {
+        // Joined a parent snapshot: the strip's pixels are in the parent and
+        // in guest RAM. A standalone snapshot an earlier resolve registered at
+        // the strip's own base is now stale, but the write-back below would
+        // mark it as holding this resolve. Madden NFL 13 clears a 1024x1024
+        // surface, reuses the memory for a 1024x2048 one and resolves a
+        // 1024x512 layer of a uniform into its second half: above 1x the next
+        // pass read the cleared surface, and the uniform came out black.
+        texture_cache_->RetireResolvedTargetAtBase(resolve_info.copy_dest_base,
+                                                   snap);
       }
       ColorResolveWritebackContext wb_ctx;
       wb_ctx.rw = rw;
@@ -1556,6 +1190,8 @@ void MetalCommandProcessor::IssueCopyColor(
       if (resolved && !parent_snap && texture_cache_) {
         texture_cache_->RefreshExistingFittedSnapshot(
             resolve_info.copy_dest_base);
+      } else if (resolved && snap && texture_cache_) {
+        texture_cache_->NoteResolvedTargetPieceWritten(snap);
       }
     } else {
       static uint32_t s_missing_color_rt_logs = 0;
@@ -1583,7 +1219,6 @@ void MetalCommandProcessor::IssueCopyDepthWriteback(
   const bool is_float24 = ctx.is_float24;
   const bool resolved = ctx.resolved;
   const bool lazy_wb_depth = ctx.lazy_wb_depth;
-  const bool s_no_writeback_d = ctx.s_no_writeback_d;
   bool depth_snap_deferred = ctx.depth_snap_deferred;
   const uint32_t lazy_d_extent_bytes = ctx.lazy_d_extent_bytes;
   const uint32_t lazy_d_pitch_aligned = ctx.lazy_d_pitch_aligned;
@@ -1627,301 +1262,193 @@ void MetalCommandProcessor::IssueCopyDepthWriteback(
     rec.authority_sequence = ++memory_authority_sequence_;
     rec.full_rect_geometry = false;
     RegisterDeferredSnapshotWriteback(rec);
-  } else if (resolved && !s_no_writeback_d) {
+  } else if (resolved) {
     id<MTLDevice> wb_device = ((__bridge id<MTLTexture>)snap).device;
-    // The staging buffer is allocated only when the GPU-resident scatter
-    // below cannot take the resolve: a 720p depth resolve is a 3.6 MB
-    // shared buffer, ~15 per Red Dead frame, that used to be created and
-    // freed unused (~0.6% of the command-processor thread).
-    // XE_METAL_DEPTH_STAGING_EAGER=1 restores the up-front allocation.
-    static const bool s_depth_staging_eager =
-        std::getenv("XE_METAL_DEPTH_STAGING_EAGER") != nullptr;
     id<MTLBuffer> staging =
-        s_depth_staging_eager
-            ? [wb_device newBufferWithLength:size_t(rw) * rh * 4u
-                                     options:MTLResourceStorageModeShared]
-            : nil;
-    if (staging || !s_depth_staging_eager) {
-      const bool canonical_depth_writeback =
-          render_target_cache_->sample_edram_raster_enabled();
-      bool writeback_encoded = false;
-      // Stage B for depth (optimize-metal-gpu-resident-resolve-coherence):
-      // scatter the raw guest words straight into the shared buffer under
-      // the same eligibility as color; the record is then GPU-resident and
-      // never needs a staging copy or a CPU drain wait.
-      bool depth_scatter = false;
-      // Resolve forwarding of the scatter (see the colour path).
-      MetalSharedTextureCache::ResolveForwardTarget depth_forward_target;
-      MetalRenderTargetCache::ResolveForward depth_forward;
-      {
-        const auto& dc_d = resolve_info.copy_dest_coordinate_info;
-        uint32_t depth_extent_bytes = resolve_info.copy_dest_extent_start -
-                                      resolve_info.copy_dest_base +
-                                      resolve_info.copy_dest_extent_length;
-        const bool allow_3d_depth_scatter =
-            metal::GetMetalEnvFlags().gpu_resolve_3d ||
-            (!resolve_info.copy_dest_info.copy_dest_array &&
-             !resolve_info.copy_dest_info.copy_dest_slice);
-        if (canonical_depth_writeback && GpuResolveScatterEnabled() &&
-            shared_memory_ && depth_extent_bytes &&
-            allow_3d_depth_scatter) {
-          id<MTLBuffer> depth_scatter_buffer =
-              (__bridge id<MTLBuffer>)shared_memory_->GetBuffer();
-          auto dest_range = metal::GuestRange::FromBaseLength(
-              resolve_info.copy_dest_base, depth_extent_bytes);
-          if (depth_scatter_buffer && dest_range &&
-              uint64_t(resolve_info.copy_dest_base) + depth_extent_bytes <=
-                  depth_scatter_buffer.length) {
-            bool overlapping_pending = false;
-            for (const metal::PendingProducer& p :
-                 SnapshotPendingProducers()) {
-              if (p.range.Overlaps(*dest_range) &&
-                  p.state != metal::TransitState::kGpuCurrentShared) {
-                overlapping_pending = true;
-                break;
-              }
+        nil;
+    const bool canonical_depth_writeback =
+        render_target_cache_->sample_edram_raster_enabled();
+    bool writeback_encoded = false;
+    // Stage B for depth (optimize-metal-gpu-resident-resolve-coherence):
+    // scatter the raw guest words straight into the shared buffer under
+    // the same eligibility as color; the record is then GPU-resident and
+    // never needs a staging copy or a CPU drain wait.
+    bool depth_scatter = false;
+    // Resolve forwarding of the scatter (see the colour path).
+    MetalSharedTextureCache::ResolveForwardTarget depth_forward_target;
+    MetalRenderTargetCache::ResolveForward depth_forward;
+    {
+      uint32_t depth_extent_bytes = resolve_info.copy_dest_extent_start -
+                                    resolve_info.copy_dest_base +
+                                    resolve_info.copy_dest_extent_length;
+      if (canonical_depth_writeback && GpuResolveScatterEnabled() &&
+          shared_memory_ && depth_extent_bytes) {
+        id<MTLBuffer> depth_scatter_buffer =
+            (__bridge id<MTLBuffer>)shared_memory_->GetBuffer();
+        auto dest_range = metal::GuestRange::FromBaseLength(
+            resolve_info.copy_dest_base, depth_extent_bytes);
+        if (depth_scatter_buffer && dest_range &&
+            uint64_t(resolve_info.copy_dest_base) + depth_extent_bytes <=
+                depth_scatter_buffer.length) {
+          bool overlapping_pending = false;
+          for (const metal::PendingProducer& p :
+               SnapshotPendingProducers()) {
+            if (p.range.Overlaps(*dest_range) &&
+                p.state != metal::TransitState::kGpuCurrentShared) {
+              overlapping_pending = true;
+              break;
             }
-            depth_scatter =
-                !overlapping_pending &&
-                shared_memory_->RequestRange(
-                    resolve_info.copy_dest_extent_start,
-                    resolve_info.copy_dest_extent_length);
           }
+          depth_scatter =
+              !overlapping_pending &&
+              shared_memory_->RequestRange(
+                  resolve_info.copy_dest_extent_start,
+                  resolve_info.copy_dest_extent_length);
         }
-        // Same null-buffer hazard as the color writeback (see there).
-        PrepareTransferCommandBuffer(uint32_t(metal::MetalTransferSite::kResolve));
-        if (depth_scatter) {
-          MetalRenderTargetCache::CanonicalScatterDest depth_dest{
-              resolve_info.copy_dest_base,
-              (uint32_t(dc_d.pitch_aligned_div_32) << 5)
-                  ? (uint32_t(dc_d.pitch_aligned_div_32) << 5)
-                  : ((rw + 31u) & ~31u),
-              uint32_t(dc_d.offset_x_div_8) << 3,
-              uint32_t(dc_d.offset_y_div_8) << 3, depth_extent_bytes,
-              resolve_info.copy_dest_info.copy_dest_array != 0,
-              (uint32_t(dc_d.height_aligned_div_32) << 5)
-                  ? (uint32_t(dc_d.height_aligned_div_32) << 5)
-                  : ((rh + 31u) & ~31u),
-              uint32_t(resolve_info.copy_dest_info.copy_dest_slice)};
-          if (!depth_dest.is_3d && shared_texture_cache_ &&
-              !trace_writer_.is_open() &&
-              shared_texture_cache_->FindResolveForward(
-                  depth_dest.dest_base, depth_dest.dest_pitch_aligned, 2u,
-                  depth_dest.dest_offset_x, depth_dest.dest_offset_y, rw,
-                  rh, depth_dest.dest_extent_bytes,
-                  &depth_forward_target)) {
-            depth_forward.texture = depth_forward_target.mtl_texture;
-            depth_forward.kind = depth_forward_target.kind;
-            depth_forward.endian = depth_forward_target.endian;
-            depth_forward.width = depth_forward_target.width;
-            depth_forward.height = depth_forward_target.height;
-            depth_forward.origin_y = depth_forward_target.origin_y;
-          }
-          if (depth_snap_deferred) {
-            writeback_encoded =
-                render_target_cache_->ResolveCanonicalDepthFused(
-                    frame_command_buffer_,
-                    resolve_info.depth_edram_info.base_tiles,
-                    resolve_info.depth_edram_info.pitch_tiles,
-                    uint32_t(resolve_info.depth_edram_info.msaa_samples),
-                    resolve_info.depth_edram_info.format,
-                    uint32_t(resolve_info.coordinate_info
-                                 .edram_offset_x_div_8)
-                        << 3,
-                    uint32_t(resolve_info.coordinate_info
-                                 .edram_offset_y_div_8)
-                        << 3,
-                    uint32_t(resolve_info.copy_dest_coordinate_info
-                                 .copy_sample_select),
-                    snap, strip_y_offset, last_depth_pass_direction_,
-                    shared_memory_->GetBuffer(), rw, rh,
-                    uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
-                    depth_dest,
-                    depth_forward.texture ? &depth_forward : nullptr,
-                    resolve_info.depth_edram_info.fill_half_pixel_offset !=
-                        0);
-            if (writeback_encoded) {
-              depth_snap_deferred = false;
-            }
-          }
-          if (depth_snap_deferred) {
-            render_target_cache_->ResolveCanonicalToSnapshot(
-                frame_command_buffer_, /*is_depth=*/true,
-                resolve_info.depth_edram_info.base_tiles,
-                resolve_info.depth_edram_info.pitch_tiles,
-                uint32_t(resolve_info.depth_edram_info.msaa_samples),
-                resolve_info.depth_edram_info.format,
-                /*is_64bpp=*/false,
-                uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8)
-                    << 3,
-                uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8)
-                    << 3,
-                uint32_t(resolve_info.copy_dest_coordinate_info
-                             .copy_sample_select),
-                /*dest_swap=*/false,
-                /*raw_copy=*/false, snap, MTLPixelFormatR32Float, rw, rh,
-                strip_y_offset, 1.0f, strip_x_offset, /*dest_int_bits=*/0,
-                last_depth_pass_direction_,
-                resolve_info.depth_edram_info.fill_half_pixel_offset != 0);
+      }
+      // Same null-buffer hazard as the color writeback (see there).
+      PrepareTransferCommandBuffer(uint32_t(metal::MetalTransferSite::kResolve));
+      if (depth_scatter) {
+        const MetalRenderTargetCache::CanonicalScatterDest depth_dest =
+            ScatterDestination(resolve_info, rw, rh, depth_extent_bytes);
+        if (!depth_dest.is_3d && shared_texture_cache_ &&
+            !trace_writer_.is_open() &&
+            shared_texture_cache_->FindResolveForward(
+                depth_dest.dest_base, depth_dest.dest_pitch_aligned, 2u,
+                depth_dest.dest_offset_x, depth_dest.dest_offset_y, rw,
+                rh, depth_dest.dest_extent_bytes,
+                &depth_forward_target)) {
+          depth_forward = {depth_forward_target.mtl_texture, depth_forward_target.kind,
+                           depth_forward_target.endian, depth_forward_target.width,
+                           depth_forward_target.height, depth_forward_target.origin_y};
+        }
+        if (depth_snap_deferred) {
+          writeback_encoded =
+              render_target_cache_->ResolveCanonicalDepthFused(
+                  frame_command_buffer_,
+                  resolve_info.depth_edram_info.base_tiles,
+                  resolve_info.depth_edram_info.pitch_tiles,
+                  uint32_t(resolve_info.depth_edram_info.msaa_samples),
+                  resolve_info.depth_edram_info.format,
+                  ResolveSourceX(resolve_info), ResolveSourceY(resolve_info),
+                  ResolveSampleSelect(resolve_info),
+                  snap, strip_y_offset, last_depth_pass_direction_,
+                  shared_memory_->GetBuffer(), rw, rh,
+                  uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
+                  depth_dest,
+                  depth_forward.texture ? &depth_forward : nullptr,
+                  resolve_info.depth_edram_info.fill_half_pixel_offset !=
+                      0);
+          if (writeback_encoded) {
             depth_snap_deferred = false;
           }
-          if (!writeback_encoded) {
-            writeback_encoded =
-                render_target_cache_->ResolveCanonicalDepthToBuffer(
-                    frame_command_buffer_,
-                    resolve_info.depth_edram_info.base_tiles,
-                    resolve_info.depth_edram_info.pitch_tiles,
-                    uint32_t(resolve_info.depth_edram_info.msaa_samples),
-                    resolve_info.depth_edram_info.format,
-                    uint32_t(resolve_info.coordinate_info
-                                 .edram_offset_x_div_8)
-                        << 3,
-                    uint32_t(resolve_info.coordinate_info
-                                 .edram_offset_y_div_8)
-                        << 3,
-                    uint32_t(resolve_info.copy_dest_coordinate_info
-                                 .copy_sample_select),
-                    shared_memory_->GetBuffer(), rw, rh,
-                    uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
-                    &depth_dest,
-                    depth_forward.texture ? &depth_forward : nullptr);
-          }
-          if (!writeback_encoded) {
-            depth_scatter = false;
-          }
-        } else if (depth_snap_deferred) {
-          render_target_cache_->ResolveCanonicalToSnapshot(
-              frame_command_buffer_, /*is_depth=*/true,
+        }
+        if (depth_snap_deferred) {
+          ResolveDepthSnapshot(*render_target_cache_, frame_command_buffer_,
+              resolve_info, snap, rw, rh, strip_x_offset, strip_y_offset,
+              last_depth_pass_direction_);
+          depth_snap_deferred = false;
+        }
+        if (!writeback_encoded) {
+          writeback_encoded =
+              render_target_cache_->ResolveCanonicalDepthToBuffer(
+                  frame_command_buffer_,
+                  resolve_info.depth_edram_info.base_tiles,
+                  resolve_info.depth_edram_info.pitch_tiles,
+                  uint32_t(resolve_info.depth_edram_info.msaa_samples),
+                  resolve_info.depth_edram_info.format,
+                  ResolveSourceX(resolve_info), ResolveSourceY(resolve_info),
+                  ResolveSampleSelect(resolve_info),
+                  shared_memory_->GetBuffer(), rw, rh,
+                  uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
+                  &depth_dest,
+                  depth_forward.texture ? &depth_forward : nullptr);
+        }
+        if (!writeback_encoded) {
+          depth_scatter = false;
+        }
+      } else if (depth_snap_deferred) {
+        ResolveDepthSnapshot(*render_target_cache_, frame_command_buffer_,
+            resolve_info, snap, rw, rh, strip_x_offset, strip_y_offset,
+            last_depth_pass_direction_);
+        depth_snap_deferred = false;
+      }
+    }
+    if (!depth_scatter && !staging) {
+      staging = [wb_device newBufferWithLength:size_t(rw) * rh * 4u
+                                       options:MTLResourceStorageModeShared];
+    }
+    if (depth_scatter) {
+      // Encoded above, straight into the shared buffer.
+    } else if (!staging) {
+      // Allocation failed: nothing to write back into.
+    } else if (canonical_depth_writeback) {
+      writeback_encoded =
+          render_target_cache_->ResolveCanonicalDepthToBuffer(
+              frame_command_buffer_,
               resolve_info.depth_edram_info.base_tiles,
               resolve_info.depth_edram_info.pitch_tiles,
               uint32_t(resolve_info.depth_edram_info.msaa_samples),
               resolve_info.depth_edram_info.format,
-              /*is_64bpp=*/false,
-              uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8)
-                  << 3,
-              uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8)
-                  << 3,
-              uint32_t(resolve_info.copy_dest_coordinate_info
-                           .copy_sample_select),
-              /*dest_swap=*/false,
-              /*raw_copy=*/false, snap, MTLPixelFormatR32Float, rw, rh,
-              strip_y_offset, 1.0f, strip_x_offset, /*dest_int_bits=*/0,
-              last_depth_pass_direction_,
-              resolve_info.depth_edram_info.fill_half_pixel_offset != 0);
-          depth_snap_deferred = false;
-        }
-        if (IssueCopyGpuResolveLog()) {
-          // Same census as MetalGpuScatter for the depth path: which depth
-          // resolves stay on the CPU writeback (their consumers then
-          // commit and wait on the record instead of ordering after it).
-          XELOGW(
-              "MetalDepthScatter draw={} base={:08X} {}x{} fmt={} msaa={} "
-              "pitch_aligned={} off=({},{}) extent={} canonical={} "
-              "encoded={} scatter={}",
-              trace_draw_index_, resolve_info.copy_dest_base, rw, rh,
-              uint32_t(resolve_info.depth_edram_info.format),
-              uint32_t(resolve_info.depth_edram_info.msaa_samples),
-              uint32_t(dc_d.pitch_aligned_div_32) << 5,
-              uint32_t(dc_d.offset_x_div_8) << 3,
-              uint32_t(dc_d.offset_y_div_8) << 3, depth_extent_bytes,
-              canonical_depth_writeback ? 1 : 0, writeback_encoded ? 1 : 0,
-              depth_scatter ? 1 : 0);
-        }
+              ResolveSourceX(resolve_info), ResolveSourceY(resolve_info),
+              ResolveSampleSelect(resolve_info),
+              (__bridge void*)staging, rw, rh);
+    } else {
+      id<MTLCommandBuffer> wb_cb =
+          (__bridge id<MTLCommandBuffer>)frame_command_buffer_;
+      id<MTLBlitCommandEncoder> wb_blit = [wb_cb blitCommandEncoder];
+      wb_blit.label = @"cp:depth-writeback-blit";
+      [wb_blit copyFromTexture:(__bridge id<MTLTexture>)snap
+                    sourceSlice:0
+                    sourceLevel:0
+                   sourceOrigin:MTLOriginMake(strip_x_offset, strip_y_offset, 0)
+                     sourceSize:MTLSizeMake(rw, rh, 1)
+                       toBuffer:staging
+              destinationOffset:0
+         destinationBytesPerRow:rw * 4
+       destinationBytesPerImage:rw * rh * 4];
+      [wb_blit endEncoding];
+      writeback_encoded = true;
+    }
+    const auto& dc = resolve_info.copy_dest_coordinate_info;
+    uint32_t extent_bytes = resolve_info.copy_dest_extent_start -
+                            resolve_info.copy_dest_base +
+                            resolve_info.copy_dest_extent_length;
+    if (writeback_encoded) {
+      void* staging_retained = nullptr;
+      if (!depth_scatter) {
+        staging_retained = (__bridge_retained void*)staging;
       }
-      if (!depth_scatter && !staging) {
-        staging = [wb_device newBufferWithLength:size_t(rw) * rh * 4u
-                                         options:MTLResourceStorageModeShared];
-      }
+      pending_writebacks_.push_back(PendingWriteback{
+          staging_retained,
+          resolve_info.copy_dest_base, rw, rh, 4u,
+          depth_scatter
+              ? 0u
+              : uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
+          uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
+          uint32_t(dc.pitch_aligned_div_32) << 5,
+          uint32_t(dc.offset_x_div_8) << 3,
+          uint32_t(dc.offset_y_div_8) << 3, extent_bytes,
+          uint32_t(dc.height_aligned_div_32) << 5,
+          uint32_t(resolve_info.copy_dest_info.copy_dest_slice),
+          uint32_t(resolve_info.copy_dest_info.copy_dest_array),
+          /*swap_rb=*/0u,
+          /*layout_swap_rb=*/0u,
+          /*packed_bytes=*/0u,
+          S7TagsOff() ? 0 : CurrentEncodingSubmission(),
+          uint32_t(resolve_info.copy_dest_info.copy_dest_format),
+          trace_draw_index_, swap_count_,
+          /*depth_encode=*/canonical_depth_writeback
+              ? 0u
+              : (is_float24 ? 2u : 1u),
+          ++memory_authority_sequence_});
       if (depth_scatter) {
-        // Encoded above, straight into the shared buffer.
-      } else if (!staging) {
-        // Allocation failed: nothing to write back into.
-      } else if (canonical_depth_writeback) {
-        writeback_encoded =
-            render_target_cache_->ResolveCanonicalDepthToBuffer(
-                frame_command_buffer_,
-                resolve_info.depth_edram_info.base_tiles,
-                resolve_info.depth_edram_info.pitch_tiles,
-                uint32_t(resolve_info.depth_edram_info.msaa_samples),
-                resolve_info.depth_edram_info.format,
-                uint32_t(resolve_info.coordinate_info
-                             .edram_offset_x_div_8)
-                    << 3,
-                uint32_t(resolve_info.coordinate_info
-                             .edram_offset_y_div_8)
-                    << 3,
-                uint32_t(resolve_info.copy_dest_coordinate_info
-                             .copy_sample_select),
-                (__bridge void*)staging, rw, rh);
-      } else {
-        id<MTLCommandBuffer> wb_cb =
-            (__bridge id<MTLCommandBuffer>)frame_command_buffer_;
-        id<MTLBlitCommandEncoder> wb_blit = [wb_cb blitCommandEncoder];
-        wb_blit.label = @"cp:depth-writeback-blit";
-        [wb_blit copyFromTexture:(__bridge id<MTLTexture>)snap
-                      sourceSlice:0
-                      sourceLevel:0
-                     sourceOrigin:MTLOriginMake(strip_x_offset, strip_y_offset, 0)
-                       sourceSize:MTLSizeMake(rw, rh, 1)
-                         toBuffer:staging
-                destinationOffset:0
-           destinationBytesPerRow:rw * 4
-         destinationBytesPerImage:rw * rh * 4];
-        [wb_blit endEncoding];
-        writeback_encoded = true;
-      }
-      const auto& dc = resolve_info.copy_dest_coordinate_info;
-      uint32_t extent_bytes = resolve_info.copy_dest_extent_start -
-                              resolve_info.copy_dest_base +
-                              resolve_info.copy_dest_extent_length;
-      if (writeback_encoded && !depth_scatter &&
-          IssueCopyGpuResolveLog()) {
-        // CPU-staged depth writeback (never GPU-current).
-        XELOGW(
-            "MetalCpuWriteback draw={} base={:08X} {}x{} depth fmt={} "
-            "slice={} array={} canonical={}",
-            trace_draw_index_, resolve_info.copy_dest_base, rw, rh,
-            uint32_t(resolve_info.copy_dest_info.copy_dest_format),
-            uint32_t(resolve_info.copy_dest_info.copy_dest_slice),
-            uint32_t(resolve_info.copy_dest_info.copy_dest_array),
-            canonical_depth_writeback ? 1 : 0);
-      }
-      if (writeback_encoded) {
-        void* staging_retained = nullptr;
-        if (!depth_scatter) {
-          staging_retained = (__bridge_retained void*)staging;
-        }
-        pending_writebacks_.push_back(PendingWriteback{
-            staging_retained,
-            resolve_info.copy_dest_base, rw, rh, 4u,
-            depth_scatter
-                ? 0u
-                : uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
-            uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
-            uint32_t(dc.pitch_aligned_div_32) << 5,
-            uint32_t(dc.offset_x_div_8) << 3,
-            uint32_t(dc.offset_y_div_8) << 3, extent_bytes,
-            uint32_t(dc.height_aligned_div_32) << 5,
-            uint32_t(resolve_info.copy_dest_info.copy_dest_slice),
-            uint32_t(resolve_info.copy_dest_info.copy_dest_array),
-            /*swap_rb=*/0u,
-            /*layout_swap_rb=*/0u,
-            /*packed_bytes=*/0u,
-            S7TagsOff() ? 0 : CurrentEncodingSubmission(),
-            uint32_t(resolve_info.copy_dest_info.copy_dest_format),
-            trace_draw_index_, swap_count_,
-            /*depth_encode=*/canonical_depth_writeback
-                ? 0u
-                : (is_float24 ? 2u : 1u),
-            ++memory_authority_sequence_});
-        if (depth_scatter) {
-          pending_writebacks_.back().gpu_current = 1u;
-          RegisterGpuResidentResolve(resolve_info.copy_dest_base,
-                                     extent_bytes);
-          if (depth_forward.encoded) {
-            shared_texture_cache_->CompleteResolveForward(
-                depth_forward_target);
-          }
+        pending_writebacks_.back().gpu_current = 1u;
+        RegisterGpuResidentResolve(resolve_info.copy_dest_base,
+                                   extent_bytes);
+        if (depth_forward.encoded) {
+          shared_texture_cache_->CompleteResolveForward(
+              depth_forward_target);
         }
       }
     }
@@ -1929,22 +1456,9 @@ void MetalCommandProcessor::IssueCopyDepthWriteback(
   if (depth_snap_deferred && snap) {
     PrepareTransferCommandBuffer(
         uint32_t(metal::MetalTransferSite::kResolve));
-    render_target_cache_->ResolveCanonicalToSnapshot(
-        frame_command_buffer_, /*is_depth=*/true,
-        resolve_info.depth_edram_info.base_tiles,
-        resolve_info.depth_edram_info.pitch_tiles,
-        uint32_t(resolve_info.depth_edram_info.msaa_samples),
-        resolve_info.depth_edram_info.format,
-        /*is_64bpp=*/false,
-        uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8) << 3,
-        uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8) << 3,
-        uint32_t(resolve_info.copy_dest_coordinate_info
-                     .copy_sample_select),
-        /*dest_swap=*/false,
-        /*raw_copy=*/false, snap, MTLPixelFormatR32Float, rw, rh,
-        strip_y_offset, 1.0f, strip_x_offset, /*dest_int_bits=*/0,
-        last_depth_pass_direction_,
-        resolve_info.depth_edram_info.fill_half_pixel_offset != 0);
+    ResolveDepthSnapshot(*render_target_cache_, frame_command_buffer_,
+        resolve_info, snap, rw, rh, strip_x_offset, strip_y_offset,
+        last_depth_pass_direction_);
     depth_snap_deferred = false;
   }
 }
@@ -1978,47 +1492,29 @@ void MetalCommandProcessor::IssueCopyDepth(
     void* parent_snap = render_target_cache_->FindContainingSnapshot(
         resolve_info.copy_dest_base, uint64_t(MTLPixelFormatR32Float),
         &strip_y_offset, rw, rh + depth_strip_dest_offset_y);
-    if (metal::GetMetalEnvFlags().resolve_log) {
-      XELOGW(
-          "MetalResolve @draw {} DEPTH: dest base={:08X} extent=[{:08X},+{}] "
-          "rect={}x{} edram_base={} msaa={} parent={} parent_fmt={} strip_y={}",
-          trace_draw_index_, resolve_info.copy_dest_base,
-          resolve_info.copy_dest_extent_start,
-          resolve_info.copy_dest_extent_length, rw, rh,
-          resolve_info.depth_edram_info.base_tiles,
-          uint32_t(resolve_info.depth_edram_info.msaa_samples),
-          parent_snap != nullptr,
-          parent_snap
-              ? uint64_t(((__bridge id<MTLTexture>)parent_snap).pixelFormat)
-              : 0,
-          strip_y_offset);
-    }
     // A piece narrower than its buffer (2026-11-29, Call of Duty: Modern
     // Warfare 2, GitHub #28). The sun shadow map is one 1024x2048 depth
-    // texture, two 1024x1024 cascades stacked, fetched from the first
-    // cascade's base. The second cascade is resolved with a rectangle
-    // trimmed to what it covers: 976, 984 or 1024 wide at x = 0, or 968
-    // wide at x = 32 (base + one 32x32 tile), and so on, with the guest
-    // destination pitch still 1024. Only a full-width piece joined the
-    // parent. Once one had (typically the first time the camera turns), the
-    // parent grew to 2048 rows and served the fetch from then on, but every
-    // later narrower piece became a snapshot of its own: the far cascade
-    // stayed frozen at that frame, its shadows oversized and misplaced and
-    // sliding as the player moves. A piece whose guest rows match the
-    // parent's (destination pitch == parent width, no sub-tile x offset)
-    // joins at the 32x32-tile position its base encodes, when it fits.
-    // The parent still grows only from a full-width strip; until one comes
-    // the fetch is a composite of two snapshots and reads memory. The right
-    // column of a column-split buffer (Viva Pinata's water depth, Red Dead
-    // Redemption's shadow atlas) now joins here, at the x the column join
-    // gives it. XE_METAL_DEPTH_NARROW_STRIP=0 restores the equal-width rule.
-    static const bool s_depth_narrow_strip = metal::ParseMetalEnvironmentFlag(
-        std::getenv("XE_METAL_DEPTH_NARROW_STRIP"), true);
+    // texture, two 1024x1024 cascades stacked, fetched from the first cascade's
+    // base. The second cascade is resolved with a rectangle trimmed to what it
+    // covers: 976, 984 or 1024 wide at x = 0, or 968 wide at x = 32 (base + one
+    // 32x32 tile), and so on, with the guest destination pitch still 1024. Only
+    // a full-width piece joined the parent. Once one had (typically the first
+    // time the camera turns), the parent grew to 2048 rows and served the fetch
+    // from then on, but every later narrower piece became a snapshot of its
+    // own: the far cascade stayed frozen at that frame, its shadows oversized
+    // and misplaced and sliding as the player moves. A piece whose guest rows
+    // match the parent's (destination pitch == parent width, no sub-tile x
+    // offset) joins at the 32x32-tile position its base encodes, when it fits.
+    // The parent still grows only from a full-width strip; until one comes the
+    // fetch is a composite of two snapshots and reads memory. The right column
+    // of a column-split buffer (Viva Pinata's water depth, Red Dead
+    // Redemption's shadow atlas) now joins here, at the x the column join gives
+    // it.
     const auto& piece_dest = resolve_info.copy_dest_coordinate_info;
     const uint32_t piece_dest_pitch =
         uint32_t(piece_dest.pitch_aligned_div_32) << 5;
     const bool narrow_piece =
-        s_depth_narrow_strip && rw < piece_dest_pitch &&
+        rw < piece_dest_pitch &&
         !piece_dest.offset_x_div_8 &&
         !resolve_info.copy_dest_info.copy_dest_array &&
         !resolve_info.copy_dest_info.copy_dest_slice;
@@ -2065,8 +1561,7 @@ void MetalCommandProcessor::IssueCopyDepth(
         narrow_join_x = 0;
       } else if (narrow_piece) {
         static uint32_t s_narrow_join_logs = 0;
-        if (s_narrow_join_logs++ < 8 ||
-            metal::GetMetalEnvFlags().resolve_log) {
+        if (s_narrow_join_logs++ < 8) {
           XELOGI(
               "MetalResolve: depth piece {:08X} {}x{} (pitch {}) joins the "
               "{}-wide parent at ({}, {})",
@@ -2095,32 +1590,22 @@ void MetalCommandProcessor::IssueCopyDepth(
       raw_depth_w = piece_dest_pitch;
       raw_depth_h = rh;
     }
-    // Column-strip depth destination (2026-10-03, Viva Pinata title
-    // screen): the guest resolves a 1280-pitch scene depth as two 640x720
-    // columns, the second at the tiled address of x = 640, and samples the
-    // FIRST column's base as the whole 1280x720 buffer. Depth is always
-    // served from its snapshot, so the parent object must hold both
-    // columns: allocate it at the destination pitch and resolve each column
-    // at its x. The later column does not register its own base (it would
-    // alias the parent without the x offset). XE_METAL_DEPTH_COLUMN_JOIN=0
-    // restores one snapshot per column base.
-    // Quadrants (2026-11-11, NBA Street Homecourt): a 4x MSAA 1280x720
+    // Column-strip depth destination (2026-10-03, Viva Pinata title screen):
+    // the guest resolves a 1280-pitch scene depth as two 640x720 columns, the
+    // second at the tiled address of x = 640, and samples the FIRST column's
+    // base as the whole 1280x720 buffer. Depth is always served from its
+    // snapshot, so the parent object must hold both columns: allocate it at the
+    // destination pitch and resolve each column at its x. The later column does
+    // not register its own base (it would alias the parent without the x
+    // offset). Quadrants (2026-11-11, NBA Street Homecourt): a 4x MSAA 1280x720
     // scene is four tiles, 640x384 twice and 640x336 twice, and its depth
-    // resolves as four pieces of one 1280-pitch buffer the depth-of-field
-    // pass fetches from the first piece's base. The lower pair is a strip
-    // too narrow for the vertical join and a column that does not start at
-    // row 0, so each became a snapshot of its own and the parent kept rows
-    // 0 to 383: everything below row 384 was blurred as if far away. A
-    // column that starts on the row where the parent's first column ended
-    // joins the parent there. XE_METAL_DEPTH_QUADRANT_JOIN=0 restores
-    // columns from row 0 only.
-    static const bool s_depth_column_join = metal::ParseMetalEnvironmentFlag(
-        std::getenv("XE_METAL_DEPTH_COLUMN_JOIN"), true);
-    static const bool s_depth_quadrant_join =
-        metal::ParseMetalEnvironmentFlag(
-            std::getenv("XE_METAL_DEPTH_QUADRANT_JOIN"), true);
-    if (!snap && s_depth_column_join &&
-        render_target_cache_->sample_edram_raster_enabled() &&
+    // resolves as four pieces of one 1280-pitch buffer the depth-of-field pass
+    // fetches from the first piece's base. The lower pair is a strip too narrow
+    // for the vertical join and a column that does not start at row 0, so each
+    // became a snapshot of its own and the parent kept rows 0 to 383:
+    // everything below row 384 was blurred as if far away. A column that starts
+    // on the row where the parent's first column ended joins the parent there.
+    if (!snap && render_target_cache_->sample_edram_raster_enabled() &&
         !resolve_info.copy_dest_info.copy_dest_array) {
       const auto& dca = resolve_info.copy_dest_coordinate_info;
       uint32_t dest_pitch = uint32_t(dca.pitch_aligned_div_32) << 5;
@@ -2148,7 +1633,7 @@ void MetalCommandProcessor::IssueCopyDepth(
           // The second row of columns. The parent is 1280 wide, so its
           // snapshot has 720 rows whatever the first column's height.
           auto first_rows = depth_column_rows_.find(column.first);
-          if (!s_depth_quadrant_join || dest_pitch < 1280 ||
+          if (dest_pitch < 1280 ||
               first_rows == depth_column_rows_.end() ||
               !first_rows->second || (first_rows->second & 31) ||
               first_rows->second + rh > 720) {
@@ -2240,8 +1725,6 @@ void MetalCommandProcessor::IssueCopyDepth(
     // snapshot) decode the guest 24-bit depth.
     bool is_float24 = resolve_info.depth_edram_info.format ==
                       uint32_t(xenos::DepthRenderTargetFormat::kD24FS8);
-    const bool s_no_writeback_d = metal::GetMetalEnvFlags().no_writeback;
-    const bool s_resolve_fused_d = metal::GetMetalEnvFlags().resolve_fused;
     const auto& dc_d_lazy = resolve_info.copy_dest_coordinate_info;
     const uint32_t lazy_d_extent_bytes =
         resolve_info.copy_dest_extent_start - resolve_info.copy_dest_base +
@@ -2270,13 +1753,9 @@ void MetalCommandProcessor::IssueCopyDepth(
               uint32_t(resolve_info.depth_edram_info.msaa_samples),
               resolve_info.depth_edram_info.format, span_base,
               span_row_length, span_rows, span_pitch,
-              uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8)
-                  << 3,
-              uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8)
-                  << 3,
+              ResolveSourceX(resolve_info), ResolveSourceY(resolve_info),
               rw, rh,
-              uint32_t(resolve_info.copy_dest_coordinate_info
-                           .copy_sample_select),
+              ResolveSampleSelect(resolve_info),
               snap);
       const bool depth_prepared =
           direct_depth ||
@@ -2288,16 +1767,11 @@ void MetalCommandProcessor::IssueCopyDepth(
       // maps); spans with live stencil use the exact fused/canonical path so
       // games that read resolved D24S8/D24FS8 stencil from RAM (Forza Horizon,
       // Midnight Club: LA player-car motion-blur masks) keep their stencil.
-      static const bool s_lazy_depth_stencil_guard =
-          metal::ParseMetalEnvironmentFlag(
-              std::getenv("XE_METAL_LAZY_WRITEBACK_DEPTH_STENCIL_GUARD"), true);
       const bool depth_span_has_stencil =
-          s_lazy_depth_stencil_guard &&
           render_target_cache_->SpanMayHaveNonZeroStencil(
               span_base, span_row_length, span_rows, span_pitch);
       if (LazyWritebackDepthEnabled() && !depth_span_has_stencil &&
-          depth_prepared && !s_no_writeback_d &&
-          strip_x_offset == 0 && GpuResolveScatterEnabled() &&
+          depth_prepared && strip_x_offset == 0 && GpuResolveScatterEnabled() &&
           shared_memory_ && !trace_writer_.is_open() &&
           !trace_playback_context() &&
           lazy_read_callback_handle_ != nullptr &&
@@ -2327,32 +1801,19 @@ void MetalCommandProcessor::IssueCopyDepth(
         }
       }
       depth_snap_deferred =
-          !lazy_wb_depth && s_resolve_fused_d && depth_prepared &&
+          !lazy_wb_depth && depth_prepared &&
           (((__bridge id<MTLTexture>)snap).usage &
            MTLTextureUsageShaderWrite) &&
-          !s_no_writeback_d && strip_x_offset == 0 &&
+          strip_x_offset == 0 &&
           GpuResolveScatterEnabled() && shared_memory_ &&
           !resolve_info.copy_dest_info.copy_dest_array &&
           !resolve_info.copy_dest_info.copy_dest_slice;
       if (depth_snap_deferred) {
         resolved = true;
       } else if (depth_prepared) {
-        resolved = render_target_cache_->ResolveCanonicalToSnapshot(
-            frame_command_buffer_, /*is_depth=*/true,
-            resolve_info.depth_edram_info.base_tiles,
-            resolve_info.depth_edram_info.pitch_tiles,
-            uint32_t(resolve_info.depth_edram_info.msaa_samples),
-            resolve_info.depth_edram_info.format,
-            /*is_64bpp=*/false,
-            uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8) << 3,
-            uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8) << 3,
-            uint32_t(resolve_info.copy_dest_coordinate_info
-                         .copy_sample_select),
-            /*dest_swap=*/false,
-            /*raw_copy=*/false, snap, MTLPixelFormatR32Float, rw, rh,
-            strip_y_offset, 1.0f, strip_x_offset, /*dest_int_bits=*/0,
-            last_depth_pass_direction_,
-            resolve_info.depth_edram_info.fill_half_pixel_offset != 0);
+        resolved = ResolveDepthSnapshot(*render_target_cache_,
+            frame_command_buffer_, resolve_info, snap, rw, rh, strip_x_offset,
+            strip_y_offset, last_depth_pass_direction_);
       }
     } else if (snap) {
       resolved = render_target_cache_->ResolveDepthToSnapshot(
@@ -2400,7 +1861,6 @@ void MetalCommandProcessor::IssueCopyDepth(
     wb_ctx.is_float24 = is_float24;
     wb_ctx.resolved = resolved;
     wb_ctx.lazy_wb_depth = lazy_wb_depth;
-    wb_ctx.s_no_writeback_d = s_no_writeback_d;
     wb_ctx.depth_snap_deferred = depth_snap_deferred;
     wb_ctx.lazy_d_extent_bytes = lazy_d_extent_bytes;
     wb_ctx.lazy_d_pitch_aligned = lazy_d_pitch_aligned;
@@ -2408,18 +1868,26 @@ void MetalCommandProcessor::IssueCopyDepth(
     wb_ctx.lazy_d_oy = lazy_d_oy;
     wb_ctx.snap = snap;
     IssueCopyDepthWriteback(resolve_info, wb_ctx);
+    // A copy fitted to the fetch's size follows every piece, not only the
+    // first. Far Cry 3 (2026-12-27) resolves its 1280x704 depth as columns of
+    // 864 and 416 and fetches fewer rows than the snapshot has: the copy was
+    // refreshed between the two, so everything right of x = 864 was lit with
+    // the depth of two frames before.
     if (resolved && is_new_snapshot && texture_cache_) {
       texture_cache_->RefreshExistingFittedSnapshot(
           resolve_info.copy_dest_base);
+    } else if (resolved && snap && texture_cache_) {
+      texture_cache_->NoteResolvedTargetPieceWritten(snap);
     }
     // Draw resolution scaling: populate an exact-sized RGBA8Unorm companion
     // holding the raw packed D24S8/D24FS8 depth+stencil words before
     // EndDirectDepthResolve() so color-aliased k_8_8_8_8 restores read
-    // full-resolution depth and stencil instead of 1x guest RAM.
-    if (metal::GetMetalEnvFlags().scaled_raw_depth_cover &&
-        (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) &&
+    // full-resolution depth and stencil instead of 1x guest RAM. Only for depth
+    // that has been read this way: most, such as shadow maps, never is.
+    if ((draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) &&
         resolved && raw_depth_base && raw_depth_w && raw_depth_h &&
-        strip_y_offset == 0 &&
+        strip_y_offset == 0 && texture_cache_ &&
+        texture_cache_->WasDepthTargetFetchedRaw(raw_depth_base) &&
         render_target_cache_->sample_edram_raster_enabled() &&
         !resolve_info.copy_dest_info.copy_dest_array &&
         !resolve_info.copy_dest_info.copy_dest_slice) {
@@ -2434,12 +1902,8 @@ void MetalCommandProcessor::IssueCopyDepth(
                 resolve_info.depth_edram_info.pitch_tiles,
                 uint32_t(resolve_info.depth_edram_info.msaa_samples),
                 resolve_info.depth_edram_info.format,
-                uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8)
-                    << 3,
-                uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8)
-                    << 3,
-                uint32_t(resolve_info.copy_dest_coordinate_info
-                             .copy_sample_select),
+                ResolveSourceX(resolve_info), ResolveSourceY(resolve_info),
+                ResolveSampleSelect(resolve_info),
                 raw_depth_snap, rw, rh, strip_y_offset, strip_x_offset,
                 resolve_info.depth_edram_info.fill_half_pixel_offset != 0)) {
           texture_cache_->SetResolvedTargetRawDepthTexture(
@@ -2455,20 +1919,6 @@ void MetalCommandProcessor::IssueCopyDepth(
 
 void MetalCommandProcessor::IssueCopyClears(
     const draw_util::ResolveInfo& resolve_info) {
-  // Resolve CLEARS: guests set render-target base values this way (JC2's
-  // quarter-res scene multiplies by DESTINATION — an unset base of 0 blackens
-  // the chain; shadow cascades clear depth between renders).
-  {
-    if (metal::GetMetalEnvFlags().resolve_log) {
-      XELOGW("MetalResolveClearReq @draw {}: copy_depth={} clear_color={} "
-             "clear_depth={} copy_control={:08X} cb={}",
-             trace_draw_index_, uint32_t(resolve_info.IsCopyingDepth()),
-             uint32_t(resolve_info.IsClearingColor()),
-             uint32_t(resolve_info.IsClearingDepth()),
-             resolve_info.rb_copy_control.value,
-             frame_command_buffer_ != nil);
-    }
-  }
   if ((resolve_info.IsClearingColor() || resolve_info.IsClearingDepth()) &&
       render_target_cache_ && frame_command_buffer_) {
     uint32_t span_base, span_row_length, span_rows, span_pitch;
@@ -2502,21 +1952,6 @@ void MetalCommandProcessor::IssueCopyClears(
       }
       EndRenderEncoder(metal::MetalPassEndReason::kResolveClear, 0, touches);
     }
-    if (metal::GetMetalEnvFlags().resolve_log) {
-      XELOGW(
-          "MetalResolveClear @draw {}: color={} depth={} span base={} "
-          "rowlen={} rows={} pitch={} c_edram(base={} pitch={} msaa={}) "
-          "d_edram(base={} pitch={} msaa={}) clearval c={:08X} d={:08X}",
-          trace_draw_index_, uint32_t(resolve_info.IsClearingColor()),
-          uint32_t(resolve_info.IsClearingDepth()), span_base, span_row_length,
-          span_rows, span_pitch, resolve_info.color_edram_info.base_tiles,
-          resolve_info.color_edram_info.pitch_tiles,
-          uint32_t(resolve_info.color_edram_info.msaa_samples),
-          resolve_info.depth_edram_info.base_tiles,
-          resolve_info.depth_edram_info.pitch_tiles,
-          uint32_t(resolve_info.depth_edram_info.msaa_samples),
-          resolve_info.rb_color_clear, resolve_info.rb_depth_clear);
-    }
     // Each clear must use ITS OWN surface's tile span: GetCopyEdramTileSpan
     // returns the span of the surface being COPIED (color unless
     // IsCopyingDepth), but a dual clear also names the OTHER surface via its
@@ -2528,9 +1963,9 @@ void MetalCommandProcessor::IssueCopyClears(
     const bool canonical_clear =
         render_target_cache_->sample_edram_raster_enabled();
     const uint32_t clear_source_x =
-        uint32_t(resolve_info.coordinate_info.edram_offset_x_div_8) << 3;
+        ResolveSourceX(resolve_info);
     const uint32_t clear_source_y =
-        uint32_t(resolve_info.coordinate_info.edram_offset_y_div_8) << 3;
+        ResolveSourceY(resolve_info);
     const uint32_t clear_width =
         uint32_t(resolve_info.coordinate_info.width_div_8) << 3;
     const uint32_t clear_height = resolve_info.height_div_8 << 3;
@@ -2611,18 +2046,6 @@ void MetalCommandProcessor::IssueCopyClears(
                          clear_source_x, clear_source_y, clear_width,
                          clear_height, color_clear_lo, color_clear_hi));
       if (!cleared) {
-        if (IssueCopyCanonicalSyncLog()) {
-          XELOGW("MetalCanonicalSync colour-clear FALLBACK draw={} canonical={} "
-                 "base={} pitch={} msaa={} 64bpp={} span=[{},+{}x{}] "
-                 "rect=({},{} {}x{})",
-                 trace_draw_index_, canonical_clear,
-                 resolve_info.color_edram_info.base_tiles,
-                 resolve_info.color_edram_info.pitch_tiles,
-                 uint32_t(resolve_info.color_edram_info.msaa_samples),
-                 resolve_info.color_edram_info.format_is_64bpp, cbase, crowlen,
-                 crows, clear_source_x, clear_source_y, clear_width,
-                 clear_height);
-        }
         render_target_cache_->PerformResolveClear(
             frame_command_buffer_, cbase, crowlen, crows,
             resolve_info.color_edram_info.pitch_tiles, /*is_depth=*/false,
@@ -2691,37 +2114,7 @@ bool MetalCommandProcessor::IssueCopy() {
     }
     resolve_info.copy_dest_extent_length = 0;
   }
-  {
-    // Upstream-delta census (2026-10-09): depth resolved out of a
-    // multisampled surface (Canary cc4981a46: tiled MSAA titles resolve
-    // sample 0 depth and test against it again).
-    static const bool s_resolve_census =
-        std::getenv("XE_GPU_DELTA_CENSUS") != nullptr;
-    if (s_resolve_census && resolve_info.IsCopyingDepth() &&
-        resolve_info.depth_edram_info.msaa_samples !=
-            xenos::MsaaSamples::k1X) {
-      uint64_t n = DeltaCensusKeyedCount(
-          5, uint64_t(resolve_info.depth_edram_info.msaa_samples) |
-                 (uint64_t(resolve_info.copy_dest_coordinate_info
-                               .copy_sample_select)
-                  << 4));
-      if (DeltaCensusLogCount(n)) {
-        XELOGI(
-            "DeltaCensus msaa_depth_resolve samples={} sample_select={} "
-            "dest={:08X} count={}",
-            1u << uint32_t(resolve_info.depth_edram_info.msaa_samples),
-            uint32_t(resolve_info.copy_dest_coordinate_info.copy_sample_select),
-            resolve_info.copy_dest_base, n);
-      }
-    }
-  }
-  if (ScaleCoverageCensusEnabled()) {
-    metal::ScaleCoverageCensus::Get().RecordResolve(
-        resolve_info.copy_dest_extent_start,
-        resolve_info.copy_dest_extent_length);
-  }
-  // Commit encoded draws BEFORE processing the resolve (default-on;
-  // XE_METAL_NO_RESOLVE_COMMIT=1 restores the old whole-frame buffer for A/B).
+  // Commit encoded draws BEFORE processing the resolve (default-on).
   // Found via the resolve-owner probe: sessions WITHOUT a submission boundary
   // here page-faulted 60-84x/session (the recurring 'draws@N' +
   // 'rtcache:resolve-color-snapshot' fault) and every faulted command buffer
@@ -2738,39 +2131,12 @@ bool MetalCommandProcessor::IssueCopy() {
   // frames well inside watchdog limits, so skip resolve-size splits by default
   // below 3x. At 3x (4K), 9x pixel work per frame can exceed the macOS AMD GPU
   // watchdog on heavy scene-transition frames (Crysis 2 3x on RX 6900 XT), so
-  // keep resolve-size splits enabled at >=3x unless overridden.
-  static const int s_no_resolve_commit_override = [] {
-    const char* v = std::getenv("XE_METAL_NO_RESOLVE_COMMIT");
-    if (!v || !v[0]) return -1;
-    return (v[0] == '0' && !v[1]) ? 0 : 1;
-  }();
-  static const bool s_explicit_resolve_commit_knob =
-      std::getenv("XE_METAL_RESOLVE_COMMIT_MIN_BYTES") != nullptr ||
-      std::getenv("XE_METAL_RESOLVE_COMMIT_MIN_DRAWS") != nullptr;
-  const bool skip_discrete_resolve_split =
-      discrete_mirror_ && !s_explicit_resolve_commit_knob &&
-      draw_resolution_scale_x_ < 3 && draw_resolution_scale_y_ < 3;
+  // keep resolve-size splits enabled at >=3x.
   const bool no_resolve_commit =
-      s_no_resolve_commit_override >= 0
-          ? (s_no_resolve_commit_override != 0)
-          : skip_discrete_resolve_split;
-  // A/B knobs (defaults = the behavior above): XE_METAL_RESOLVE_COMMIT_MIN_BYTES
-  // moves the size threshold; XE_METAL_RESOLVE_COMMIT_MIN_DRAWS=N also commits
-  // at any resolve once N draws are encoded (resolves already end the pass,
-  // so this adds submissions without adding pass breaks; the GPU starts on
-  // the frame sooner and the command processor waits less at the flip).
-  static const uint32_t s_resolve_commit_min_bytes = [] {
-    const char* v = std::getenv("XE_METAL_RESOLVE_COMMIT_MIN_BYTES");
-    return v ? uint32_t(std::strtoul(v, nullptr, 10)) : 1024u * 1024u;
-  }();
-  static const uint32_t s_resolve_commit_min_draws = [] {
-    const char* v = std::getenv("XE_METAL_RESOLVE_COMMIT_MIN_DRAWS");
-    return v ? uint32_t(std::strtoul(v, nullptr, 10)) : 0u;
-  }();
+      discrete_mirror_ && draw_resolution_scale_x_ < 3 && draw_resolution_scale_y_ < 3;
+  constexpr uint32_t kResolveCommitMinBytes = 1024u * 1024u;
   if (!no_resolve_commit && draws_since_commit_ > 0 &&
-      (resolve_info.copy_dest_extent_length >= s_resolve_commit_min_bytes ||
-       (s_resolve_commit_min_draws &&
-        draws_since_commit_ >= s_resolve_commit_min_draws))) {
+      resolve_info.copy_dest_extent_length >= kResolveCommitMinBytes) {
     EndFrameEncoder(metal::SeamBoundaryReason::kResolveSizeSplit);
   }
   // CRITICAL: the resolve paths below all guard on frame_command_buffer_. If
@@ -2794,7 +2160,7 @@ bool MetalCommandProcessor::IssueCopy() {
     IssueCopyDepth(resolve_info);
   }
   IssueCopyClears(resolve_info);
-  // Gamma-parity diagnostic (XE_METAL_GAMMA_PARITY=1): record each color
+  // Log the first copies of a session.
   static uint32_t s_copy_count = 0;
   if (s_copy_count++ < 256) {
     XELOGI(
@@ -2821,26 +2187,15 @@ bool MetalCommandProcessor::IssueCopy() {
         resolve_info.coordinate_info.edram_offset_y_div_8 << 3,
         resolve_info.copy_dest_coordinate_info.pitch_aligned_div_32 << 5,
         uint32_t(resolve_info.copy_dest_info.copy_dest_swap),
-        uint32_t(resolve_info.copy_dest_coordinate_info.copy_sample_select),
+        ResolveSampleSelect(resolve_info),
         uint32_t(resolve_info.copy_dest_info.copy_dest_endian),
         uint32_t(resolve_info.copy_dest_info.copy_dest_number),
         int32_t(resolve_info.copy_dest_info.copy_dest_exp_bias),
         resolve_info.copy_dest_coordinate_info.offset_x_div_8 << 3,
         resolve_info.copy_dest_coordinate_info.offset_y_div_8 << 3);
   }
-  // Experiment (XE_METAL_SERIALIZE_RESOLVES): commit+wait after each resolve so
-  // every snapshot blit fully completes before any later draw samples it. Far
-  // cheaper than per-draw serialization (dozens of resolves/frame). If the tile
-  // stipple clears under this, the defect is a resolve->sample inter-pass GPU
-  // hazard (bindless-sampled snapshots not ordered after their resolve blit).
-  static const bool s_serialize_resolves =
-      std::getenv("XE_METAL_SERIALIZE_RESOLVES") != nullptr;
-  if (s_serialize_resolves) {
-    EndFrameEncoderAndWait(metal::SeamBoundaryReason::kDebugProbe);
-  }
   return true;
 }
-
 
 }  // namespace metal
 }  // namespace gpu

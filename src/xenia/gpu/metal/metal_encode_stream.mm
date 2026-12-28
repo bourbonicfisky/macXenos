@@ -20,6 +20,7 @@
 
 #include "xenia/base/assert.h"
 #include "xenia/base/logging.h"
+#include "xenia/ui/metal/metal4_queue.h"
 
 namespace xe {
 namespace gpu {
@@ -45,6 +46,7 @@ enum class MetalEncodeStream::Op : uint16_t {
   kBufferOffset,
   kBytes,
   kUseResource,
+  kUseBufferRange,
   kUseHeaps,
   kDraw,
   kDrawIndexed,
@@ -57,6 +59,7 @@ enum class MetalEncodeStream::Op : uint16_t {
   kBufferBarrier,
   kPipelineDeferred,
   kFragmentTexture,
+  kFinishPasses,
 };
 
 namespace {
@@ -71,38 +74,12 @@ inline void SpinPause() {
 
 // Spins before parking: the producer records a draw every ~2 us, so a short
 // spin keeps the consumer hot inside a pass and parks it between frames.
-// XE_METAL_ENCODE_SPINS: polls before the consumer parks (default 4096).
-uint32_t ConsumerSpins() {
-  static const uint32_t s_spins = [] {
-    const char* v = std::getenv("XE_METAL_ENCODE_SPINS");
-    return v ? uint32_t(strtoul(v, nullptr, 10)) : 4096u;
-  }();
-  return s_spins;
-}
-// XE_METAL_ENCODE_LAZY_WAKE_US=<n> (default 0 = off): a batched publish never
-// wakes a parked consumer; it parks for at most n us and picks the batch up
-// then. Drains and a full ring still wake it at once. Trades replay lag
-// inside a pass (absorbed by the next drain) for not spinning a core between
-// batches, with no wake syscall on the command processor.
-uint32_t LazyWakeUs() {
-  static const uint32_t s_us = [] {
-    const char* v = std::getenv("XE_METAL_ENCODE_LAZY_WAKE_US");
-    return v ? uint32_t(strtoul(v, nullptr, 10)) : 0u;
-  }();
-  return s_us;
-}
+constexpr uint32_t kConsumerSpins = 4096;
 constexpr uint32_t kProducerSpins = 1 << 14;
 // Publication batch: each publish is a store the spinning consumer's core
 // owns the line of, so per-draw publication (~140 B) paid a cross-core miss
 // every draw. ~2 KB is ~15 draws, which keeps a Drain's replay tail short.
-// XE_METAL_ENCODE_PUBLISH_BYTES overrides it (0 = every draw).
-uint64_t PublishBytes() {
-  static const uint64_t s_bytes = [] {
-    const char* v = std::getenv("XE_METAL_ENCODE_PUBLISH_BYTES");
-    return v ? uint64_t(strtoull(v, nullptr, 10)) : uint64_t(2048);
-  }();
-  return s_bytes;
-}
+constexpr uint64_t kPublishBytes = 2048;
 // Park timeout: bounds the delay of a wake lost to the batched publish's
 // relaxed waiting check.
 constexpr uint32_t kParkTimeoutUs = 1000;
@@ -175,6 +152,12 @@ struct UseResourceOp {
   uint64_t usage;
   uint64_t stages;
   uint64_t retained;
+};
+struct UseBufferRangeOp {
+  void* buffer;
+  uint64_t offset;
+  uint64_t length;
+  uint64_t stages;
 };
 struct FragmentTextureOp {
   void* texture;
@@ -324,7 +307,7 @@ void MetalEncodeStream::Publish(bool force) {
     }
     return;
   }
-  if (!force && write_pos_ - published_local_ < PublishBytes()) {
+  if (!force && write_pos_ - published_local_ < kPublishBytes) {
     return;
   }
   published_local_ = write_pos_;
@@ -339,7 +322,7 @@ void MetalEncodeStream::Publish(bool force) {
     return;
   }
   published_.store(write_pos_, std::memory_order_release);
-  if (!LazyWakeUs() && consumer_waiting_.load(std::memory_order_relaxed)) {
+  if (consumer_waiting_.load(std::memory_order_relaxed)) {
     Wake();
   }
 }
@@ -405,7 +388,47 @@ MetalEncodeStream::Stats MetalEncodeStream::TakeStats() {
   Stats s = stats_;
   s.consumer_sleeps = consumer_sleeps_.exchange(0, std::memory_order_relaxed);
   stats_ = Stats();
+  if (CensusEnabled()) {
+    s.replay_ns = census_ns_.exchange(0, std::memory_order_relaxed);
+    for (size_t i = 0; i < 32; ++i) {
+      s.ops[i] = census_ops_[i].exchange(0, std::memory_order_relaxed);
+    }
+  }
   return s;
+}
+
+bool MetalEncodeStream::CensusEnabled() {
+  static const bool enabled = [] {
+    const char* v = std::getenv("XE_METAL_ENCODE_CENSUS");
+    return v && std::strcmp(v, "0") != 0;
+  }();
+  return enabled;
+}
+
+std::string MetalEncodeStream::FormatCensus(const Stats& stats) {
+  auto n = [&stats](Op op) { return double(stats.ops[size_t(op)]); };
+  const double draws =
+      std::max(1.0, n(Op::kDraw) + n(Op::kDrawIndexed) + n(Op::kIRDraw) +
+                        n(Op::kIRDrawIndexed) + n(Op::kIRDrawGeometry) +
+                        n(Op::kIRDrawIndexedGeometry));
+  return fmt::format(
+      "{:.0f} draws ({:.0f}% through IRRuntime), {:.3f} us a draw; per draw: "
+      "pipeline {:.2f}, buffers {:.2f}, offsets {:.2f}, bytes {:.2f}, "
+      "resources {:.2f}, textures {:.2f}, depth-stencil {:.2f}, scissor "
+      "{:.2f}, viewport {:.2f}, cull {:.2f}, barriers {:.3f}, visibility "
+      "{:.3f}",
+      draws,
+      100.0 * (n(Op::kIRDraw) + n(Op::kIRDrawIndexed) +
+               n(Op::kIRDrawGeometry) + n(Op::kIRDrawIndexedGeometry)) /
+          draws,
+      double(stats.replay_ns) / 1000.0 / draws,
+      (n(Op::kPipeline) + n(Op::kPipelineDeferred)) / draws,
+      n(Op::kBuffer) / draws, n(Op::kBufferOffset) / draws,
+      n(Op::kBytes) / draws, n(Op::kUseResource) / draws,
+      n(Op::kFragmentTexture) / draws, n(Op::kDepthStencil) / draws,
+      n(Op::kScissor) / draws, n(Op::kViewport) / draws,
+      n(Op::kCullMode) / draws, n(Op::kBufferBarrier) / draws,
+      n(Op::kVisibility) / draws);
 }
 
 void MetalEncodeStream::ConsumerMain() {
@@ -416,8 +439,7 @@ void MetalEncodeStream::ConsumerMain() {
     uint64_t end = published_.load(std::memory_order_acquire);
     if (end == pos) {
       uint32_t spins = 0;
-      const uint32_t max_spins = ConsumerSpins();
-      while (end == pos && ++spins < max_spins) {
+      while (end == pos && ++spins < kConsumerSpins) {
         SpinPause();
         end = published_.load(std::memory_order_acquire);
       }
@@ -430,7 +452,7 @@ void MetalEncodeStream::ConsumerMain() {
           os_sync_wait_on_address_with_timeout(
               &wake_word_, uint64_t(wake), sizeof(uint32_t),
               OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME,
-              uint64_t(LazyWakeUs() ? LazyWakeUs() : kParkTimeoutUs) * 1000);
+              uint64_t(kParkTimeoutUs) * 1000);
           end = published_.load(std::memory_order_acquire);
         }
         consumer_waiting_.store(0, std::memory_order_relaxed);
@@ -458,12 +480,35 @@ void MetalEncodeStream::ConsumerMain() {
   }
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+static ui::metal::Metal4Draws* Metal4DrawsOf(
+    __unsafe_unretained id<MTLRenderCommandEncoder> encoder) {
+  if (@available(macOS 26.0, *)) {
+    return encoder ? ui::metal::GetMetal4Draws(encoder) : nullptr;
+  }
+  return nullptr;
+}
+#pragma clang diagnostic pop
+
 void MetalEncodeStream::ReplayRange(uint64_t begin, uint64_t end) {
   __unsafe_unretained id<MTLRenderCommandEncoder> enc = replay_encoder_;
   uint64_t pos = begin;
+  const bool census = CensusEnabled();
+  const uint64_t census_start =
+      census ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0;
+  uint32_t census_ops[32] = {};
+  // On a Metal 4 queue, what most draws are made of skips the Metal 3 calls.
+  // Null everywhere else, so nothing below needs a check for macOS 26.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+  ui::metal::Metal4Draws* metal4 = Metal4DrawsOf(enc);
   while (pos != end) {
     const auto* header =
         reinterpret_cast<const OpHeader*>(ring_ + (pos & (kCapacity - 1)));
+    if (census) {
+      ++census_ops[size_t(header->op) & 31];
+    }
     const void* payload = header + 1;
     switch (header->op) {
       case Op::kWrap:
@@ -474,6 +519,7 @@ void MetalEncodeStream::ReplayRange(uint64_t begin, uint64_t end) {
       case Op::kSetEncoder:
         enc = (__bridge id<MTLRenderCommandEncoder>)(
             static_cast<const PtrOp*>(payload)->object);
+        metal4 = Metal4DrawsOf(enc);
         break;
       case Op::kBeginPass: {
         const auto* p = static_cast<const BeginPassOp*>(payload);
@@ -495,12 +541,19 @@ void MetalEncodeStream::ReplayRange(uint64_t begin, uint64_t end) {
           owned_encoder_.label = label;
         }
         enc = owned_encoder_;
+        metal4 = Metal4DrawsOf(enc);
       } break;
       case Op::kEndPass:
         [enc endEncoding];
+        metal4 = nullptr;
         owned_encoder_ = nil;
         enc = nil;
         break;
+      case Op::kFinishPasses: {
+        id<MTLCommandBuffer> passes = (__bridge_transfer id<MTLCommandBuffer>)(
+            static_cast<const PtrOp*>(payload)->object);
+        ui::metal::FinishMetal4Passes(passes);
+      } break;
       case Op::kViewport:
         [enc setViewport:static_cast<const ViewportOp*>(payload)->viewport];
         break;
@@ -571,6 +624,10 @@ void MetalEncodeStream::ReplayRange(uint64_t begin, uint64_t end) {
       case Op::kBuffer: {
         const auto* p = static_cast<const BufferOp*>(payload);
         id<MTLBuffer> b = (__bridge id<MTLBuffer>)p->buffer;
+        if (metal4) {
+          metal4->Buffer(p->stage, b, p->offset, p->index);
+          break;
+        }
         switch (p->stage) {
           case kStageVertex:
             [enc setVertexBuffer:b offset:p->offset atIndex:p->index];
@@ -588,6 +645,10 @@ void MetalEncodeStream::ReplayRange(uint64_t begin, uint64_t end) {
       } break;
       case Op::kBufferOffset: {
         const auto* p = static_cast<const BufferOffsetOp*>(payload);
+        if (metal4) {
+          metal4->stages[p->stage].Offset(p->offset, p->index);
+          break;
+        }
         switch (p->stage) {
           case kStageVertex:
             [enc setVertexBufferOffset:p->offset atIndex:p->index];
@@ -630,6 +691,12 @@ void MetalEncodeStream::ReplayRange(uint64_t begin, uint64_t end) {
           CFRelease(p->resource);
         }
       } break;
+      case Op::kUseBufferRange: {
+        const auto* p = static_cast<const UseBufferRangeOp*>(payload);
+        ui::metal::UseMetal4BufferRange(
+            enc, (__bridge id<MTLBuffer>)p->buffer, NSUInteger(p->offset),
+            NSUInteger(p->length), MTLRenderStages(p->stages));
+      } break;
       case Op::kFragmentTexture: {
         const auto* p = static_cast<const FragmentTextureOp*>(payload);
         [enc setFragmentTexture:(__bridge id<MTLTexture>)p->texture
@@ -661,6 +728,13 @@ void MetalEncodeStream::ReplayRange(uint64_t begin, uint64_t end) {
           break;
         }
         const auto* p = static_cast<const DrawIndexedOp*>(payload);
+        if (metal4) {
+          metal4->DrawIndexed(
+              MTLPrimitiveType(p->type), p->count, MTLIndexType(p->index_type),
+              (__bridge id<MTLBuffer>)p->buffer, p->offset, p->instance_count,
+              p->base_vertex, p->base_instance);
+          break;
+        }
         [enc drawIndexedPrimitives:MTLPrimitiveType(p->type)
                         indexCount:p->count
                          indexType:MTLIndexType(p->index_type)
@@ -710,7 +784,18 @@ void MetalEncodeStream::ReplayRange(uint64_t begin, uint64_t end) {
     }
     pos += header->size;
   }
+#pragma clang diagnostic pop
   replay_encoder_ = enc;
+  if (census) {
+    census_ns_.fetch_add(
+        clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - census_start,
+        std::memory_order_relaxed);
+    for (size_t i = 0; i < 32; ++i) {
+      if (census_ops[i]) {
+        census_ops_[i].fetch_add(census_ops[i], std::memory_order_relaxed);
+      }
+    }
+  }
 }
 
 // --- Recording. ---
@@ -738,6 +823,22 @@ void MetalEncodeStream::BeginRenderPass(
 void MetalEncodeStream::EndRenderPass() {
   assert_true(mode_ != Mode::kDirect);
   Emit<U32Op>(Op::kEndPass);
+}
+
+void MetalEncodeStream::FinishPasses(
+    __unsafe_unretained id<MTLCommandBuffer> passes) {
+  Emit<PtrOp>(Op::kFinishPasses)->object = (__bridge_retained void*)passes;
+  if (mode_ == Mode::kInline) {
+    Commit();
+    return;
+  }
+  // The GPU's work waits for this.
+  Publish(true);
+  const uint64_t consumed = consumed_.load(std::memory_order_acquire);
+  while (!deferred_owners_.empty() &&
+         deferred_owners_.front().first <= consumed) {
+    deferred_owners_.pop_front();
+  }
 }
 
 void MetalEncodeStream::SetViewport(const MTLViewport& viewport) {
@@ -823,7 +924,7 @@ void MetalEncodeStream::SetRenderPipelineStateDeferred(
   auto* p = Emit<DeferredPipelineOp>(Op::kPipelineDeferred);
   p->resolve = resolve;
   p->context = context;
-  deferred_owners_.push_back(std::move(owner));
+  deferred_owners_.emplace_back(write_pos_, std::move(owner));
 }
 
 void MetalEncodeStream::SetBlendColor(float r, float g, float b, float a) {
@@ -990,6 +1091,21 @@ void MetalEncodeStream::UseResource(__unsafe_unretained id<MTLResource> resource
   }
 }
 
+void MetalEncodeStream::UseBufferRange(
+    __unsafe_unretained id<MTLBuffer> buffer, uint64_t offset, uint64_t length,
+    MTLRenderStages stages) {
+  if (mode_ == Mode::kDirect) {
+    ui::metal::UseMetal4BufferRange(direct_encoder_, buffer, NSUInteger(offset),
+                                    NSUInteger(length), stages);
+    return;
+  }
+  auto* p = Emit<UseBufferRangeOp>(Op::kUseBufferRange);
+  p->buffer = (__bridge void*)buffer;
+  p->offset = offset;
+  p->length = length;
+  p->stages = uint64_t(stages);
+}
+
 void MetalEncodeStream::UseHeaps(__unsafe_unretained const id<MTLHeap>* heaps,
                                  uint32_t count, MTLRenderStages stages) {
   count = std::min(count, kMaxUseHeaps);
@@ -1040,40 +1156,6 @@ void MetalEncodeStream::DrawIndexedPrimitives(
     return;
   }
   auto* p = Emit<DrawIndexedOp>(Op::kDrawIndexed);
-  p->type = uint64_t(type);
-  p->count = index_count;
-  p->index_type = uint64_t(index_type);
-  p->buffer = (__bridge void*)index_buffer;
-  p->offset = index_offset;
-  p->instance_count = instance_count;
-  p->base_vertex = base_vertex;
-  p->base_instance = base_instance;
-}
-
-void MetalEncodeStream::IRDrawPrimitives(MTLPrimitiveType type,
-                                         uint64_t vertex_start,
-                                         uint64_t vertex_count) {
-  if (mode_ == Mode::kDirect) {
-    IRRuntimeDrawPrimitives(direct_encoder_, type, vertex_start, vertex_count);
-    return;
-  }
-  auto* p = Emit<DrawOp>(Op::kIRDraw);
-  p->type = uint64_t(type);
-  p->start = vertex_start;
-  p->count = vertex_count;
-}
-
-void MetalEncodeStream::IRDrawIndexedPrimitives(
-    MTLPrimitiveType type, uint64_t index_count, MTLIndexType index_type,
-    __unsafe_unretained id<MTLBuffer> index_buffer, uint64_t index_offset, uint64_t instance_count,
-    int64_t base_vertex, uint64_t base_instance) {
-  if (mode_ == Mode::kDirect) {
-    IRRuntimeDrawIndexedPrimitives(direct_encoder_, type, index_count,
-                                   index_type, index_buffer, index_offset,
-                                   instance_count, base_vertex, base_instance);
-    return;
-  }
-  auto* p = Emit<DrawIndexedOp>(Op::kIRDrawIndexed);
   p->type = uint64_t(type);
   p->count = index_count;
   p->index_type = uint64_t(index_type);

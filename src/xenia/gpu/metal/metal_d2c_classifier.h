@@ -98,20 +98,18 @@ class MetalD2cLineage {
   // Classifies a depth->color transfer (depth_key -> color_key over
   // [start,end) at current_swap). Returns ordered, disjoint segments
   // covering exactly [start,end).
-  std::vector<MetalD2cSegment> Classify(uint32_t depth_key,
-                                        uint32_t color_key,
+  std::vector<MetalD2cSegment> Classify(uint32_t depth_key, uint32_t color_key,
                                         uint32_t start_tiles,
                                         uint32_t end_tiles,
-                                        uint64_t current_swap,
-                                        bool allow_cross_frame) const {
+                                        uint64_t current_swap) const {
     // Collect proven intersections: exact key pair, unsuperseded (records_
-    // already maintains that invariant), frame rule per the gate.
+    // already maintains that invariant), same frame.
     std::vector<std::pair<uint32_t, uint32_t>> proven;
     for (const MetalD2cLineageRecord& record : records_) {
       if (record.color_key != color_key || record.depth_key != depth_key) {
         continue;
       }
-      if (!allow_cross_frame && record.swap != current_swap) {
+      if (record.swap != current_swap) {
         continue;
       }
       uint32_t s = std::max(record.start_tiles, start_tiles);
@@ -143,31 +141,6 @@ class MetalD2cLineage {
                      MetalD2cVerdict::kKeyLocalPersistence, "no-lineage"});
     }
     return out;
-  }
-
-  // Measurement (review-mandated before any cross-frame enablement): tiles
-  // of [start,end) that WOULD classify real cross-frame but not same-frame.
-  uint32_t CountCrossFrameCandidateTiles(uint32_t depth_key,
-                                         uint32_t color_key,
-                                         uint32_t start_tiles,
-                                         uint32_t end_tiles,
-                                         uint64_t current_swap) const {
-    uint32_t same = 0, cross = 0;
-    for (const MetalD2cSegment& seg :
-         Classify(depth_key, color_key, start_tiles, end_tiles, current_swap,
-                  /*allow_cross_frame=*/false)) {
-      if (seg.verdict == MetalD2cVerdict::kRealTransfer) {
-        same += seg.end_tiles - seg.start_tiles;
-      }
-    }
-    for (const MetalD2cSegment& seg :
-         Classify(depth_key, color_key, start_tiles, end_tiles, current_swap,
-                  /*allow_cross_frame=*/true)) {
-      if (seg.verdict == MetalD2cVerdict::kRealTransfer) {
-        cross += seg.end_tiles - seg.start_tiles;
-      }
-    }
-    return cross - same;
   }
 
   size_t record_count() const { return records_.size(); }

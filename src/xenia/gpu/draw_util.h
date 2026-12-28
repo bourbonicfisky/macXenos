@@ -124,6 +124,15 @@ extern const int8_t kD3D10StandardSamplePositions4x[4][2];
 
 reg::RB_DEPTHCONTROL GetNormalizedDepthControl(const RegisterFile& regs);
 
+// Whether a draw with the normalized depth control and color mask can change
+// the render targets. Direct3D 9 on the console refreshes hierarchical Z with
+// full-screen draws that can't (nothing passes the test, or nothing is
+// written); there's no such thing on the host, and binding the depth buffer for
+// one may cost an ownership transfer of all of its tiles. Doesn't tell anything
+// about memory export and sample counting.
+bool CanDrawChangeRenderTargets(reg::RB_DEPTHCONTROL normalized_depth_control,
+                                uint32_t normalized_color_mask);
+
 struct NormalizedUserClipPlanes {
   uint32_t count;
   float equations[6][4];

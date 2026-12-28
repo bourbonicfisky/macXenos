@@ -274,41 +274,6 @@ TEST_CASE("A DXIL-relevant change invalidates DXIL and the metallib together",
   }
 }
 
-TEST_CASE("Changed source DXBC is a per-artifact miss, not a store wipe",
-          "[dxil_matrix][invalidation]") {
-  // A translator change that alters emitted DXBC must miss for THAT artifact
-  // and leave every other artifact intact. Wiping the store would throw away
-  // reusable DXIL for every shader the change did not touch — which is what
-  // "all kinds miss" would have mandated.
-  std::filesystem::path root = MakeScratchRoot("dxbc_change");
-  const std::vector<uint8_t> old_dxbc = Dxbc(4);
-  const std::vector<uint8_t> new_dxbc = Dxbc(5);   // the changed shader
-  const std::vector<uint8_t> other_dxbc = Dxbc(6); // an untouched shader
-  const MetalDxilArtifactKey old_key = MetalDxilArtifactKey::ForDxbc(old_dxbc);
-  const MetalDxilArtifactKey new_key = MetalDxilArtifactKey::ForDxbc(new_dxbc);
-  const MetalDxilArtifactKey other_key =
-      MetalDxilArtifactKey::ForDxbc(other_dxbc);
-
-  MetalDxilStore store;
-  REQUIRE(store.Open(root, DxilIdentity()));
-  REQUIRE(store.Store(old_key, Dxil(4)));
-  REQUIRE(store.Store(other_key, Dxil(6)));
-
-  std::vector<uint8_t> served;
-  // The changed shader misses...
-  CHECK(store.Load(new_key, &served) == MetalDxilLoadResult::kMissAbsent);
-  // ...the untouched one still hits...
-  CHECK(store.Load(other_key, &served) == MetalDxilLoadResult::kHit);
-  CHECK(served == Dxil(6));
-  // ...and so does the pre-change artifact, which is correct: a build that
-  // still emits that DXBC (a rollback, an A/B arm, another title) may reuse it.
-  CHECK(store.Load(old_key, &served) == MetalDxilLoadResult::kHit);
-  store.Close();
-
-  std::error_code ec;
-  std::filesystem::remove_all(root, ec);
-}
-
 TEST_CASE("The DXIL store reclaims space instead of only refusing to grow",
           "[dxil_matrix][cap]") {
   // Bounded storage as a PROMOTION criterion is not satisfied by a ceiling

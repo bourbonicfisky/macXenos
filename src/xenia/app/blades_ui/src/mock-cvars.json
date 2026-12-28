@@ -314,6 +314,24 @@
 "description": "Use an anti-ringing Lanczos-2 filter instead of plain bilinear when downscaling supersampled internal resolutions (such as 2x/3x into a 1080p or 1440p window) on Metal.",
 "changed": false
 },
+"metal_even_frame_pacing": {
+"name": "metal_even_frame_pacing",
+"category": "Display",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Experimental (ProMotion and other 90 Hz+ displays): keep every frame of a steady 30 or 60 fps game on screen equally long. Without it a frame that is ready slightly early or late can stay up for one display refresh less or more, which looks like stutter. Can add a few milliseconds of latency.",
+"changed": false
+},
+"metal_log_frame_pacing": {
+"name": "metal_log_frame_pacing",
+"category": "Display",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Write to the log, every 300 frames, for how many display refreshes each frame was on screen.",
+"changed": false
+},
 "metal_device": {
 "name": "metal_device",
 "category": "GPU",
@@ -321,6 +339,15 @@
 "value": "",
 "defaultValue": "",
 "description": "Macs with more than one GPU: the Metal device to render with, given as part of its name (for example \"6900\" or \"580\", any case). Empty uses the system default. The log lists the devices at startup.",
+"changed": false
+},
+"metal4": {
+"name": "metal4",
+"category": "GPU",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Conformance stub; see metal_provider.mm.",
 "changed": false
 },
 "vfs_create_content_parents": {
@@ -1347,6 +1374,69 @@
 "value": true,
 "defaultValue": true,
 "description": "Sample computed-LOD 1D, 2D and cube texture fetches with the hardware's implicit LOD (sample / sample_b) instead of explicit coarse gradients scaled by 2^bias (sample_d). Fetches snapped to texel centers (texture_point_snap) from mipmapped textures or carrying per-axis gradient exponent biases keep sample_d.",
+"changed": false
+},
+"texture_pack_path": {
+"name": "texture_pack_path",
+"category": "GPU",
+"type": "path",
+"value": "",
+"defaultValue": "",
+"description": "Optional custom root folder for texture packs and upscaled caches. When empty, macXenos automatically stores textures in ~/Library/Application Support/macXenos/textures.",
+"changed": false
+},
+"texture_pack_name": {
+"name": "texture_pack_name",
+"category": "GPU",
+"type": "string",
+"value": "",
+"defaultValue": "",
+"description": "Selected folder inside the title's packs directory. PNG files override matching generated textures. Empty disables custom packs.",
+"changed": false
+},
+"texture_generated_filter": {
+"name": "texture_generated_filter",
+"category": "GPU",
+"type": "string",
+"value": "",
+"defaultValue": "",
+"description": "Texture upscaling filter or folder inside the title's generated directory. Built-in zero-dependency native filters: metalfx-2x, sharp-2x, coreml-2x. Empty disables generated replacements.",
+"changed": false
+},
+"texture_auto_upscale": {
+"name": "texture_auto_upscale",
+"category": "GPU",
+"type": "bool",
+"value": true,
+"defaultValue": true,
+"description": "When texture_generated_filter selects a built-in native filter (metalfx-2x, sharp-2x, coreml-2x), automatically upscale uncached textures 2x in the background during gameplay and cache PNGs persistently on disk.",
+"changed": false
+},
+"texture_dump_png": {
+"name": "texture_dump_png",
+"category": "GPU",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Dump eligible BC1/BC2/BC3 guest textures as PNGs into the title's dumps/ folder during gameplay.",
+"changed": false
+},
+"texture_upscaler_model": {
+"name": "texture_upscaler_model",
+"category": "GPU",
+"type": "path",
+"value": "",
+"defaultValue": "",
+"description": "Optional path to a compiled CoreML (.mlmodelc or .mlpackage) 2x RGB texture upscaling model used by the coreml-2x filter. One-click installed models in ~/Library/Application Support/macXenos/models are discovered automatically.",
+"changed": false
+},
+"texture_cache_limit_gb": {
+"name": "texture_cache_limit_gb",
+"category": "GPU",
+"type": "int",
+"value": 50,
+"defaultValue": 50,
+"description": "Gigabytes of upscaled textures to keep on disk. Above it, the games played longest ago lose theirs first, except those marked to keep. 0 sets no limit; saving still stops when the disk is almost full.",
 "changed": false
 },
 "point_sampling_extra_offset": {
@@ -3326,7 +3416,7 @@
 "type": "bool",
 "value": true,
 "defaultValue": true,
-"description": "setsockopt(SO_REUSEADDR) on a socket where the title already turned it on fails with WSAEINVAL, as on an Xbox 360 (measured, tools/xamgen/corpus/xnet_sockopt_rules.py). false: it succeeds again, as before.",
+"description": "setsockopt(SO_REUSEADDR) on a socket where the title already turned it on fails with WSAEINVAL, as on an Xbox 360 (measured, tools/xamgen/corpus/xnet_sockopt_rules.py), and a second socket on a System Link port needs it. false: both succeed, as before.",
 "changed": false
 },
 "xnet_console_sockbuf_rules": {

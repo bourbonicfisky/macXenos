@@ -91,39 +91,6 @@ enum class NeedBasedWaitDecision : uint32_t {
 inline constexpr uint32_t kNeedBasedWaitDecisionCount =
     static_cast<uint32_t>(NeedBasedWaitDecision::kCount);
 
-// Every REAL decision, in declaration order; the size is DEDUCED, so adding an
-// enumerator without listing it here fails the static_assert and the L0 cases
-// pinned to this array have to name and classify the new value.
-inline constexpr std::array kNeedBasedWaitDecisions = {
-    NeedBasedWaitDecision::kFallbackUntagged,
-    NeedBasedWaitDecision::kPublishImmediate,
-    NeedBasedWaitDecision::kNarrowWait,
-};
-static_assert(kNeedBasedWaitDecisions.size() == kNeedBasedWaitDecisionCount,
-              "kNeedBasedWaitDecisions must enumerate every real "
-              "NeedBasedWaitDecision value exactly once");
-
-// kCount is a bound, never an observation.
-constexpr bool IsNeedBasedWaitDecisionValue(NeedBasedWaitDecision value) {
-  return static_cast<uint32_t>(value) < kNeedBasedWaitDecisionCount;
-}
-
-// Exhaustive, no `default:` -- a new enumerator is a compiler warning here
-// rather than an unnamed number in the evidence line.
-constexpr const char* NeedBasedWaitDecisionName(NeedBasedWaitDecision value) {
-  switch (value) {
-    case NeedBasedWaitDecision::kFallbackUntagged:
-      return "fallback_untagged";
-    case NeedBasedWaitDecision::kPublishImmediate:
-      return "publish_immediate";
-    case NeedBasedWaitDecision::kNarrowWait:
-      return "narrow_wait";
-    case NeedBasedWaitDecision::kCount:
-      break;  // not a value
-  }
-  return "unknown";
-}
-
 // The one place that decides whether a decision means "the new path runs".
 // kCount and any out-of-range value fall through to false: a value the
 // vocabulary does not define can never take a request off the boundary.
@@ -160,23 +127,6 @@ enum class NeedBasedWaitFallbackCause : uint32_t {
 };
 inline constexpr uint32_t kNeedBasedWaitFallbackCauseCount =
     static_cast<uint32_t>(NeedBasedWaitFallbackCause::kCount);
-
-constexpr const char* NeedBasedWaitFallbackCauseName(
-    NeedBasedWaitFallbackCause value) {
-  switch (value) {
-    case NeedBasedWaitFallbackCause::kNotFallback:
-      return "not_fallback";
-    case NeedBasedWaitFallbackCause::kEmptySelection:
-      return "empty_selection";
-    case NeedBasedWaitFallbackCause::kUntaggedRecord:
-      return "untagged_record";
-    case NeedBasedWaitFallbackCause::kTagAheadOfOpenBuffer:
-      return "tag_ahead_of_open_buffer";
-    case NeedBasedWaitFallbackCause::kCount:
-      break;  // not a value
-  }
-  return "unknown";
-}
 
 // The whole classification as ONE value. The factual totals travel with the
 // decision so the meter counts what the classifier actually saw rather than

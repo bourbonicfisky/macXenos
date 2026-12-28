@@ -1,6 +1,6 @@
 import type { BladeDef } from "../ui/blade";
 import type { MenuItem } from "../ui/blade-menu";
-import { setCvar, type NativeState } from "../native";
+import { send, setCvar, type NativeState } from "../native";
 import {
   Check,
   NextLaunchNote,
@@ -11,7 +11,10 @@ import {
   Value,
   type Option
 } from "../ui/settings-controls";
-import { Aside } from "./parts";
+import { Aside, PaneAction } from "./parts";
+import { showToast } from "../ui/toast";
+import { openTextureCacheManager } from "../ui/texture-cache-manager";
+import { formatTextureBytes } from "../ui/texture-format";
 import { t } from "../i18n";
 import {
   ConsoleCheck,
@@ -43,6 +46,13 @@ const UPSCALER_LABELS: Record<string, Option> = {
   metalfx: { value: "metalfx", get label() { return t("graphics.metalfxSpatial"); }, short: "MetalFX", recommended: true },
   metalfx_temporal: { value: "metalfx_temporal", get label() { return t("graphics.metalfxTemporal"); }, get short() { return t("graphics.metalfxTemporalShort"); } }
 };
+
+const TEXTURE_FILTERS: Option[] = [
+  { value: "", get label() { return t("common.off"); }, get short() { return t("common.off"); } },
+  { value: "metalfx-2x", get label() { return t("textures.filter.metalfx"); }, get short() { return t("textures.filter.metalfx"); }, recommended: true },
+  { value: "sharp-2x", get label() { return t("textures.filter.sharp"); }, get short() { return t("textures.filter.sharp"); } },
+  { value: "coreml-2x", get label() { return t("textures.filter.coreml"); }, get short() { return t("textures.filter.coreml"); } }
+];
 
 const WINDOW_SIZING: Option[] = [
   { value: "scaled", get label() { return t("graphics.gameSize"); }, get short() { return t("graphics.gameSize"); } },
@@ -91,8 +101,272 @@ export function graphics(state: NativeState): BladeDef {
     : t("graphics.uncapped.fps", { fps: uncappedFps });
   const scaleX = Number(state.cvars.draw_resolution_scale_x?.value ?? 1);
   const scaleY = Number(state.cvars.draw_resolution_scale_y?.value ?? 1);
+  const metal4 = state.cvars.metal4?.value === true;
+  const textureFilter = String(state.cvars.texture_generated_filter?.value ?? "");
+  const textureFilterValue =
+    TEXTURE_FILTERS.find((opt) => opt.value === textureFilter)?.short ??
+    (textureFilter || t("common.off"));
+  const texturePackName = String(state.cvars.texture_pack_name?.value ?? "");
+  const texturePackPath = String(state.cvars.texture_pack_path?.value ?? "");
+  const textureEffectivePath =
+    texturePackPath || state.textureJob?.effectivePath || t("folder.default");
+  const textureUpscalerModel = String(state.cvars.texture_upscaler_model?.value ?? "");
+  const textureModels = state.textureJob?.models ?? [];
+  const liveTextureModels = textureModels.filter((model) => !model.prescanHq);
+  const prescanHqModels = textureModels.filter((model) => model.prescanHq);
+  const installedPacks = state.textureJob?.installedPacks ?? [];
+  const textureCacheBytes = state.textureJob?.cacheBytes ?? 0;
+  const packOptions: Option[] = [
+    { value: "", label: t("common.off"), short: t("common.off") },
+    ...installedPacks.map((name) => ({ value: name, label: name, short: name }))
+  ];
+  if (texturePackName && !installedPacks.includes(texturePackName)) {
+    packOptions.push({ value: texturePackName, label: texturePackName, short: texturePackName });
+  }
 
   const menu: MenuItem[] = [
+    {
+      id: "texture-packs",
+      label: t("textures.title"),
+      glyph: "folder",
+      value: <>{textureFilterValue}</>,
+      heading: t("textures.title"),
+      detail: (
+        <>
+          <p>{t("textures.workflow")}</p>
+          <p className="pref-group">{t("textures.filter")}</p>
+          <Options
+            name="texture_generated_filter"
+            title={t("textures.filter")}
+            options={TEXTURE_FILTERS}
+            current={textureFilter}
+            onChoose={(value) => {
+              setCvar("texture_generated_filter", value);
+              if (value !== "") setCvar("texture_auto_upscale", true);
+            }}
+          />
+          <NextLaunchNote
+            names={[
+              "texture_pack_path",
+              "texture_pack_name",
+              "texture_generated_filter",
+              "texture_auto_upscale",
+              "texture_dump_png",
+              "texture_upscaler_model",
+              "texture_cache_limit_gb"
+            ]}
+          />
+          {textureFilter === "coreml-2x" || state.textureJob?.phase === "downloading" || state.textureJob?.phase === "compiling" ? (
+            <>
+              <p className="pref-group">{t("textures.aiModels")}</p>
+              {!state.textureJob?.hasInstalledModel && (
+                <Aside>{t("textures.aiModelsHint")}</Aside>
+              )}
+              {liveTextureModels.map((model) => (
+                <div key={model.id}>
+                  <p>
+                    <strong>{model.name}</strong> — {model.description}
+                    {model.active ? ` (${t("textures.modelActive")})` : ""}
+                  </p>
+                  {!model.installed ? (
+                    <PaneAction
+                      disabled={Boolean(state.textureJob?.running)}
+                      onSelect={() => send({ op: "textureInstallModel", modelId: model.id })}
+                    >
+                      {t("textures.installModel", { name: model.name, size: formatTextureBytes(model.sizeBytes) })}
+                    </PaneAction>
+                  ) : (
+                    <>
+                      {!model.active && (
+                        <PaneAction
+                          disabled={Boolean(state.textureJob?.running)}
+                          onSelect={() => send({ op: "textureSelectModel", modelId: model.id })}
+                        >
+                          {t("textures.useModel", { name: model.name })}
+                        </PaneAction>
+                      )}
+                      <PaneAction
+                        disabled={Boolean(state.textureJob?.running)}
+                        onSelect={() => send({ op: "textureRemoveModel", modelId: model.id })}
+                      >
+                        {t("textures.removeModel", { name: model.name })}
+                      </PaneAction>
+                    </>
+                  )}
+                </div>
+              ))}
+            </>
+          ) : null}
+          {!state.textureJob?.running && state.textureJob?.message ? (
+            <p role="status">{state.textureJob.message}</p>
+          ) : null}
+          <p className="pref-group">{t("textures.precacheGroup")}</p>
+          <p>{t("textures.precacheHint")}</p>
+          <Aside>{t("textures.precacheBenefits")}</Aside>
+          <Aside>{t("textures.storageWarning")}</Aside>
+          {!state.console.editable && <Aside>{t("textures.stopGame")}</Aside>}
+          <PaneAction
+            disabled={!state.textureJob?.available || Boolean(state.textureJob?.running) || !state.console.editable}
+            onSelect={() => send({ op: "textureScanGame" })}
+          >
+            {t("textures.scanGame")}
+          </PaneAction>
+          {prescanHqModels.length > 0 ? (
+            <>
+              <p className="pref-group">{t("textures.prescanHqModels")}</p>
+              <Aside>{t("textures.prescanHqHint")}</Aside>
+              {prescanHqModels.map((model) => (
+                <div key={model.id}>
+                  <p>
+                    <strong>{model.name}</strong> — {model.description}
+                    {model.active ? ` (${t("textures.modelActive")})` : ""}
+                  </p>
+                  {!model.installed ? (
+                    <PaneAction
+                      disabled={Boolean(state.textureJob?.running)}
+                      onSelect={() => send({ op: "textureInstallModel", modelId: model.id })}
+                    >
+                      {t("textures.installModel", { name: model.name, size: formatTextureBytes(model.sizeBytes) })}
+                    </PaneAction>
+                  ) : (
+                    <>
+                      {!model.active && (
+                        <PaneAction
+                          disabled={Boolean(state.textureJob?.running)}
+                          onSelect={() => send({ op: "textureSelectModel", modelId: model.id })}
+                        >
+                          {t("textures.useModel", { name: model.name })}
+                        </PaneAction>
+                      )}
+                      <PaneAction
+                        disabled={Boolean(state.textureJob?.running)}
+                        onSelect={() => send({ op: "textureRemoveModel", modelId: model.id })}
+                      >
+                        {t("textures.removeModel", { name: model.name })}
+                      </PaneAction>
+                    </>
+                  )}
+                </div>
+              ))}
+            </>
+          ) : null}
+          <p className="pref-group">{t("textures.packsGroup")}</p>
+          <PaneAction
+            disabled={Boolean(state.textureJob?.running)}
+            onSelect={() => send({ op: "textureImportPack" })}
+          >
+            {t("textures.importPack")}
+          </PaneAction>
+          {packOptions.length > 1 ? (
+            <Options
+              name="texture_pack_name"
+              title={t("textures.custom")}
+              options={packOptions}
+              dropdown
+              current={texturePackName}
+            />
+          ) : null}
+          <p className="pref-group">{t("textures.storageGroup")}</p>
+          <p className="m-0 text-sm">{t("textures.folder")}</p>
+          <p className="m-0 break-all">{textureEffectivePath}</p>
+          <div className="flex flex-wrap gap-[0.5em]">
+            <PaneAction
+              onSelect={() =>
+                send({ op: "pickFolder", name: "texture_pack_path", title: t("textures.folder") })
+              }
+            >
+              {t("folder.choose")}
+            </PaneAction>
+            <PaneAction
+              disabled={!texturePackPath}
+              onSelect={() => {
+                send({ op: "reset", name: "texture_pack_path" });
+                showToast(
+                  t("toast.preferenceSaved"),
+                  t("folder.toastDefault", { name: t("textures.folder") })
+                );
+              }}
+            >
+              {t("folder.useDefault")}
+            </PaneAction>
+            <PaneAction onSelect={() => send({ op: "textureReveal" })}>
+              {t("textures.reveal")}
+            </PaneAction>
+          </div>
+          <p className="m-0 text-sm">{t("textures.limit")}</p>
+          <Options
+            name="texture_cache_limit_gb"
+            title={t("textures.limit")}
+            options={[10, 25, 50, 100, 250, 0].map((count) => ({
+              value: count,
+              label: count ? t("textures.limit.gb", { count }) : t("textures.limit.none"),
+              recommended: count === 50
+            }))}
+          />
+          <Aside>{t("textures.limitHint")}</Aside>
+          <PaneAction onSelect={openTextureCacheManager}>
+            {textureCacheBytes > 0
+              ? t("textures.manageCacheSized", { size: formatTextureBytes(textureCacheBytes) })
+              : t("textures.manageCache")}
+          </PaneAction>
+          <p className="pref-group">{t("textures.advancedGroup")}</p>
+          <Check name="texture_auto_upscale" label={t("textures.autoUpscale")} />
+          <Check name="texture_dump_png" label={t("textures.dumpPng")} />
+          <PaneAction
+            disabled={!state.textureJob?.available || Boolean(state.textureJob?.running) || !state.console.editable}
+            onSelect={() => send({ op: "textureScanOnly" })}
+          >
+            {t("textures.scanOnly")}
+          </PaneAction>
+          <PaneAction
+            disabled={!state.textureJob?.available || Boolean(state.textureJob?.running) || !state.console.editable}
+            onSelect={() => send({ op: "textureDumpScale" })}
+          >
+            {t("textures.dumpScale")}
+          </PaneAction>
+          <PaneAction
+            disabled={!state.textureJob?.available || Boolean(state.textureJob?.running) || !state.console.editable}
+            onSelect={() => send({ op: "textureDumpOnly" })}
+          >
+            {t("textures.dumpOnly")}
+          </PaneAction>
+          {textureFilter === "coreml-2x" ? (
+            <>
+              <p className="m-0 text-sm">{t("textures.model")}</p>
+              {textureUpscalerModel ? (
+                <p className="m-0 break-all">{textureUpscalerModel}</p>
+              ) : null}
+              <div className="flex flex-wrap gap-[0.5em]">
+                <PaneAction
+                  onSelect={() =>
+                    send({
+                      op: "pickFolder",
+                      name: "texture_upscaler_model",
+                      title: t("textures.model")
+                    })
+                  }
+                >
+                  {t("folder.choose")}
+                </PaneAction>
+                <PaneAction
+                  disabled={!textureUpscalerModel}
+                  onSelect={() => {
+                    send({ op: "reset", name: "texture_upscaler_model" });
+                    showToast(
+                      t("toast.preferenceSaved"),
+                      t("folder.toastDefault", { name: t("textures.model") })
+                    );
+                  }}
+                >
+                  {t("folder.useDefault")}
+                </PaneAction>
+              </div>
+            </>
+          ) : null}
+          <NextLaunchNote names={["texture_pack_path","texture_pack_name","texture_generated_filter","texture_auto_upscale","texture_dump_png","texture_upscaler_model","texture_cache_limit_gb"]} />
+        </>
+      )
+    },
     {
       id: "refresh",
       label: t("graphics.refreshRate"),
@@ -164,6 +438,33 @@ export function graphics(state: NativeState): BladeDef {
         </>
       )
     },
+    ...(state.metal4Supported
+      ? [
+          {
+            id: "renderer",
+            label: t("graphics.renderer.label"),
+            glyph: "speed" as const,
+            value: <>{metal4 ? "Metal 4" : "Metal 3"}</>,
+            heading: t("graphics.renderer.label"),
+            detail: (
+              <>
+                <p>{t("graphics.renderer.detail")}</p>
+                <Options
+                  name="metal4"
+                  title={t("graphics.renderer.label")}
+                  options={[
+                    { value: "3", label: t("graphics.renderer.metal3") },
+                    { value: "4", label: t("graphics.renderer.metal4") }
+                  ]}
+                  current={metal4 ? "4" : "3"}
+                  onChoose={(value) => setCvar("metal4", value === "4")}
+                />
+                <NextLaunchNote names={["metal4"]} />
+              </>
+            )
+          }
+        ]
+      : []),
     {
       id: "resolution",
       label: t("graphics.internalResolution"),

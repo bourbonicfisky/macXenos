@@ -10,6 +10,7 @@
 #ifndef XENIA_GPU_METAL_METAL_TEXTURE_CACHE_H_
 #define XENIA_GPU_METAL_METAL_TEXTURE_CACHE_H_
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -17,7 +18,9 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
+#include "xenia/gpu/metal/metal_texture_enhancement.h"
 
 #include "xenia/gpu/metal/metal_guest_range.h"
 #include "xenia/gpu/metal/metal_resolved_fetch_service.h"
@@ -59,7 +62,18 @@ class MetalTextureCache {
   // requests the SNORM view variant (signed fetches are separate translated
   // bindings expecting -1..1 texels).
   uint32_t GetTextureSlot(const xenos::xe_gpu_texture_fetch_t& fetch,
-                          bool is_signed = false);
+                          bool is_signed = false, bool enhancement_allowed = false,
+                          bool* enhanced_out = nullptr);
+
+  // Texture upscaling and packs. The title's settings apply from here on;
+  // without this call nothing is ever upscaled, dumped or replaced.
+  void SetEnhancementTitle(uint32_t title, const std::string& title_name) {
+    enhancement_.SetTitle(title, title_name);
+  }
+  bool EnhancementCandidate(const xenos::xe_gpu_texture_fetch_t& fetch,
+                            bool is_signed) const {
+    return enhancement_.Candidate(fetch, is_signed);
+  }
 
   // The ONE resolve-backed service classification for a fetch whose base may
   // be a registered resolve target. The serve chain in GetTextureSlot (and
@@ -69,11 +83,6 @@ class MetalTextureCache {
   // IssueCopy).
   ResolvedFetchService ClassifyFetchService(
       const xenos::xe_gpu_texture_fetch_t& fetch, bool is_signed) const;
-
-  // Lineage probe (XE_METAL_LINEAGE): the command processor stamps the current
-  // draw index here each draw so the reader's fetch events share the writer's
-  // clock; only read when the probe is active.
-  uint32_t lineage_draw_ = 0;
 
   // RT-as-texture bridge: register a resolved render-target snapshot (owned by
   // the render-target cache) at its guest resolve destination base. A later
@@ -135,16 +144,15 @@ class MetalTextureCache {
   // Snapshot fit (2026-10-03, Batman AA guard shadows): a bridge-served fetch
   // whose dimensions differ from the snapshot's samples a fetch-sized derived
   // texture holding the snapshot's overlapping texels at (0,0) (zero
-  // elsewhere), so normalized coordinates address the same guest texels the
-  // RAM path would. UE3 resolves 16 per-caster shadow depth maps of different
-  // rect sizes into one 512x512 texture and fetches it as 512x512; serving a
-  // 512x320 snapshot to that fetch stretched the map and failed every depth
-  // comparison (whole-frustum dark shadows). DOA5 needs the opposite (a
-  // 1024x608 fetch must not see a 1280x720 snapshot), which exact-size
-  // snapshots already give; the fit covers both. The blit is a transfer
-  // (pass boundary), so it is prepared BEFORE a draw's encoder opens
-  // (PrepareSnapshotFit) and only consumed at bind time.
-  // XE_METAL_SNAPSHOT_FIT=0 serves the raw snapshot as before.
+  // elsewhere), so normalized coordinates address the same guest texels the RAM
+  // path would. UE3 resolves 16 per-caster shadow depth maps of different rect
+  // sizes into one 512x512 texture and fetches it as 512x512; serving a 512x320
+  // snapshot to that fetch stretched the map and failed every depth comparison
+  // (whole-frustum dark shadows). DOA5 needs the opposite (a 1024x608 fetch
+  // must not see a 1280x720 snapshot), which exact-size snapshots already give;
+  // the fit covers both. The blit is a transfer (pass boundary), so it is
+  // prepared BEFORE a draw's encoder opens (PrepareSnapshotFit) and only
+  // consumed at bind time.
   void SetSnapshotFitBlitter(
       std::function<bool(void* src, void* dst, uint32_t width, uint32_t height,
                          bool prefilter)>
@@ -163,8 +171,11 @@ class MetalTextureCache {
   // Refreshes an already-allocated fitted view right after a resolve updates
   // its snapshot (between passes, never mid-pass) so the next render pass hits
   // steady state with zero mid-pass kSnapshotFit splits.
-  // XE_METAL_EAGER_SNAPSHOT_FIT=0 rolls back.
   void RefreshExistingFittedSnapshot(uint32_t base);
+  // A later piece (strip, column, quadrant) was written into a snapshot that is
+  // already registered: its content is a new generation, so copies fitted to
+  // the fetch's size are out of date and are refreshed here.
+  void NoteResolvedTargetPieceWritten(void* texture);
 
   // True if a fetch of (base, width, height) will be served by the bridge
   // snapshot rather than guest RAM — the command processor skips the
@@ -180,6 +191,15 @@ class MetalTextureCache {
   // (e.g. separate shadow cascades) are not falsely merged into one taller
   // snapshot.
   bool WasDepthTargetFetched(uint32_t base) const;
+  // Rows from the top of the resolve target using `texture` that resolves have
+  // filled without a gap. Only tracked above 1x; 0 when nothing uses it.
+  uint32_t GetResolvedRowsWritten(void* texture) const;
+  // Whether depth resolved to the base has been read as k_8_8_8_8, which needs
+  // its raw words at the draw resolution scale. Kept for the session, as
+  // registrations come and go with every resolve.
+  bool WasDepthTargetFetchedRaw(uint32_t base) const {
+    return raw_fetched_depth_bases_.count(base) != 0;
+  }
   uint32_t GetMaxDepthFetchHeight(uint32_t base) const;
 
   // Host textures (id<MTLTexture>) referenced since the last ResetActive, to be
@@ -189,19 +209,6 @@ class MetalTextureCache {
   // tip views, coverage, RAM-backed marking, retirement, invalidation). The
   // per-draw texture-dependency memo keys on it.
   uint64_t registry_epoch() const { return registry_epoch_; }
-  // Draw-scoped invalidation latch (XE_METAL_TEX_INVAL_LATCH=0 rolls back).
-  // The command processor drains the CPU-watch queue once, before a draw's
-  // texture dependency decision, and texture lookups made while the draw is
-  // latched do not drain ranges queued by other threads. The dependency
-  // decision (snapshot served vs RAM converged), the shared-route prepass and
-  // the serve then all see one resolved-target registry: before, a guest
-  // thread's write watch queued between them retired a resolve registration
-  // inside the serve's own GetTextureSlot, which then untiled guest RAM the
-  // decision never converged (Burnout Revenge's videos flickering black at
-  // 2x). Ranges queued by the draw's own thread (its dependency drain's
-  // publications) still drain at the serve. Must be called on the command
-  // processor thread; End is idempotent.
-  static bool DrawInvalidationLatchEnabled();
   void BeginDrawInvalidationLatch();
   void EndDrawInvalidationLatch();
   // Bumped whenever a fetch could resolve to a different slot or texture:
@@ -427,7 +434,6 @@ class MetalTextureCache {
   uint32_t slots_stale() const { return uint32_t(stale_slots_.size()); }
   uint32_t slots_capacity() const { return view_heap_slots_; }
 
-
   // Telemetry: uploads performed since the last query (frame stats).
   uint32_t upload_count() const { return upload_count_; }
   uint32_t ConsumeUploadCount() {
@@ -465,12 +471,6 @@ class MetalTextureCache {
   uint32_t AllocateExternalSlot() { return AllocateSlot(); }
   // Points `slot` at a retained id<MTLTexture> the caller keeps alive.
   void BindExternalSlot(uint32_t slot, void* texture_bridge);
-  static bool SlotAuditEnabled();
-  // XE_METAL_SLOT_AUDIT: checks one draw's texture slots, referenced by
-  // `submission`: each must hold a texture registered active for the draw or
-  // one in a texture heap (heaps are resident on every encoder).
-  void AuditDrawSlots(const uint32_t* slots, size_t count,
-                      uint64_t submission);
   void RetireExternalSlot(uint32_t slot) {
     RetireSlot(RetireSubmission(), slot);
   }
@@ -485,6 +485,10 @@ class MetalTextureCache {
   // avoid per-draw Objective-C [tex heap] queries.
   void SetSkipHeapActiveTextures(bool skip) {
     skip_heap_active_textures_ = skip;
+  }
+  // Draws declare the heaps, not the textures in them.
+  bool draws_declare_heaps() const {
+    return heaps_enabled_ && skip_heap_active_textures_;
   }
   uint64_t ConsumeHeapSkippedActive() {
     uint64_t n = heap_skipped_active_;
@@ -501,12 +505,12 @@ class MetalTextureCache {
 
   // Texture heaps (discrete AMD GPUs, which have no MTLResidencySet): Private
   // textures are placed in a few large tracked MTLHeaps so a render encoder
-  // makes them all resident with one useHeaps call instead of one
-  // useResource per texture per pass (amdMtl_HwCmdBufAddIndirectRsrc was
-  // 2.6-4.7% of the command-processor thread). Every release of a heap
-  // texture must wait for the submissions that reference it (the retire pool
-  // and the snapshot deferred list both do), because useHeaps keeps the heap
-  // resident, not the texture alive. XE_METAL_TEXTURE_HEAPS=0/1 overrides.
+  // makes them all resident with one useHeaps call instead of one useResource
+  // per texture per pass (amdMtl_HwCmdBufAddIndirectRsrc was 2.6-4.7% of the
+  // command-processor thread). Every release of a heap texture must wait for
+  // the submissions that reference it (the retire pool and the snapshot
+  // deferred list both do), because useHeaps keeps the heap resident, not the
+  // texture alive.
   void EnableTextureHeaps();
   bool texture_heaps_enabled() const { return heaps_enabled_; }
   // A retained (+1) id<MTLTexture> from a heap, or nullptr when the
@@ -541,6 +545,7 @@ class MetalTextureCache {
   // Returns 0 (the null slot) if the heap is exhausted.
   uint32_t AllocateSlot();
 
+  TextureEnhancement enhancement_;
   void* device_;   // id<MTLDevice>, not owned.
   Memory* memory_;  // not owned.
   SharedMemory* shared_memory_;  // not owned.
@@ -582,15 +587,9 @@ class MetalTextureCache {
   // IRDescriptorTableSetTexture sites route through this, so the descriptor
   // write has exactly one implementation.
   void WriteSlotDescriptor(uint32_t slot, void* texture_bridge);
-  // XE_METAL_SLOT_AUDIT=1 (diagnostic): what each slot holds and the last
-  // submission whose draws index it.
-  static std::string DescribeAuditTexture(void* texture_bridge);
-  static std::string DescribeAuditCaller(void* address);
   std::vector<void*> audit_slot_texture_;
   std::vector<uint64_t> audit_slot_last_ref_;
   uint64_t audit_completed_ = 0;
-  uint32_t audit_live_rewrites_ = 0;
-  uint32_t audit_unresident_ = 0;
   std::vector<std::pair<uint64_t, uint32_t>> stale_slots_;
   std::vector<uint32_t> free_slots_;
   // Textures evicted by InvalidateRange, released once their submissions
@@ -664,6 +663,8 @@ class MetalTextureCache {
   std::vector<std::vector<uint64_t>> entry_buckets_;
   void IndexEntry(uint64_t key, const Entry& entry);
   void UnindexEntry(uint64_t key, const Entry& entry);
+  // Releases every cached and parked texture.
+  void ReleaseEntries();
   void ClearEntryIndex();
   void EmplaceEntry(uint64_t key, const Entry& entry);
 
@@ -832,10 +833,14 @@ class MetalTextureCache {
       void* source = nullptr;  // snapshot object the content came from
       uint32_t source_generation = 0;
       bool prefiltered = false;
+      uint32_t pixel_format = 0;  // MTLPixelFormat, of covered fits
       bool used_since_refresh = false;
       std::unordered_map<uint32_t, SwizzleView> swizzle_views;
     };
     FittedView fitted;
+    // Of a snapshot that covers the whole fetch, one for each size and filter
+    // that a frame reads, as nothing has to be carried between them.
+    std::array<FittedView, 4> covered_fits;
     // Draw resolution scaling: raw packed D24S8/D24FS8 RGBA8Unorm companion
     // snapshot (owned by the render-target cache).
     void* raw_depth_texture = nullptr;
@@ -858,6 +863,19 @@ class MetalTextureCache {
   };
   // Keyed by guest resolve destination base (fetch.base_address << 12).
   std::unordered_map<uint32_t, ResolvedTarget> resolved_targets_;
+  mutable std::unordered_set<uint32_t> raw_fetched_depth_bases_;
+  // By base, the covered fits that draws have used: made again right after the
+  // next resolve to it, where no pass is open that they would split. Kept when
+  // the target goes, as games use the same memory for several in turn.
+  struct FitUse {
+    uint32_t width, height;
+    bool prefilter;
+    uint32_t pixel_format;
+    uint32_t view_format;
+    // Made again since the last use.
+    uint32_t unused;
+  };
+  std::unordered_map<uint32_t, std::vector<FitUse>> fit_uses_;
   // 512-bit (64 B = 1 cache line) Bloom filter over resolved_targets_ keys
   // (drops false positive rate on GTA IV's ~35 resolved targets from ~44% to <2%).
   uint64_t resolved_target_bloom_[8] = {};
@@ -895,10 +913,26 @@ class MetalTextureCache {
                              uint32_t fetch_w, uint32_t fetch_h,
                              uint32_t fetch_pitch) const;
   bool EnsureFittedSnapshot(ResolvedTarget& rt, uint32_t fetch_w,
-                            uint32_t fetch_h, bool point_sampled);
-  uint32_t ServeFittedSnapshot(ResolvedTarget& rt, uint32_t fetch_w,
-                               uint32_t fetch_h, uint32_t guest_swizzle,
-                               bool identity);
+                            uint32_t fetch_h, bool point_sampled,
+                            uint32_t view_format);
+  uint32_t ServeFittedSnapshot(uint32_t base, ResolvedTarget& rt,
+                               uint32_t fetch_w, uint32_t fetch_h,
+                               bool point_sampled, uint32_t guest_swizzle,
+                               bool identity, uint32_t view_format);
+  void NoteFitUse(uint32_t base, const ResolvedTarget& rt,
+                  const ResolvedTarget::FittedView& fit);
+  bool FitWantsPrefilter(const ResolvedTarget& rt, uint32_t fetch_w,
+                         uint32_t fetch_h, bool point_sampled,
+                         uint32_t view_format) const;
+  // The MTLPixelFormat that the fetch reads the snapshot in: its own, or that
+  // of packed 2:10:10:10 for the raw words of an 8:8:8:8 resolve. Halo: Reach
+  // decodes its HDR scene from such a fetch, and with the words of the 1x copy
+  // the edges between what it drew packed and what not became colored noise.
+  static uint32_t FitPixelFormat(const ResolvedTarget& rt,
+                                 xenos::TextureFormat fetch_format);
+  // For snapshots that cover the fetch.
+  bool EnsureCoveredFit(ResolvedTarget& rt, uint32_t fetch_w, uint32_t fetch_h,
+                        bool prefilter, uint32_t view_format);
   void RetireFittedView(ResolvedTarget::FittedView& fitted);
   void RetireRawDepthView(ResolvedTarget& target);
   std::function<bool(void*, void*, uint32_t, uint32_t, bool)>

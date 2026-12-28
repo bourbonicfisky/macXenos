@@ -93,16 +93,20 @@ struct ScaledCoverInputs {
   // top 180 rows at the same pitch. Set by the caller only when a fitted view
   // can be served (not for column assemblies).
   bool allow_taller_snapshot = false;
+  // The snapshot holds the fetch's bits, not its texel values, and is served
+  // as a copy that reads them in the format of the fetch.
+  bool reinterpret_bits = false;
   // Guest writeback pitch in texels when offset_x == 0 && offset_y == 0
   // (32-texel aligned on Xenos, e.g. 416 for a 400-wide resolve). Zero falls
   // back to snapshot_width.
   uint32_t wb_pitch_texels = 0;
 };
 
-// The fetch reads a strict top-left part of the snapshot and must be served
-// from a fetch-sized fitted view rather than the raw snapshot.
+// The fetch reads a strict top-left part of the snapshot, or its bits in
+// another format, and must be served from a fitted view rather than the raw
+// snapshot.
 inline bool ScaledCoverNeedsFit(const ScaledCoverInputs& in) {
-  return in.fetch_width != in.snapshot_width ||
+  return in.reinterpret_bits || in.fetch_width != in.snapshot_width ||
          in.fetch_height != in.snapshot_height;
 }
 

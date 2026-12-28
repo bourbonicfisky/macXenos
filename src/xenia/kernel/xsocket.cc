@@ -130,8 +130,8 @@ DEFINE_bool(xnet_overlapped_status, true,
 DEFINE_bool(xnet_console_reuseaddr_rules, true,
             "setsockopt(SO_REUSEADDR) on a socket where the title already "
             "turned it on fails with WSAEINVAL, as on an Xbox 360 (measured, "
-            "tools/xamgen/corpus/xnet_sockopt_rules.py). false: it succeeds "
-            "again, as before.",
+            "tools/xamgen/corpus/xnet_sockopt_rules.py), and a second socket "
+            "on a System Link port needs it. false: both succeed, as before.",
             "Network");
 
 DEFINE_bool(xnet_console_sockbuf_rules, true,
@@ -257,6 +257,26 @@ std::mutex remapped_ports_mutex;
 // Host port -> the guest port a local socket asked for, for every bind Bind
 // moved (and, with --xnet_local_instance, every bind).
 std::map<uint16_t, uint16_t> remapped_ports;
+
+// The UDP ports this title's own sockets are bound to. Bind lets the host share
+// a System Link port so that another copy of macXenos can use it too, and the
+// host then no longer refuses the title a second socket on it.
+struct BoundDatagramPort {
+  uint32_t addr;
+  uint16_t port;
+};
+std::mutex bound_datagram_ports_mutex;
+std::map<const XSocket*, BoundDatagramPort> bound_datagram_ports;
+
+// Requires bound_datagram_ports_mutex.
+bool IsDatagramPortTakenLocked(uint32_t addr, uint16_t port) {
+  for (const auto& [socket, bound] : bound_datagram_ports) {
+    if (bound.port == port && (bound.addr == addr || !bound.addr || !addr)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 bool IsRemappedHostPort(uint16_t host_port) {
   std::lock_guard<std::mutex> lock(remapped_ports_mutex);
@@ -507,6 +527,10 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
 }
 
 X_STATUS XSocket::Close() {
+  {
+    std::lock_guard<std::mutex> lock(bound_datagram_ports_mutex);
+    bound_datagram_ports.erase(this);
+  }
   if (handle()) {
     std::lock_guard<std::mutex> lock(event_select_mutex);
     event_select_sockets.erase(handle());
@@ -1017,6 +1041,7 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
 }
 
 X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
+  last_wsa_error_ = 0;
   // On Linux and Windows (when running under Wine), ports < 1024 require root
   // privileges. Remap to port + 10000 to avoid privilege issues.
   // Note: sin_port is xe::be<uint16_t> which automatically handles endianness,
@@ -1039,8 +1064,24 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
     }
   }
 
+  const uint32_t guest_addr = uint32_t(name->sin_addr);
+  std::unique_lock<std::mutex> bound_ports_lock(bound_datagram_ports_mutex,
+                                                std::defer_lock);
+  if (type_ == SOCK_DGRAM && original_port) {
+    bound_ports_lock.lock();
+  }
   if (type_ == SOCK_DGRAM &&
       (broadcast_socket_ || original_port == 1000 || original_port == 3074)) {
+    // The sharing is for other copies of macXenos. The title itself gets a
+    // second socket on the port only if it asked for that: Star Trek and The
+    // Darkness II open port 1000 twice and take success for an online session,
+    // which then ends with "the connection to the host has been lost".
+    if (original_port && !guest_reuseaddr_ &&
+        cvars::xnet_console_reuseaddr_rules &&
+        IsDatagramPortTakenLocked(guest_addr, host_port)) {
+      last_wsa_error_ = uint32_t(X_WSAError::X_WSAEADDRINUSE);
+      return X_STATUS_UNSUCCESSFUL;
+    }
     int one = 1;
     setsockopt(native_handle_, SOL_SOCKET, SO_REUSEADDR,
                reinterpret_cast<const char*>(&one), sizeof(one));
@@ -1066,7 +1107,11 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
   int ret = bind(native_handle_, (sockaddr*)&native, sizeof(native));
 
   if (ret < 0) {
+    last_wsa_error_ = GetLastWSAError();
     return X_STATUS_UNSUCCESSFUL;
+  }
+  if (bound_ports_lock) {
+    bound_datagram_ports[this] = {guest_addr, host_port};
   }
 
   if (host_port != original_port || (original_port && local_instance)) {

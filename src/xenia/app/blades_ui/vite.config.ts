@@ -87,6 +87,9 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), macIconServer, themeServer, noThemes],
   // For the tests, which look inside a theme's sources.
   resolve: { alias: { macxenos: "/src/theme-api.ts" } },
+  // A test run has its own (tests/harness.mjs).
+  cacheDir: process.env.BLADES_VITE_CACHE,
+  assetsInclude: ["**/*.bin"],
   build: {
     outDir: "dist",
     emptyOutDir: true,

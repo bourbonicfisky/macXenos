@@ -7,7 +7,9 @@
  ******************************************************************************
  */
 
+#include "xenia/emulator.h"
 #include "xenia/gpu/metal/metal_cp_internal.h"
+#include "xenia/ui/metal/metal4_queue.h"
 
 namespace xe {
 namespace gpu {
@@ -35,7 +37,6 @@ inline bool CompletionWaitEnabled() {
   }
   return enabled;
 }
-
 
 // Concrete task-3.3 memexport RAM-convergence target: publishes the completed
 // export's exact bytes from the shared buffer to guest RAM and invalidates
@@ -160,7 +161,6 @@ class MetalMemexportConvergenceTarget
   const std::vector<uint8_t>* pre_image_ = nullptr;
 };
 
-
 inline uint32_t xe_lineage_stridehash(const void* p, size_t n) {
   const uint8_t* b = static_cast<const uint8_t*>(p);
   uint32_t h = 2166136261u;
@@ -168,31 +168,21 @@ inline uint32_t xe_lineage_stridehash(const void* p, size_t n) {
   return h;
 }
 
-
-inline bool FenceCommitEnabled() {
-  static const bool s_enabled = [] {
-    const char* value = std::getenv("XE_METAL_FENCE_COMMIT");
-    return !(value && value[0] == '0' && !value[1]);
-  }();
-  return s_enabled;
-}
-
 }  // namespace
 
-// metal_eager_publish_title: demand-driven publication is on or off for a
-// whole title, and off is exactly the XE_METAL_LAZY_PUBLISH=0 state (no read
-// callback, so nothing arms and swaps / fence packets publish eagerly). Rise
-// of the Tomb Raider needs it off: its XenonFlush thread writes pages that a
-// memory export in the open or just-committed submission still owns about
-// once every two seconds of gameplay (MetalLazyStale, 153 in a 260 s run on
-// an M5 Max), and the frame flashes white, draws its snow particles as huge
-// rings, or goes false-colour at about that rate. Which copy is wrong is not
-// established: waiting under the lock (XE_METAL_LAZY_LOCKED_WAIT=1) left 42
-// stale writes, all owned by the open submission, and as many flashes;
-// completion waits and serialized submissions change nothing. Eager
-// publication: 0 flash frames in 725 one-second shots (2026-11-14).
-// The mode only changes while nothing is armed, so a record is never left
-// owning pages that no callback serves.
+// metal_eager_publish_title: demand-driven publication is on or off for a whole
+// title, and off is exactly the XE_METAL_LAZY_PUBLISH=0 state (no read
+// callback, so nothing arms and swaps / fence packets publish eagerly). Rise of
+// the Tomb Raider needs it off: its XenonFlush thread writes pages that a
+// memory export in the open or just-committed submission still owns about once
+// every two seconds of gameplay (MetalLazyStale, 153 in a 260 s run on an M5
+// Max), and the frame flashes white, draws its snow particles as huge rings, or
+// goes false-colour at about that rate. Which copy is wrong is not established:
+// waiting under the lock left 42 stale writes, all owned by the open
+// submission, and as many flashes; completion waits and serialized submissions
+// change nothing. Eager publication: 0 flash frames in 725 one-second shots
+// (2026-11-14). The mode only changes while nothing is armed, so a record is
+// never left owning pages that no callback serves.
 void MetalCommandProcessor::UpdateLazyPublicationForTitle() {
   if (!memory_ || trace_playback_context()) {
     return;
@@ -230,16 +220,18 @@ void MetalCommandProcessor::InitializeShaderStorage(
     std::function<void()> completion_callback) {
   CommandProcessor::InitializeShaderStorage(cache_root, title_id, blocking,
                                             nullptr);
+  if (texture_cache_) {
+    texture_cache_->SetEnhancementTitle(
+        title_id, kernel_state_ && kernel_state_->emulator()
+                      ? kernel_state_->emulator()->title_name()
+                      : std::string());
+  }
   // Title/session boundary, after the title's config is loaded: apply the
   // per-title publication mode.
   UpdateLazyPublicationForTitle();
   // Title/session boundary: start a fresh unrouted-export reporting session.
   // Touches only the reporter's own counters -- no cache state, no guest state.
   memexport_gap_reporter_.Reset();
-  // Title/session boundary: the base class re-seeds its default ramp without
-  // invoking the write hook, so re-arm rather than trusting the flag to have
-  // survived.
-  gamma_ramp_dirty_ = true;
   if (pipeline_cache_) {
     pipeline_cache_->InitializeDurableStorage(cache_root, title_id);
     // After the durable caches open, so rebuilt pipelines hit them.
@@ -258,8 +250,6 @@ void MetalCommandProcessor::SaveShaderStorageToDisk() {
     pipeline_cache_->ShutdownShaderStorage();
   }
 }
-
-
 
 bool MetalCommandProcessor::EncodeSwapFxaa(void* command_buffer_ptr,
                                            void* mailbox_ptr, bool extreme) {
@@ -285,11 +275,12 @@ bool MetalCommandProcessor::EncodeSwapFxaa(void* command_buffer_ptr,
     if (swap_fxaa_pipeline_failed_[index]) {
       return false;
     }
+    MTLCompileOptions* options = [[MTLCompileOptions alloc] init];
+    options.preprocessorMacros = @{@"XE_FXAA_EXTREME" : extreme ? @1 : @0};
     NSError* error = nil;
     id<MTLLibrary> library =
-        [device newLibraryWithSource:(extreme ? kMetalFxaaExtremeShader
-                                              : kMetalFxaaShader)
-                             options:nil
+        [device newLibraryWithSource:kMetalFxaaShader
+                             options:options
                                error:&error];
     id<MTLRenderPipelineState> pipeline = nil;
     if (library) {
@@ -313,6 +304,7 @@ bool MetalCommandProcessor::EncodeSwapFxaa(void* command_buffer_ptr,
   }
   if (!swap_fxaa_sampler_) {
     MTLSamplerDescriptor* descriptor = [[MTLSamplerDescriptor alloc] init];
+    descriptor.supportArgumentBuffers = YES;  // Metal 4 binds by ID.
     descriptor.minFilter = MTLSamplerMinMagFilterLinear;
     descriptor.magFilter = MTLSamplerMinMagFilterLinear;
     descriptor.mipFilter = MTLSamplerMipFilterNotMipmapped;
@@ -392,16 +384,10 @@ bool MetalCommandProcessor::EncodeSwapFxaa(void* command_buffer_ptr,
 // tracking is unchanged.
 void MetalCommandProcessor::OnGammaRamp256EntryTableValueWritten() {
   CommandProcessor::OnGammaRamp256EntryTableValueWritten();
-  // Mark stale so the next swap re-uploads. Deliberately unconditional on the
-  // switch: the flag is a single bool with no allocation behind it, and gating
-  // it would let a ramp written while disabled be missed if the switch were
-  // ever flipped at runtime. Nothing is uploaded until IssueSwap looks.
-  gamma_ramp_dirty_ = true;
 }
 
 void MetalCommandProcessor::OnGammaRampPWLValueWritten() {
   CommandProcessor::OnGammaRampPWLValueWritten();
-  ++gamma_pwl_writes_;
 }
 
 bool MetalCommandProcessor::PwlGammaSelected() {
@@ -479,103 +465,6 @@ void* MetalCommandProcessor::PwlGammaPipeline(void* device_opaque,
   }
   slot = (__bridge_retained void*)ps;
   return slot;
-}
-
-// Guest gamma-state census — implement-metal-pwl-gamma-ramp task 1.5, and the
-// instrument that would LIFT that change's NO-GO. Bounded: logs only when the
-// structured signature below changes.
-//
-// COST WHEN DISABLED, stated accurately rather than as "zero": one call and one
-// predictable branch on a function-local static per SWAP (not per draw), one
-// unconditional increment in OnGammaRampPWLValueWritten, and 24 bytes of member
-// state. The table hash and the asymmetry scan happen only when enabled. That is
-// small enough to leave in, and it is not nothing.
-//
-// RETAINED rather than removed with the rest of the audit scaffolding: the
-// audit stopped because DC_LUTA_CONTROL has only ever been observed holding two
-// values and no title with asymmetric PWL channels has been found
-// (docs/dev/metal_pwl_gamma_audit.md §7). More census coverage over more titles is
-// precisely what would settle the bit layout, the valid increment domain, and
-// the RGB write order. Re-run it over any new corpus.
-//
-// Deliberately reports RAW state and performs NO engagement classification. Two
-// reasons, both measured: the default PWL table is nonzero and byte-identical
-// to 4D5307E6's sRGB setup ramp, so content proves nothing; and SetGammaRamp's
-// trace-restore path fires the written-callback, so a nonzero write count
-// proves nothing either. The removed PWL identity classifier failed on exactly
-// the first of these.
-void MetalCommandProcessor::CensusGammaState() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_GAMMA_CENSUS");
-    return v && v[0] == '1';
-  }();
-  if (!s_enabled) {
-    return;
-  }
-  const auto& regs = *register_file_;
-  const uint32_t control = regs[XE_GPU_REG_DC_LUTA_CONTROL];
-  const uint32_t rw_mode = regs[XE_GPU_REG_DC_LUT_RW_MODE];
-  const uint32_t write_en = regs[XE_GPU_REG_DC_LUT_WRITE_EN_MASK];
-  const uint32_t black_b = regs[XE_GPU_REG_DC_LUTA_BLACK_OFFSET_BLUE];
-  const uint32_t black_g = regs[XE_GPU_REG_DC_LUTA_BLACK_OFFSET_GREEN];
-  const uint32_t black_r = regs[XE_GPU_REG_DC_LUTA_BLACK_OFFSET_RED];
-  const uint32_t white_b = regs[XE_GPU_REG_DC_LUTA_WHITE_OFFSET_BLUE];
-  const uint32_t white_g = regs[XE_GPU_REG_DC_LUTA_WHITE_OFFSET_GREEN];
-  const uint32_t white_r = regs[XE_GPU_REG_DC_LUTA_WHITE_OFFSET_RED];
-
-  // Content hash of the full PWL table, plus whether the three channels are
-  // byte-identical. Channel ASYMMETRY is the fact that would let the corpus
-  // resolve the unverified R,G,B write order; symmetric tables cannot.
-  const reg::DC_LUT_PWL_DATA* pwl = gamma_ramp_pwl_rgb();
-  const uint64_t pwl_hash = XXH3_64bits(pwl, sizeof(reg::DC_LUT_PWL_DATA) * 128 * 3);
-  bool channels_asymmetric = false;
-  bool pwl_all_zero = true;
-  for (uint32_t entry = 0; entry < 128; ++entry) {
-    const reg::DC_LUT_PWL_DATA* triple = pwl + entry * 3;
-    if (triple[0].value != triple[1].value || triple[1].value != triple[2].value) {
-      channels_asymmetric = true;
-    }
-    if (triple[0].value || triple[1].value || triple[2].value) {
-      pwl_all_zero = false;
-    }
-  }
-  // Structured signature over EVERY field this line reports. A hand-rolled XOR
-  // of a subset was the first attempt and it was a real blind spot: write_en,
-  // four of the six offsets and the exact write count could all change without
-  // producing a new line — in an instrument whose entire job is catching rare
-  // state. Packing the reported fields and hashing the struct makes "reported"
-  // and "compared" the same set by construction, so adding a field to the log
-  // without adding it here is no longer possible without editing this struct.
-  struct CensusSignatureFields {
-    uint64_t pwl_hash;
-    uint64_t pwl_writes;
-    uint32_t control;
-    uint32_t rw_mode;
-    uint32_t write_en;
-    uint32_t black_b, black_g, black_r;
-    uint32_t white_b, white_g, white_r;
-    uint32_t channels_asymmetric;
-    uint32_t pwl_all_zero;
-  } fields = {pwl_hash,   gamma_pwl_writes_,
-              control,    rw_mode,
-              write_en,   black_b,
-              black_g,    black_r,
-              white_b,    white_g,
-              white_r,    channels_asymmetric ? 1u : 0u,
-              pwl_all_zero ? 1u : 0u};
-  const uint64_t signature = XXH3_64bits(&fields, sizeof(fields));
-  if (signature == gamma_census_signature_ && gamma_census_reports_) {
-    return;
-  }
-  gamma_census_signature_ = signature;
-  ++gamma_census_reports_;
-  XELOGI(
-      "GammaCensus|swap={}|DC_LUTA_CONTROL={:08X}|RW_MODE={:08X}|WRITE_EN={:08X}"
-      "|pwl_writes={}|pwl_hash={:016X}|pwl_all_zero={}|channels_asymmetric={}"
-      "|black_bgr={:08X}/{:08X}/{:08X}|white_bgr={:08X}/{:08X}/{:08X}",
-      swap_count_, control, rw_mode, write_en, gamma_pwl_writes_, pwl_hash,
-      pwl_all_zero ? 1 : 0, channels_asymmetric ? 1 : 0, black_b, black_g,
-      black_r, white_b, white_g, white_r);
 }
 
 void MetalCommandProcessor::InitializeTrace() {
@@ -765,19 +654,23 @@ bool MetalCommandProcessor::SharedRouteEligible(
     const xenos::xe_gpu_texture_fetch_t& fetch_in, bool is_signed,
     uint32_t width, uint32_t height, uint32_t pitch_texels,
     bool* corridor_required_out) {
+  // Texture upscaling reads and replaces textures of the legacy cache only. The
+  // route mask is per fetch constant, so the signed twin stays there too. A
+  // surface the GPU wrote or has yet to write keeps its ordered path.
+  if (texture_cache_ && texture_cache_->EnhancementCandidate(fetch_in, false) &&
+      !FetchOverlapsPendingGpuCurrent(fetch_in) &&
+      texture_cache_->ClassifyFetchService(fetch_in, is_signed) ==
+          ResolvedFetchService::kNotResolveBacked) {
+    return false;
+  }
   // A raw minimum level above the maximum (Banjo's 512x512 k_8 fetches: min 1,
   // max 0) is one level by GetSubresourcesFromFetchConstant: the base when the
   // fetch has no mip page, else mip `min` alone. The cache key and the sampler
   // already take those levels; the predicates below read the raw fields and
   // refused both shapes, leaving each such draw on the CPU-wait path (M1 Max:
   // 11k blocked fetches, Banjo 20 fps; routed, 0 and 30 fps).
-  // XE_METAL_TEX_ROUTE_INVERTED_MIPS=0 restores the refusal.
-  static const bool s_inverted_mips = [] {
-    const char* v = std::getenv("XE_METAL_TEX_ROUTE_INVERTED_MIPS");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
   xenos::xe_gpu_texture_fetch_t fetch = fetch_in;
-  if (s_inverted_mips && fetch.mip_min_level > fetch.mip_max_level) {
+  if (fetch.mip_min_level > fetch.mip_max_level) {
     uint32_t min_level = 0, max_level = 0;
     texture_util::GetSubresourcesFromFetchConstant(
         fetch_in, nullptr, nullptr, nullptr, nullptr, nullptr, &min_level,
@@ -788,16 +681,11 @@ bool MetalCommandProcessor::SharedRouteEligible(
   const bool rgba8_class =
       fetch.format == xenos::TextureFormat::k_8_8_8_8 ||
       fetch.format == xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16;
-  // The signed-RGBA8 corridor is lifted by default since the 2026-09-27
-  // counted gate (every signed RGBA8 fetch routes, not only those overlapping
-  // a pending GPU-current record; the SF4 4942 drift is 16 px / MAE 0.0025).
-  // XE_METAL_TEX_ROUTE_SIGNED_ALL=0 restores the corridor.
-  static const bool s_signed_all = [] {
-    const char* v = std::getenv("XE_METAL_TEX_ROUTE_SIGNED_ALL");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
+  // The signed-RGBA8 corridor is lifted by default since the 2026-09-27 counted
+  // gate (every signed RGBA8 fetch routes, not only those overlapping a pending
+  // GPU-current record; the SF4 4942 drift is 16 px / MAE 0.0025).
   if (corridor_required_out) {
-    *corridor_required_out = rgba8_class && is_signed && !s_signed_all;
+    *corridor_required_out = false;
   }
   // Stacked RGBA8 is outside the strict class (single-slice direct loads)
   // and takes the generic family route like every other stacked format.
@@ -816,8 +704,7 @@ bool MetalCommandProcessor::SharedRouteEligible(
       }
       // Signed mipped RGBA8: served as a Snorm view of the mipped texture,
       // the same as the unsigned mipped class, once the corridor is lifted.
-      return s_signed_all &&
-             metal::IsSharedRouteMipEligible(fetch, true, width, height,
+      return metal::IsSharedRouteMipEligible(fetch, true, width, height,
                                              pitch_texels);
     }
     return metal::IsStrictRgba8RouteEligible(fetch, false, width, height,
@@ -1054,10 +941,6 @@ bool MetalCommandProcessor::IndexRangeOverlapsProducers(
   if (last >= 8192u) {
     last = 8191u;
   }
-  static const bool s_kind_bitmaps = [] {
-    const char* v = std::getenv("XE_METAL_KIND_PAGE_BITMAPS");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
   const uint32_t w0 = first >> 6;
   const uint32_t w1 = last >> 6;
   const uint64_t lo_mask = ~uint64_t(0) << (first & 63u);
@@ -1072,13 +955,9 @@ bool MetalCommandProcessor::IndexRangeOverlapsProducers(
       range_mask &= hi_mask;
     }
     uint64_t occupied;
-    if (s_kind_bitmaps) {
-      occupied =
-          (gpu_current_writebacks ? index.pages_gpu_current[w] : 0) |
-          (memexports ? index.pages_memexport[w] : 0);
-    } else {
-      occupied = index.pages[w];
-    }
+    occupied =
+        (gpu_current_writebacks ? index.pages_gpu_current[w] : 0) |
+        (memexports ? index.pages_memexport[w] : 0);
     uint64_t m = occupied & range_mask;
     while (m) {
       const uint32_t page = (w << 6) + uint32_t(__builtin_ctzll(m));
@@ -1128,10 +1007,9 @@ void MetalCommandProcessor::EnsureProducerIndex() const {
   if (!index.valid || index.writebacks != pending_writebacks_.size() ||
       index.memexports != pending_memexports_.size() ||
       index.sequence != memory_authority_sequence_) {
-    // XE_METAL_LEAN_INDEX_REBUILD=0 restores the allocating snapshot. The
-    // index rebuilds ~65 times per Red Dead frame (every registration and
-    // retirement); the lean path reuses the vectors and merges the two
-    // queues, each already in registration order, instead of stable-sorting
+    // The index rebuilds ~65 times per Red Dead frame (every registration and
+    // retirement), so this reuses the vectors and merges the two queues, each
+    // already in registration order, instead of sorting.
     SnapshotPendingProducersInto(index.producers, index.snapshot_scratch);
     index.pages.fill(0);
     index.pages_gpu_current.fill(0);
@@ -1148,7 +1026,7 @@ void MetalCommandProcessor::EnsureProducerIndex() const {
       return;
     }
     const bool use_masks =
-        ClosureBitsEnabled() && index.producers.size() <= 1024u;
+        index.producers.size() <= 1024u;
     if (use_masks) {
       // Bitset-only index: skips CSR page_begin/page_end/page_entries and
       // per-producer stamp vectors completely (~50% less rebuild work).
@@ -1298,39 +1176,15 @@ MetalCommandProcessor::IndexedPendingProducers(
   }
   if (SeamTimingEnabled() && (index.queries & 65535) == 0) {
     XELOGI("MetalProducerIndex: queries={} fast-empty={} indexed={} "
-           "memo-hits={} rebuilds={} pending={} verify-mismatches={} "
+           "memo-hits={} rebuilds={} pending={} "
            "page-entries={} seed-steps={} closure-steps={} selected={}",
            index.queries, index.fast_empty, index.indexed_decisions,
            index.memo_hits, index.rebuilds, index.producers.size(),
-           index.verify_mismatches, index.page_entries.size(),
+           index.page_entries.size(),
            index.seed_steps, index.closure_steps, index.selected_total);
   }
   *any_page_hit = hit;
   return index.producers;
-}
-
-bool MetalCommandProcessor::HostReadFastEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_HOSTREAD_FAST");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
-bool MetalCommandProcessor::EncoderDedupeEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_ENCODER_DEDUPE");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
-bool MetalCommandProcessor::StateDedupeEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_STATE_DEDUPE");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
 }
 
 void MetalCommandProcessor::ResetEncoderDedupe() {
@@ -1339,6 +1193,10 @@ void MetalCommandProcessor::ResetEncoderDedupe() {
   encoder_heaps_declared_ = 0;
   encoder_heap_stages_ = 0;
   encoder_static_stages_ = 0;
+  encoder_shared_stages_ = 0;
+  if (declare_shared_ranges_) {
+    encoder_shared_blocks_.fill(0);
+  }
   encoder_static_uav_stages_ = 0;
   encoder_static_ab_ = nullptr;
   encoder_static_ab_stages_ = 0;
@@ -1350,42 +1208,10 @@ void MetalCommandProcessor::ResetEncoderDedupe() {
   }
 }
 
-bool MetalCommandProcessor::LeanDecisionEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_LEAN_DECISION");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
-// One-entry memo over the indexed decision. Its inputs are the request, the
-// index snapshot (rebuilt whenever a producer registers or retires or the
-// memory authority sequence moves; `rebuilds` counts the snapshots) and the
-// completed submission, so an equal key returns the identical decision.
-// Burnout: ~7,700 draws a frame, consecutive draws asking about the same
-// texture ranges, the per-page producer walk ~4.5% of the command-processor
-// thread (2026-10-18 line profile). XE_METAL_DECISION_MEMO=0 disables.
-bool MetalCommandProcessor::ClosureBitsEnabled() {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_CLOSURE_BITS");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
 const metal::ConsumerDecision& MetalCommandProcessor::DecideConsumerIndexed(
     metal::ConsumerKind consumer, const metal::ConsumerRequest& request,
     uint64_t completed_submission) const {
-  static const bool s_memo = [] {
-    const char* v = std::getenv("XE_METAL_DECISION_MEMO");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
   ProducerIndex& index = producer_index_;
-  if (!s_memo) {
-    index.scratch_decision =
-        DecideConsumerIndexedImpl(consumer, request, completed_submission);
-    return index.scratch_decision;
-  }
   auto same_ranges = [](const std::vector<metal::GuestRange>& cached,
                         const metal::GuestRangeSet& set) {
     const std::vector<metal::GuestRange>& ranges = set.ranges();
@@ -1434,12 +1260,6 @@ metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexedImpl(
   const std::vector<metal::PendingProducer>& producers = index.producers;
   metal::ConsumerDecision decision;
   decision.consumer = consumer;
-  // `requested` has no production reader (only the pure DecideConsumer's
-  // conformance cases inspect it); building it copied and sorted the
-  // request's ranges on every query. XE_METAL_LEAN_DECISION=0 restores it.
-  if (!LeanDecisionEnabled()) {
-    decision.requested = request.Combined();
-  }
   decision.revalidate_gpu_bytes = metal::ConsumerReadsSharedBuffer(consumer);
   if (producers.empty()) {
     return decision;
@@ -1484,31 +1304,60 @@ metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexedImpl(
   };
   std::vector<uint32_t>& frontier = index.frontier_scratch;
   frontier.clear();
-  // Seed: producers intersecting the request (state-specific ranges).
-  auto seed_from = [&](const metal::GuestRangeSet& set) {
+  // Both range sets usually name the same pages (every RAM-backed fetch adds
+  // its ranges to both), so walk the page-interval union once instead of each
+  // set in turn: the page walk and the per-page "already examined" checks were
+  // ~6% of Red Dead's command-processor thread. Every candidate still meets the
+  // same state-specific overlap test, and the frontier is sorted below, so the
+  // decision is identical.
+  std::vector<std::pair<uint32_t, uint32_t>>& spans = index.seed_spans;
+  spans.clear();
+  auto add_spans = [&](const metal::GuestRangeSet& set) {
+    for (const metal::GuestRange& r : set.ranges()) {
+      if (r.end() > r.start()) {
+        spans.emplace_back(r.start() >> 16, (r.end() - 1u) >> 16);
+      }
+    }
+  };
+  add_spans(request.resolve_ranges);
+  const size_t first_set_end = spans.size();
+  add_spans(request.memexport_ranges);
+  if (spans.size() <= 16u) {
+    std::sort(spans.begin(), spans.end());
+  } else {
+    const auto middle = spans.begin() + ptrdiff_t(first_set_end);
+    if (std::is_sorted(spans.begin(), middle) &&
+        std::is_sorted(middle, spans.end())) {
+      std::inplace_merge(spans.begin(), middle, spans.end());
+    } else {
+      std::sort(spans.begin(), spans.end());
+    }
+  }
+  uint32_t cur_first = 0, cur_last = 0;
+  bool have = false;
+  if (mask_words) {
+    std::fill(index.candidate_bits.begin(), index.candidate_bits.end(), 0);
+  }
+  auto walk = [&](uint32_t first, uint32_t last) {
     if (mask_words) {
       uint64_t* cand = index.candidate_bits.data();
-      for (const metal::GuestRange& r : set.ranges()) {
-        if (!r.length()) {
-          continue;
+      ForEachSetPageInRange(index.pages, first, last, [&](uint32_t page) {
+        const uint64_t* mask =
+            index.page_masks.data() +
+            size_t(index.page_mask_slot[page]) * mask_words;
+        for (uint32_t w = 0; w < mask_words; ++w) {
+          cand[w] |= mask[w];
         }
-        ForEachSetPageInRange(
-            index.pages, r.start() >> 16, (r.end() - 1u) >> 16,
-            [&](uint32_t page) {
-              const uint64_t* mask =
-                  index.page_masks.data() +
-                  size_t(index.page_mask_slot[page]) * mask_words;
-              for (uint32_t w = 0; w < mask_words; ++w) {
-                cand[w] |= mask[w];
-              }
-            });
-      }
+      });
       return;
     }
-    for (const metal::GuestRange& r : set.ranges()) {
-      for_each_candidate(r.start(), r.end(), [&](uint32_t i) {
+    ForEachSetPageInRange(index.pages, first, last, [&](uint32_t page) {
+      index.seed_steps += index.page_end[page] - index.page_begin[page];
+      for (uint32_t k = index.page_begin[page]; k < index.page_end[page];
+           ++k) {
+        const uint32_t i = index.page_entries[k];
         if (index.candidate_stamp[i] == stamp) {
-          return;  // already examined for this query
+          continue;
         }
         index.candidate_stamp[i] = stamp;
         const metal::PendingProducer& producer = producers[i];
@@ -1516,124 +1365,34 @@ metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexedImpl(
           index.selected_stamp[i] = stamp;
           frontier.push_back(i);
         }
-      });
-    }
+      }
+    });
   };
-  // Both range sets usually name the same pages (every RAM-backed fetch adds
-  // its ranges to both), so walk the page-interval union once instead of
-  // each set in turn: the page walk and the per-page "already examined"
-  // checks were ~6% of Red Dead's command-processor thread. Every candidate
-  // still meets the same state-specific overlap test, and the frontier is
-  // sorted below, so the decision is identical
-  // (XE_METAL_PRODUCER_INDEX_VERIFY=1 checks it). XE_METAL_SEED_PAGE_UNION=0
-  // walks the two sets separately.
-  static const bool s_seed_union = [] {
-    const char* v = std::getenv("XE_METAL_SEED_PAGE_UNION");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  if (s_seed_union) {
-    std::vector<std::pair<uint32_t, uint32_t>>& spans = index.seed_spans;
-    spans.clear();
-    auto add_spans = [&](const metal::GuestRangeSet& set) {
-      for (const metal::GuestRange& r : set.ranges()) {
-        if (r.end() > r.start()) {
-          spans.emplace_back(r.start() >> 16, (r.end() - 1u) >> 16);
-        }
-      }
-    };
-    add_spans(request.resolve_ranges);
-    const size_t first_set_end = spans.size();
-    add_spans(request.memexport_ranges);
-    if (spans.size() <= 16u) {
-      std::sort(spans.begin(), spans.end());
-    } else {
-      const auto middle = spans.begin() + ptrdiff_t(first_set_end);
-      if (std::is_sorted(spans.begin(), middle) &&
-          std::is_sorted(middle, spans.end())) {
-        std::inplace_merge(spans.begin(), middle, spans.end());
-      } else {
-        std::sort(spans.begin(), spans.end());
-      }
-    }
-    uint32_t cur_first = 0, cur_last = 0;
-    bool have = false;
-    if (mask_words) {
-      std::fill(index.candidate_bits.begin(), index.candidate_bits.end(), 0);
-    }
-    auto walk = [&](uint32_t first, uint32_t last) {
-      if (mask_words) {
-        uint64_t* cand = index.candidate_bits.data();
-        ForEachSetPageInRange(index.pages, first, last, [&](uint32_t page) {
-          const uint64_t* mask =
-              index.page_masks.data() +
-              size_t(index.page_mask_slot[page]) * mask_words;
-          for (uint32_t w = 0; w < mask_words; ++w) {
-            cand[w] |= mask[w];
-          }
-        });
-        return;
-      }
-      ForEachSetPageInRange(index.pages, first, last, [&](uint32_t page) {
-        index.seed_steps += index.page_end[page] - index.page_begin[page];
-        for (uint32_t k = index.page_begin[page]; k < index.page_end[page];
-             ++k) {
-          const uint32_t i = index.page_entries[k];
-          if (index.candidate_stamp[i] == stamp) {
-            continue;
-          }
-          index.candidate_stamp[i] = stamp;
-          const metal::PendingProducer& producer = producers[i];
-          if (request.ForProducer(producer.state).OverlapsAny(producer.range)) {
-            index.selected_stamp[i] = stamp;
-            frontier.push_back(i);
-          }
-        }
-      });
-    };
-    for (const auto& [first, last] : spans) {
-      if (have && first <= cur_last + 1) {
-        cur_last = std::max(cur_last, last);
-        continue;
-      }
-      if (have) {
-        walk(cur_first, cur_last);
-      }
-      cur_first = first;
-      cur_last = last;
-      have = true;
+  for (const auto& [first, last] : spans) {
+    if (have && first <= cur_last + 1) {
+      cur_last = std::max(cur_last, last);
+      continue;
     }
     if (have) {
       walk(cur_first, cur_last);
     }
-    // Candidates in index order: the same records, tested once each.
-    for (uint32_t w = 0; w < mask_words; ++w) {
-      uint64_t bits = index.candidate_bits[w];
-      while (bits) {
-        const uint32_t i = w * 64u + uint32_t(__builtin_ctzll(bits));
-        bits &= bits - 1u;
-        ++index.seed_steps;
-        const metal::PendingProducer& producer = producers[i];
-        if (request.ForProducer(producer.state).OverlapsAny(producer.range)) {
-          frontier.push_back(i);
-        }
-      }
-    }
-  } else {
-    if (mask_words) {
-      std::fill(index.candidate_bits.begin(), index.candidate_bits.end(), 0);
-    }
-    seed_from(request.resolve_ranges);
-    seed_from(request.memexport_ranges);
-    for (uint32_t w = 0; w < mask_words; ++w) {
-      uint64_t bits = index.candidate_bits[w];
-      while (bits) {
-        const uint32_t i = w * 64u + uint32_t(__builtin_ctzll(bits));
-        bits &= bits - 1u;
-        ++index.seed_steps;
-        const metal::PendingProducer& producer = producers[i];
-        if (request.ForProducer(producer.state).OverlapsAny(producer.range)) {
-          frontier.push_back(i);
-        }
+    cur_first = first;
+    cur_last = last;
+    have = true;
+  }
+  if (have) {
+    walk(cur_first, cur_last);
+  }
+  // Candidates in index order: the same records, tested once each.
+  for (uint32_t w = 0; w < mask_words; ++w) {
+    uint64_t bits = index.candidate_bits[w];
+    while (bits) {
+      const uint32_t i = w * 64u + uint32_t(__builtin_ctzll(bits));
+      bits &= bits - 1u;
+      ++index.seed_steps;
+      const metal::PendingProducer& producer = producers[i];
+      if (request.ForProducer(producer.state).OverlapsAny(producer.range)) {
+        frontier.push_back(i);
       }
     }
   }
@@ -1642,17 +1401,14 @@ metal::ConsumerDecision MetalCommandProcessor::DecideConsumerIndexedImpl(
   }
   // Far Cry 2: ~100 pending records averaging 17 pages each, and a decision
   // selecting ~63 of them walked ~1,800 page entries for the closure below,
-  // re-walked by the ~20 decisions between two rebuilds (2026-10-31
-  // counters). The closure depends only on the snapshot, so build it once
-  // per rebuild as bitsets and OR the seeds' closures. Index order is
-  // sequence order, so the set bits in ascending order are the sorted
-  // frontier. Up to 1024 records (128 bytes per closure); beyond that the
-  // walk below. XE_METAL_CLOSURE_BITS=0 always walks (and drops the page
-  // masks).
-  if (ClosureBitsEnabled() && producers.size() <= 1024u) {
+  // re-walked by the ~20 decisions between two rebuilds (2026-10-31 counters).
+  // The closure depends only on the snapshot, so build it once per rebuild as
+  // bitsets and OR the seeds' closures. Index order is sequence order, so the
+  // set bits in ascending order are the sorted frontier. Up to 1024 records
+  // (128 bytes per closure); beyond that the walk below.
+  if (producers.size() <= 1024u) {
     const uint32_t words = uint32_t((producers.size() + 63u) / 64u);
     if (index.closure_ready == 0) {
-      index.closure_words = words;
       index.closure_bits.resize(size_t(words) * producers.size());
       index.selected_bits.resize(words);
     }
@@ -1817,13 +1573,42 @@ MetalCommandProcessor::QueryPendingProducerDependencies(
     none.requires_gpu_ordering = false;
     none.max_order_submission = 0;
     none.selected.clear();
-    if (!LeanDecisionEnabled()) {
-      none.requested = request.Combined();
-    }
     return none;
   }
   return DecideConsumerIndexed(consumer, request, completed);
 }
+
+namespace {
+
+// Which pending producers a drain takes: those overlapping the range, and only
+// the one with the sequence if there is one.
+auto DrainFilter(uint32_t base, uint32_t size, uint64_t sequence) {
+  return [range = metal::GuestRange::FromBaseLength(base, size), sequence](
+             uint32_t producer_base, uint32_t producer_size,
+             uint64_t producer_sequence) {
+    if (sequence && producer_sequence != sequence) {
+      return false;
+    }
+    auto producer =
+        metal::GuestRange::FromBaseLength(producer_base, producer_size);
+    return range && producer && range->Overlaps(*producer);
+  };
+}
+
+// The record with the sequence in a queue ordered by it, as a range.
+template <typename Queue>
+auto FindSequence(Queue& queue, uint64_t sequence) {
+  auto begin = std::lower_bound(queue.begin(), queue.end(), sequence,
+                                [](const auto& pending, uint64_t value) {
+                                  return pending.authority_sequence < value;
+                                });
+  auto end = begin != queue.end() && begin->authority_sequence == sequence
+                 ? begin + 1
+                 : begin;
+  return std::pair(begin, end);
+}
+
+}  // namespace
 
 void MetalCommandProcessor::DrainPendingMemexports(
     metal::MemexportBoundaryEvidence boundary_evidence, uint32_t filter_base,
@@ -1831,18 +1616,8 @@ void MetalCommandProcessor::DrainPendingMemexports(
     uint64_t completed,
     std::vector<std::pair<uint32_t, uint32_t>>& published_ranges,
     metal::ProducerDrainOutcome& outcome) {
-  auto filter_range =
-      metal::GuestRange::FromBaseLength(filter_base, filter_size);
-  auto in_filter = [&](uint32_t base, uint32_t size,
-                       uint64_t authority_sequence) {
-    if (filter_authority_sequence &&
-        authority_sequence != filter_authority_sequence) {
-      return false;
-    }
-    auto producer_range = metal::GuestRange::FromBaseLength(base, size);
-    return filter_range && producer_range &&
-           filter_range->Overlaps(*producer_range);
-  };
+  const auto in_filter =
+      DrainFilter(filter_base, filter_size, filter_authority_sequence);
   // Memexport drains first: exports are linear and already guest-endian in
   // the shared-memory buffer (MTLStorageModeShared), so RAM coherence is a
   // plain memcpy once the exporting submission has completed. Invalidate
@@ -1853,17 +1628,8 @@ void MetalCommandProcessor::DrainPendingMemexports(
     auto export_begin = pending_memexports_.begin();
     auto export_end = pending_memexports_.end();
     if (exact_sequence) {
-      export_begin = std::lower_bound(
-          pending_memexports_.begin(), pending_memexports_.end(),
-          filter_authority_sequence,
-          [](const PendingMemexport& pending, uint64_t sequence) {
-            return pending.authority_sequence < sequence;
-          });
-      export_end =
-          export_begin != pending_memexports_.end() &&
-                  export_begin->authority_sequence == filter_authority_sequence
-              ? export_begin + 1
-              : export_begin;
+      std::tie(export_begin, export_end) =
+          FindSequence(pending_memexports_, filter_authority_sequence);
     } else {
       still_pending_exports.reserve(pending_memexports_.size());
     }
@@ -1918,14 +1684,8 @@ void MetalCommandProcessor::DrainPendingMemexports(
       metal::PendingProducer producer{*range,
                                       metal::TransitState::kPendingMemexport,
                                       me.submission, me.authority_sequence};
-      // XE_METAL_MEMEXPORT_DRAIN_OWNED=0 restores whole-record copies of
-      // armed records (diagnostic rollback).
-      static const bool s_drain_owned_only = [] {
-        const char* v = std::getenv("XE_METAL_MEMEXPORT_DRAIN_OWNED");
-        return !(v && v[0] == '0' && !v[1]);
-      }();
       std::vector<std::pair<uint32_t, uint32_t>> me_owned;
-      if (s_drain_owned_only && me.lazy_armed) {
+      if (me.lazy_armed) {
         lazy_publication_.OwnedRangesOf(me.authority_sequence, &me_owned);
         convergence_target.SetOwnedOnly(&me_owned);
         convergence_target.SetPreImage(me.base_address, me.pre_image.get());
@@ -2011,17 +1771,6 @@ void MetalCommandProcessor::DrainPendingMemexports(
       }
       published_ranges.emplace_back(me.base_address, me.size_bytes);
       outcome.invalidated_entries += result.invalidated_entries;
-      // Guest-RAM write census (fix-replay-guest-ram-rollback 1.1). `copied`
-      // is the factual byte count: 0 on an aliased backing (where the GPU
-      // already wrote guest RAM directly), length on a mirror copy.
-      static const bool s_ram_write_census =
-          std::getenv("XE_GPU_RAM_WRITE_CENSUS") != nullptr;
-      if (s_ram_write_census) {
-        XELOGI(
-            "RamWriteCensus writer=memexport base={:08X} len={} copied={} "
-            "swap={}",
-            me.base_address, me.size_bytes, result.bytes_copied, swap_count_);
-      }
       // Factual, from the shared memory's physical operation: zero on an
       // aliased backing, the record's length on a mirror copy. Retirement above
       // is counted independently, so a zero-byte publication still retires.
@@ -2035,24 +1784,12 @@ void MetalCommandProcessor::DrainPendingMemexports(
       zero_copy_cost_.Add(
           metal::ZeroCopyCostCounter::kMemexportConvergenceBytesCopied,
           result.bytes_copied);
-      // Census the PUBLICATION SIDE EFFECT, not just the value transfer:
-      // convergence invalidates overlapping texture-cache entries, which can
-      // retire a resolve-backed bridge and change what a later fetch is served
-      // from -- an image delta with no value consumer at all. Attribution has
-      // to be able to tell those two causes apart.
-      if (MemexportWatchOverlaps(me.base_address, me.size_bytes)) {
-        XELOGW(
-            "MetalMemexportWatch converge range={:08X}(+{}) submission={} "
-            "invalidated_texture_entries={}",
-            me.base_address, me.size_bytes, me.submission,
-            result.invalidated_entries);
-      }
       // Producer half of the JOIN: FNV-1a over the bytes convergence just
       // wrote into guest RAM. A consumer that stages the same range logs the
       // same hash over its RAW pre-swap read, so equality is a byte-level
       // join of producer to consumer rather than two independent "it changed"
       // observations.
-      if (me_log || MemexportWatchOverlaps(me.base_address, me.size_bytes)) {
+      if (me_log) {
         const uint8_t* converged =
             memory_->TranslatePhysical<const uint8_t*>(me.base_address);
         if (converged) {
@@ -2102,34 +1839,15 @@ void MetalCommandProcessor::DrainPendingResolveWritebacks(
     uint64_t completed,
     std::vector<std::pair<uint32_t, uint32_t>>& published_ranges,
     metal::ProducerDrainOutcome& outcome) {
-  auto filter_range =
-      metal::GuestRange::FromBaseLength(filter_base, filter_size);
-  auto in_filter = [&](uint32_t base, uint32_t size,
-                       uint64_t authority_sequence) {
-    if (filter_authority_sequence &&
-        authority_sequence != filter_authority_sequence) {
-      return false;
-    }
-    auto producer_range = metal::GuestRange::FromBaseLength(base, size);
-    return filter_range && producer_range &&
-           filter_range->Overlaps(*producer_range);
-  };
+  const auto in_filter =
+      DrainFilter(filter_base, filter_size, filter_authority_sequence);
   std::vector<PendingWriteback> still_pending;
   const bool exact_sequence = filter_authority_sequence != 0;
   auto writeback_begin = pending_writebacks_.begin();
   auto writeback_end = pending_writebacks_.end();
   if (exact_sequence) {
-    writeback_begin = std::lower_bound(
-        pending_writebacks_.begin(), pending_writebacks_.end(),
-        filter_authority_sequence,
-        [](const PendingWriteback& pending, uint64_t sequence) {
-          return pending.authority_sequence < sequence;
-        });
-    writeback_end =
-        writeback_begin != pending_writebacks_.end() &&
-                writeback_begin->authority_sequence == filter_authority_sequence
-            ? writeback_begin + 1
-            : writeback_begin;
+    std::tie(writeback_begin, writeback_end) =
+        FindSequence(pending_writebacks_, filter_authority_sequence);
   } else {
     still_pending.reserve(pending_writebacks_.size());
   }
@@ -2250,14 +1968,6 @@ void MetalCommandProcessor::DrainPendingResolveWritebacks(
       // scatter — without this, replay rollback misses these ranges and the
       // cross-loop carrier returns with the route ON (Sonic 1762/2090).
       NotifyGuestRamWrite(wb.guest_addr, wb.range_bytes());
-      static const bool s_ram_write_census_gc =
-          std::getenv("XE_GPU_RAM_WRITE_CENSUS") != nullptr;
-      if (s_ram_write_census_gc) {
-        XELOGI(
-            "RamWriteCensus writer=resolve_gpu_current base={:08X} len={} "
-            "swap={}",
-            wb.guest_addr, wb.range_bytes(), swap_count_);
-      }
       uint64_t published_bytes = 0;
       uint64_t clipped_texels = 0;
       std::vector<std::pair<uint32_t, uint32_t>> owned;
@@ -2375,18 +2085,6 @@ void MetalCommandProcessor::DrainPendingResolveWritebacks(
             wb.guest_addr, wb.width, wb.height, published_bytes,
             aliased ? ", aliased self-copy" : "");
       }
-      if (xe_lineage_base() && wb.guest_addr == xe_lineage_base()) {
-        uint32_t ram_word = 0, buf_word = 0;
-        std::memcpy(&ram_word, dest, sizeof(ram_word));
-        std::memcpy(&buf_word, src_base, sizeof(buf_word));
-        XELOGW(
-            "MetalLineage PUBLISH base={:08X} swap#{} published={} "
-            "owned_ranges={} lazy_armed={} seq={} sub={} ram_after={:08X} "
-            "buf={:08X}",
-            wb.guest_addr, swap_count_, published_bytes, owned.size(),
-            uint32_t(wb.lazy_armed), wb.authority_sequence, wb.submission,
-            ram_word, buf_word);
-      }
       if (clipped_texels) {
         static uint32_t s_clip_logs = 0;
         if (s_clip_logs++ < 8) {
@@ -2415,6 +2113,23 @@ void MetalCommandProcessor::DrainPendingResolveWritebacks(
       auto gpu_publication = metal::DecideRamWritePublication(
           metal::WriterKind::kResolve, wb.guest_addr, wb.dest_extent_bytes);
       if (gpu_publication) {
+        // Validity is per host page, so a page an owned range covers only part
+        // of is equal to RAM after the copy only if it was valid before it: the
+        // rest may be guest data the buffer never got.
+        const uint32_t page_log2 = shared_memory_->validity_page_size_log2();
+        const uint32_t page_mask = (1u << page_log2) - 1;
+        for (auto& [r0, rlen] : owned) {
+          uint32_t end = r0 + rlen;
+          if ((end & page_mask) &&
+              !shared_memory_->IsPageValid(end >> page_log2)) {
+            end &= ~page_mask;
+          }
+          if ((r0 & page_mask) &&
+              !shared_memory_->IsPageValid(r0 >> page_log2)) {
+            r0 = (r0 + page_mask) & ~page_mask;
+          }
+          rlen = end > r0 ? end - r0 : 0;
+        }
         MetalRamWritePublicationTarget target(
             shared_memory_.get(), texture_cache_.get(),
             metal::MetalTextureCache::InvalidationScope::kRamUploadsOnly);
@@ -2551,16 +2266,6 @@ void MetalCommandProcessor::DrainPendingResolveWritebacks(
       // write inside the same range) overwrites guest RAM.
       NotifyGuestRamWrite(wb.guest_addr, wb.range_bytes());
       scatter_bytes(src_bytes);
-      // Guest-RAM write census (fix-replay-guest-ram-rollback 1.1): one line
-      // per publication, by writer kind, so the replay-rollback design knows
-      // exactly which ranges a replayed frame writes. Diagnostic-only.
-      static const bool s_ram_write_census =
-          std::getenv("XE_GPU_RAM_WRITE_CENSUS") != nullptr;
-      if (s_ram_write_census) {
-        XELOGI("RamWriteCensus writer=resolve{} base={:08X} len={} swap={}",
-               wb.depth_encode ? "_depth" : "", wb.guest_addr,
-               wb.range_bytes(), swap_count_);
-      }
       static uint32_t s_wb_logs = 0;
       if (s_wb_logs++ < 8) {
         XELOGI("MetalCommandProcessor: wrote back {}x{} resolve to {:08X}",
@@ -2578,64 +2283,6 @@ void MetalCommandProcessor::DrainPendingResolveWritebacks(
                 metal::MetalTextureCache::InvalidationScope::kRamUploadsOnly,
                 "resolve-writeback");
         outcome.invalidated_entries += invalidated_entries;
-      }
-      if (xe_lineage_base() && wb.guest_addr == xe_lineage_base()) {
-        // RAM now holds this frame's scattered resolve. This ramHash is what a
-        // subsequent fetch's untile WOULD read; compare it to the FETCH ramHash
-        // and to the NEXT frame's DRAIN to place the temporal read/write order.
-        uint32_t rh = xe_lineage_stridehash(dest, size_t(count) * wb.bpp);
-        XELOGW(
-            "MetalLineage DRAIN base={:08X} {}x{} bytes={} invalidate=[{:08X},+{}] "
-            "ramHash={:08x} (scattered -> RAM, cache evicted)",
-            wb.guest_addr, wb.width, wb.height, count * wb.bpp, wb.guest_addr,
-            wb.range_bytes(), rh);
-      }
-      // Exposure telemetry: remember the smallest writeback this frame (the
-      // pyramid tip the game's exposure controller actually reads).
-      if (wb.bpp >= 4u && count <= 256 &&
-          (expo_last_wb_words_ == 0 || count <= expo_last_wb_words_)) {
-        expo_last_wb_words_ = count;
-        float f;
-        std::memcpy(&f, &src_words[0], sizeof(f));
-        expo_last_wb_value_ = f;
-      }
-      // Address-filtered exposure probe (Codex): the "smallest writeback" wb is
-      // ambiguous when several tiny writebacks exist. Log EVERY <=256-word
-      // writeback with its guest ADDRESS + first float, so the true luminance
-      // destination and its per-swap trajectory are unambiguous (grep
-      // MetalExpoWB, group by addr). Gated by XE_METAL_EXPO_TRACE.
-      if (metal::GetMetalEnvFlags().expo_trace && wb.bpp >= 4u &&
-          count <= 256) {
-        float f0, f1;
-        std::memcpy(&f0, &src_words[0], sizeof(f0));
-        std::memcpy(&f1, count > 1 ? &src_words[1] : &src_words[0], sizeof(f1));
-        // Also print the HOST VIRTUAL address the guest PPC read lands on
-        // (virtual_membase_ + ea + heap host_address_offset). This is the
-        // address to hand an LLDB hardware READ watchpoint -- the JIT loads
-        // guest RAM through the virtual mirror, NOT the physical_membase mirror
-        // that TranslatePhysical/`dest` uses, so a watch must target this one.
-        // Given live: `watchpoint set expression -w read -s 4096 -- <hostva>`
-        // on a tip (12EA2000 R32F / 1390B000 8888) catches the exposure read
-        // and its guest+host PC. raw32 is the first packed guest word (compare
-        // Metal vs Vulkan AFTER endian scatter, not the pre-scatter float).
-        // hostva = the VIRTUAL-mirror host address the guest PPC load lands on
-        // (virtual_membase_ + ea + heap offset). THIS is the LLDB hardware READ
-        // watchpoint target -- the JIT reads guest RAM through the virtual
-        // mirror, not the physical_membase mirror our scatter writes.
-        const void* host_va = memory_->TranslateVirtual<const void*>(
-            wb.guest_addr);
-        // raw32 = the word we actually scattered into guest RAM, read back from
-        // the PHYSICAL mirror (`dest`, texel (0,0) == tiled offset 0) AFTER the
-        // GpuSwapInline endian pack. THIS is the post-endian word to compare
-        // Metal vs Vulkan, not the pre-scatter src float. (Read from `dest`, not
-        // host_va: in the trace-dump harness the virtual mirror does not reflect
-        // the physical write; live they alias, so the guest observes this word.)
-        uint32_t raw32;
-        std::memcpy(&raw32, dest, sizeof(raw32));
-        XELOGI(
-            "MetalExpoWB swap#{} addr={:08X} words={} v0={:.6f} v1={:.6f} "
-            "hostva={} raw32_scattered={:08X}",
-            swap_count_, wb.guest_addr, count, f0, f1, host_va, raw32);
       }
       // Diagnostic-only exposure hold. This must never be default behavior:
       // zero, opaque black, alpha-only color, and zero depth are all valid
@@ -2766,45 +2413,6 @@ void MetalCommandProcessor::DrainPendingResolveWritebacks(
     }
     ++outcome.drained_records;
     ++outcome.resolve_records;
-    // Ordering census (XE_METAL_LAZY_ORDER_CENSUS=1, diagnostic): a staging
-    // resolve writes RAM, not the shared buffer, so an OLDER record still
-    // armed for lazy publication over the same bytes would copy its buffer
-    // bytes over this newer RAM content on the first access.
-    // =selftest reports any overlapping armed owner regardless of age (the
-    // positive control that the query sees live owners at all).
-    if (metal::GetMetalEnvFlags().lazy_order_census && !wb.gpu_current) {
-      const bool s_selftest =
-          metal::GetMetalEnvFlags().lazy_order_census_selftest;
-      static uint64_t s_order_checked = 0;
-      static uint64_t s_order_hazards = 0;
-      uint64_t older = lazy_publication_.OldestOwnerBefore(
-          wb.guest_addr, wb.range_bytes(),
-          s_selftest ? UINT64_MAX : wb.authority_sequence);
-      ++s_order_checked;
-      if (older) {
-        ++s_order_hazards;
-      }
-      if ((s_order_checked & 255) == 1) {
-        XELOGI(
-            "MetalLazyOrderCensus summary: {} staging resolve publications "
-            "checked, {} over an armed older owner{}",
-            s_order_checked, s_order_hazards, s_selftest ? " (selftest)" : "");
-      }
-      if (older && s_order_hazards <= 200) {
-        const char* older_kind = "resolve";
-        for (const PendingMemexport& me : pending_memexports_) {
-          if (me.authority_sequence == older) {
-            older_kind = "memexport";
-            break;
-          }
-        }
-        XELOGW(
-            "MetalLazyOrderCensus #{} swap#{}: staging resolve {:08X}+{:X} "
-            "seq={} published over armed older {} seq={}",
-            s_order_hazards, swap_count_, wb.guest_addr, wb.range_bytes(),
-            wb.authority_sequence, older_kind, older);
-      }
-    }
     if (wb.lazy_armed) {
       const uint32_t still_owned =
           lazy_publication_.Retire(wb.authority_sequence);
@@ -2875,7 +2483,7 @@ void MetalCommandProcessor::ReassertPendingGpuCurrentRanges(
     // read a stale 8 KiB tail fragment (SF4 10395: 167-px ±1-LSB corner,
     // the last macro-tiles of a 320x184 pyramid level). Refresh the foreign
     // head/tail fragments buffer<-RAM first — skipping spans owned by
-    // another pending GPU producer, whose buffer bytes ARE current — so the
+    // a pending GPU producer, whose buffer bytes ARE current — so the
     // page-granular re-assert only ever asserts a truth.
     uint8_t* reassert_buffer_contents = nullptr;
     if (!shared_memory_->is_zero_copy()) {
@@ -2884,23 +2492,20 @@ void MetalCommandProcessor::ReassertPendingGpuCurrentRanges(
       reassert_buffer_contents = static_cast<uint8_t*>(reassert_buffer.contents);
     }
     const uint32_t page_size = 1u << shared_memory_->validity_page_size_log2();
-    // The bytes of a pending GPU-current record the shared buffer is still
-    // the authority for. For a lazily armed record that is only the pages the
-    // lazy table still owns: a page it published on first touch (or dropped
-    // on a host overwrite) holds the same or NEWER bytes in RAM, and the
-    // guest's write there already invalidated the shared-memory page.
-    // Re-asserting the whole record re-marked such pages valid+GPU-written,
-    // so the buffer's old render-target bytes stayed authoritative over the
-    // CPU's new data for good: the Madden NFL vertex explosions (geometry
-    // loaded into memory that had been a resolve destination drew from the
-    // old pixels for the rest of the boot). Eager publication
-    // (XE_METAL_LAZY_PUBLISH=0) hid it by never leaving armed records behind.
-    // XE_METAL_LAZY_REASSERT_OWNED=0 restores the whole-record re-assert.
-    static const bool s_reassert_owned = metal::ParseMetalEnvironmentFlag(
-        std::getenv("XE_METAL_LAZY_REASSERT_OWNED"), true);
+    // The bytes of a pending GPU-current record the shared buffer is still the
+    // authority for. For a lazily armed record that is only the pages the lazy
+    // table still owns: a page it published on first touch (or dropped on a
+    // host overwrite) holds the same or NEWER bytes in RAM, and the guest's
+    // write there already invalidated the shared-memory page. Re-asserting the
+    // whole record re-marked such pages valid+GPU-written, so the buffer's old
+    // render-target bytes stayed authoritative over the CPU's new data for
+    // good: the Madden NFL vertex explosions (geometry loaded into memory that
+    // had been a resolve destination drew from the old pixels for the rest of
+    // the boot). Eager publication (XE_METAL_LAZY_PUBLISH=0) hid it by never
+    // leaving armed records behind.
     auto reassert_ranges = [&](const PendingWriteback& record) {
       std::vector<std::pair<uint32_t, uint32_t>> ranges;
-      if (!s_reassert_owned || !record.lazy_armed ||
+      if (!record.lazy_armed ||
           !lazy_read_callback_handle_) {
         ranges.emplace_back(record.guest_addr, record.range_bytes());
         return ranges;
@@ -2924,12 +2529,16 @@ void MetalCommandProcessor::ReassertPendingGpuCurrentRanges(
       if (!reassert_buffer_contents || frag_end <= frag_start) {
         return;
       }
-      // Collect spans of the fragment owned by OTHER pending GPU producers.
+      // Collect the spans of the fragment that pending GPU producers own.
       // A lazily armed record owns only the pages the lazy table still holds
       // for it (reassert_ranges above): RAM is the authority elsewhere.
       std::vector<std::pair<uint32_t, uint32_t>> owned;
       for (const PendingWriteback& other : pending_writebacks_) {
-        if (!other.gpu_current) {
+        // Its ranges are within the record, and listing them walks its pages:
+        // with hundreds of records pending that took most of a frame (Rise of
+        // the Tomb Raider's mountain, 8 fps instead of 30).
+        if (!other.gpu_current || other.guest_addr >= frag_end ||
+            uint64_t(other.guest_addr) + other.range_bytes() <= frag_start) {
           continue;
         }
         for (const auto& [r0, rlen] : reassert_ranges(other)) {
@@ -2974,13 +2583,6 @@ void MetalCommandProcessor::ReassertPendingGpuCurrentRanges(
       for (const auto& published : published_ranges) {
         if (page_span_overlap(pending.guest_addr, pending.range_bytes(),
                               published.first, published.second)) {
-          uint32_t span_start = pending.guest_addr & ~(page_size - 1);
-          uint32_t span_end =
-              (pending.guest_addr + pending.range_bytes() + page_size - 1) &
-              ~(page_size - 1);
-          refresh_foreign_fragment(span_start, pending.guest_addr);
-          refresh_foreign_fragment(pending.guest_addr + pending.range_bytes(),
-                                   span_end);
           // Lean re-assert: validity bits only, NO FireWatches — the watches
           // for this record already fired at its creation-time marking, and
           // re-firing per drain tore down resolved-target bridges every
@@ -2997,7 +2599,15 @@ void MetalCommandProcessor::ReassertPendingGpuCurrentRanges(
                    pending.range_bytes(), pending.lazy_armed, list);
           }
           for (const auto& [r0, rlen] : ranges) {
+            // The fragments around each range, not only around the record: it
+            // may own no more than a piece in the middle of a page that the
+            // guest has since loaded new data around (Lost Planet 2). Copied
+            // after marking, so that a guest write racing the copy leaves the
+            // page invalid.
             shared_memory_->ReassertGpuWritten(r0, rlen);
+            refresh_foreign_fragment(r0 & ~(page_size - 1), r0);
+            refresh_foreign_fragment(
+                r0 + rlen, (r0 + rlen + page_size - 1) & ~(page_size - 1));
           }
           break;
         }
@@ -3077,8 +2687,8 @@ MetalCommandProcessor::ProducerDependencyOutcome
 MetalCommandProcessor::ResolvePendingProducerDependencies(
     const metal::ConsumerDecision& decision_in) {
   // An empty selection adds no commit, wait or drain (the early no-op below);
-  // answer it before copying the decision (XE_METAL_HOSTREAD_FAST=0 copies).
-  if (HostReadFastEnabled() && decision_in.selected.empty()) {
+  // answer it before copying the decision.
+  if (decision_in.selected.empty()) {
     if (SeamTimingEnabled()) {
       if (auto* seam_c = seam_timing_.ConsumerSlot(decision_in.consumer)) {
         ++seam_c->consultations;
@@ -3244,27 +2854,6 @@ MetalCommandProcessor::ResolvePendingProducerDependencies(
   // Factual denominator, counted in BOTH flag states so an ON arm's shares are
   // read against a comparable OFF arm rather than against itself.
   need_wait_meter_.CountRequest();
-
-  // TASK 2.1 boundary attribution (census only). This is the point every
-  // consumer kind passes through with a non-empty selection, i.e. every
-  // boundary actually taken. Bucketing by the producer states SELECTED (not
-  // by the ranges requested) answers the question Stage B turns on: a
-  // boundary held only by memexport records is untouched by a resolve-side
-  // mechanism, and one held only by resolve records is untouched by a
-  // memexport-side one.
-  if (ServingCensusEnabled()) {
-    bool has_resolve = false;
-    bool has_memexport = false;
-    for (const metal::PendingProducer& p : decision.selected) {
-      if (p.state == metal::TransitState::kPendingMemexport) {
-        has_memexport = true;
-      } else {
-        has_resolve = true;
-      }
-    }
-    metal::ServingCensus::RecordBoundary(uint32_t(decision.consumer),
-                                         has_resolve, has_memexport);
-  }
 
   // The submission the OPEN frame command buffer will get, or 0 when no buffer
   // is open. ONE guarded read, shared by both paths below: the existing
@@ -3508,62 +3097,31 @@ bool MetalCommandProcessor::ResolveRamConsumerDependencies(
 // BO2 copy streamed texture data into their image pool through rasterizing
 // memexport draws, the CPU never reads the pool back, and the copies rarely
 // cover each other: MW3 kept ~17,000 pending records, MW2 ~4,300, and every
-// texture, vertex and fence-packet consumer decision walked them (M1 Max MW3
-// 27 fps, CP thread 99% busy, half of it in DecideConsumerIndexedImpl).
-// Above the limit, the swap publishes the completed armed records to RAM (a
-// memcpy from the shared buffer, the same convergence a ranged CPU read
-// performs) and retires them. Only the completed prefix of the selection in
-// authority order is drained, so there is no commit and no wait, and older
-// overlapping producers still land first. Titles below the limit (every other
-// title seen: at most a few pending exports) are untouched.
-// XE_METAL_LAZY_MEMEXPORT_LIMIT=<n> sets the limit (default 256); 0 is the
-// exact rollback.
+// texture, vertex and fence-packet consumer decision walked them (M1 Max MW3 27
+// fps, CP thread 99% busy, half of it in DecideConsumerIndexedImpl). Above the
+// limit, the swap publishes the completed armed records to RAM (a memcpy from
+// the shared buffer, the same convergence a ranged CPU read performs) and
+// retires them. Only the completed prefix of the selection in authority order
+// is drained, so there is no commit and no wait, and older overlapping
+// producers still land first. Titles below the limit (every other title seen:
+// at most a few pending exports) are untouched.
 void MetalCommandProcessor::TrimLazyMemexportBacklog() {
-  static const uint32_t s_limit = [] {
-    constexpr uint32_t kDefault = 256;
-    const char* v = std::getenv("XE_METAL_LAZY_MEMEXPORT_LIMIT");
-    if (!v || !v[0]) {
-      return kDefault;
-    }
-    char* end = nullptr;
-    const unsigned long n = std::strtoul(v, &end, 10);
-    if (end == v || *end) {
-      XELOGW(
-          "XE_METAL_LAZY_MEMEXPORT_LIMIT='{}' is malformed; using the default "
-          "{}",
-          v, kDefault);
-      return kDefault;
-    }
-    return uint32_t(std::min<unsigned long>(n, UINT32_MAX));
-  }();
+  constexpr size_t kLimit = 256;
   // A completed armed export whose stream range is larger than this is
-  // published at the boundary instead of waiting for a CPU touch. Such a
-  // range is the window the export may write, usually far more than it does:
+  // published at the boundary instead of waiting for a CPU touch. Such a range
+  // is the window the export may write, usually far more than it does:
   // Darksiders and Darksiders II export a few MB through a 60 MB window over
   // their streaming vertex pool, and while those records stayed armed the
-  // game's CPU writes into the rest of the pool never reached the shared
-  // buffer (57 records pending for good, the pool drawn from stale bytes:
+  // game's CPU writes into the rest of the pool never reached the shared buffer
+  // (57 records pending for good, the pool drawn from stale bytes:
   // stretched-polygon shards). The drain copies only the pages a record still
-  // owns. XE_METAL_LAZY_MEMEXPORT_LARGE_MB=0 keeps large records armed (the
-  // previous behavior).
-  static const uint32_t s_large_bytes = [] {
-    constexpr uint32_t kDefaultMb = 16;
-    const char* v = std::getenv("XE_METAL_LAZY_MEMEXPORT_LARGE_MB");
-    if (!v || !v[0]) {
-      return kDefaultMb << 20;
-    }
-    char* end = nullptr;
-    const unsigned long n = std::strtoul(v, &end, 10);
-    if (end == v || *end) {
-      return kDefaultMb << 20;
-    }
-    return uint32_t(std::min<unsigned long>(n, 4095)) << 20;
-  }();
-  const bool over_limit = s_limit && pending_memexports_.size() > s_limit;
+  // owns.
+  constexpr uint32_t kLargeBytes = 16u << 20;
+  const bool over_limit = pending_memexports_.size() > kLimit;
   bool large_pending = false;
-  if (!over_limit && s_large_bytes) {
+  if (!over_limit) {
     for (const PendingMemexport& me : pending_memexports_) {
-      if (me.lazy_armed && me.size_bytes > s_large_bytes) {
+      if (me.lazy_armed && me.size_bytes > kLargeBytes) {
         large_pending = true;
         break;
       }
@@ -3584,7 +3142,7 @@ void MetalCommandProcessor::TrimLazyMemexportBacklog() {
   uint32_t candidates = 0;
   for (const PendingMemexport& me : pending_memexports_) {
     if (me.lazy_armed && me.submission && me.submission <= completed &&
-        (over_limit || me.size_bytes > s_large_bytes)) {
+        (over_limit || me.size_bytes > kLargeBytes)) {
       if (ranges.Add(metal::GuestRange::FromBaseLength(me.base_address,
                                                        me.size_bytes))) {
         ++candidates;
@@ -3629,7 +3187,7 @@ void MetalCommandProcessor::TrimLazyMemexportBacklog() {
         "{}, {} completed armed), drained {} records ({} exports, {} bytes "
         "copied, {} texture entries invalidated)",
         s_trims, swap_count_, pending_before, pending_memexports_.size(),
-        s_limit, candidates, drained.drained_records,
+        kLimit, candidates, drained.drained_records,
         drained.memexport_records, drained.memexport_bytes_copied,
         drained.invalidated_entries);
   }
@@ -3652,15 +3210,7 @@ bool MetalCommandProcessor::PrepareGuestMemoryForHostRead(
         guest_address, length);
     return false;
   }
-  // Fast path (XE_METAL_HOSTREAD_FAST, default on): a range on which no
-  // pending producer has a page has no dependency -- the indexed query's own
-  // fast-empty answer -- so skip building the request (Red Dead issues
-  // thousands of INDIRECT_BUFFER packets per frame, each preparing its
-  // command list for a host read). Not with the diagnostic log below.
-  const bool s_hostread_log_fast = metal::GetMetalEnvFlags().hostread_log;
-  const bool s_producer_index = metal::GetMetalEnvFlags().producer_index;
-  if (HostReadFastEnabled() && s_producer_index && !s_hostread_log_fast &&
-      !lazy_full_domain_request_) {
+  if (!lazy_full_domain_request_) {
     EnsureProducerIndex();
     const ProducerIndex& index = producer_index_;
     bool any = false;
@@ -3675,30 +3225,6 @@ bool MetalCommandProcessor::PrepareGuestMemoryForHostRead(
   }
   metal::GuestRangeSet requested;
   requested.Add(exact_range);
-  // XE_METAL_HOSTREAD_LOG=1: name the producers a ranged host read converges
-  // (attribution for the per-frame host_cpu_read wait in the seam report).
-  if (metal::GetMetalEnvFlags().hostread_log) {
-    static uint32_t s_logs = 0;
-    metal::ConsumerDecision d = metal::DecideConsumer(
-        metal::ConsumerKind::kHostCpuRead, requested,
-        SnapshotPendingProducers(),
-        completed_submission_.load(std::memory_order_acquire));
-    if (!d.selected.empty() && s_logs++ < 32) {
-      std::string sel;
-      for (const auto& p : d.selected) {
-        sel += fmt::format(
-            " {:08X}(+{}){}sub{}", p.range.start(), p.range.length(),
-            p.state == metal::TransitState::kPendingMemexport
-                ? "M"
-                : (p.state == metal::TransitState::kGpuCurrentShared ? "G"
-                                                                      : "R"),
-            p.submission);
-      }
-      XELOGW("MetalHostRead {:08X}+{} await={} encoding={} producers={}:{}",
-             guest_address, length, d.await ? 1 : 0,
-             CurrentEncodingSubmission(), d.selected.size(), sel);
-    }
-  }
   return ResolveRamConsumerDependencies(metal::ConsumerKind::kHostCpuRead,
                                         requested);
 }
@@ -3759,11 +3285,7 @@ double MetalCommandProcessor::ConsumeGpuBusySeconds() {
 
 void MetalCommandProcessor::InitializeResidencySet(void* device_ptr,
                                                    void* queue_ptr) {
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_RESIDENCY_SET");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  if (!s_enabled || !device_ptr || !queue_ptr || !texture_cache_) {
+  if (!device_ptr || !queue_ptr || !texture_cache_) {
     return;
   }
   if (@available(macOS 15.0, *)) {
@@ -3782,28 +3304,24 @@ void MetalCommandProcessor::InitializeResidencySet(void* device_ptr,
     }
     [queue addResidencySet:set];
     residency_set_ = (__bridge_retained void*)set;
-    // Heap coalescing (XE_METAL_RESIDENCY_HEAP_COALESCE=0 rolls back): any
+    // Heap coalescing: any
     // texture suballocated from an MTLHeap (all texture-cache, shared-cache,
     // snapshot, and fitted textures, plus their texture views) becomes
     // permanently resident when its owning MTLHeap is added once to the
     // residency set. This eliminates per-frame add/remove/commit thrashing
     // and IOGPUResourceGroupUpdateResources kernel traps (~12-28 ms/f on SR4).
-    const bool s_residency_heap_coalesce =
-        metal::GetMetalEnvFlags().residency_heap_coalesce;
-    auto residency_key = [s_residency_heap_coalesce](void* texture_bridge) -> void* {
+    auto residency_key = [](void* texture_bridge) -> void* {
       if (!texture_bridge) {
         return nullptr;
       }
-      if (s_residency_heap_coalesce) {
-        __unsafe_unretained id<MTLTexture> tex =
-            (__bridge id<MTLTexture>)texture_bridge;
-        for (uint32_t depth = 0; tex && depth < 4; ++depth) {
-          id<MTLHeap> heap = tex.heap;
-          if (heap) {
-            return (__bridge void*)heap;
-          }
-          tex = tex.parentTexture;
+      __unsafe_unretained id<MTLTexture> tex =
+          (__bridge id<MTLTexture>)texture_bridge;
+      for (uint32_t depth = 0; tex && depth < 4; ++depth) {
+        id<MTLHeap> heap = tex.heap;
+        if (heap) {
+          return (__bridge void*)heap;
         }
+        tex = tex.parentTexture;
       }
       return texture_bridge;
     };
@@ -3820,8 +3338,8 @@ void MetalCommandProcessor::InitializeResidencySet(void* device_ptr,
           residency_set_dirty_ = true;
           ++residency_adds_;
         },
-        [this, residency_key, s_residency_heap_coalesce](void* texture_bridge) {
-          if (s_residency_heap_coalesce && texture_bridge) {
+        [this, residency_key](void* texture_bridge) {
+          if (texture_bridge) {
             if (residency_key(texture_bridge) != texture_bridge) {
               return;  // Owning MTLHeap stays resident until Shutdown.
             }
@@ -3848,7 +3366,7 @@ void MetalCommandProcessor::InitializeResidencySet(void* device_ptr,
     }
     XELOGI("MetalResidencySet: attached to the command queue (per-encoder "
            "texture sweep off, heap_coalesce={})",
-           s_residency_heap_coalesce ? 1 : 0);
+           1);
   }
 }
 
@@ -3867,8 +3385,6 @@ void MetalCommandProcessor::ReconcileResidencySet() {
   if (!residency_set_ || !texture_cache_) {
     return;
   }
-  const bool s_residency_heap_coalesce =
-      metal::GetMetalEnvFlags().residency_heap_coalesce;
   resident_sweep_scratch_.clear();
   texture_cache_->AppendAllTextures(resident_sweep_scratch_);
   texture_cache_->AppendRetiredTextures(resident_sweep_scratch_);
@@ -3877,7 +3393,7 @@ void MetalCommandProcessor::ReconcileResidencySet() {
   }
   std::unordered_set<void*> reachable;
   reachable.reserve(resident_sweep_scratch_.size() + 16);
-  if (s_residency_heap_coalesce && texture_cache_->texture_heaps_enabled()) {
+  if (texture_cache_->texture_heaps_enabled()) {
     const uint32_t heap_count = texture_cache_->texture_heap_count();
     for (uint32_t h = 0; h < heap_count; ++h) {
       if (void* hp = texture_cache_->texture_heap(h)) {
@@ -3889,7 +3405,7 @@ void MetalCommandProcessor::ReconcileResidencySet() {
     id<MTLResidencySet> set = (__bridge id<MTLResidencySet>)residency_set_;
     for (void* t : resident_sweep_scratch_) {
       void* key = t;
-      if (s_residency_heap_coalesce && t) {
+      if (t) {
         __unsafe_unretained id<MTLTexture> mt = (__bridge id<MTLTexture>)t;
         for (uint32_t depth = 0; mt && depth < 4; ++depth) {
           id<MTLHeap> heap = mt.heap;
@@ -3951,10 +3467,6 @@ bool MetalCommandProcessor::PrepareGuestMemoryForCompletionExposure() {
   // Completion notifications do not identify the range the guest CPU will
   // inspect next. Publish every existing deferred producer before exposing the
   // signal; the query is still a strict no-op when the pending set is empty.
-  static const bool s_memo = [] {
-    const char* v = std::getenv("XE_METAL_COMPLETION_EXPOSURE_MEMO");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
   auto fingerprint = [&]() {
     CompletionExposureFingerprint f;
     f.writebacks = pending_writebacks_.size();
@@ -3964,7 +3476,7 @@ bool MetalCommandProcessor::PrepareGuestMemoryForCompletionExposure() {
     f.encoding = CurrentEncodingSubmission();
     return f;
   };
-  if (s_memo && completion_exposure_valid_ &&
+  if (completion_exposure_valid_ &&
       fingerprint() == completion_exposure_last_) {
     ++completion_exposure_skips_;
     return true;
@@ -4025,12 +3537,10 @@ void MetalCommandProcessor::CommitOpenFaultableWork(bool wait,
     }
   }
   bool open_export = false;
-  if (FenceCommitEnabled()) {
-    for (const PendingMemexport& me : pending_memexports_) {
-      if (me.lazy_armed && me.submission == encoding) {
-        open_export = true;
-        break;
-      }
+  for (const PendingMemexport& me : pending_memexports_) {
+    if (me.lazy_armed && me.submission == encoding) {
+      open_export = true;
+      break;
     }
   }
   open_record = open_record || open_export;
@@ -4052,38 +3562,33 @@ void MetalCommandProcessor::PrepareGuestMemoryForFenceWrite(
     GuestSignalKind kind) {
   signal_since_commit_.store(uint32_t(kind) + 1, std::memory_order_release);
   // MEM_WRITE / memory COND_WRITE fences: Halo 3 polls such a fence and then
-  // reads the GPU-written pages behind it; with the producing work still in
-  // the open command buffer every fault read prior contents (~46k stale reads
-  // in 3 minutes of its intro, white exposure frames on the pod descent).
-  // XE_METAL_FENCE_COMMIT=0 restores the previous behavior. Scratch and
-  // read-pointer writebacks are attributed only (stale_by_signal_): committing
-  // at scratch writebacks did not reduce Dead to Rights' stale reads.
-  if (FenceCommitEnabled() && (kind == GuestSignalKind::kMemWrite ||
-                               kind == GuestSignalKind::kCondWrite)) {
+  // reads the GPU-written pages behind it; with the producing work still in the
+  // open command buffer every fault read prior contents (~46k stale reads in 3
+  // minutes of its intro, white exposure frames on the pod descent). Scratch
+  // and read-pointer writebacks are attributed only (stale_by_signal_):
+  // committing at scratch writebacks did not reduce Dead to Rights' stale
+  // reads.
+  if (kind == GuestSignalKind::kMemWrite ||
+                               kind == GuestSignalKind::kCondWrite) {
     CommitOpenFaultableWork(false);
   }
 }
 
-// A CPU read of a page whose memexport or resolve is still in the open
-// command buffer sees the prior contents and asks for nothing (only writes
-// request a commit), so a guest thread that polls such a page while the CP
-// waits on that thread deadlocks. Battlefield 3 gates each frame's command
-// recording on a job that a memexport draw makes runnable by writing its
-// queue slot, then waits with WAIT_REG_MEM for the recording to end; when
-// nothing committed the export in between, the slot never changed and the
-// game froze. On the console the export has run by the time the CP reaches
-// the wait. A wait that has slept XE_METAL_WAIT_COMMIT_US (default 1000;
-// 0 = the first missed poll) commits the open buffer (no wait) when it
-// holds such a record; the readers' faults then wait for its completion
-// and publish it. Committing at the first missed poll instead raised Gears
-// of War: Judgment from 19 to 30 commits per frame, where the waits end on
-// their own. XE_METAL_WAIT_COMMIT=0 restores the previous behavior.
+// A CPU read of a page whose memexport or resolve is still in the open command
+// buffer sees the prior contents and asks for nothing (only writes request a
+// commit), so a guest thread that polls such a page while the CP waits on that
+// thread deadlocks. Battlefield 3 gates each frame's command recording on a job
+// that a memexport draw makes runnable by writing its queue slot, then waits
+// with WAIT_REG_MEM for the recording to end; when nothing committed the export
+// in between, the slot never changed and the game froze. On the console the
+// export has run by the time the CP reaches the wait. A wait that has slept
+// XE_METAL_WAIT_COMMIT_US (default 1000; 0 = the first missed poll) commits the
+// open buffer (no wait) when it holds such a record; the readers' faults then
+// wait for its completion and publish it. Committing at the first missed poll
+// instead raised Gears of War: Judgment from 19 to 30 commits per frame, where
+// the waits end on their own.
 uint64_t MetalCommandProcessor::WaitRegMemStallUs() const {
   static const uint64_t s_us = [] {
-    const char* off = std::getenv("XE_METAL_WAIT_COMMIT");
-    if (off && off[0] == '0' && !off[1]) {
-      return UINT64_MAX;
-    }
     const char* v = std::getenv("XE_METAL_WAIT_COMMIT_US");
     return v && v[0] ? uint64_t(std::strtoull(v, nullptr, 10)) : 1000ull;
   }();
@@ -4120,102 +3625,6 @@ struct MetalCommandProcessor::SwapPresentSelection {
 };
 
 void MetalCommandProcessor::RunSwapStaleScanAndGpuTrace() {
-  // Diagnostic (XE_METAL_STALE_SCAN=<swaps>): every N swaps, with the GPU
-  // idle, compare the shared buffer's uploaded pages against guest RAM and
-  // log the ranges that differ (a guest write the invalidation missed).
-  // XE_METAL_STALE_SCAN_FIX=1 also invalidates them, as a CPU write would.
-  {
-    static const uint32_t s_stale_scan = [] {
-      const char* v = std::getenv("XE_METAL_STALE_SCAN");
-      return v ? uint32_t(strtoul(v, nullptr, 10)) : 0u;
-    }();
-    static const bool s_stale_fix =
-        std::getenv("XE_METAL_STALE_SCAN_FIX") != nullptr;
-    static uint32_t s_stale_swaps = 0;
-    if (s_stale_scan && shared_memory_ && !shared_memory_->is_zero_copy() &&
-        ++s_stale_swaps % s_stale_scan == 0) {
-      EndFrameEncoderAndWait(metal::SeamBoundaryReason::kDebugProbe);
-      std::vector<std::pair<uint32_t, uint32_t>> ranges;
-      id<MTLBuffer> buffer =
-          (__bridge id<MTLBuffer>)shared_memory_->GetBuffer();
-      const uint32_t compared = shared_memory_->FindStaleMirrorRanges(
-          static_cast<const uint8_t*>(buffer.contents), &ranges);
-      uint64_t stale_bytes = 0;
-      std::string list;
-      for (const auto& [start, end] : ranges) {
-        stale_bytes += end - start;
-        if (list.size() < 1200) {
-          list += fmt::format(" {:08X}+{:X}", start, end - start);
-        }
-      }
-      XELOGW("MetalStaleScan swap={} pages={} stale_ranges={} stale_KB={}{}",
-             s_stale_swaps, compared, ranges.size(), stale_bytes >> 10, list);
-      for (size_t i = 0; i < ranges.size() && i < 4; ++i) {
-        XELOGW("MetalStaleScan   {:08X}: {}", ranges[i].first,
-               memory_->DescribePhysicalWatch(ranges[i].first));
-      }
-      // XE_METAL_STALE_SCAN_GPU=1: also compare the valid + GPU-written pages
-      // the base scan skips, classified by whether a pending producer or the
-      // lazy table still accounts for the difference. A differing page that
-      // neither owns is RAM and the buffer disagreeing with nobody to
-      // reconcile them.
-      static const bool s_stale_gpu =
-          std::getenv("XE_METAL_STALE_SCAN_GPU") != nullptr;
-      if (s_stale_gpu) {
-        const uint32_t shift = shared_memory_->validity_page_size_log2();
-        const uint32_t page_size = 1u << shift;
-        const uint8_t* mirror = static_cast<const uint8_t*>(buffer.contents);
-        uint32_t gpu_pages = 0, differ_owned = 0, differ_pending = 0,
-                 differ_orphan = 0;
-        std::string orphans;
-        for (uint32_t page = 0; page < (SharedMemory::kBufferSize >> shift);
-             ++page) {
-          if (!shared_memory_->IsPageValid(page) ||
-              !shared_memory_->IsPageGpuWritten(page)) {
-            continue;
-          }
-          ++gpu_pages;
-          const uint32_t address = page << shift;
-          const uint8_t* ram =
-              memory_->TranslatePhysical<const uint8_t*>(address);
-          if (!ram || !std::memcmp(ram, mirror + address, page_size)) {
-            continue;
-          }
-          if (lazy_publication_.OwnsAny(address, page_size)) {
-            ++differ_owned;
-          } else if (shared_memory_->AnyPendingGpuProducerSpan(address,
-                                                               page_size)) {
-            ++differ_pending;
-          } else {
-            ++differ_orphan;
-            if (orphans.size() < 600) {
-              uint32_t first = 0;
-              while (first < page_size && ram[first] == mirror[address + first]) {
-                ++first;
-              }
-              uint32_t ram_word = 0, buf_word = 0;
-              std::memcpy(&ram_word, ram + (first & ~3u), 4);
-              std::memcpy(&buf_word, mirror + address + (first & ~3u), 4);
-              orphans += fmt::format(" {:08X}(+{:X} ram={:08X} buf={:08X})",
-                                     address, first, xe::byte_swap(ram_word),
-                                     xe::byte_swap(buf_word));
-            }
-          }
-        }
-        XELOGW(
-            "MetalStaleScanGpu swap={} gpu_pages={} differ_owned={} "
-            "differ_pending={} differ_orphan={}{}",
-            s_stale_swaps, gpu_pages, differ_owned, differ_pending,
-            differ_orphan, orphans);
-      }
-      if (s_stale_fix) {
-        for (const auto& [start, end] : ranges) {
-          shared_memory_->MemoryInvalidationCallback(start, end - start, true,
-                                                     true);
-        }
-      }
-    }
-  }
   // XE_METAL_GPUTRACE=<path.gputrace> [XE_METAL_GPUTRACE_FRAME=N, default
   // 600]: a programmatic Xcode GPU capture of one frame at swap N, written
   // for the Xcode GPU debugger / shader profiler (the only reader of
@@ -4258,8 +3667,10 @@ void MetalCommandProcessor::RunSwapStaleScanAndGpuTrace() {
               "(MTL_CAPTURE_ENABLED=1 not set before launch?)");
         } else if (provider && provider->command_queue()) {
           MTLCaptureDescriptor* desc = [[MTLCaptureDescriptor alloc] init];
-          desc.captureObject =
+          id<MTLCommandQueue> queue =
               (__bridge id<MTLCommandQueue>)provider->command_queue();
+          desc.captureObject =
+              ui::metal::IsMetal4Queue(queue) ? (id)queue.device : (id)queue;
           desc.destination = MTLCaptureDestinationGPUTraceDocument;
           desc.outputURL = [NSURL
               fileURLWithPath:[NSString stringWithUTF8String:s_trace_path]];
@@ -4347,20 +3758,8 @@ void MetalCommandProcessor::LogSwapTelemetryAndCensuses(uint32_t count) {
           1e-6;
       s_pacing.ring_idle_ms_sum += ring_idle_ms;
       static uint32_t s_slow_logs = 0;
-      // XE_FRAME_PACING_SLOW_AFTER=<swap>: first swap that may log (default
-      // 12000, past boot); a frame also logs when its wall time passes
-      // XE_FRAME_PACING_SLOW_WALL_MS (default 0 = off), to catch hitches
-      // whose time is not command-processor work.
-      static const uint32_t s_slow_after = [] {
-        const char* v = std::getenv("XE_FRAME_PACING_SLOW_AFTER");
-        return v ? uint32_t(std::strtoul(v, nullptr, 10)) : 12000u;
-      }();
-      static const double s_slow_wall_ms = [] {
-        const char* v = std::getenv("XE_FRAME_PACING_SLOW_WALL_MS");
-        return v ? std::strtod(v, nullptr) : 0.0;
-      }();
-      if ((active_ms > 32.0 || (s_slow_wall_ms > 0.0 && wall_ms > s_slow_wall_ms)) &&
-          count >= s_slow_after && s_slow_logs < 400) {
+      // From swap 12000 on: past boot.
+      if (active_ms > 32.0 && count >= 12000u && s_slow_logs < 400) {
         ++s_slow_logs;
         XELOGI("FramePacingSlow swap#{}: cp active {:.2f} ms (ring idle {:.2f}, gpu wait {:.2f}: "
                "cap {:.2f} sync {:.2f} drain {:.2f}/{:.2f} ring {:.2f} seam "
@@ -4557,35 +3956,26 @@ void MetalCommandProcessor::LogSwapTelemetryAndCensuses(uint32_t count) {
             double(discrete_readback_bytes_) / 128.0 / 1024.0);
         discrete_upload_blits_ = discrete_upload_bytes_ = 0;
         discrete_readback_blits_ = discrete_readback_bytes_ = 0;
-        if (MetalSharedMemory::OnDemandReadbackEnabled()) {
-          MetalSharedMemory::VramFetchStats fs =
-              shared_memory_->ConsumeVramFetchStats();
-          XELOGI("MetalDiscreteFetch swap#{}: deferred {:.1f}/frame, fetches "
-                 "{} ({:.1f} KB, {:.2f} ms), vram-newer {} ranges, hot {}",
-                 count, double(discrete_deferred_ranges_) / 128.0, fs.fetches,
-                 double(fs.bytes) / 1024.0, double(fs.ns) / 1e6, fs.entries,
-                 fs.hot);
-          discrete_deferred_ranges_ = 0;
-          // A fetched origin is read back eagerly with every later write
-          // ("hot"), and used to stay hot forever: an origin the CPU read
-          // once, typically while loading, kept its frame readback for the
-          // session. Hot origins now return to on-demand readback after a
-          // number of these 128-swap windows that doubles with each re-fetch
-          // (1 to 64; DecayVramHot). Radeon Pro 580X, 2026-11-07: AC3
-          // 54.8 -> 56.6/57.0 fps (16 MB of readback a frame -> 0, no
-          // re-fetch), Mafia II 78.9 -> 80.7/81.2 (13.5 MB), Bully 7 MB -> 0
-          // at its 40 fps vsync step. Clearing every window instead re-fetched
-          // origins the CPU keeps reading (Crysis 2 18 ms of fetch stalls per
-          // 128 swaps vs 0.25). Discrete GPUs only (Apple has no mirror).
-          // XE_METAL_VRAM_HOT_DECAY=0 keeps origins hot.
-          static const bool s_hot_decay = [] {
-            const char* v = std::getenv("XE_METAL_VRAM_HOT_DECAY");
-            return !(v && v[0] == '0');
-          }();
-          if (s_hot_decay) {
-            shared_memory_->DecayVramHot();
-          }
-        }
+        MetalSharedMemory::VramFetchStats fs =
+            shared_memory_->ConsumeVramFetchStats();
+        XELOGI("MetalDiscreteFetch swap#{}: deferred {:.1f}/frame, fetches "
+               "{} ({:.1f} KB, {:.2f} ms), vram-newer {} ranges, hot {}",
+               count, double(discrete_deferred_ranges_) / 128.0, fs.fetches,
+               double(fs.bytes) / 1024.0, double(fs.ns) / 1e6, fs.entries,
+               fs.hot);
+        discrete_deferred_ranges_ = 0;
+        // A fetched origin is read back eagerly with every later write ("hot"),
+        // and used to stay hot forever: an origin the CPU read once, typically
+        // while loading, kept its frame readback for the session. Hot origins
+        // now return to on-demand readback after a number of these 128-swap
+        // windows that doubles with each re-fetch (1 to 64; DecayVramHot).
+        // Radeon Pro 580X, 2026-11-07: AC3 54.8 -> 56.6/57.0 fps (16 MB of
+        // readback a frame -> 0, no re-fetch), Mafia II 78.9 -> 80.7/81.2 (13.5
+        // MB), Bully 7 MB -> 0 at its 40 fps vsync step. Clearing every window
+        // instead re-fetched origins the CPU keeps reading (Crysis 2 18 ms of
+        // fetch stalls per 128 swaps vs 0.25). Discrete GPUs only (Apple has no
+        // mirror).
+        shared_memory_->DecayVramHot();
         if (texture_cache_ && texture_cache_->texture_heaps_enabled()) {
           XELOGI("MetalTextureHeaps swap#{}: {} heaps {} MiB, {} textures; "
                  "per frame: useHeaps {:.1f}, skipped {:.1f}, declared {:.1f}",
@@ -4611,14 +4001,18 @@ void MetalCommandProcessor::LogSwapTelemetryAndCensuses(uint32_t count) {
             double(es.drain_waits) / 128.0,
             double(es.drain_wait_ns) / 1.0e6 / 128.0, es.full_waits,
             es.consumer_sleeps, double(es.passes) / 128.0);
+        if (MetalEncodeStream::CensusEnabled()) {
+          XELOGI("MetalEncodeCensus swap#{}: {:.3f} ms/frame of encoder "
+                 "thread CPU; {}",
+                 count, double(es.replay_ns) / 1.0e6 / 128.0,
+                 MetalEncodeStream::FormatCensus(es));
+        }
       }
-      if (bind_memo_.hits + bind_memo_.misses + bind_memo_.verified) {
+      if (bind_memo_.hits + bind_memo_.misses) {
         auto& m = bind_memo_;
-        XELOGI("MetalBindMemo swap#{}: {:.1f} hits/frame, {:.1f} misses/frame, "
-               "{} verified, {} mismatches",
-               count, double(m.hits) / 128.0, double(m.misses) / 128.0,
-               m.verified, m.mismatches);
-        m.hits = m.misses = m.verified = 0;
+        XELOGI("MetalBindMemo swap#{}: {:.1f} hits/frame, {:.1f} misses/frame",
+               count, double(m.hits) / 128.0, double(m.misses) / 128.0);
+        m.hits = m.misses = 0;
       }
       if (GpuBusyTimingEnabled()) {
         double busy_ms = ConsumeGpuBusySeconds() * 1000.0;
@@ -4634,11 +4028,13 @@ void MetalCommandProcessor::LogSwapTelemetryAndCensuses(uint32_t count) {
                  double(direct_index_draws_) / 128.0);
           direct_index_draws_ = 0;
         }
-        if (shared_memory_ && MetalSharedMemory::VfetchRenameEnabled()) {
-          XELOGI("MetalVfetchRename swap#{}: renames={} bytes={} refusals={}",
+        if (shared_memory_) {
+          XELOGI("MetalVfetchRename swap#{}: renames={} bytes={} refusals={} "
+                 "extended={}",
                  count, shared_memory_->vfetch_renames(),
                  shared_memory_->vfetch_rename_bytes(),
-                 shared_memory_->vfetch_rename_refusals());
+                 shared_memory_->vfetch_rename_refusals(),
+                 shared_memory_->consumers_extended());
         }
         XELOGI("MetalTexBytes swap#{}: cache {} MB/{} parked {} MB/{} "
                "resolved {} MB/{} retired {} MB/{} residency-members {} "
@@ -4706,59 +4102,6 @@ void MetalCommandProcessor::LogSwapTelemetryAndCensuses(uint32_t count) {
         publish_ns_ = 0;
         publish_calls_ = 0;
       }
-      if (ScaleCoverageCensusEnabled()) {
-        metal::ScaleCoverageCensus::Get().Dump(count);
-      }
-      if (ServingCensusEnabled()) {
-        // Periodic by necessity: the emulator is killed, never shut down
-        // cleanly, so an atexit dump would never run. Cumulative totals, so
-        // any single tick is a complete reading of the run so far.
-        using metal::ServingCensus;
-        XELOGI(
-            "MetalServingCensus swap#{}: gpu_served_declared_dependency={} "
-            "(exact_cover={} bridge={}) | agreed_gpu_served={} "
-            "agreed_ram={} not_resolve_backed={} unsafe_skips={}",
-            count, ServingCensus::SpuriousDependencies(),
-            ServingCensus::Get(ResolvedFetchService::kExactCoverSnapshot,
-                               false),
-            ServingCensus::Get(ResolvedFetchService::kBridgeSnapshot, false),
-            ServingCensus::Get(ResolvedFetchService::kBridgeSnapshot, true) +
-                ServingCensus::Get(ResolvedFetchService::kExactCoverSnapshot,
-                                   true),
-            ServingCensus::Get(ResolvedFetchService::kRamContent, false),
-            ServingCensus::Get(ResolvedFetchService::kNotResolveBacked, false),
-            ServingCensus::UnsafeSkips());
-        XELOGI(
-            "MetalServingCensus swap#{} requests: total={} boundary_avoided={} "
-            "boundary_retained={} corrected_stricter={}",
-            count, ServingCensus::Requests::Total().load(
-                       std::memory_order_relaxed),
-            ServingCensus::Requests::BoundaryAvoided().load(
-                std::memory_order_relaxed),
-            ServingCensus::Requests::BoundaryRetained().load(
-                std::memory_order_relaxed),
-            ServingCensus::Requests::CorrectedStricter().load(
-                std::memory_order_relaxed));
-            for (uint32_t k = 0; k < uint32_t(metal::ConsumerKind::kCount); ++k) {
-              uint64_t ro = ServingCensus::Boundary(
-                                k, ServingCensus::HeldBy::kResolveOnly)
-                                .load(std::memory_order_relaxed);
-              uint64_t mo = ServingCensus::Boundary(
-                                k, ServingCensus::HeldBy::kMemexportOnly)
-                                .load(std::memory_order_relaxed);
-              uint64_t mx =
-                  ServingCensus::Boundary(k, ServingCensus::HeldBy::kMixed)
-                      .load(std::memory_order_relaxed);
-              if (!(ro || mo || mx)) {
-                continue;
-              }
-              XELOGI(
-                  "MetalServingCensus boundary consumer={} resolve_only={} "
-                  "memexport_only={} mixed={} total={}",
-                  metal::ConsumerKindName(metal::ConsumerKind(k)), ro, mo, mx,
-                  ro + mo + mx);
-            }
-      }
       s_last_commits = frame_commit_count_;
       s_last_draws = draw_count_;
       s_last_time = now;
@@ -4767,9 +4110,8 @@ void MetalCommandProcessor::LogSwapTelemetryAndCensuses(uint32_t count) {
 }
 
 void MetalCommandProcessor::SelectSwapPresentSource(
-    void* queue_ptr, uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
+    uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
     uint32_t frontbuffer_height, SwapPresentSelection* out) {
-  id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)queue_ptr;
   id<MTLTexture> source_rt = nil;
   uint32_t present_width = 1280;
   uint32_t present_height = 720;
@@ -4850,59 +4192,6 @@ void MetalCommandProcessor::SelectSwapPresentSource(
   }
   bool prefer_ram_frontbuffer =
       partial_ram_backed_snapshot || canonical_ram_backed_snapshot;
-  // Diagnostic: XE_METAL_PRESENT_BASE=<hex guest base> presents that resolved
-  // snapshot instead of the frontbuffer, to inspect an intermediate scene RT
-  // (G-buffer / pre-tonemap / bloom) via the dumped image.
-  static const uint32_t s_present_base = [] {
-    const char* dbg_base = std::getenv("XE_METAL_PRESENT_BASE");
-    return dbg_base && dbg_base[0]
-               ? uint32_t(std::strtoul(dbg_base, nullptr, 16))
-               : 0u;
-  }();
-  if (s_present_base) {
-    const uint32_t base = s_present_base;
-    void* snap = render_target_cache_
-                     ? render_target_cache_->GetResolveSnapshot(base)
-                     : nullptr;
-    if (snap) {
-      source_rt = (__bridge id<MTLTexture>)snap;
-      present_width = uint32_t(source_rt.width);
-      present_height = uint32_t(source_rt.height);
-      XELOGI("MetalCommandProcessor: DEBUG presenting snapshot base {:08X} ({}x{})",
-             base, present_width, present_height);
-      // Read back a few texels so values are exact, not eyeballed.
-      id<MTLDevice> dev = source_rt.device;
-      uint32_t rb_w = uint32_t(source_rt.width);
-      id<MTLBuffer> rb =
-          [dev newBufferWithLength:rb_w * 4 options:MTLResourceStorageModeShared];
-      if (rb) {
-        id<MTLCommandBuffer> rcb = [queue commandBuffer];
-        id<MTLBlitCommandEncoder> rbl = [rcb blitCommandEncoder];
-        [rbl copyFromTexture:source_rt
-                  sourceSlice:0
-                  sourceLevel:0
-                 sourceOrigin:MTLOriginMake(0, source_rt.height / 2, 0)
-                   sourceSize:MTLSizeMake(rb_w, 1, 1)
-                     toBuffer:rb
-            destinationOffset:0
-       destinationBytesPerRow:rb_w * 4
-     destinationBytesPerImage:rb_w * 4];
-        [rbl endEncoding];
-        [rcb commit];
-        [rcb waitUntilCompleted];
-        const uint32_t* words = static_cast<const uint32_t*>(rb.contents);
-        const float* floats = reinterpret_cast<const float*>(rb.contents);
-        XELOGI(
-            "MetalCommandProcessor: DEBUG row[h/2] raw x0={:08X} x64={:08X} "
-            "x320={:08X} x640={:08X} x1000={:08X} asf x320={} x640={}",
-            words[0], words[64 % rb_w], words[320 % rb_w], words[640 % rb_w],
-            words[1000 % rb_w], floats[320 % rb_w], floats[640 % rb_w]);
-      }
-    } else {
-      XELOGW("MetalCommandProcessor: DEBUG present base {:08X} has no snapshot",
-             base);
-    }
-  }
   // Which branch chose the present source — a transient black BLIP (distinct
   // from the exposure spiral) is a swap presenting a different/stale source
   // than its neighbors (fb snapshot missing for one frame -> fallback target,
@@ -4914,9 +4203,15 @@ void MetalCommandProcessor::SelectSwapPresentSource(
     present_source_path = "debug-base";
   } else if (fb_snapshot && !prefer_ram_frontbuffer) {
     source_rt = (__bridge id<MTLTexture>)fb_snapshot;
-    // Use the snapshot's real extent so the present blit can't overrun it.
-    present_width = uint32_t(source_rt.width);
-    present_height = uint32_t(source_rt.height);
+    // The game's front buffer, within the snapshot's real extent so the present
+    // blit can't overrun it: a 1280-wide snapshot is padded to 720 rows, and
+    // Naruto Shippuden: Ultimate Ninja Storm 3 presents 1280x640.
+    present_width =
+        std::min(uint32_t(source_rt.width),
+                 requested_present_width * draw_resolution_scale_x_);
+    present_height =
+        std::min(uint32_t(source_rt.height),
+                 requested_present_height * draw_resolution_scale_y_);
     present_source_path = "fb-snapshot";
   } else if (prefer_ram_frontbuffer) {
     if (lazy_read_callback_handle_) {
@@ -4949,11 +4244,9 @@ void MetalCommandProcessor::SelectSwapPresentSource(
     // Pre-resolve fallback (splash/menus before any frontbuffer snapshot): the
     // most recent BGRA8 color target drawn into. Present the guest frontbuffer
     // extent, not the (taller, shadow-map-capable) texture extent.
-    if (!MsaaResolveOnStoreEnabled()) {
-      render_target_cache_->ResolvePresentableMsaaCopy(
-          PrepareTransferCommandBuffer(
-              uint32_t(metal::MetalTransferSite::kPresentResolve)));
-    }
+    render_target_cache_->ResolvePresentableMsaaCopy(
+        PrepareTransferCommandBuffer(
+            uint32_t(metal::MetalTransferSite::kPresentResolve)));
     source_rt = (__bridge id<MTLTexture>)
                     render_target_cache_->presentable_color_target();
     present_width = frontbuffer_width ? frontbuffer_width : 1280;
@@ -5028,16 +4321,7 @@ void MetalCommandProcessor::SelectSwapPresentSource(
           has_layout ? layout_it->second.swap_rb : 0u,
           has_layout ? layout_it->second.endian : 0u);
     }
-    // Apply the fetch swizzle only where the source is the canonical resolve
-    // snapshot (swap baked in, exactly what a texture fetch through this
-    // constant would decode). The RAM-decoded and pre-resolve fallbacks hold
-    // render-target content and keep their direct presentation.
-    // XE_METAL_PRESENT_SWIZZLE=0 is the exact rollback.
-    static const bool s_present_swizzle_off = [] {
-      const char* v = std::getenv("XE_METAL_PRESENT_SWIZZLE");
-      return v && std::strcmp(v, "0") == 0;
-    }();
-    if (!s_present_swizzle_off && render_target_cache_ &&
+    if (render_target_cache_ &&
         render_target_cache_->sample_edram_raster_enabled() &&
         IsTextureFetchConstantServable(
             fetch0.type, cvars::gpu_allow_invalid_fetch_constants) &&
@@ -5136,12 +4420,12 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
     // Fused single-pass presentation (swizzle + 256-entry guest gamma ramp)
     // directly from source_rt into mailbox. Eliminates the intermediate swizzle
     // render pass, the full-frame pre-ramp blit, and up to two 4K private
-    // scratch textures (63.3 MiB at 3x). Exact rollback: XE_METAL_FUSED_PRESENT=0.
+    // scratch textures (63.3 MiB at 3x).
     bool fused_present_done = false;
     const bool source_is_2d_or_array =
         source_rt && (source_rt.textureType == MTLTextureType2D ||
                       source_rt.textureType == MTLTextureType2DArray);
-    if (metal::GetMetalEnvFlags().fused_present && source_is_2d_or_array &&
+    if (source_is_2d_or_array &&
         source_rt != mailbox && source_rt.pixelFormat == mailbox.pixelFormat &&
         (source_rt.usage & MTLTextureUsageShaderRead) != 0 &&
         source_rt.width >= present_width &&
@@ -5210,37 +4494,22 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
         }
       }
       id<MTLBuffer> ramp_buffer = (__bridge id<MTLBuffer>)gamma_ramp_buffer_;
-      const bool ramp_ring = SwapLifetimeEnabled();
-      if (ramp_ring) {
-        void*& slot = gamma_ramp_ring_[swap_count_ % kGammaRampRing];
-        if (!slot) {
-          id<MTLBuffer> buf =
-              [dev newBufferWithLength:kGammaRampTableBytes
-                               options:MTLResourceStorageModeShared];
-          if (buf) {
-            buf.label = @"cp:gamma-ramp-256-ring";
-            slot = (__bridge_retained void*)buf;
-          }
-        }
-        if (slot) {
-          ramp_buffer = (__bridge id<MTLBuffer>)slot;
+      void*& slot = gamma_ramp_ring_[swap_count_ % kGammaRampRing];
+      if (!slot) {
+        id<MTLBuffer> buf =
+            [dev newBufferWithLength:kGammaRampTableBytes
+                             options:MTLResourceStorageModeShared];
+        if (buf) {
+          buf.label = @"cp:gamma-ramp-256-ring";
+          slot = (__bridge_retained void*)buf;
         }
       }
+      if (slot) {
+        ramp_buffer = (__bridge id<MTLBuffer>)slot;
+      }
       if (fused_slot && ramp_buffer) {
-        if (ramp_ring) {
-          std::memcpy(ramp_buffer.contents, gamma_ramp_256_entry_table(),
-                      kGammaRampTableBytes);
-          gamma_ramp_dirty_ = false;
-          ++gamma_ramp_uploads_;
-        } else {
-          assert_false(gamma_ramp_upload_in_flight_);
-          if (gamma_ramp_dirty_) {
-            std::memcpy(ramp_buffer.contents, gamma_ramp_256_entry_table(),
-                        kGammaRampTableBytes);
-            gamma_ramp_dirty_ = false;
-            ++gamma_ramp_uploads_;
-          }
-        }
+        std::memcpy(ramp_buffer.contents, gamma_ramp_256_entry_table(),
+                    kGammaRampTableBytes);
         MTLRenderPassDescriptor* pass =
             [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = mailbox;
@@ -5261,8 +4530,6 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
                 vertexStart:0
                 vertexCount:3];
         [enc endEncoding];
-        gamma_ramp_upload_in_flight_ = !ramp_ring;
-        ++gamma_ramp_applications_;
         fused_present_done = true;
         if (swizzle_source) {
           static uint32_t s_fused_swz_logged = 0;
@@ -5378,9 +4645,8 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
       // Swizzle (if any) and 256-entry guest gamma ramp already written to
       // mailbox in one pass above.
     } else if (source_rt && source_rt.pixelFormat != mailbox.pixelFormat) {
-      // Debug visualization (XE_METAL_PRESENT_BASE of a non-BGRA8 snapshot,
-      // e.g. an R32Float depth snapshot): a blit between different formats is
-      // invalid, render grayscale (.r) into the mailbox instead.
+      // Debug visualization: a blit between different formats is invalid,
+      // render grayscale (.r) into the mailbox instead.
       static void* s_gray_pipeline = nullptr;   // id<MTLRenderPipelineState>.
       static void* s_convert_pipeline = nullptr;
       if (!s_gray_pipeline) {
@@ -5438,7 +4704,6 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
           [enc setFragmentBuffer:(__bridge id<MTLBuffer>)pwl_buffer
                           offset:0
                          atIndex:0];
-          ++pwl_gamma_applications_;
         } else {
           [enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)(
                                           use_convert ? s_convert_pipeline
@@ -5525,21 +4790,18 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
           }
         }
         id<MTLBuffer> ramp_buffer = (__bridge id<MTLBuffer>)gamma_ramp_buffer_;
-        const bool ramp_ring = SwapLifetimeEnabled();
-        if (ramp_ring) {
-          void*& slot = gamma_ramp_ring_[swap_count_ % kGammaRampRing];
-          if (!slot) {
-            id<MTLBuffer> buf =
-                [gamma_device newBufferWithLength:kGammaRampTableBytes
-                                          options:MTLResourceStorageModeShared];
-            if (buf) {
-              buf.label = @"cp:gamma-ramp-256-ring";
-              slot = (__bridge_retained void*)buf;
-            }
+        void*& slot = gamma_ramp_ring_[swap_count_ % kGammaRampRing];
+        if (!slot) {
+          id<MTLBuffer> buf =
+              [gamma_device newBufferWithLength:kGammaRampTableBytes
+                                        options:MTLResourceStorageModeShared];
+          if (buf) {
+            buf.label = @"cp:gamma-ramp-256-ring";
+            slot = (__bridge_retained void*)buf;
           }
-          if (slot) {
-            ramp_buffer = (__bridge id<MTLBuffer>)slot;
-          }
+        }
+        if (slot) {
+          ramp_buffer = (__bridge id<MTLBuffer>)slot;
         }
         id<MTLTexture> pre_ramp =
             (__bridge id<MTLTexture>)gamma_ramp_source_texture_;
@@ -5554,23 +4816,11 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
           // it, and a single immutable-per-frame buffer is sufficient -- no
           // ring, no per-frame versioning. The assertion below fails loudly if
           // a future change removes that wait.
-          if (ramp_ring) {
-            // A ring slot is reused only after every in-flight submission
-            // that could read it has retired (ring > max in flight), so the
-            // table is simply rewritten each frame (1 KiB).
-            std::memcpy(ramp_buffer.contents, gamma_ramp_256_entry_table(),
-                        kGammaRampTableBytes);
-            gamma_ramp_dirty_ = false;
-            ++gamma_ramp_uploads_;
-          } else {
-            assert_false(gamma_ramp_upload_in_flight_);
-            if (gamma_ramp_dirty_) {
-              std::memcpy(ramp_buffer.contents, gamma_ramp_256_entry_table(),
-                          kGammaRampTableBytes);
-              gamma_ramp_dirty_ = false;
-              ++gamma_ramp_uploads_;
-            }
-          }
+          // A ring slot is reused only after every in-flight submission
+          // that could read it has retired (ring > max in flight), so the
+          // table is simply rewritten each frame (1 KiB).
+          std::memcpy(ramp_buffer.contents, gamma_ramp_256_entry_table(),
+                      kGammaRampTableBytes);
           id<MTLBlitCommandEncoder> blit = [command_buffer blitCommandEncoder];
           [blit copyFromTexture:source_rt
                     sourceSlice:0
@@ -5604,7 +4854,6 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
             [enc setFragmentBuffer:(__bridge id<MTLBuffer>)pwl_buffer
                             offset:0
                            atIndex:0];
-            ++pwl_gamma_applications_;
           } else {
             [enc setRenderPipelineState:ramp_pipeline];
             [enc setFragmentBuffer:ramp_buffer offset:0 atIndex:0];
@@ -5614,8 +4863,6 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
                   vertexStart:0
                   vertexCount:3];
           [enc endEncoding];
-          gamma_ramp_upload_in_flight_ = !ramp_ring;
-          ++gamma_ramp_applications_;
           gamma_applied = true;
         }
       }
@@ -5693,15 +4940,12 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
       }];
     }
     [command_buffer commit];
-    if (SwapLifetimeEnabled() && !trace_writer_.is_open() &&
+    if (!trace_writer_.is_open() &&
         !trace_playback_context() && AsyncSubmissionEnabled()) {
       // Queue order carries the mailbox to the presenter (same command
       // queue); the ramp buffer is ringed, so nothing here needs completion.
     } else {
       [command_buffer waitUntilCompleted];
-      // The wait above is what makes a single ramp buffer safe; clearing
-      // here ties the invariant to the wait rather than to a comment.
-      gamma_ramp_upload_in_flight_ = false;
     }
     return true;
   };
@@ -5714,6 +4958,7 @@ void MetalCommandProcessor::RunSwapPresentRefresher(
 void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                                       uint32_t frontbuffer_width,
                                       uint32_t frontbuffer_height) {
+  idle_commit_draws_ = kFirstIdleCommitDraws;
   ServiceLazyCommitRequest();
   RunSwapStaleScanAndGpuTrace();
   // Frame boundary for the shared primitive processor's conversion cache and
@@ -5723,7 +4968,6 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   if (primitive_processor_) {
     primitive_processor_->EndFrame();
   }
-  last_frontbuffer_base_ = frontbuffer_ptr;
   last_frontbuffer_bytes_ =
       ((frontbuffer_width ? frontbuffer_width : 1280) + 31u & ~31u) *
       (frontbuffer_height ? frontbuffer_height : 720) * 4u;
@@ -5752,32 +4996,8 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     static_assert(uint32_t(metal::MsaaClearFoldRefusal::kCount) <=
                       sizeof(msaa_fold_census_) / sizeof(msaa_fold_census_[0]),
                   "MSAA fold census too small");
-    if (metal::GetMetalEnvFlags().msaa_clear_fold_log && swap_count_ &&
-        (swap_count_ % 60) == 0) {
-      std::string line;
-      for (uint32_t i = 0; i < uint32_t(metal::MsaaClearFoldRefusal::kCount);
-           ++i) {
-        if (msaa_fold_census_[i]) {
-          line += fmt::format(
-              " {}={}",
-              metal::MsaaClearFoldRefusalName(metal::MsaaClearFoldRefusal(i)),
-              msaa_fold_census_[i]);
-        }
-      }
-      if (msaa_fold_colour_alias_census_) {
-        line += fmt::format(" (into-colour={})",
-                            msaa_fold_colour_alias_census_);
-      }
-      XELOGI("MetalMsaaClearFold swap#{} (60 swaps):{}", swap_count_,
-             line.empty() ? std::string(" none") : line);
-      std::memset(msaa_fold_census_, 0, sizeof(msaa_fold_census_));
-      msaa_fold_colour_alias_census_ = 0;
-    }
   }
 
-  // TEMPORARY census probe (task 1.5). At swap, because that is where a
-  // production decoder would read DC_LUTA_CONTROL under design D3.
-  CensusGammaState();
   if (shared_texture_cache_) {
     // Base-class per-frame reset so a failed creation is retried rather than
     // sticking as a permanently invalid binding.
@@ -5790,7 +5010,7 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   // silently discarded the whole frame (uniform magenta present).
   // The swap is the frame's ONE synchronous point (S8): the writeback drain
   // below reads staging buffers, and the wait doubles as frame pacing.
-  if (SwapLifetimeEnabled() && !trace_writer_.is_open() &&
+  if (!trace_writer_.is_open() &&
       !trace_playback_context() && AsyncSubmissionEnabled()) {
     // Stage 3: commit without waiting; bounded run-ahead of two frames.
     EndFrameEncoder(metal::SeamBoundaryReason::kSwapPacing);
@@ -5893,7 +5113,7 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   uint32_t count = swap_count_++;
   LogSwapTelemetryAndCensuses(count);
   SwapPresentSelection sel;
-  SelectSwapPresentSource((__bridge void*)queue, frontbuffer_ptr,
+  SelectSwapPresentSource(frontbuffer_ptr,
                           frontbuffer_width, frontbuffer_height, &sel);
   id<MTLTexture> source_rt = sel.source_rt;
   const uint32_t present_width = sel.present_width;
@@ -5970,20 +5190,6 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
         sum += px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2];
       }
       float luma = float(sum) / (3.0f * n);
-      // Exposure-loop telemetry: one line per swap with all three loop stages
-      // — luminance we wrote back, exposure constant the game fed back into
-      // the tonemap, luma that came out. NOTE: luma lags one swap (async strip
-      // readback); align by shifting the luma column when analyzing.
-      if (metal::GetMetalEnvFlags().expo_trace) {
-        XELOGI(
-            "MetalExpo swap#{}: wb={:.6f} ({}w) expc=({:.5f},{:.5f},{:.5f},"
-            "{:.5f}){} luma={:.1f}",
-            count, expo_last_wb_value_, expo_last_wb_words_,
-            expo_tonemap_c0_[0], expo_tonemap_c0_[1], expo_tonemap_c0_[2],
-            expo_tonemap_c0_[3], expo_tonemap_seen_ ? "" : "[stale]", luma);
-        expo_last_wb_words_ = 0;
-        expo_tonemap_seen_ = false;
-      }
       if (s_last_luma >= 0.0f && s_flicker_logs < 64 &&
           ((s_last_luma > 8.0f && luma < 0.35f * s_last_luma) ||
            (luma > 8.0f && s_last_luma < 0.35f * luma))) {
@@ -6034,34 +5240,6 @@ void MetalCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
 
   RunSwapPresentRefresher((__bridge void*)queue, count, frontbuffer_ptr, sel);
   frame_has_render_ = false;
-
-  // Replay-determinism oracle (fix-metal-trace-replay-state-reset task 1.2):
-  // XE_METAL_SNAPHASH=1 logs every registered resolve snapshot's content hash
-  // at this quiesced boundary (encoder ended, submissions waited, publication
-  // complete, presenter committed+waited), one comparable sweep per swap /
-  // replay loop. Default off: one static branch per swap.
-  // XE_METAL_CLEAR_CACHES_EVERY=N (diagnostic): request the deferred cache
-  // clear every N swaps live, to test whether a defect is carried by warm
-  // host state (render-target cache, snapshots, texture caches) that a cold
-  // single-frame replay recomputes.
-  static const uint32_t s_clear_caches_every = [] {
-    const char* v = std::getenv("XE_METAL_CLEAR_CACHES_EVERY");
-    return v ? uint32_t(strtoul(v, nullptr, 10)) : 0u;
-  }();
-  if (s_clear_caches_every && swap_count_ &&
-      (swap_count_ % s_clear_caches_every) == 0) {
-    XELOGW("MetalCommandProcessor: periodic cache clear requested at swap#{}",
-           swap_count_);
-    ClearCaches();
-  }
-  static const bool s_snaphash_enabled = [] {
-    const char* value = std::getenv("XE_METAL_SNAPHASH");
-    return value && value[0] && value[0] != '0';
-  }();
-  if (s_snaphash_enabled && render_target_cache_) {
-    render_target_cache_->LogResolveSnapshotHashes((__bridge void*)queue,
-                                                   count);
-  }
 
   // The frame boundary, and the Metal analogue of D3D12 executing its deferred
   // clear inside EndSubmission when the frame closes. Everything the ordering

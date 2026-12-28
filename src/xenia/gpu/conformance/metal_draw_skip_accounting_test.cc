@@ -180,18 +180,6 @@ TEST_CASE("tessellation pipeline-failure repeats are quieted per site",
                           90, 17, 0xD0D0, 0));
 }
 
-TEST_CASE("ResetSession begins a fresh session", "[draw_skip]") {
-  MetalDrawSkipAccounting accounting;
-  accounting.Record("encoder-unavailable",
-                    MetalDrawSkipReason::kResourceFailure, 1, 4, 0, 0);
-  accounting.ResetSession();
-  CHECK(accounting.session_total_count() == 0);
-  CHECK(accounting.frame_total_count() == 0);
-  CHECK(accounting.session_records().empty());
-  CHECK(accounting.Record("encoder-unavailable",
-                          MetalDrawSkipReason::kResourceFailure, 2, 4, 0, 0));
-}
-
 }  // namespace
 }  // namespace metal
 }  // namespace gpu

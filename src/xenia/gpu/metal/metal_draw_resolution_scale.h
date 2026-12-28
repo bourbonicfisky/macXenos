@@ -10,8 +10,11 @@
 #ifndef XENIA_GPU_METAL_METAL_DRAW_RESOLUTION_SCALE_H_
 #define XENIA_GPU_METAL_METAL_DRAW_RESOLUTION_SCALE_H_
 
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
+
+#include "xenia/gpu/xenos.h"
 
 namespace xe {
 namespace gpu {
@@ -31,9 +34,8 @@ struct MetalDrawResolutionScale {
   // Whether either configured value was outside
   // 1..kMetalMaxDrawResolutionScale.
   bool clamped = false;
-  // The scale the session renders at: the requested scale, or 1x1 when
-  // scaled rendering is unavailable (the XE_METAL_DRAW_RESOLUTION_SCALE=0 kill
-  // switch, or a canonical EDRAM raster rollback).
+  // The scale the session renders at: the requested scale, or 1x1 when scaled
+  // rendering is unavailable.
   uint32_t x = 1;
   uint32_t y = 1;
 };
@@ -59,57 +61,79 @@ constexpr MetalDrawResolutionScale ResolveMetalDrawResolutionScale(
   return scale;
 }
 
-// Exact representative pixel (default on; XE_METAL_SCALE_EXACT_PIXEL=0 is the
-// rollback). At an even scale no host pixel center coincides with the guest
-// pixel's sample point: the representative (scale >> 1) host pixel samples a
-// quarter guest pixel past it on each axis, so resolves wrote guest memory
-// from shifted samples (Red Dead Redemption's offscreen chains drifted a
-// little more with every pass). With this on, geometry is shifted half a host
-// pixel on even-scale axes and the translator's pixel position and
-// scaled-texture coordinates match, so the representative host pixel renders
-// what 1x renders for its guest pixel. No effect at 1x or on odd scales'
-// geometry.
-inline bool MetalExactScaledPixelPositionEnabled() {
-  static const bool enabled = [] {
-    const char* v = std::getenv("XE_METAL_SCALE_EXACT_PIXEL");
-    return !(v && v[0] == '0');
-  }();
-  return enabled;
-}
-
 // The geometry shift in host pixels for an axis at this scale (right and down).
 inline float MetalScaledPixelShiftHostPixels(uint32_t scale) {
-  return (MetalExactScaledPixelPositionEnabled() && !(scale & 1)) ? 0.5f
+  return (!(scale & 1)) ? 0.5f
                                                                    : 0.0f;
 }
 
-// Anisotropic filtering in a scaled session (default off;
-// XE_METAL_SCALE_ANISO=1 keeps the guest's anisotropy). Derivatives at scale
-// come from host pixels a fraction of a guest pixel apart, so a shader whose
-// coordinates jump between guest pixels - Gears of War 3 builds its color
-// grading LUT from frac() of an interpolant that wraps just above each slice's
-// first row - gets a huge gradient in the representative pixel's quad, and the
-// anisotropic footprint smears neighbouring slices into the 1x bytes (the grey
-// menu). At 1x the same jump falls between quads. Bilinear sampling is exact
-// there, and the supersampling of a scaled session covers most of what
-// anisotropy adds (corpus at 2x2: median 1x distance 1.28 with it, 0.55
-// without; only Gears 3 changes visibly).
-inline bool MetalScaledAnisotropyEnabled() {
-  static const bool enabled = [] {
-    const char* v = std::getenv("XE_METAL_SCALE_ANISO");
-    return v && v[0] == '1';
-  }();
-  return enabled;
+// Whether a rectangle is drawn without that shift: a plain fill of a target
+// that keeps its samples, with edges between guest pixels. Shifted, it leaves
+// out the samples in the first half of its first host pixels. Halo: Reach
+// clears the last 32 of 1152 columns this way and showed a line at 1120.
+constexpr bool MetalFillKeepsEdges(bool is_rectangle, uint32_t host_samples,
+                                   bool has_textures, bool half_pixel_offset) {
+  return is_rectangle && host_samples > 1 && !has_textures &&
+         !half_pixel_offset;
+}
+
+// Unreal Engine 3 games offset the viewport of a multisampled pass by the
+// position of sample 0, so that the depth resolved from that sample lines up
+// with the pixel centers of a later single-sampled pass. A target drawn
+// single-sampled at a scale is sampled at its pixel centers already, so the
+// offset has to be taken back: Leisure Suit Larry: Box Office Bust lights its
+// characters against that depth, and lost the triangles facing one way.
+// Returns whether the viewport has it, and the guest pixels to add (right and
+// down). The positions are those of metal_xenos_sample_positions.h.
+inline bool MetalViewportSample0Offset(xenos::MsaaSamples samples,
+                                       float viewport_x, float viewport_y,
+                                       float (&correction_out)[2]) {
+  if (samples != xenos::MsaaSamples::k2X &&
+      samples != xenos::MsaaSamples::k4X) {
+    return false;
+  }
+  // Sample 0 from the pixel center: (-4, 4) / 16 in 2x, (-2, -2) / 16 in 4x.
+  const bool is_2x = samples == xenos::MsaaSamples::k2X;
+  const float x = is_2x ? 0.25f : 0.125f;
+  const float y = is_2x ? -0.25f : 0.125f;
+  if (viewport_x + x != std::floor(viewport_x + x) ||
+      viewport_y + y != std::floor(viewport_y + y)) {
+    return false;
+  }
+  correction_out[0] = x;
+  correction_out[1] = y;
+  return true;
+}
+
+// At a draw resolution scale, multisampled guest targets are drawn single-
+// sampled, one host pixel for all the samples of a guest pixel. That merges the
+// pixels of a surface with fewer samples whose tiles the target continues, so
+// such a target keeps its samples instead. For a depth target this is any live
+// depth (RDR's 2x Z-prepass rebound at 4x), or color seen as 4x depth. For a
+// color target it is depth, when the draw writes only some of the channels:
+// Halo: Reach replaces the stencil byte of its 1x depth through the red channel
+// of a 4x k_8_8_8_8 view and goes on testing against the depth it left alone.
+constexpr bool MetalDemotionMergesLivePixels(xenos::MsaaSamples target_samples,
+                                             bool target_is_depth,
+                                             bool target_keeps_channels,
+                                             xenos::MsaaSamples owner_samples,
+                                             bool owner_is_depth) {
+  if (owner_samples >= target_samples) {
+    return false;
+  }
+  if (target_is_depth) {
+    return owner_is_depth || target_samples == xenos::MsaaSamples::k4X;
+  }
+  return owner_is_depth && target_keeps_channels;
 }
 
 // Small (<= 320x256) scaled color fitted views (e.g. Ultra Street Fighter IV
 // and Madden quarter-/eighth-res DoF blur chains: 320x180, 160x90) are sampled
-// by fixed-tap guest blur shaders whose normalized UV offsets space taps by
-// 2 * scale host texels. Pre-filtering the fitted copy with a scale-matched
-// 9-tap Gaussian kernel removes sub-guest-texel high frequencies so those taps
-// overlap smoothly while preserving full scaled resolution.
-// Default on (mode 1 = 0.5*scale offset, mode 2 = 0.75*scale); rollback is
-// XE_METAL_SCALED_FIT_PREFILTER=0.
+// by fixed-tap guest blur shaders whose normalized UV offsets space taps by 2 *
+// scale host texels. Pre-filtering the fitted copy with a scale-matched 9-tap
+// Gaussian kernel removes sub-guest-texel high frequencies so those taps
+// overlap smoothly while preserving full scaled resolution. Default on (mode 1
+// = 0.5*scale offset, mode 2 = 0.75*scale).
 constexpr uint32_t kMetalSnapshotFitPrefilterMaxWidth = 320;
 constexpr uint32_t kMetalSnapshotFitPrefilterMaxHeight = 256;
 
@@ -121,11 +145,7 @@ struct MetalScaledSnapshotFitPrefilterParams {
 };
 
 inline uint32_t MetalScaledSnapshotFitPrefilterMode() {
-  static const uint32_t mode = []() -> uint32_t {
-    const char* v = std::getenv("XE_METAL_SCALED_FIT_PREFILTER");
-    if (!v || !v[0]) return 1u;
-    return uint32_t(std::strtoul(v, nullptr, 10));
-  }();
+  static const uint32_t mode = 1u;
   return mode;
 }
 

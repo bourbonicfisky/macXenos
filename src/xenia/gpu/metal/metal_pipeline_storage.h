@@ -279,13 +279,11 @@ struct MetalGeometryVertexStageKey {
 // Computes the identity for the running process. `device` is an id<MTLDevice>.
 // Never fails: an unavailable input hashes to 0, which still participates in
 // equality, so an entry written when it was unavailable is not served once it
-// becomes available.
-// Whether pixel shaders are translated with a deferred kill
+// becomes available. Whether pixel shaders are translated with a deferred kill
 // (DxbcShaderTranslator::SetDeferredKill): default on for GPUs outside the
 // Apple7 family (AMD), whose Metal driver ends a discarded lane instead of
-// keeping it as a helper for derivatives. XE_METAL_DEFERRED_KILL=1/0
-// overrides. Read from the system default device so the translator and every
-// storage identity agree without a device in hand.
+// keeping it as a helper for derivatives. Read from the system default device
+// so the translator and every storage identity agree without a device in hand.
 bool MetalDeferredKillEnabled();
 
 // The draw resolution scale changes the translated code, so it is part of the
@@ -317,11 +315,10 @@ class MetalPipelineStorage {
 
   bool is_open() const { return is_open_; }
 
-  // 3.6a — M1 libraries, the M2 archive segments (a directory), and the
-  // manifest live beneath the title directory. Empty when not open.
-  const std::filesystem::path& title_root() const { return title_root_; }
   std::filesystem::path metallib_dir() const;
   std::filesystem::path binary_archive_path() const;
+  // The Metal 4 renderer's, in place of the binary archive.
+  std::filesystem::path metal4_archive_path() const;
 
   // 3.6b/3.6e — admission accounting. Returns false once this title has reached
   // its cap; the caller then stops admitting NEW artifacts for the session and
@@ -366,7 +363,6 @@ class MetalPipelineStorage {
   };
   bool LoadGeometryRecord(uint64_t key, GeometryRecord* record_out) const;
   bool StoreGeometryRecord(uint64_t key, const GeometryRecord& record);
-
 
   // Test seam: how many entries this session admitted, so a test can prove a
   // second distinct artifact was actually written rather than deduplicated.

@@ -182,6 +182,7 @@ void Presenter::OnSurfaceMonitorUpdateFromUIThread(
   }
 
   UpdateSurfaceMonitorFromUIThread(old_monitor_potentially_disconnected);
+  OnMonitorUpdatedFromUIThread();
 }
 
 void Presenter::OnSurfaceResizeFromUIThread() {

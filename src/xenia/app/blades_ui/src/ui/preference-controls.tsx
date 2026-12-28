@@ -1,4 +1,4 @@
-import { packFor } from "./theme-pack";
+import { themeTitle, packFor } from "./theme-pack";
 import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import {
@@ -24,7 +24,10 @@ export function ChoiceLabel({ text }: { text: ChoiceText }) {
 /** The current setting, shown at the right of its menu row. */
 export function PreferenceValue({ pref }: { pref: ChoicePref }) {
   const prefs = usePreferences();
-  if (pref === "theme") return <>{packFor(prefs.theme)?.name ?? t("mobileMenu.blades")}</>;
+  if (pref === "theme") {
+    const pack = packFor(prefs.theme);
+    return <>{pack ? themeTitle(pack) : t("mobileMenu.blades")}</>;
+  }
   const choice = (PREFERENCE_CHOICES[pref] as Choice<typeof pref>[]).find((c) => c.value === prefs[pref]);
   return choice ? <ChoiceLabel text={choice.short ?? choice.label} /> : null;
 }

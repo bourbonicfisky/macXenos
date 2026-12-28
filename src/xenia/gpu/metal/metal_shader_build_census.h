@@ -85,10 +85,6 @@ class MetalShaderBuildCensus {
     double max_ms() const {
       return double(max_ns.load(std::memory_order_relaxed)) / 1e6;
     }
-    double mean_ms() const {
-      const uint64_t n = count.load(std::memory_order_relaxed);
-      return n ? total_ms() / double(n) : 0.0;
-    }
   };
 
   Stage dxbc;

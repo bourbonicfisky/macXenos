@@ -28,6 +28,7 @@
 #include "xenia/gpu/dxbc_geometry_shader.h"
 #include "xenia/gpu/dxbc_shader_translator.h"
 #include "xenia/gpu/metal/dxbc_to_dxil_converter.h"
+#include "xenia/gpu/metal/metal4_pipelines.h"
 #include "xenia/gpu/metal/metal_fixed_function_state.h"
 #include "xenia/gpu/metal/metal_dxil_store.h"
 #include "xenia/gpu/metal/metal_pipeline_storage.h"
@@ -81,8 +82,10 @@ class MetalPipelineCache {
   // may be null (depth-only). Both translations must already have functions.
   // Vertex-only, rasterization-disabled pipeline for memexport draws (VS
   // eA/eM exports, nothing rasterized, zero attachments). Returns null on
-  // failure.
-  void* GetOrCreateMemexportPipelineState(MetalShader::MetalTranslation* vertex);
+  // failure. With `deferred_out`, as GetRenderPipelineStateAsync with
+  // `may_defer`: if that is set, the return value is the request it owns.
+  void* GetOrCreateMemexportPipelineState(MetalShader::MetalTranslation* vertex,
+                                          std::shared_ptr<void>* deferred_out);
 
   // Flag bit OR-ed into a `depth_pixel_format` argument: the pass binds the
   // (combined Depth32Float_Stencil8) texture's depth plane only, so the
@@ -112,8 +115,9 @@ class MetalPipelineCache {
   // path does). kFailed: no pipeline (the vertex shader did not translate if
   // it has no function).
   // kDeferred (only with `may_defer`, for a draw that may not use a
-  // stand-in): the shaders are translated (*pixel_out as for kReady) and a
-  // worker is creating the state, ahead of stand-in builds. *deferred_out
+  // stand-in): the shaders are translated as far as their bindings
+  // (*pixel_out is null if the pixel shader failed) and workers do the rest,
+  // each shader and state apart, ahead of stand-in builds. *deferred_out
   // owns the request; ResolveDeferredPipeline(deferred_out->get()) blocks
   // until the state exists. The encoder thread resolves it, so the command
   // processor records the next draws (and queues their pipelines) meanwhile:
@@ -175,15 +179,13 @@ class MetalPipelineCache {
   void SaveBinaryArchive(const char* reason, bool wait);
   void MaybeSaveBinaryArchiveOnSwap();
 
-  const MetalPipelineStorage& durable_storage() const { return storage_; }
-
   // Shader and pipeline storage: the guest shaders (.xsh, the format D3D12 and
-  // Vulkan share) and render pipeline descriptions (.msc.metal.xpso) a title has
-  // used, recorded as they are first built and rebuilt at the next launch.
+  // Vulkan share) and render pipeline descriptions (.msc.metal.xpso) a title
+  // has used, recorded as they are first built and rebuilt at the next launch.
   // The metallib cache and binary archive hold only translator output, so a
-  // build that changes the translator discards them; this record is what
-  // lets the next launch compile before gameplay instead of inside it.
-  // XE_METAL_SHADER_STORAGE=0 disables it. GPU thread only.
+  // build that changes the translator discards them; this record is what lets
+  // the next launch compile before gameplay instead of inside it. GPU thread
+  // only.
   void InitializeShaderStorage(const std::filesystem::path& cache_root,
                                uint32_t title_id);
   void ShutdownShaderStorage();
@@ -194,6 +196,10 @@ class MetalPipelineCache {
   // Configured like every translator this cache uses; one per thread that
   // translates (DxbcShaderTranslator keeps per-translation state).
   std::unique_ptr<DxbcShaderTranslator> CreateShaderTranslator() const;
+  // The first stage of TranslateShader, about 0.1 ms, which also fills in the
+  // shader's texture and sampler bindings. Returns whether it worked.
+  bool TranslateToDxbc(MetalShader::MetalTranslation& translation,
+                       DxbcShaderTranslator& translator);
   // TranslateShader on a given translator and Metal Shader Converter, so the
   // shader storage replay can translate on several threads. Different
   // translations may be translated concurrently; the shaders must already be
@@ -222,10 +228,19 @@ class MetalPipelineCache {
                                     const uint32_t* blend_controls,
                                     uint32_t color_write_mask,
                                     void* lookup_list) const;
+  // Builds the descriptor's pipeline with the Metal 4 compiler, if in use: a
+  // retained id<MTLRenderPipelineState>, or null.
+  void* NewMetal4PipelineState(void* descriptor,
+                               MetalShader::MetalTranslation* vertex,
+                               MetalShader::MetalTranslation* pixel,
+                               uint64_t key) const;
   // A retained id<MTLRenderPipelineState>, or null. Any thread, while no
   // other thread changes the archive key set; `archive_stale_out` reports an
   // archived key the archive no longer serves, for the caller to forget.
-  void* NewRenderPipelineState(void* descriptor, uint64_t key,
+  void* NewRenderPipelineState(void* descriptor,
+                               MetalShader::MetalTranslation* vertex,
+                               MetalShader::MetalTranslation* pixel,
+                               uint64_t key,
                                bool* archive_stale_out) const;
   // Takes the retained `state` (null caches a failure), adds it to the binary
   // archive and caches it. Returns the cached state.
@@ -273,6 +288,10 @@ class MetalPipelineCache {
     uint32_t color_write_mask;
     uint64_t async_key;
     void* lookup_list;  // retained NSArray or null
+    // Under async_mutex_.
+    bool queued = false;
+    bool started = false;
+    uint32_t translations_left = 0;
     // Set by the worker.
     bool done = false;
     bool vertex_ok = false;
@@ -280,9 +299,9 @@ class MetalPipelineCache {
     MetalShader::MetalTranslation* pixel_used = nullptr;
     void* descriptor = nullptr;  // retained
     void* state = nullptr;       // retained
-    // kDeferred requests: translated by the command processor (pixel_used
-    // is set before queueing), resolved by the encoder thread. The worker
-    // keeps a reference to the state here for the resolver.
+    // kDeferred requests: resolved by the encoder thread. The worker keeps a
+    // reference to the state here for the resolver. `deferred` is under
+    // async_mutex_.
     bool deferred = false;
     MetalPipelineCache* cache = nullptr;
     void* deferred_state = nullptr;  // retained
@@ -307,7 +326,25 @@ class MetalPipelineCache {
   std::mutex async_mutex_;
   std::condition_variable async_queue_cv_;
   std::condition_variable async_done_cv_;
-  std::deque<std::shared_ptr<AsyncPipelineJob>> async_queue_;
+  // One of the two: a translation, or a job whose translations are done.
+  struct AsyncWork {
+    MetalShader::MetalTranslation* translation;
+    std::shared_ptr<AsyncPipelineJob> job;
+  };
+  // A translation the workers owe, once however many jobs wait for it.
+  struct AsyncTranslation {
+    bool queued = false;
+    bool urgent = false;
+    bool started = false;
+    std::vector<std::shared_ptr<AsyncPipelineJob>> waiting;
+  };
+  // Queues the job, or its translations first. Again once it is deferred, to
+  // move it ahead. async_mutex_ held.
+  void QueueAsyncPipeline(const std::shared_ptr<AsyncPipelineJob>& job);
+  // Deferred requests, then those whose draws are skipped meanwhile.
+  std::deque<AsyncWork> async_queues_[2];
+  std::unordered_map<MetalShader::MetalTranslation*, AsyncTranslation>
+      async_translations_;
   std::vector<std::shared_ptr<AsyncPipelineJob>> async_done_;
   // Set with async_done_ (under async_mutex_) so DrainAsyncPipelines, called
   // for every draw, skips the lock while no build has finished.
@@ -406,6 +443,8 @@ class MetalPipelineCache {
   // Owns id<MTLRenderPipelineState> (retained), keyed by function+format hash.
   // A null value caches a known-failed combination.
   std::unordered_map<uint64_t, void*> render_pipeline_states_;
+  // Null with the Metal 3 renderer.
+  std::unique_ptr<Metal4Pipelines> metal4_pipelines_;
 
   // Geometry-emulation caches: object-stage VS by vertex translation, mesh-stage
   // GS by GeometryShaderKey, assembled pipeline by the full pipeline key. The

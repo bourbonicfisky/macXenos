@@ -44,6 +44,7 @@ export const DEFAULT_PICTURES = [
   "cobra",
   "controller",
   "corn",
+  "cosmic",
   "cow",
   "critter",
   "crow",

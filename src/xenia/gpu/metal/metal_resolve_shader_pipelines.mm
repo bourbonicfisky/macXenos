@@ -23,6 +23,7 @@
 #include "xenia/gpu/shaders/bytecode/metal/resolve_full_32bpp_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_full_64bpp_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/resolve_full_8bpp_cs.h"
+#include "xenia/ui/metal/metal4_queue.h"
 
 namespace xe {
 namespace gpu {
@@ -110,7 +111,7 @@ bool MetalResolveShaderPipelines::Initialize(void* device) {
       break;
     }
     id<MTLComputePipelineState> pipeline =
-        [mtl_device newComputePipelineStateWithFunction:function error:&error];
+        xe::ui::metal::NewComputePipeline(mtl_device, function, &error);
     if (!pipeline) {
       XELOGE("MetalResolveShaderPipelines: pipeline failed for {}: {}",
              source.name,

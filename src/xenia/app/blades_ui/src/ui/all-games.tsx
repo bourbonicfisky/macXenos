@@ -85,7 +85,7 @@ type SmartHudState = {
 };
 
 export function AllGames({ tone }: { tone: BladeTone }) {
-  const { allGames, gameFolders, profiles } = useNative();
+  const { allGames, gameFolders, profiles, textureJob } = useNative();
   const prefs = usePreferences();
   // The tab says whose library this is, not only who is signed in.
   const player = profiles.find((profile) => profile.slot === 0);
@@ -163,6 +163,11 @@ export function AllGames({ tone }: { tone: BladeTone }) {
   const play = (index: number) => {
     const game = games[index];
     if (!game) return;
+    if (textureJob?.running) {
+      playSound("bump");
+      showToast(t("textures.pausedToastTitle"), t("textures.pausedToastDetail"));
+      return;
+    }
     smartController.current.reset();
     clearHudTimer();
     setSmartHud(null);

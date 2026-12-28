@@ -1,6 +1,5 @@
 # Experimental native-Metal shader path (Apple only, opt-in via XENIA_GPU_METAL).
-# Phase 2a: the DXBC -> DXIL -> metallib translation wrappers + an offline spike
-# that validates the whole chain without a renderer.
+# Phase 2a: the DXBC -> DXIL -> metallib translation wrappers.
 
 # Shared translation library: DxbcToDxilConverter (dxilconv) + MetalShaderConverter
 # (Metal Shader Converter). Kept separate from xenia-gpu so the heavy third-party
@@ -17,20 +16,8 @@ target_link_libraries(xenia-gpu-metal PUBLIC
 )
 xe_target_defaults(xenia-gpu-metal)
 
-# Offline spike driver: one DXBC fixture -> metallib. Own main(), no renderer.
-add_executable(xenia-gpu-metal-shader-translate-spike
-  ${CMAKE_CURRENT_SOURCE_DIR}/testing/metal_shader_translate_spike.cc
-)
-target_link_libraries(xenia-gpu-metal-shader-translate-spike PRIVATE
-  xenia-gpu-metal
-  "-framework Foundation"
-  "-framework Metal"
-)
-xe_target_defaults(xenia-gpu-metal-shader-translate-spike)
-
 # Phase 2b backend skeleton: the GraphicsSystem/CommandProcessor that register the
-# "metal" backend. Separate from the shader-translation lib so the spike stays
-# lean; links xenia-gpu (CommandProcessor base) and xenia-ui.
+# "metal" backend. Separate from the shader-translation lib; links xenia-gpu (CommandProcessor base) and xenia-ui.
 add_library(xenia-gpu-metal-backend STATIC
   # NOTE: the shared DXBC geometry-shader generator (gpu/dxbc_geometry_shader.cc,
   # point/rect/quad expansion for the MSC geometry-emulation path) is compiled into
@@ -39,6 +26,7 @@ add_library(xenia-gpu-metal-backend STATIC
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_graphics_system.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_edram_msl.cc
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_command_processor.mm
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal4_pipelines.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_cp_draw.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_cp_resolve.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_cp_swap_writeback.mm
@@ -52,6 +40,9 @@ add_library(xenia-gpu-metal-backend STATIC
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_rt_vrs.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_shared_memory.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_shared_texture_cache.mm
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal_texture_enhancement.mm
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal_texture_store.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/metal_texture_upscaler.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_texture_cache.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_upload_arena.mm
   ${CMAKE_CURRENT_SOURCE_DIR}/metal_zpd_visibility_pool.mm
@@ -73,6 +64,9 @@ target_link_libraries(xenia-gpu-metal-backend PUBLIC
   xxhash
   "-framework Foundation"
   "-framework Metal"
+  "-framework MetalFX"
+  "-framework CoreML"
+  "-framework CoreVideo"
 )
 xe_target_defaults(xenia-gpu-metal-backend)
 

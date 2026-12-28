@@ -1,0 +1,9 @@
+# macXenos built-in per-title config: Ghost Recon Advanced Warfighter (555307D5).
+# The title picks the parts of the level to draw from occlusion query results,
+# like Assassin's Creed. With the default fast queries (a guessed result until
+# the GPU's arrives) buildings and the road vanish for single frames; strict
+# queries wait for the real result, still at 60 fps.
+# (Training mission, a shot every 0.5 s, 2026-12-27: fast 17 of 346 steady
+# frames on the M4 Pro, strict 0 of 646 on the M4)
+[GPU]
+occlusion_query = "strict"

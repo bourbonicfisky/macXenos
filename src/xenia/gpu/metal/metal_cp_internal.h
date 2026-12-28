@@ -88,8 +88,6 @@ extern "C" void objc_autoreleasePoolPop(void*);
 #include "xenia/gpu/metal/metal_render_target_cache.h"
 #include "xenia/gpu/metal/metal_draw_resolution_scale.h"
 #include "xenia/gpu/texture_address.h"
-#include "xenia/gpu/metal/metal_scale_coverage_census.h"
-#include "xenia/gpu/metal/metal_serving_census.h"
 #include "xenia/gpu/metal/metal_shared_memory.h"
 #include "xenia/gpu/metal/metal_host_tessellation.h"
 #include "xenia/gpu/metal/metal_tessellation_flags.h"
@@ -114,7 +112,6 @@ extern "C" void objc_autoreleasePoolPop(void*);
 // ir_runtime_impl.mm). Provides IRDescriptorTableEntry, the kIR*BindPoint slot
 // constants, IRDescriptorTableSet*, and the IRRuntimeDraw* helpers.
 #include "metal_irconverter_runtime.h"
-
 
 DECLARE_int32(draw_resolution_scale_x);
 DECLARE_int32(draw_resolution_scale_y);
@@ -147,26 +144,6 @@ namespace xe {
 namespace gpu {
 namespace metal {
 
-// Upstream-delta census (XE_GPU_DELTA_CENSUS): counts hits per (tag, key) and
-// returns the new count. Callers log when it is a power of two, so every
-// distinct shape is logged on its first hit and its volume stays visible
-// without a line per draw. Command processor thread only.
-inline uint64_t DeltaCensusKeyedCount(uint32_t tag, uint64_t key) {
-  static std::unordered_map<uint64_t, uint64_t> counts;
-  return ++counts[(uint64_t(tag) << 56) ^ key];
-}
-inline bool DeltaCensusLogCount(uint64_t count) { return (count & (count - 1)) == 0; }
-
-// how much resolve-written texture traffic is served from live snapshots
-// (metal_scale_coverage_census.h). Counts only.
-inline bool ScaleCoverageCensusEnabled() {
-  static const bool s_enabled = [] {
-    const char* value = std::getenv("XE_METAL_SCALE_CENSUS");
-    return value && value[0] == '1' && value[1] == '\0';
-  }();
-  return s_enabled;
-}
-
 // Process physical footprint in MiB, or 0.0 if the query fails. One sampler
 // for every consumer (frame telemetry and cache-clear resource evidence) so
 // they cannot drift into measuring subtly different things. Internal linkage:
@@ -180,50 +157,6 @@ inline double ProcessFootprintMiB() {
     return 0.0;
   }
   return double(vm_info.phys_footprint) / (1024.0 * 1024.0);
-}
-
-// XE_METAL_MEMEXPORT_WATCH=<hexbase>[:<hexsize>]: an ACCESS CENSUS over one
-// guest range, independent of whether a pending producer record still exists.
-//
-// WHY THIS EXISTS AND THE PENDING-PRODUCER LOG DOES NOT SUFFICE: the
-// MetalMemexportConsumer line reports only producers the authority decision
-// SELECTED, which requires the record to still be pending at that moment. A
-// downstream reader whose record was already retired by an earlier unfiltered
-// drain reads the converged bytes and logs NOTHING -- so "no consumer was
-// logged" is not evidence of "no consumer exists". This census keys on range
-// overlap alone and therefore cannot miss a reader for that reason.
-struct MemexportWatchRange {
-  uint32_t base = 0;
-  uint32_t size = 0;
-  bool enabled = false;
-};
-
-inline const MemexportWatchRange& MemexportWatch() {
-  static const MemexportWatchRange s_watch = [] {
-    MemexportWatchRange watch;
-    const char* value = std::getenv("XE_METAL_MEMEXPORT_WATCH");
-    if (!value || !value[0]) {
-      return watch;
-    }
-    char* end = nullptr;
-    watch.base = uint32_t(std::strtoul(value, &end, 16));
-    watch.size = (end && *end == ':') ? uint32_t(std::strtoul(end + 1, nullptr,
-                                                              16))
-                                      : 0x10000u;
-    watch.enabled = watch.size != 0;
-    XELOGW("XE_METAL_MEMEXPORT_WATCH: census over {:08X}(+{})", watch.base,
-           watch.size);
-    return watch;
-  }();
-  return s_watch;
-}
-
-inline bool MemexportWatchOverlaps(uint32_t base, uint32_t size) {
-  const MemexportWatchRange& watch = MemexportWatch();
-  if (!watch.enabled || !size) {
-    return false;
-  }
-  return metal::MetalGuestRangesOverlap(base, size, watch.base, watch.size);
 }
 
 // Concrete task-3.1 RamWritePublicationTarget: forwards the seam's two
@@ -286,12 +219,6 @@ class MetalRamWritePublicationTarget : public metal::RamWritePublicationTarget {
   metal::MetalTextureCache::InvalidationScope texture_invalidation_scope_;
 };
 
-// Snapshot-bridge lineage probe (XE_METAL_LINEAGE=<base hex>): writer-side half.
-// Same base + strided-hash as the reader (metal_texture_cache.mm) so the
-// resolve/writeback/drain events on the watched base share the fetch clock.
-inline uint32_t xe_lineage_base() {
-  return metal::GetMetalEnvFlags().lineage_base;
-}
 // Precise guest storage ranges of a texture fetch: base level(s) and mip chain
 // as two DISJOINT ranges (mip_address is a separate pointer). Derived from the
 // shared GetGuestTextureLayout, so compressed/tiled/linear/packed-mip/dimension
@@ -422,7 +349,6 @@ inline uint64_t SeamNowNs() {
 }
 
 constexpr bool kDepthEnabled = true;
-
 
 }  // namespace metal
 }  // namespace gpu

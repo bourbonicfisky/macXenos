@@ -71,54 +71,6 @@ enum class MsaaClearFoldRefusal : uint32_t {
   kCount,
 };
 
-inline const char* MsaaClearFoldRefusalName(MsaaClearFoldRefusal refusal) {
-  switch (refusal) {
-    case MsaaClearFoldRefusal::kNone:
-      return "folded";
-    case MsaaClearFoldRefusal::kShaderPair:
-      return "shader-pair";
-    case MsaaClearFoldRefusal::kPrimitive:
-      return "primitive";
-    case MsaaClearFoldRefusal::kSingleSample:
-      return "single-sample";
-    case MsaaClearFoldRefusal::kViewportTransform:
-      return "viewport-transform";
-    case MsaaClearFoldRefusal::kEdramMode:
-      return "edram-mode";
-    case MsaaClearFoldRefusal::kDepthFunction:
-      return "depth-function";
-    case MsaaClearFoldRefusal::kStencil:
-      return "stencil";
-    case MsaaClearFoldRefusal::kBlending:
-      return "blending";
-    case MsaaClearFoldRefusal::kAlphaTest:
-      return "alpha-test";
-    case MsaaClearFoldRefusal::kPitch:
-      return "pitch";
-    case MsaaClearFoldRefusal::kVertexEvaluation:
-      return "vertex-evaluation";
-    case MsaaClearFoldRefusal::kHomogeneousW:
-      return "homogeneous-w";
-    case MsaaClearFoldRefusal::kDepthVaries:
-      return "depth-varies";
-    case MsaaClearFoldRefusal::kColourVaries:
-      return "colour-varies";
-    case MsaaClearFoldRefusal::kEdgeAlignment:
-      return "edge-alignment";
-    case MsaaClearFoldRefusal::kDepthRange:
-      return "depth-range";
-    case MsaaClearFoldRefusal::kColourFormat:
-      return "colour-format";
-    case MsaaClearFoldRefusal::kColourAlias:
-      return "colour-alias";
-    case MsaaClearFoldRefusal::kWordMismatch:
-      return "word-mismatch";
-    case MsaaClearFoldRefusal::kCount:
-      break;
-  }
-  return "?";
-}
-
 struct MsaaClearFoldDecision {
   MsaaClearFoldRefusal refusal = MsaaClearFoldRefusal::kShaderPair;
   // Log2 of the screen-coordinate scale into the 1x view.
@@ -295,6 +247,23 @@ inline bool MsaaClearFoldBlendIsReplace(reg::RB_BLENDCONTROL blend) {
          blend.alpha_comb_fcn == xenos::BlendOp::kAdd;
 }
 
+// Folding needs a 2x/4x surface and positions written in pixels.
+inline bool RefuseMsaaClearFoldSurface(const RegisterFile& regs,
+                                       MsaaClearFoldDecision* decision) {
+  const auto samples = regs.Get<reg::RB_SURFACE_INFO>().msaa_samples;
+  if (samples == xenos::MsaaSamples::k1X || samples > xenos::MsaaSamples::k4X) {
+    decision->refusal = MsaaClearFoldRefusal::kSingleSample;
+    return true;
+  }
+  const auto vte = regs.Get<reg::PA_CL_VTE_CNTL>();
+  if (vte.vport_x_scale_ena || vte.vport_x_offset_ena ||
+      vte.vport_y_scale_ena || vte.vport_y_offset_ena) {
+    decision->refusal = MsaaClearFoldRefusal::kViewportTransform;
+    return true;
+  }
+  return false;
+}
+
 // `normalized_depth_control` and `normalized_color_mask` are the draw's
 // draw_util-normalized values (depth/stencil disabled outside EDRAM modes
 // that use them; colour mask already folded with the shader's writes).
@@ -323,15 +292,7 @@ inline MsaaClearFoldDecision QualifyMsaaClearFold(
     return decision;
   }
   auto surface_info = regs.Get<reg::RB_SURFACE_INFO>();
-  if (surface_info.msaa_samples == xenos::MsaaSamples::k1X ||
-      surface_info.msaa_samples > xenos::MsaaSamples::k4X) {
-    decision.refusal = MsaaClearFoldRefusal::kSingleSample;
-    return decision;
-  }
-  auto vte = regs.Get<reg::PA_CL_VTE_CNTL>();
-  if (vte.vport_x_scale_ena || vte.vport_x_offset_ena ||
-      vte.vport_y_scale_ena || vte.vport_y_offset_ena) {
-    decision.refusal = MsaaClearFoldRefusal::kViewportTransform;
+  if (RefuseMsaaClearFoldSurface(regs, &decision)) {
     return decision;
   }
   xenos::EdramMode edram_mode = regs.Get<reg::RB_MODECONTROL>().edram_mode;
@@ -456,15 +417,7 @@ inline MsaaClearFoldDecision QualifyMsaaDepthClearColourFold(
     return decision;
   }
   auto surface_info = regs.Get<reg::RB_SURFACE_INFO>();
-  if (surface_info.msaa_samples == xenos::MsaaSamples::k1X ||
-      surface_info.msaa_samples > xenos::MsaaSamples::k4X) {
-    decision.refusal = MsaaClearFoldRefusal::kSingleSample;
-    return decision;
-  }
-  auto vte = regs.Get<reg::PA_CL_VTE_CNTL>();
-  if (vte.vport_x_scale_ena || vte.vport_x_offset_ena ||
-      vte.vport_y_scale_ena || vte.vport_y_offset_ena) {
-    decision.refusal = MsaaClearFoldRefusal::kViewportTransform;
+  if (RefuseMsaaClearFoldSurface(regs, &decision)) {
     return decision;
   }
   // Depth only: no colour written by the draw itself.

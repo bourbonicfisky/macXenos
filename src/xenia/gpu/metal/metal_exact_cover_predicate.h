@@ -30,7 +30,7 @@ namespace metal {
 // see the call site for the per-condition rationale.
 struct ExactCoverInputs {
   bool rt_is_depth;
-  bool color_bridge;             // XE_METAL_COLOR_BRIDGE / stage3-off A/B state
+  bool color_bridge;             // stage3-off A/B state
   bool ram_backed;               // a writeback at this base has run
   bool full_rect;                // newest writeback covered the full extent
   bool is_signed;                // signed fetches need an SNORM view, not this

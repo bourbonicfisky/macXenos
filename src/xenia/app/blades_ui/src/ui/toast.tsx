@@ -17,7 +17,7 @@ import { t } from "../i18n";
  * bottom center by default, as on the 360.
  */
 
-type ToastMessage = { id: number; title: string; detail: string };
+type ToastMessage = { id: number; title: string; detail: string; icon: string };
 
 const SHOW_MS = 3200;
 // The exit animation's length (content.css toast-out), with a margin; the
@@ -32,8 +32,8 @@ function emit() {
   for (const listener of listeners) listener();
 }
 
-export function showToast(title: string, detail: string, { sound = true } = {}) {
-  message = { id: nextId++, title, detail };
+export function showToast(title: string, detail: string, { sound = true, icon = "/macxenos-icon-dark.webp" } = {}) {
+  message = { id: nextId++, title, detail, icon };
   emit();
   // Turning sound on from Preferences: the sounds may still be loading.
   if (sound && getPreferences().sound === "on") {
@@ -103,7 +103,7 @@ export function Toast() {
             if (event.animationName.startsWith("toast-out")) finish(current.id);
           }}
         >
-          <img className="toast-orb" src="/macxenos-icon-dark.webp" alt="" width={48} height={48} />
+          <img className="toast-orb" src={current.icon} alt="" width={48} height={48} />
           <span className="grid leading-[1.25]">
             <span className="toast-title">{current.title}</span>
             <span className="toast-detail">{current.detail}</span>

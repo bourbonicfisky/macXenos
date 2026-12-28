@@ -7,6 +7,7 @@ import { openFolderEditor } from "../ui/folder-editor";
 import { openInstalledContent } from "../ui/installed-content";
 import { Check } from "../ui/settings-controls";
 import { ScanProgress } from "../ui/scan-progress";
+import { showToast } from "../ui/toast";
 import { send, useNative, type NativeState } from "../native";
 import { Aside, PaneAction } from "./parts";
 import { formatDate, formatList, t } from "../i18n";
@@ -108,6 +109,14 @@ export function dashboardShortcuts(state: NativeState): string {
 
 export function home(state: NativeState): BladeDef {
   const menu: MenuItem[] = [];
+  const textureBusy = Boolean(state.textureJob?.running);
+  const blockWhileUpscaling = (action: () => void) => () => {
+    if (textureBusy) {
+      showToast(t("textures.pausedToastTitle"), t("textures.pausedToastDetail"));
+      return;
+    }
+    action();
+  };
 
   if (state.titleOpen) {
     const playing = state.recentTitles.find((title) => title.titleId && title.titleId === state.titleId);
@@ -120,7 +129,7 @@ export function home(state: NativeState): BladeDef {
         glyph: "play",
         heading: state.titleName || t("home.nowPlaying"),
         detail: <p>{t("home.resume.detail")}</p>,
-        onSelect: () => send({ op: "close" })
+        onSelect: blockWhileUpscaling(() => send({ op: "close" }))
       },
       {
         id: "restart",
@@ -133,7 +142,7 @@ export function home(state: NativeState): BladeDef {
             <Aside>{t("home.unsavedLost")}</Aside>
           </>
         ),
-        onSelect: () => send({ op: "action", id: "relaunch" })
+        onSelect: blockWhileUpscaling(() => send({ op: "action", id: "relaunch" }))
       },
       {
         id: "quit",
@@ -170,7 +179,7 @@ export function home(state: NativeState): BladeDef {
           </Aside>
         </>
       ),
-      onSelect: () => send({ op: "launch", path: title.path })
+      onSelect: blockWhileUpscaling(() => send({ op: "launch", path: title.path }))
     });
   });
 
@@ -230,7 +239,7 @@ export function home(state: NativeState): BladeDef {
           <Aside>{t("home.open.hint")}</Aside>
         </>
       ),
-      onSelect: () => send({ op: "openGame" })
+      onSelect: blockWhileUpscaling(() => send({ op: "openGame" }))
     },
     {
       id: "game-folders",

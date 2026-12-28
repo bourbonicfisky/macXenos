@@ -48,9 +48,9 @@ async function thumbnail(file: string) {
 }
 
 export const ThemePreviews = createContext(new Map<string, string>());
-export function ThemeThumbnail({ name }: { name?: string }) {
+export function ThemeThumbnail({ name, fallback }: { name?: string; fallback?: string }) {
   const previews = useContext(ThemePreviews);
-  const src = name && previews.get(name);
+  const src = name ? previews.get(name) ?? fallback : "/blades-preview.jpg";
   return src ? <img className="theme-thumbnail" src={src} alt="" /> : null;
 }
 

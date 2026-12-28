@@ -235,6 +235,24 @@ export type GamerPictures = {
   site?: string;
 };
 
+export type TextureCacheEntry = {
+  titleFolder: string;
+  titleName: string;
+  titleId: string;
+  /** The upscaler's folder, or "dumps" or "captures" (exported originals). */
+  filter: string;
+  /** An AI model's own name, when it is one macXenos installs. */
+  label?: string;
+  /** Made by an upscaler, so it can be made again. */
+  generated?: boolean;
+  /** The storage limit leaves it alone. */
+  keep?: boolean;
+  /** Seconds since 1970. */
+  lastUsed?: number;
+  bytes: number;
+  fileCount: number;
+};
+
 export type StoragePaths = {
   storage_root: string;
   content_root: string;
@@ -254,6 +272,7 @@ export type NativeState = {
   titleId: string;
   /** Upscalers the running presenter offers (MetalFX is Metal-only). */
   upscalers: string[];
+  metal4Supported?: boolean;
   /** Every setting the app reports; a few may be missing (another
       platform's), so look them up rather than assume them. */
   cvars: { [K in CvarName]?: Cvar };
@@ -269,6 +288,39 @@ export type NativeState = {
     /** The console settings can't change under a running game. */
     editable: boolean;
     fields: ConsoleField[];
+  };
+  textureJob?: {
+    running: boolean;
+    available: boolean;
+    state: string;
+    message: string;
+    completed: number;
+    total: number;
+    phase?: string;
+    eta_seconds?: number | null;
+    effectivePath?: string;
+    cacheBytes?: number;
+    /** Free space on the disk the textures are on. */
+    freeBytes?: number;
+    /** The `filter` the upscaler in use saves to; "" with upscaling off. */
+    currentSet?: string;
+    /** Whether new textures are saved, or why not. */
+    saving?: "on" | "limit" | "disk";
+    hasInstalledModel?: boolean;
+    models?: Array<{
+      id: string;
+      name: string;
+      description: string;
+      license: string;
+      sizeBytes: number;
+      recommended: boolean;
+      prescanHq?: boolean;
+      installed: boolean;
+      active: boolean;
+      path: string;
+    }>;
+    installedPacks?: string[];
+    cacheEntries?: TextureCacheEntry[];
   };
   timeScalar: number;
   recentTitles: RecentTitle[];
@@ -328,6 +380,10 @@ export type NativeMessage =
   | { op: "speakerTest"; action: "start" | "stop" }
   | { op: "updateOffer"; schedule: "launch" | "weekly" | "monthly" | "never" }
   | { op: "localNetworkOffer"; allow: boolean }
+  | { op: "textureDumpOnly" | "textureDumpScale" | "textureScan" | "texturePrepare" | "textureScanGame" | "textureScanOnly" | "textureCancel" | "textureReveal" | "textureImportPack" }
+  | { op: "textureKeep"; titleFolder: string; filter: string; keep: boolean }
+  | { op: "textureInstallModel" | "textureSelectModel" | "textureRemoveModel"; modelId: string }
+  | { op: "textureDeleteCacheEntries"; entries: Array<{ titleFolder: string; filter: string }> }
   | { op: "gamerPicturesDownload" }
   | { op: "gamerPicturesReveal" }
   | { op: "gamerPicturesDelete" }
@@ -383,7 +439,7 @@ function checkContract(received: Record<string, unknown>) {
   contractChecked = true;
   const expected = Object.keys(emptyState()).filter((key) => key !== "connected");
   const missing = expected.filter((key) => !(key in received));
-  const unknown = Object.keys(received).filter((key) => !expected.includes(key));
+  const unknown = Object.keys(received).filter((key) => key !== "textureJob" && !expected.includes(key));
   if (missing.length || unknown.length) {
     console.error(
       `state from the app does not match NativeState: missing ${missing.join(", ") || "none"}; unknown ${unknown.join(", ") || "none"}`
@@ -478,6 +534,7 @@ function emptyState(): NativeState {
     titleName: "",
     titleId: "",
     upscalers: ["bilinear", "cas", "fsr"],
+    metal4Supported: false,
     cvars: {},
     controllers: [],
     hotkeys: [],

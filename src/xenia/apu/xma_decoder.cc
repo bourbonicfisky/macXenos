@@ -9,6 +9,11 @@
 
 #include "xenia/apu/xma_decoder.h"
 
+#include "xenia/base/platform.h"
+#if XE_PLATFORM_MAC
+#include "xenia/apu/audio_workgroup_mac.h"
+#endif
+
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -210,7 +215,15 @@ void XmaDecoder::WorkerThreadMain() {
   double stats_pass_max_ms = 0.0;
   auto stats_window_start = StatsClock::now();
 
+#if XE_PLATFORM_MAC
+  // The guest's audio callback waits for this thread (WriteRegister).
+  AudioWorkgroupMember workgroup("XMA Decoder");
+#endif
+
   while (worker_running_) {
+#if XE_PLATFORM_MAC
+    workgroup.Update();
+#endif
     // Okay, let's loop through XMA contexts to find ones we need to decode!
     bool did_work = false;
     uint32_t worked_this_pass = 0;

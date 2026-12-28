@@ -87,7 +87,7 @@ static BOOL Signed(NSString* text, NSString* signature) {
   NSString* path = [directory_ stringByAppendingPathComponent:file];
   NSDictionary* attrs = [fm attributesOfItemAtPath:path error:nil];
   // The page holds packs without code to 2 MB (theme-pack.ts).
-  constexpr NSUInteger limit = 8000000;
+  constexpr NSUInteger limit = 64000000;
   if (create) {
     if (attrs) return nil;
   } else {

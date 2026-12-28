@@ -43,7 +43,6 @@
 // IRRuntimeNewGeometryEmulationPipeline for the geometry-emulation mesh pipeline,
 #include "metal_irconverter_runtime.h"
 
-
 // Defined in graphics_system.cc. Gates GraphicsSystem::InitializeShaderStorage
 // before any backend is consulted, so it silently disables both durable
 // mechanisms; reported in the effective-state line below.
@@ -62,7 +61,6 @@ DEFINE_bool(
 namespace xe {
 namespace gpu {
 namespace metal {
-
 
 MetalPipelineCache::MetalPipelineCache(void* device,
                                        uint32_t draw_resolution_scale_x,
@@ -86,6 +84,7 @@ bool MetalPipelineCache::Initialize() {
   // Configuration comes from MetalTranslatorConfig so the durable cache's
   // schema fingerprint (3.3b) cannot drift from what is actually built here.
   shader_translator_ = CreateShaderTranslator();
+  metal4_pipelines_ = Metal4Pipelines::Create(device_);
 
   std::string error;
   if (!dxil_converter_raw_.Initialize(&error)) {
@@ -131,7 +130,7 @@ MetalPipelineCache::CreateShaderTranslator() const {
       /*msaa_2x_supported=*/true, draw_resolution_scale_x_,
       draw_resolution_scale_y_);
   translator->SetExactScaledPixelPosition(
-      MetalExactScaledPixelPositionEnabled());
+      true);
   translator->SetDeferredKill(MetalDeferredKillEnabled());
   return translator;
 }
@@ -214,10 +213,7 @@ constexpr size_t kCompactArchiveSegments = 16;
 constexpr size_t kMaxArchiveSegments = 64;
 
 size_t CompactArchiveSegments() {
-  static const size_t count = [] {
-    const char* v = std::getenv("XE_METAL_ARCHIVE_COMPACT_SEGMENTS");
-    return v ? size_t(std::strtoull(v, nullptr, 10)) : kCompactArchiveSegments;
-  }();
+  static const size_t count = kCompactArchiveSegments;
   return count;
 }
 
@@ -271,6 +267,11 @@ void MetalPipelineCache::OpenBinaryArchive() {
   GetMetalShaderBuildCensus().archive_enabled = false;
   if (!cvars::metal_pipeline_binary_archive || !storage_.is_open() ||
       !device_) {
+    return;
+  }
+  if (metal4_pipelines_) {
+    metal4_pipelines_->OpenArchive(storage_.metal4_archive_path(),
+                                   storage_.CanAdmit(0));
     return;
   }
   id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
@@ -364,6 +365,9 @@ void MetalPipelineCache::OpenBinaryArchive() {
 }
 
 void MetalPipelineCache::CloseBinaryArchive() {
+  if (metal4_pipelines_) {
+    metal4_pipelines_->CloseArchive();
+  }
   if (binary_archive_queue_) {
     dispatch_sync((__bridge dispatch_queue_t)binary_archive_queue_, ^{
                   });
@@ -392,6 +396,10 @@ void MetalPipelineCache::CloseBinaryArchive() {
 }
 
 void MetalPipelineCache::SaveBinaryArchive(const char* reason, bool wait) {
+  if (metal4_pipelines_) {
+    metal4_pipelines_->SaveArchive(wait);
+    return;
+  }
   if (binary_archive_ && !binary_archive_pending_keys_.empty() &&
       storage_.is_open() && device_ && binary_archive_queue_) {
     // Hand the fresh archive to the save queue and start another. Nothing on
@@ -527,15 +535,15 @@ void MetalPipelineCache::MaybeSaveBinaryArchiveOnSwap() {
   // Every save is a new segment, so saves are rare: often enough that a crash
   // loses at most a few minutes of new pipelines, and only once enough have
   // accumulated to be worth a segment. Quit saves whatever is left.
+  if (metal4_pipelines_) {
+    metal4_pipelines_->SaveArchive(false);
+    return;
+  }
   if (!binary_archive_ || binary_archive_pending_keys_.size() < 16) {
     return;
   }
-  static const int64_t s_interval_s = [] {
-    const char* v = std::getenv("XE_METAL_ARCHIVE_SAVE_INTERVAL_S");
-    return v ? int64_t(std::strtoll(v, nullptr, 10)) : int64_t(300);
-  }();
   if (std::chrono::steady_clock::now() - binary_archive_last_save_ <
-      std::chrono::seconds(s_interval_s)) {
+      std::chrono::seconds(300)) {
     return;
   }
   SaveBinaryArchive("periodic", false);
@@ -642,7 +650,6 @@ uint64_t MetallibCacheKey(const MetalShader::MetalTranslation& translation) {
 }
 
 }  // namespace
-
 
 // The ONE place DXBC becomes DXIL. Every production conversion site routes here
 // (adopt-xenios-shader-artifact-caching, scope correction 2026-08-05): before
@@ -769,6 +776,31 @@ bool MetalPipelineCache::ConvertDxbcToDxilCached(
   return true;
 }
 
+// Stage 1: microcode -> DXBC (reused DxbcShaderTranslator).
+bool MetalPipelineCache::TranslateToDxbc(
+    MetalShader::MetalTranslation& translation,
+    DxbcShaderTranslator& translator) {
+  MetalShader& shader = static_cast<MetalShader&>(translation.shader());
+  std::lock_guard<std::mutex> lock(shader.translate_mutex());
+  if (!translation.is_translated()) {
+    // Task 1.1 census: timed even though it is the cheap stage, because it is
+    // the floor a metallib hit cannot go below (it runs on a hit too).
+    MetalShaderBuildTimer timer(GetMetalShaderBuildCensus().dxbc);
+    if (!translator.TranslateAnalyzedShader(translation)) {
+      timer.Dismiss();
+      XELOGE("MetalPipelineCache: DXBC translation failed for shader {:016X}",
+             shader.ucode_data_hash());
+      return false;
+    }
+    timer.set_bytes(translation.translated_binary().size());
+    if (translation.translated_binary().empty()) {
+      XELOGE("MetalPipelineCache: empty DXBC for shader {:016X}",
+             shader.ucode_data_hash());
+    }
+  }
+  return translation.is_valid() && !translation.translated_binary().empty();
+}
+
 bool MetalPipelineCache::TranslateShader(
     MetalShader::MetalTranslation& translation) {
   return TranslateShader(translation, *shader_translator_, metal_converter_);
@@ -778,40 +810,23 @@ bool MetalPipelineCache::TranslateShader(
     MetalShader::MetalTranslation& translation,
     DxbcShaderTranslator& translator, MetalShaderConverter& metal_converter) {
   std::lock_guard<std::mutex> translate_lock(
-      static_cast<MetalShader&>(translation.shader()).translate_mutex());
+      translation.metal_translate_mutex());
+  if (translation.is_metal_translated()) {
+    return translation.has_metal_function();
+  }
   // Published on every return, before the mutex is released: the outcome
   // below is final.
   struct MarkTranslated {
     MetalShader::MetalTranslation& translation;
     ~MarkTranslated() { translation.MarkMetalTranslated(); }
   } mark_translated{translation};
-  if (translation.is_translated()) {
-    return translation.is_valid() && translation.has_metal_function();
-  }
 
   MetalShader& shader = static_cast<MetalShader&>(translation.shader());
-
-
-  // Stage 1: microcode -> DXBC (reused DxbcShaderTranslator).
-  // Task 1.1 census: timed even though it is the cheap stage, because it is
-  // the floor a metallib hit cannot go below (it runs on a hit too).
   MetalShaderBuildCensus& census = GetMetalShaderBuildCensus();
-  {
-    MetalShaderBuildTimer timer(census.dxbc);
-    if (!translator.TranslateAnalyzedShader(translation)) {
-      timer.Dismiss();
-      XELOGE("MetalPipelineCache: DXBC translation failed for shader {:016X}",
-             shader.ucode_data_hash());
-      return false;
-    }
-    timer.set_bytes(translation.translated_binary().size());
-  }
-  const std::vector<uint8_t>& dxbc = translation.translated_binary();
-  if (dxbc.empty()) {
-    XELOGE("MetalPipelineCache: empty DXBC for shader {:016X}",
-           shader.ucode_data_hash());
+  if (!TranslateToDxbc(translation, translator)) {
     return false;
   }
+  const std::vector<uint8_t>& dxbc = translation.translated_binary();
 
   // M1 (3.7/3.8) — durable metallib store. Stage 1 above always runs even on a
   // hit: it costs 0.8-0.9% of translation time (~0.06 ms mean, measured in
@@ -864,41 +879,11 @@ bool MetalPipelineCache::TranslateShader(
     return false;
   }
 
-  // Shader-chain forensics (XE_METAL_DUMP_XLAT=<hex ucode hash>): dump the
-  // translated DXBC + DXIL + metallib for that shader to /tmp for offline
-  // disassembly (the light-VS frc-unpack outputs zero; the M4 GPU primitive
-  // is proven exact, so the divergence is inside this chain).
-  static const uint64_t s_dump_xlat = [] {
-    const char* v = std::getenv("XE_METAL_DUMP_XLAT");
-    return v ? strtoull(v, nullptr, 16) : 0ull;
-  }();
-  if (s_dump_xlat && translation.shader().ucode_data_hash() == s_dump_xlat) {
-    auto dump = [&](const char* ext, const std::vector<uint8_t>& data) {
-      std::string path =
-          fmt::format("/tmp/xe_xlat_{:016X}_{:016X}.{}", s_dump_xlat, translation.modification(), ext);
-      FILE* f = fopen(path.c_str(), "wb");
-      if (f) {
-        fwrite(data.data(), 1, data.size(), f);
-        fclose(f);
-        XELOGW("MetalPipelineCache: dumped {} ({} bytes)", path, data.size());
-      }
-    };
-    dump("dxbc", dxbc);
-  }
   // Stage 3: DXIL -> metallib.
   MetalShaderConverter::Stage stage =
       shader.type() == xenos::ShaderType::kVertex
           ? MetalShaderConverter::Stage::kVertex
           : MetalShaderConverter::Stage::kFragment;
-  if (s_dump_xlat && translation.shader().ucode_data_hash() == s_dump_xlat) {
-    std::string path = fmt::format("/tmp/xe_xlat_{:016X}_{:016X}.dxil", s_dump_xlat, translation.modification());
-    FILE* f = fopen(path.c_str(), "wb");
-    if (f) {
-      fwrite(dxil.data(), 1, dxil.size(), f);
-      fclose(f);
-      XELOGW("MetalPipelineCache: dumped {} ({} bytes)", path, dxil.size());
-    }
-  }
   std::vector<uint8_t> metallib;
   {
     MetalShaderBuildTimer timer(census.msc);
@@ -914,17 +899,6 @@ bool MetalPipelineCache::TranslateShader(
     timer.set_bytes(metallib.size());
   }
 
-  // Load onto the device as an MTLFunction.
-  if (s_dump_xlat && translation.shader().ucode_data_hash() == s_dump_xlat) {
-    std::string path =
-        fmt::format("/tmp/xe_xlat_{:016X}_{:016X}.metallib", s_dump_xlat, translation.modification());
-    FILE* f = fopen(path.c_str(), "wb");
-    if (f) {
-      fwrite(metallib.data(), 1, metallib.size(), f);
-      fclose(f);
-      XELOGW("MetalPipelineCache: dumped {} ({} bytes)", path, metallib.size());
-    }
-  }
   {
     MetalShaderBuildTimer timer(census.function);
     if (!translation.CreateMetalFunction(device_, metallib)) {
@@ -982,6 +956,33 @@ struct MetalShaderKeyIdentity {
   uint32_t shader_type;
   uint32_t present;
 };
+
+// Every input of a render pipeline's descriptor; hashed as bytes.
+struct PipelineKeyBytes {
+  MetalShaderKeyIdentity vs;
+  MetalShaderKeyIdentity ps;
+  uint64_t colors[xenos::kMaxColorRenderTargets];
+  uint64_t depth;
+  uint32_t sample_count;
+  uint32_t blends[xenos::kMaxColorRenderTargets];
+  uint32_t write_mask;
+  uint32_t pad;
+};
+
+template <typename KeyBytes>
+void FillPipelineKey(KeyBytes& key_bytes, const uint64_t* color_pixel_formats,
+                     uint64_t depth_pixel_format,
+                     MetalPipelineRasterKey raster_key,
+                     const uint32_t* blend_controls,
+                     uint32_t color_write_mask) {
+  key_bytes.depth = depth_pixel_format;
+  key_bytes.sample_count = raster_key.raster_sample_count;
+  key_bytes.write_mask = color_write_mask;
+  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    key_bytes.colors[i] = color_pixel_formats[i];
+    key_bytes.blends[i] = blend_controls[i];
+  }
+}
 
 MetalShaderKeyIdentity MakeShaderKeyIdentity(
     const MetalShader::MetalTranslation* translation) {
@@ -1123,6 +1124,35 @@ void ApplyRtBlendState(MTLRenderPipelineColorAttachmentDescriptor* rt,
   rt.alphaBlendOperation = ToMetalBlendOperation(state.alpha.operation);
 }
 
+// Attachment formats, blending and write masks (RB_BLENDCONTROL[0-3] and the
+// RB_COLOR_MASK nibbles) of a render or mesh pipeline descriptor.
+template <typename Descriptor>
+void ApplyAttachments(Descriptor* desc, const uint64_t* color_pixel_formats,
+                      uint64_t depth_pixel_format,
+                      const uint32_t* blend_controls,
+                      uint32_t color_write_mask) {
+  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    if (color_pixel_formats[i] == MTLPixelFormatInvalid) {
+      continue;
+    }
+    desc.colorAttachments[i].pixelFormat =
+        (MTLPixelFormat)color_pixel_formats[i];
+    ApplyRtBlendState(desc.colorAttachments[i], blend_controls[i],
+                      (color_write_mask >> (i * 4u)) & 0xFu);
+  }
+  {
+    const MTLPixelFormat depth_format =
+        (MTLPixelFormat)(depth_pixel_format & ~MetalPipelineCache::kDepthWithoutStencilBit);
+    if (depth_format != MTLPixelFormatInvalid) {
+      desc.depthAttachmentPixelFormat = depth_format;
+      if (depth_format == MTLPixelFormatDepth32Float_Stencil8 &&
+          !(depth_pixel_format & MetalPipelineCache::kDepthWithoutStencilBit)) {
+        desc.stencilAttachmentPixelFormat = depth_format;
+      }
+    }
+  }
+}
+
 // Maps a geometry-shader type to the MSC input topology the guest primitive
 // feeds the emulation with (rect/quad expand from triangles, points from points),
 // mirroring XeniOS's GetGeometryStageInputTopology.
@@ -1145,7 +1175,7 @@ MetalShaderConverter::InputTopology GeometryInputTopology(
 }  // namespace
 
 void* MetalPipelineCache::GetOrCreateMemexportPipelineState(
-    MetalShader::MetalTranslation* vertex) {
+    MetalShader::MetalTranslation* vertex, std::shared_ptr<void>* deferred_out) {
   // Memexport-only draws (VS eA/eM exports): Metal requires a void-returning
   // vertex function for rasterizationEnabled=NO, but MSC-translated shaders
   // return a stage-out struct — so rasterization stays ON into a throwaway
@@ -1156,6 +1186,18 @@ void* MetalPipelineCache::GetOrCreateMemexportPipelineState(
   uint32_t blend_controls[xenos::kMaxColorRenderTargets] = {};
   for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
     color_pixel_formats[i] = uint64_t(MTLPixelFormatInvalid);
+  }
+  if (deferred_out) {
+    void* pipeline = nullptr;
+    MetalShader::MetalTranslation* pixel_used = nullptr;
+    const AsyncPipelineStatus status = GetRenderPipelineStateAsync(
+        vertex, /*pixel=*/nullptr, color_pixel_formats,
+        MetalRenderTargetCache::kDepthFormat,
+        MetalPipelineRasterKey{/*raster_sample_count=*/1}, blend_controls,
+        /*color_write_mask=*/0, /*stand_in_allowed=*/false, /*may_defer=*/true,
+        &pipeline, &pixel_used, deferred_out);
+    return status == AsyncPipelineStatus::kDeferred ? deferred_out->get()
+                                                    : pipeline;
   }
   return GetOrCreateRenderPipelineState(
       vertex, /*pixel=*/nullptr, color_pixel_formats,
@@ -1188,7 +1230,8 @@ void* MetalPipelineCache::GetOrCreateRenderPipelineState(
                                       binary_archive_lookup_list_);
   bool archive_stale = false;
   void* state =
-      NewRenderPipelineState((__bridge void*)desc, key, &archive_stale);
+      NewRenderPipelineState((__bridge void*)desc, vertex, pixel, key,
+                             &archive_stale);
   if (archive_stale) {
     archived_pipeline_keys_.erase(key);
   }
@@ -1226,16 +1269,7 @@ uint64_t MetalPipelineCache::RenderPipelineKey(
   //   alphaToCoverageEnabled             -> constant NO (Xenos alpha-to-mask is
   //                                         exact SV_Coverage in the shader),
   //                                         so it is not an identity input
-  struct KeyBytes {
-    MetalShaderKeyIdentity vs;
-    MetalShaderKeyIdentity ps;
-    uint64_t colors[xenos::kMaxColorRenderTargets];
-    uint64_t depth;
-    uint32_t sample_count;
-    uint32_t blends[xenos::kMaxColorRenderTargets];
-    uint32_t write_mask;
-    uint32_t pad;
-  } key_bytes = {};
+  PipelineKeyBytes key_bytes = {};
   key_bytes.vs = MakeShaderKeyIdentity(vertex);
   // A pixel translation without a function produces the same depth-only
   // pipeline as no pixel translation at all (see the descriptor below), so it
@@ -1243,14 +1277,21 @@ uint64_t MetalPipelineCache::RenderPipelineKey(
   // metal_function() was null in both cases.
   key_bytes.ps = MakeShaderKeyIdentity(
       pixel && pixel->has_metal_function() ? pixel : nullptr);
-  key_bytes.depth = depth_pixel_format;
-  key_bytes.sample_count = raster_key.raster_sample_count;
-  key_bytes.write_mask = color_write_mask;
-  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    key_bytes.colors[i] = color_pixel_formats[i];
-    key_bytes.blends[i] = blend_controls[i];
+  uint64_t fetch_pattern = 0;
+  if (key_bytes.ps.present) {
+    // The fetch pattern index is session-local; key on its content, as
+    // MetallibCacheKey does. Archives find the pipeline by this key.
+    DxbcShaderTranslator::Modification modification(pixel->modification());
+    fetch_pattern =
+        static_cast<const MetalShader&>(pixel->shader())
+            .FetchPatternContentHash(modification.pixel.fetch_plain_pattern);
+    modification.pixel.fetch_plain_pattern = 0;
+    key_bytes.ps.modification = modification.value;
   }
-  return XXH3_64bits(&key_bytes, sizeof(key_bytes));
+  FillPipelineKey(key_bytes, color_pixel_formats, depth_pixel_format,
+                  raster_key, blend_controls, color_write_mask);
+  // The seed is 0 without a pattern, as for the keys of older archives.
+  return XXH3_64bits_withSeed(&key_bytes, sizeof(key_bytes), fetch_pattern);
 }
 
 void* MetalPipelineCache::NewRenderPipelineDescriptor(
@@ -1285,86 +1326,30 @@ void* MetalPipelineCache::NewRenderPipelineDescriptor(
   if (pixel && pixel->has_metal_function()) {
     desc.fragmentFunction = (__bridge id<MTLFunction>)pixel->metal_function();
   }
-  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    if (color_pixel_formats[i] == MTLPixelFormatInvalid) {
-      continue;
-    }
-    desc.colorAttachments[i].pixelFormat =
-        (MTLPixelFormat)color_pixel_formats[i];
-    // Per-target blending and write mask from RB_BLENDCONTROL[0-3] and the
-    // corresponding RB_COLOR_MASK nibble.
-    ApplyRtBlendState(desc.colorAttachments[i], blend_controls[i],
-                      (color_write_mask >> (i * 4u)) & 0xFu);
-  }
-  {
-    const MTLPixelFormat depth_format =
-        (MTLPixelFormat)(depth_pixel_format & ~kDepthWithoutStencilBit);
-    if (depth_format != MTLPixelFormatInvalid) {
-      desc.depthAttachmentPixelFormat = depth_format;
-      if (depth_format == MTLPixelFormatDepth32Float_Stencil8 &&
-          !(depth_pixel_format & kDepthWithoutStencilBit)) {
-        desc.stencilAttachmentPixelFormat = depth_format;
-      }
-    }
-  }
+  ApplyAttachments(desc, color_pixel_formats, depth_pixel_format,
+                   blend_controls, color_write_mask);
   if (lookup_list) {
     desc.binaryArchives = (__bridge NSArray*)lookup_list;
-  }
-  // XE_METAL_VALIDATION_OFF (diagnostic, with MTL_SHADER_VALIDATION=1):
-  // leaves guest draw pipelines uninstrumented so a GPU hang that shader
-  // validation hides can be bisected to pipelines. "draws" = every draw
-  // pipeline; "rect"/"norect" = those whose vertex shader does / does not
-  // expand rectangle lists; "bit:K:V" = those whose bit K of (vs ^ ps ucode
-  // hash) is V;
-  // "vs:H1,H2" = those whose vertex shader ucode hash is in the list.
-  static const std::string s_validation_off = [] {
-    const char* v = std::getenv("XE_METAL_VALIDATION_OFF");
-    if (!v && std::getenv("XE_METAL_VALIDATION_OFF_OTHER")) {
-      v = "none";
-    }
-    return std::string(v ? v : "");
-  }();
-  if (!s_validation_off.empty()) {
-    if (@available(macOS 15.0, *)) {
-      const uint64_t mixed = vs.ucode_hash ^ ps.ucode_hash;
-      bool off = false;
-      if (s_validation_off == "draws") {
-        off = true;
-      } else if (s_validation_off == "rect" || s_validation_off == "norect") {
-        const bool rect =
-            vertex && DxbcShaderTranslator::Modification(
-                          vertex->modification())
-                              .vertex.host_vertex_shader_type ==
-                          Shader::HostVertexShaderType::
-                              kRectangleListAsTriangleStrip;
-        off = rect == (s_validation_off == "rect");
-      } else if (s_validation_off.rfind("bit:", 0) == 0) {
-        unsigned bit = 0, value = 0;
-        if (std::sscanf(s_validation_off.c_str() + 4, "%u:%u", &bit,
-                        &value) == 2 &&
-            bit < 64) {
-          off = ((mixed >> bit) & 1) == value;
-        }
-      } else if (s_validation_off.rfind("vs:", 0) == 0) {
-        off = s_validation_off.find(fmt::format("{:016X}", vs.ucode_hash)) !=
-              std::string::npos;
-      }
-      // Explicit either way, so XE_METAL_VALIDATION_OFF_OTHER's hook (which
-      // only changes pipelines left at the default) leaves these alone.
-      desc.shaderValidation =
-          off ? MTLShaderValidationDisabled : MTLShaderValidationEnabled;
-      static std::atomic<uint32_t> s_logged{0};
-      if (s_logged.fetch_add(1, std::memory_order_relaxed) < 4096) {
-        XELOGI("MetalValidationOff: vs={:016X} ps={:016X} validation={}",
-               vs.ucode_hash, ps.ucode_hash, off ? "off" : "on");
-      }
-    }
   }
   return (__bridge_retained void*)desc;
 }
 
+void* MetalPipelineCache::NewMetal4PipelineState(
+    void* descriptor, MetalShader::MetalTranslation* vertex,
+    MetalShader::MetalTranslation* pixel, uint64_t key) const {
+  return metal4_pipelines_
+             ? metal4_pipelines_->NewState(
+                   descriptor, vertex->metal_library(),
+                   pixel && pixel->has_metal_function() ? pixel->metal_library()
+                                                        : nullptr,
+                   key)
+             : nullptr;
+}
+
 void* MetalPipelineCache::NewRenderPipelineState(
-    void* descriptor, uint64_t key, bool* archive_stale_out) const {
+    void* descriptor, MetalShader::MetalTranslation* vertex,
+    MetalShader::MetalTranslation* pixel, uint64_t key,
+    bool* archive_stale_out) const {
   id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
   MTLRenderPipelineDescriptor* desc =
       (__bridge MTLRenderPipelineDescriptor*)descriptor;
@@ -1397,7 +1382,11 @@ void* MetalPipelineCache::NewRenderPipelineState(
     // path. Timed around the API call alone; descriptor assembly is ours and
     // is not what either mechanism removes.
     MetalShaderBuildTimer timer(GetMetalShaderBuildCensus().pso);
-    state = [device newRenderPipelineStateWithDescriptor:desc error:&error];
+    state = (__bridge_transfer id<MTLRenderPipelineState>)
+        NewMetal4PipelineState(descriptor, vertex, pixel, key);
+    if (!state) {
+      state = [device newRenderPipelineStateWithDescriptor:desc error:&error];
+    }
     if (!state && desc.binaryArchives.count) {
       // Under MTL_SHADER_VALIDATION even the plain call fails on an archive
       // miss ("Unable to find function ... in binary archives"), so every
@@ -1415,21 +1404,6 @@ void* MetalPipelineCache::NewRenderPipelineState(
     }
   }
   void* state_ptr = (__bridge_retained void*)state;
-  // XE_METAL_PIPELINE_LOG=1: every render pipeline built, for matching the
-  // pso= pointers a fault report's rect draws name.
-  static const bool s_pipeline_log = [] {
-    const char* v = std::getenv("XE_METAL_PIPELINE_LOG");
-    return v && v[0] == '1';
-  }();
-  if (s_pipeline_log) {
-    XELOGI("MetalPipelineNew: key={:016X} pso={} vs={} from={}", key,
-           state_ptr,
-           desc.vertexFunction ? [desc.vertexFunction.name UTF8String] : "-",
-           (archive_stale_out && !*archive_stale_out &&
-            binary_archive_lookup_list_ && archived_pipeline_keys_.count(key))
-               ? "archive"
-               : "compiled");
-  }
   return state_ptr;
 }
 
@@ -1486,28 +1460,14 @@ uint64_t MetalPipelineCache::AsyncPipelineKey(
     MetalShader::MetalTranslation* pixel, const uint64_t* color_pixel_formats,
     uint64_t depth_pixel_format, MetalPipelineRasterKey raster_key,
     const uint32_t* blend_controls, uint32_t color_write_mask) {
-  struct KeyBytes {
-    MetalShaderKeyIdentity vs;
-    MetalShaderKeyIdentity ps;
-    uint64_t colors[xenos::kMaxColorRenderTargets];
-    uint64_t depth;
-    uint32_t sample_count;
-    uint32_t blends[xenos::kMaxColorRenderTargets];
-    uint32_t write_mask;
-    uint32_t pad;
-  } key_bytes = {};
+  PipelineKeyBytes key_bytes = {};
   // The pixel translation's identity whether or not it has translated yet:
   // RenderPipelineKey folds a pixel shader without a function into the
   // depth-only key, which is only known afterwards.
   key_bytes.vs = MakeShaderKeyIdentity(vertex);
   key_bytes.ps = MakeShaderKeyIdentity(pixel);
-  key_bytes.depth = depth_pixel_format;
-  key_bytes.sample_count = raster_key.raster_sample_count;
-  key_bytes.write_mask = color_write_mask;
-  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    key_bytes.colors[i] = color_pixel_formats[i];
-    key_bytes.blends[i] = blend_controls[i];
-  }
+  FillPipelineKey(key_bytes, color_pixel_formats, depth_pixel_format,
+                  raster_key, blend_controls, color_write_mask);
   return XXH3_64bits(&key_bytes, sizeof(key_bytes));
 }
 
@@ -1527,14 +1487,9 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
     *waited_ms_out = 0.0;
   }
   DrainAsyncPipelines();
-  // Default on all GPUs; XE_METAL_PIPELINE_MEMO=0 disables.
-  static const bool s_memo_enabled = [] {
-    const char* v = std::getenv("XE_METAL_PIPELINE_MEMO");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
   AsyncPipelineMemo& memo = async_memo_;
   const uint32_t sample_count = raster_key.raster_sample_count;
-  if (s_memo_enabled && memo.pipeline && memo.vertex == vertex &&
+  if (memo.pipeline && memo.vertex == vertex &&
       memo.pixel == pixel && memo.depth == depth_pixel_format &&
       memo.sample_count == sample_count &&
       memo.write_mask == color_write_mask &&
@@ -1576,18 +1531,14 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
       if (it->second.pipeline) {
         *pipeline_out = it->second.pipeline;
         *pixel_out = it->second.pixel_used;
-        if (s_memo_enabled) {
-          remember();
-        }
+        remember();
         return AsyncPipelineStatus::kReady;
       }
       AsyncPipelineStatus status =
           from_key(it->second.key, it->second.pixel_used);
       if (status == AsyncPipelineStatus::kReady) {
         it->second.pipeline = *pipeline_out;
-        if (s_memo_enabled) {
-          remember();
-        }
+        remember();
       }
       return status;
     }
@@ -1606,7 +1557,7 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
     } else {
       status = from_key(key, pixel_used);
     }
-    if (s_memo_enabled && status == AsyncPipelineStatus::kReady) {
+    if (status == AsyncPipelineStatus::kReady) {
       async_results_.emplace(async_key,
                              AsyncPipelineResult{key, pixel_used, *pipeline_out});
       remember();
@@ -1614,7 +1565,11 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
     return status;
   };
   auto defer = [&](const std::shared_ptr<AsyncPipelineJob>& job) {
-    *pixel_out = job->pixel_used;
+    // The bindings the draw needs come with the DXBC; the rest of the
+    // translation is the workers'. A pixel shader that fails there leaves a
+    // pipeline without one.
+    *pixel_out =
+        pixel && TranslateToDxbc(*pixel, *shader_translator_) ? pixel : nullptr;
     *deferred_out = job;
     GetMetalShaderBuildCensus().deferred_pipelines.fetch_add(
         1, std::memory_order_relaxed);
@@ -1632,6 +1587,7 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
                 sizeof(job->blend_controls));
     job->color_write_mask = color_write_mask;
     job->async_key = async_key;
+    job->cache = this;
     // The lookup list is replaced on the GPU thread when the archive is
     // saved; the worker keeps this one.
     job->lookup_list =
@@ -1646,8 +1602,23 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
     if (stand_in_allowed) {
       return AsyncPipelineStatus::kPending;
     }
-    if (may_defer && pending->second->deferred) {
-      return defer(pending->second);
+    if (may_defer) {
+      if (!TranslateToDxbc(*vertex, *shader_translator_)) {
+        return AsyncPipelineStatus::kFailed;
+      }
+      bool done;
+      {
+        std::lock_guard<std::mutex> lock(async_mutex_);
+        done = pending->second->done;
+        if (!done && !pending->second->deferred) {
+          // Queued by a draw that could be skipped; this one cannot.
+          pending->second->deferred = true;
+          QueueAsyncPipeline(pending->second);
+        }
+      }
+      if (!done || pending->second->deferred) {
+        return defer(pending->second);
+      }
     }
     // A draw that may not use a stand-in waits for the queued build.
     const auto wait_start = waited_ms_out ? std::chrono::steady_clock::now()
@@ -1700,54 +1671,47 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
       async_pending_.emplace(async_key, job);
       {
         std::lock_guard<std::mutex> lock(async_mutex_);
-        async_queue_.push_back(job);
+        QueueAsyncPipeline(job);
       }
-      async_queue_cv_.notify_one();
       return AsyncPipelineStatus::kPending;
     }
   }
   // Synchronous, as GetOrCreateRenderPipelineState's callers did, or with
-  // only the translation synchronous when the state may be deferred.
+  // only the translation to DXBC synchronous when the state may be deferred.
   const auto sync_start = waited_ms_out ? std::chrono::steady_clock::now()
                                         : std::chrono::steady_clock::time_point();
+  if (may_defer) {
+    if (!TranslateToDxbc(*vertex, *shader_translator_) ||
+        (vertex->is_metal_translated() && !vertex->has_metal_function())) {
+      return AsyncPipelineStatus::kFailed;
+    }
+    if (translated) {
+      MetalShader::MetalTranslation* pixel_used =
+          pixel && pixel->has_metal_function() ? pixel : nullptr;
+      const uint64_t key =
+          RenderPipelineKey(vertex, pixel_used, color_pixel_formats,
+                            depth_pixel_format, raster_key, blend_controls,
+                            color_write_mask);
+      auto state_it = render_pipeline_states_.find(key);
+      if (state_it != render_pipeline_states_.end()) {
+        return ready(key, pixel_used, state_it->second);
+      }
+    }
+    std::shared_ptr<AsyncPipelineJob> job = new_job();
+    job->deferred = true;
+    StartAsyncPipelineWorkers();
+    async_pending_.emplace(async_key, job);
+    {
+      std::lock_guard<std::mutex> lock(async_mutex_);
+      QueueAsyncPipeline(job);
+    }
+    return defer(job);
+  }
   if (!TranslateShader(*vertex)) {
     return AsyncPipelineStatus::kFailed;
   }
   MetalShader::MetalTranslation* pixel_used =
       pixel && TranslateShader(*pixel) ? pixel : nullptr;
-  if (may_defer) {
-    const uint64_t key =
-        RenderPipelineKey(vertex, pixel_used, color_pixel_formats,
-                          depth_pixel_format, raster_key, blend_controls,
-                          color_write_mask);
-    auto state_it = render_pipeline_states_.find(key);
-    if (state_it != render_pipeline_states_.end()) {
-      if (waited_ms_out) {
-        *waited_ms_out = std::chrono::duration<double, std::milli>(
-                             std::chrono::steady_clock::now() - sync_start)
-                             .count();
-      }
-      return ready(key, pixel_used, state_it->second);
-    }
-    std::shared_ptr<AsyncPipelineJob> job = new_job();
-    job->deferred = true;
-    job->cache = this;
-    job->pixel_used = pixel_used;
-    StartAsyncPipelineWorkers();
-    async_pending_.emplace(async_key, job);
-    {
-      // Ahead of stand-in builds: the encoder thread will wait for it.
-      std::lock_guard<std::mutex> lock(async_mutex_);
-      async_queue_.push_front(job);
-    }
-    async_queue_cv_.notify_one();
-    if (waited_ms_out) {
-      *waited_ms_out = std::chrono::duration<double, std::milli>(
-                           std::chrono::steady_clock::now() - sync_start)
-                           .count();
-    }
-    return defer(job);
-  }
   void* state = GetOrCreateRenderPipelineState(
       vertex, pixel_used, color_pixel_formats, depth_pixel_format, raster_key,
       blend_controls, color_write_mask);
@@ -1761,17 +1725,15 @@ MetalPipelineCache::GetRenderPipelineStateAsync(
   }
   *pipeline_out = state;
   *pixel_out = pixel_used;
-  if (s_memo_enabled) {
-    const uint64_t key =
-        RenderPipelineKey(vertex, pixel_used, color_pixel_formats,
-                          depth_pixel_format, raster_key, blend_controls,
-                          color_write_mask);
-    auto it = render_pipeline_states_.find(key);
-    if (it != render_pipeline_states_.end() && it->second == state) {
-      async_results_.emplace(async_key,
-                             AsyncPipelineResult{key, pixel_used, state});
-      remember();
-    }
+  const uint64_t key =
+      RenderPipelineKey(vertex, pixel_used, color_pixel_formats,
+                        depth_pixel_format, raster_key, blend_controls,
+                        color_write_mask);
+  auto it = render_pipeline_states_.find(key);
+  if (it != render_pipeline_states_.end() && it->second == state) {
+    async_results_.emplace(async_key,
+                           AsyncPipelineResult{key, pixel_used, state});
+    remember();
   }
   return AsyncPipelineStatus::kReady;
 }
@@ -1864,19 +1826,12 @@ void MetalPipelineCache::StartAsyncPipelineWorkers() {
   if (!async_workers_.empty()) {
     return;
   }
-  // XE_METAL_ASYNC_PIPELINE_THREADS=<n>. Default a third of the logical
-  // processors (at least 2): the guest keeps running, and a pipeline-state
-  // build mostly waits on the Metal compiler service.
-  static const uint32_t s_count = [] {
-    if (const char* v = std::getenv("XE_METAL_ASYNC_PIPELINE_THREADS")) {
-      const long n = std::strtol(v, nullptr, 10);
-      if (n > 0) {
-        return uint32_t(n);
-      }
-    }
-    return std::max(xe::threading::logical_processor_count() / 3,
+  // Default three fifths of the logical processors (at least 2): they work only
+  // while there are new shaders, and 6 threads on a 10-core M4 stalled a first
+  // session of Halo 3 less than 3 did (2.1 against 2.5 s; worst frame 0.6-0.8
+  // against 0.9 s).
+  static const uint32_t s_count = std::max(xe::threading::logical_processor_count() * 3 / 5,
                     uint32_t(2));
-  }();
   async_stop_ = false;
   for (uint32_t i = 0; i < s_count; ++i) {
     xe::threading::Thread::CreationParameters params;
@@ -1908,17 +1863,51 @@ void MetalPipelineCache::StopAsyncPipelineWorkers() {
     xe::threading::Wait(thread.get(), false);
   }
   async_workers_.clear();
+  async_queues_[0].clear();
+  async_queues_[1].clear();
+  async_translations_.clear();
+  DrainAsyncPipelines();
   // Jobs never started: nothing to release but their lookup lists.
-  for (const std::shared_ptr<AsyncPipelineJob>& job : async_queue_) {
+  for (const auto& [key, job] : async_pending_) {
     if (job->lookup_list) {
       NSArray* list = (__bridge_transfer NSArray*)job->lookup_list;
       (void)list;
       job->lookup_list = nullptr;
     }
   }
-  async_queue_.clear();
-  DrainAsyncPipelines();
   async_pending_.clear();
+}
+
+void MetalPipelineCache::QueueAsyncPipeline(
+    const std::shared_ptr<AsyncPipelineJob>& job) {
+  const bool urgent = job->deferred;
+  std::deque<AsyncWork>& queue = async_queues_[urgent ? 0 : 1];
+  const bool requeued = job->queued;
+  job->queued = true;
+  uint32_t added = 0;
+  for (MetalShader::MetalTranslation* translation : {job->vertex, job->pixel}) {
+    if (!translation || translation->is_metal_translated()) {
+      continue;
+    }
+    AsyncTranslation& entry = async_translations_[translation];
+    if (!requeued) {
+      entry.waiting.push_back(job);
+      ++job->translations_left;
+    }
+    if (!entry.queued || (urgent && !entry.urgent && !entry.started)) {
+      entry.queued = true;
+      entry.urgent = urgent;
+      queue.push_back({translation, nullptr});
+      ++added;
+    }
+  }
+  if (!job->translations_left) {
+    queue.push_back({nullptr, job});
+    ++added;
+  }
+  for (uint32_t i = 0; i < added; ++i) {
+    async_queue_cv_.notify_one();
+  }
 }
 
 void MetalPipelineCache::AsyncPipelineWorker() {
@@ -1930,29 +1919,67 @@ void MetalPipelineCache::AsyncPipelineWorker() {
   id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
   while (true) {
     std::shared_ptr<AsyncPipelineJob> job;
+    MetalShader::MetalTranslation* translation = nullptr;
     {
       std::unique_lock<std::mutex> lock(async_mutex_);
-      async_queue_cv_.wait(lock,
-                           [&]() { return async_stop_ || !async_queue_.empty(); });
+      async_queue_cv_.wait(lock, [&]() {
+        return async_stop_ || !async_queues_[0].empty() ||
+               !async_queues_[1].empty();
+      });
       if (async_stop_) {
         return;
       }
-      job = async_queue_.front();
-      async_queue_.pop_front();
+      // What the encoder thread will wait for goes first.
+      std::deque<AsyncWork>& queue =
+          async_queues_[async_queues_[0].empty() ? 1 : 0];
+      translation = queue.front().translation;
+      job = std::move(queue.front().job);
+      queue.pop_front();
+      // Queued again for a draw that cannot be skipped, a request may be in
+      // both queues.
+      if (translation) {
+        auto it = async_translations_.find(translation);
+        if (it == async_translations_.end() || it->second.started) {
+          continue;
+        }
+        it->second.started = true;
+      } else {
+        if (job->started) {
+          continue;
+        }
+        job->started = true;
+      }
+    }
+    if (translation) {
+      @autoreleasepool {
+        if (converter_ok) {
+          TranslateShader(*translation, *translator, metal_converter);
+        }
+      }
+      uint32_t ready = 0;
+      {
+        std::lock_guard<std::mutex> lock(async_mutex_);
+        auto it = async_translations_.find(translation);
+        for (const std::shared_ptr<AsyncPipelineJob>& waiting :
+             it->second.waiting) {
+          if (!--waiting->translations_left) {
+            async_queues_[waiting->deferred ? 0 : 1].push_back(
+                {nullptr, waiting});
+            ++ready;
+          }
+        }
+        async_translations_.erase(it);
+      }
+      for (uint32_t i = 0; i < ready; ++i) {
+        async_queue_cv_.notify_one();
+      }
+      continue;
     }
     @autoreleasepool {
-      job->vertex_ok =
-          converter_ok &&
-          TranslateShader(*job->vertex, *translator, metal_converter);
-      if (job->vertex_ok && !job->deferred) {
-        // A deferred request's pixel shader is translated already, and the
-        // command processor reads pixel_used.
-        job->pixel_used =
-            job->pixel &&
-                    TranslateShader(*job->pixel, *translator, metal_converter)
-                ? job->pixel
-                : nullptr;
-      }
+      job->vertex_ok = job->vertex->has_metal_function();
+      job->pixel_used = job->pixel && job->pixel->has_metal_function()
+                            ? job->pixel
+                            : nullptr;
       if (job->vertex_ok) {
         job->key = RenderPipelineKey(
             job->vertex, job->pixel_used, job->color_formats,
@@ -1967,12 +1994,16 @@ void MetalPipelineCache::AsyncPipelineWorker() {
         MetalShaderBuildTimer timer(GetMetalShaderBuildCensus().pso);
         NSError* error = nil;
         id<MTLRenderPipelineState> state =
-            [device newRenderPipelineStateWithDescriptor:desc error:&error];
+            (__bridge_transfer id<MTLRenderPipelineState>)
+                NewMetal4PipelineState(job->descriptor, job->vertex,
+                                       job->pixel_used, job->key);
+        if (!state) {
+          state = [device newRenderPipelineStateWithDescriptor:desc
+                                                         error:&error];
+        }
         if (state) {
           job->state = (__bridge_retained void*)state;
-          if (job->deferred) {
-            job->deferred_state = (__bridge_retained void*)state;
-          }
+          job->deferred_state = (__bridge_retained void*)state;
         } else {
           timer.Dismiss();
           XELOGE("MetalPipelineCache: background newRenderPipelineState "
@@ -2044,11 +2075,6 @@ void MetalPipelineCache::StorePipeline(MetalShader::MetalTranslation* vertex,
 void MetalPipelineCache::InitializeShaderStorage(
     const std::filesystem::path& cache_root, uint32_t title_id) {
   ShutdownShaderStorage();
-  static const bool s_enabled = metal::ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_SHADER_STORAGE"), true);
-  if (!s_enabled) {
-    return;
-  }
   ShaderStorageWriter<PipelineStoredDescription>::PipelineStorageConfig config;
   // Not ".metal.xpso": Xenia Edge's Metal backend writes that name in the
   // same storage root with a different record.
@@ -2083,17 +2109,10 @@ void MetalPipelineCache::InitializeShaderStorage(
   // that changes the shaders, the caches or the binary archive stays on this
   // thread, before and after each parallel part.
   shader_storage_replaying_ = true;
-  // XE_METAL_SHADER_STORAGE_THREADS=<n>: threads, this one included (1 = this
-  // thread alone). Default 3/4 of the logical processors, capped at 3 on 8 GB
-  // unified-memory Macs (recommendedMaxWorkingSetSize <= 6 GiB) to limit peak
-  // compiler/LLVM memory during shader storage replay.
+  // Default 3/4 of the logical processors, capped at 3 on 8 GB unified-memory
+  // Macs (recommendedMaxWorkingSetSize <= 6 GiB) to limit peak compiler/LLVM
+  // memory during shader storage replay.
   const uint32_t thread_count = [&]() -> uint32_t {
-    if (const char* value = std::getenv("XE_METAL_SHADER_STORAGE_THREADS")) {
-      const long count = std::strtol(value, nullptr, 10);
-      if (count > 0) {
-        return uint32_t(count);
-      }
-    }
     uint32_t count = std::max(xe::threading::logical_processor_count() * 3 / 4,
                               uint32_t(1));
     id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
@@ -2247,7 +2266,8 @@ void MetalPipelineCache::InitializeShaderStorage(
                   description.blend_controls, description.color_write_mask,
                   binary_archive_lookup_list_);
           pipeline.state = NewRenderPipelineState(
-              (__bridge void*)pipeline.descriptor, pipeline.key,
+              (__bridge void*)pipeline.descriptor, pipeline.vertex,
+              pipeline.pixel, pipeline.key,
               &pipeline.archive_stale);
         }
       });
@@ -2626,13 +2646,8 @@ void* MetalPipelineCache::GetOrCreateGeometryPipelineState(
   key_bytes.gs_key = gs_key.key;
   key_bytes.vs = MakeShaderKeyIdentity(vertex);
   key_bytes.ps = MakeShaderKeyIdentity(pixel);
-  key_bytes.depth = depth_pixel_format;
-  key_bytes.sample_count = raster_key.raster_sample_count;
-  key_bytes.write_mask = color_write_mask;
-  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    key_bytes.colors[i] = color_pixel_formats[i];
-    key_bytes.blends[i] = blend_controls[i];
-  }
+  FillPipelineKey(key_bytes, color_pixel_formats, depth_pixel_format,
+                  raster_key, blend_controls, color_write_mask);
   uint64_t key = XXH3_64bits(&key_bytes, sizeof(key_bytes));
   auto cache_it = geometry_pipelines_.find(key);
   if (cache_it != geometry_pipelines_.end()) {
@@ -2676,26 +2691,8 @@ void* MetalPipelineCache::GetOrCreateGeometryPipelineState(
   id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
   MTLMeshRenderPipelineDescriptor* desc =
       [[MTLMeshRenderPipelineDescriptor alloc] init];
-  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    if (color_pixel_formats[i] == MTLPixelFormatInvalid) {
-      continue;
-    }
-    desc.colorAttachments[i].pixelFormat =
-        (MTLPixelFormat)color_pixel_formats[i];
-    ApplyRtBlendState(desc.colorAttachments[i], blend_controls[i],
-                      (color_write_mask >> (i * 4u)) & 0xFu);
-  }
-  {
-    const MTLPixelFormat depth_format =
-        (MTLPixelFormat)(depth_pixel_format & ~kDepthWithoutStencilBit);
-    if (depth_format != MTLPixelFormatInvalid) {
-      desc.depthAttachmentPixelFormat = depth_format;
-      if (depth_format == MTLPixelFormatDepth32Float_Stencil8 &&
-          !(depth_pixel_format & kDepthWithoutStencilBit)) {
-        desc.stencilAttachmentPixelFormat = depth_format;
-      }
-    }
-  }
+  ApplyAttachments(desc, color_pixel_formats, depth_pixel_format,
+                   blend_controls, color_write_mask);
   desc.rasterSampleCount = raster_key.raster_sample_count;
   // The fragment function writes the complete Xenos coverage mask dynamically.
   // Keep the host coverage filter disabled for the same reason as the regular

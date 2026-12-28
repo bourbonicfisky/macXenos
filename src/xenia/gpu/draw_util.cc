@@ -105,6 +105,23 @@ reg::RB_DEPTHCONTROL GetNormalizedDepthControl(const RegisterFile& regs) {
   return depthcontrol;
 }
 
+bool CanDrawChangeRenderTargets(reg::RB_DEPTHCONTROL normalized_depth_control,
+                                uint32_t normalized_color_mask) {
+  if (normalized_depth_control.stencil_enable) {
+    // Stencil may be modified even if the test fails.
+    return true;
+  }
+  if (normalized_depth_control.z_enable) {
+    if (normalized_depth_control.zfunc == xenos::CompareFunction::kNever) {
+      return false;
+    }
+    if (normalized_depth_control.z_write_enable) {
+      return true;
+    }
+  }
+  return normalized_color_mask != 0;
+}
+
 bool GetHostDepthPolygonOffsetIfNeeded(
     const RegisterFile& regs, bool primitive_polygonal,
     reg::RB_DEPTHCONTROL normalized_depth_control,

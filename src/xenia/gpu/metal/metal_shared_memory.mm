@@ -183,7 +183,7 @@ bool MetalSharedMemory::Initialize() {
     // The mirror allocation: shared storage so uploads are plain host memcpys
     // (unified memory on Apple Silicon).
     const uint32_t mirror_length =
-        kBufferSize + (VfetchRenameEnabled() ? kRenameArenaBytes : 0u);
+        kBufferSize + (kRenameArenaBytes);
     // Discrete mirror: the CPU mirror is read back on the CPU (publication),
     // so it keeps the default cached mode; the GPU copy lives in VRAM.
     const bool discrete =
@@ -191,15 +191,10 @@ bool MetalSharedMemory::Initialize() {
     // The unified mirror is read on the CPU too: GPU-current resolve
     // publication and memexport drains copy it into guest RAM. Write-combined
     // CPU reads are uncached, about 0.5 GB/s on the M1 Max: Super Street
-    // Fighter II Turbo HD Remix publishes two 4 MB 1080p bands every frame
-    // (8.5 ms each, the frame at 30 fps); cached, 60 (2026-11-02).
-    // XE_METAL_SHARED_MIRROR_CACHED=0 restores the write-combined mirror.
-    const bool cached = discrete || SharedMirrorCachedEnabled();
+    // Fighter II Turbo HD Remix publishes two 4 MB 1080p bands every frame (8.5
+    // ms each, the frame at 30 fps); cached, 60 (2026-11-02).
     buffer = [device newBufferWithLength:mirror_length
-                                 options:cached
-                                             ? MTLResourceStorageModeShared
-                                             : (MTLResourceStorageModeShared |
-                                                MTLResourceCPUCacheModeWriteCombined)];
+                                 options:MTLResourceStorageModeShared];
     gpu_visible_length_ = mirror_length;
     if (!buffer) {
       XELOGE("MetalSharedMemory: failed to allocate {} MiB shared buffer",
@@ -212,11 +207,9 @@ bool MetalSharedMemory::Initialize() {
       if (gpu) {
         gpu.label = @"shared memory (VRAM)";
         gpu_buffer_ = (__bridge_retained void*)gpu;
-        if (OnDemandReadbackEnabled()) {
-          id<MTLCommandQueue> queue = [device newCommandQueue];
-          queue.label = @"shared memory fetch";
-          fetch_queue_ = queue ? (__bridge_retained void*)queue : nullptr;
-        }
+        id<MTLCommandQueue> queue = [device newCommandQueue];
+        queue.label = @"shared memory fetch";
+        fetch_queue_ = queue ? (__bridge_retained void*)queue : nullptr;
         XELOGI("MetalSharedMemory: discrete mirror, {} MiB in VRAM",
                mirror_length / (1024 * 1024));
       } else {
@@ -416,16 +409,6 @@ void MetalSharedMemory::NoteGpuWriteInFlight(uint32_t start, uint32_t length,
     return;
   }
   MarkConsumedPages(start, length, submission);
-}
-
-bool MetalSharedMemory::OnDemandReadbackEnabled() {
-  // XE_METAL_DISCRETE_READBACK=eager: every GPU-produced range is read back
-  // with its frame (the first discrete-mirror form).
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_DISCRETE_READBACK");
-    return !(v && std::strcmp(v, "eager") == 0);
-  }();
-  return s_enabled;
 }
 
 void MetalSharedMemory::NoteCpuWrite(uint32_t offset, uint32_t length) {
@@ -719,26 +702,6 @@ bool MetalSharedMemory::DiscreteMirrorEnabled() {
   return s_enabled;
 }
 
-bool MetalSharedMemory::SharedMirrorCachedEnabled() {
-  // Default on (2026-11-02); XE_METAL_SHARED_MIRROR_CACHED=0 is the exact
-  // rollback to the write-combined unified mirror.
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_SHARED_MIRROR_CACHED");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
-bool MetalSharedMemory::VfetchRenameEnabled() {
-  // Default on (2026-10-05 gate); XE_METAL_VFETCH_RENAME=0 is the exact
-  // rollback to the staged (pass-ending) hazard upload.
-  static const bool s_enabled = [] {
-    const char* v = std::getenv("XE_METAL_VFETCH_RENAME");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return s_enabled;
-}
-
 bool MetalSharedMemory::RequestVertexFetchRange(uint32_t start, uint32_t length,
                                                 VfetchRename* rename_out) {
   *rename_out = VfetchRename{};
@@ -805,6 +768,21 @@ bool MetalSharedMemory::AllocateRename(uint32_t length,
   rename_head_ = end;
   *arena_offset_out = start;
   return true;
+}
+
+void MetalSharedMemory::ExtendConsumer(uint32_t buffer_offset, uint32_t length,
+                                       uint64_t submission) {
+  if (!length) {
+    return;
+  }
+  ++consumers_extended_;
+  if (buffer_offset < kBufferSize) {
+    MarkConsumedPages(buffer_offset, length, submission);
+    return;
+  }
+  const uint32_t start = buffer_offset - kBufferSize;
+  rename_fences_.push_back(
+      {start, start + ((length + 255u) & ~255u), submission});
 }
 
 void MetalSharedMemory::ReleaseConsumedRanges(uint64_t completed_submission) {
@@ -972,18 +950,7 @@ bool MetalSharedMemory::UploadRanges(
   uint32_t hazard_consumed_start = 0, hazard_consumed_end = 0;
   const uint64_t open_submission =
       submission_provider_ ? submission_provider_() : 0;
-  // Experiment (XE_METAL_FLUSH_ALL_UPLOADS): flush before ANY mid-frame
-  // invalidating upload once a draw has consumed shared memory this frame,
-  // ignoring the overlap test. Over-approximates per-draw serialization for the
-  // shared-memory path (no arena coupling) — an in-agent A/B for whether the
-  // stipple is shared-memory upload staleness at all.
-  static const bool s_flush_all =
-      std::getenv("XE_METAL_FLUSH_ALL_UPLOADS") != nullptr;
   const bool any_consumed = max_consumed_tag_ > consumed_floor_tag_;
-  if (s_flush_all && any_consumed) {
-    hazard = true;
-    hazard_in_open_buffer = true;
-  }
   if (any_consumed && !consumed_page_sub_.empty()) {
     const uint64_t* subs = consumed_page_sub_.data();
     const uint32_t max_pages = uint32_t(consumed_page_sub_.size());
@@ -1011,15 +978,10 @@ bool MetalSharedMemory::UploadRanges(
       }
     }
   }
-  // XE_METAL_HAZARD_STAGED=0 restores the commit + wait for every hazard.
-  static const bool s_hazard_staged = [] {
-    const char* v = std::getenv("XE_METAL_HAZARD_STAGED");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
   bool staged = false;
   if (hazard) {
     static uint32_t s_hazard_flushes = 0;
-    const bool can_stage = s_hazard_staged && open_submission &&
+    const bool can_stage = open_submission &&
                            staged_upload_callback_ && hazard_commit_callback_;
     if (s_hazard_flushes++ < 24 || (s_hazard_flushes & 1023) == 0) {
       XELOGI(
@@ -1076,7 +1038,6 @@ bool MetalSharedMemory::UploadRanges(
       }
       staged = true;
     } else if (hazard_flush_callback_) {
-      ++hazard_waits_;
       hazard_flush_callback_();
     }
   }
@@ -1086,20 +1047,6 @@ bool MetalSharedMemory::UploadRanges(
     if (!upload_length) {
       continue;
     }
-    // Guest-unallocated pages (2026-09-18): games draw from physical pages
-    // the guest heap has released or never allocated — the hardware just
-    // reads whatever is there, and xenia's BaseHeap::Release notes the same.
-    // The shared refusal (also in Canary's D3D12/Vulkan UploadRanges) exists
-    // to keep the host memcpy off pages that were host-protected, which only
-    // happens with --protect_on_release. So: refuse only when the host page
-    // could actually be unreadable; otherwise upload the bytes as hardware
-    // would read them. Dishonored (425307E3) dropped 4-45 draws per frame
-    // this way (polygons flashing in and out); Forza Horizon 1/2, Batman AA
-    // and Gears 2 dropped a few per frame. XE_METAL_STRICT_UPLOAD_RANGE=1
-    // restores the unconditional refusal; --gpu_allow_invalid_upload_range
-    // still forces the upload even with protect_on_release.
-    static const bool s_strict_upload_range =
-        std::getenv("XE_METAL_STRICT_UPLOAD_RANGE") != nullptr;
     if (!cvars::gpu_allow_invalid_upload_range) {
       uint32_t last_page_start =
           upload_start + upload_length - (1u << page_size_log2());
@@ -1108,7 +1055,7 @@ bool MetalSharedMemory::UploadRanges(
           memory().GetPhysicalHeap()->QueryRangeAccess(
               last_page_start, last_page_start) ==
               xe::memory::PageAccess::kNoAccess) {
-        if (s_strict_upload_range || cvars::protect_on_release) {
+        if (cvars::protect_on_release) {
           XELOGE("MetalSharedMemory: invalid upload range {:08X}+{:X}",
                  upload_start, upload_length);
           return false;
@@ -1191,31 +1138,6 @@ bool MetalSharedMemory::UploadRanges(
               "bytes in {} span(s)",
               upload_start, upload_length, skipped, spans.size());
         }
-        // XE_METAL_LINEAGE=<base hex>: every upload covering the watched base
-        // reports whether it copies the base's bytes (RAM over the buffer) or
-        // skips them as a pending GPU-current span, with both words.
-        const uint32_t s_lineage_base = metal::GetMetalEnvFlags().lineage_base;
-        if (s_lineage_base && s_lineage_base >= upload_start &&
-            s_lineage_base < upload_start + upload_length) {
-          bool copies_base = false;
-          for (const auto& piece : pieces) {
-            if (s_lineage_base >= piece.first &&
-                s_lineage_base < piece.first + piece.second) {
-              copies_base = true;
-            }
-          }
-          uint32_t ram_word = 0, buf_word = 0;
-          std::memcpy(&ram_word, memory().TranslatePhysical(s_lineage_base),
-                      sizeof(ram_word));
-          std::memcpy(&buf_word, buffer_contents_ + s_lineage_base,
-                      sizeof(buf_word));
-          XELOGW(
-              "MetalLineage UPLOAD base={:08X} upload={:08X}+{:X} "
-              "copies_base={} skipped={} spans={} staged={} ram={:08X} "
-              "buf_before={:08X}",
-              s_lineage_base, upload_start, upload_length, copies_base,
-              skipped, spans.size(), staged, ram_word, buf_word);
-        }
       }
       for (const auto& piece : pieces) {
         const uint32_t piece_start = piece.first;
@@ -1247,13 +1169,10 @@ bool MetalSharedMemory::UploadRanges(
               staged_open_.push_back(StagedRange{
                   piece_start, piece_start + piece_length, blit_submission});
             }
-            ++staged_uploads_;
             staged_upload_bytes_ =
                 SaturatingAdd(staged_upload_bytes_, piece_length);
             copied_direct = false;
           } else if (hazard_flush_callback_) {
-            // Could not stage: the historical commit + wait, then the memcpy.
-            ++hazard_waits_;
             hazard_flush_callback_();
             staged = false;
           }

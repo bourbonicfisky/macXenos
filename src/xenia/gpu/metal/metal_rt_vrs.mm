@@ -32,6 +32,7 @@
 #include "xenia/gpu/metal/metal_env_flags.h"
 #include "xenia/gpu/metal/metal_strip_parent.h"
 #include "xenia/gpu/xenos.h"
+#include "xenia/ui/metal/metal4_queue.h"
 
 namespace xe {
 namespace gpu {
@@ -67,7 +68,7 @@ bool MetalRenderTargetCache::EnsureVrsPipelines() {
     id<MTLFunction> fn = [lib newFunctionWithName:name];
     NSError* error = nil;
     id<MTLComputePipelineState> pso =
-        fn ? [device newComputePipelineStateWithFunction:fn error:&error] : nil;
+        fn ? xe::ui::metal::NewComputePipeline(device, fn, &error) : nil;
     if (!pso) {
       XELOGE("MetalVRS: compute PSO {} failed: {}", name.UTF8String,
              error ? error.localizedDescription.UTF8String : "?");
@@ -619,7 +620,6 @@ void MetalRenderTargetCache::PrepareRenderPassVrs(
   // Fresh pass (all bound attachments Clear or DontCare): decide if mode wants
   // VRS on this pass.
   const uint32_t guest_w = pass_min_width / std::max<uint32_t>(sx, 1u);
-  const uint32_t guest_h = pass_min_height / std::max<uint32_t>(sy, 1u);
   bool want_vrs = false;
   if (mode == 1u) {
     // offscreen ("Smart 2x/3x"): color-only offscreen post-FX passes <= 640px

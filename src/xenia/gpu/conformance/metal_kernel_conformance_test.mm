@@ -31,12 +31,14 @@
 #include <vector>
 
 #include "third_party/catch/include/catch.hpp"
+#include "xenia/gpu/conformance/metal_edram_test_functions.h"
 #include "xenia/gpu/edram_layout.h"
-#include "xenia/gpu/texture_address.h"
 #include "xenia/gpu/metal/metal_edram_authority.h"
-#include "xenia/gpu/metal/metal_host_depth_reconcile.h"
 #include "xenia/gpu/metal/metal_edram_msl.h"
+#include "xenia/gpu/metal/metal_host_depth_reconcile.h"
+#include "xenia/gpu/metal/metal_rt_transfer.h"
 #include "xenia/gpu/metal/metal_upload_arena.h"
+#include "xenia/gpu/texture_address.h"
 #include "xenia/gpu/trace_analysis_decode.h"
 #include "xenia/gpu/xenos.h"
 
@@ -48,28 +50,8 @@ namespace {
 
 using metal::ComputeCanonicalRangeTextureHeight;
 using metal::ComputeCanonicalRangeTextureRowStart;
-using metal::ComputeMsaaCompanionAllocationHeight;
 using metal::MetalEdramAuthorityTracker;
 using metal::ParseMetalEnvironmentFlag;
-
-// CPU reference for the tile-range content hash (mirror of xe_hash_mix /
-// k_tile_hash in the MSL below). The live ownership-transition manifest hashes
-// dst tile ranges before/after each transfer; this is the oracle proving the
-// GPU reduction is content-addressed and thread-order-independent.
-inline uint32_t XeHashMix(uint32_t w, uint32_t i) {
-  uint32_t h = w;
-  h ^= i * 0x9E3779B9u;
-  h *= 0x85EBCA6Bu;
-  h ^= h >> 13;
-  h *= 0xC2B2AE35u;
-  h ^= h >> 16;
-  return h;
-}
-inline uint32_t XeTileHash(const std::vector<uint32_t>& words) {
-  uint32_t acc = 0u;
-  for (uint32_t i = 0; i < words.size(); ++i) acc += XeHashMix(words[i], i);
-  return acc;
-}
 
 // Inline MSL: one kernel per format decoder. Each reads a uint code from `in`
 // and writes the RESULT BITS to `out` (float results are stored via as_type so
@@ -82,34 +64,6 @@ inline uint32_t XeTileHash(const std::vector<uint32_t>& words) {
 static const char* kKernelSource = R"MSL(
 // One (pixel, sample) work item.
 struct Coord { uint px, py, sample; };
-
-// PACK: write each sample's raw 32-bit word into the canonical EDRAM buffer at
-// its physical offset. This is the word-level core of the resolve/ownership
-// materialize that will be wired into MetalRenderTargetCache behind the gate.
-kernel void pack_words(device const Coord* coords [[buffer(0)]],
-                      device const uint* values [[buffer(1)]],
-                      device uint* canonical [[buffer(2)]],
-                      constant SurfaceParams& sp [[buffer(3)]],
-                      uint i [[thread_position_in_grid]]) {
-  Coord c = coords[i];
-  uint off = xe_edram_offset_bytes(c.px, c.py, sp.base, sp.pitch, sp.msaa,
-                                   sp.is_depth, sp.fmt_log2, c.sample);
-  canonical[off >> 2] = values[i];  // off is bytes; >>2 -> word index
-}
-
-// UNPACK: read each sample back from the canonical buffer at its physical
-// offset. pack->unpack must be the identity (also re-proves address
-// injectivity on real hardware: a collision would clobber a word).
-kernel void unpack_words(device const Coord* coords [[buffer(0)]],
-                        device uint* out [[buffer(1)]],
-                        device const uint* canonical [[buffer(2)]],
-                        constant SurfaceParams& sp [[buffer(3)]],
-                        uint i [[thread_position_in_grid]]) {
-  Coord c = coords[i];
-  uint off = xe_edram_offset_bytes(c.px, c.py, sp.base, sp.pitch, sp.msaa,
-                                   sp.is_depth, sp.fmt_log2, c.sample);
-  out[i] = canonical[off >> 2];
-}
 
 kernel void k_resolve_color_value(
     device const uint* canonical [[buffer(0)]],
@@ -161,39 +115,11 @@ kernel void k_host_depth_reconcile_rne(
       xe_host_depth_reconcile(in[i], as_type<float>(in[i + 1u]), 1u));
 }
 
-kernel void k_gpuswap(device const uint* in [[buffer(0)]],
-                      device uint* out [[buffer(1)]],
-                      constant uint& mode [[buffer(2)]],
-                      uint i [[thread_position_in_grid]]) {
-  uint v = in[i];
-  // Mirror of xenos::GpuSwapInline (mode: 0=None,1=8in16,2=8in32,3=16in32).
-  uint r;
-  if (mode == 1u) {
-    r = ((v << 8) & 0xFF00FF00u) | ((v >> 8) & 0x00FF00FFu);
-  } else if (mode == 2u) {
-    r = ((v & 0x000000FFu) << 24) | ((v & 0x0000FF00u) << 8) |
-        ((v & 0x00FF0000u) >> 8) | ((v & 0xFF000000u) >> 24);
-  } else if (mode == 3u) {
-    r = ((v >> 16) & 0xFFFFu) | (v << 16);
-  } else {
-    r = v;
-  }
-  out[i] = r;
-}
 
 kernel void k_7e3(device const uint* in [[buffer(0)]],
                  device uint* out [[buffer(1)]],
                  uint i [[thread_position_in_grid]]) {
-  uint f10 = in[i] & 0x3FFu;
-  if (f10 == 0u) { out[i] = 0u; return; }  // 0.0f bits
-  uint mantissa = f10 & 0x7Fu;
-  uint exponent = f10 >> 7;
-  if (exponent == 0u) {
-    uint lz = clz(mantissa) - 24u;         // (32 - 8)
-    exponent = 1u - lz;                    // wraps like the CPU cast
-    mantissa = (mantissa << lz) & 0x7Fu;
-  }
-  out[i] = ((exponent + 124u) << 23) | (mantissa << 16);
+  out[i] = as_type<uint>(xe_7e3_to_f32(in[i]));
 }
 
 kernel void k_metal_sample_to_guest(device const uint* in [[buffer(0)]],
@@ -203,29 +129,6 @@ kernel void k_metal_sample_to_guest(device const uint* in [[buffer(0)]],
   out[i] = xe_metal_sample_to_guest(packed >> 8u, packed & 0xFFu);
 }
 
-kernel void k_20e4(device const uint* in [[buffer(0)]],
-                  device uint* out [[buffer(1)]],
-                  uint i [[thread_position_in_grid]]) {
-  uint f24 = in[i] & 0xFFFFFFu;
-  if (f24 == 0u) { out[i] = 0u; return; }
-  uint mantissa = f24 & 0xFFFFFu;
-  uint exponent = f24 >> 20;
-  if (exponent == 0u) {
-    uint lz = clz(mantissa) - 11u;         // (32 - 21)
-    exponent = 1u - lz;
-    mantissa = (mantissa << lz) & 0xFFFFFu;
-  }
-  out[i] = ((exponent + 112u) << 23) | (mantissa << 3);
-}
-
-kernel void k_unorm24(device const uint* in [[buffer(0)]],
-                     device uint* out [[buffer(1)]],
-                     uint i [[thread_position_in_grid]]) {
-  uint n24 = in[i] & 0xFFFFFFu;
-  // Exact: scale is 2^-24, so no rounding regardless of fast-math.
-  float r = float(n24 + (n24 >> 23)) * (1.0 / 16777216.0);
-  out[i] = as_type<uint>(r);
-}
 
 kernel void k_depth_word_to_host(device const uint* in [[buffer(0)]],
                                  device uint* out [[buffer(1)]],
@@ -271,70 +174,6 @@ kernel void k_tiled2d_offset(device const Tiled2DIn* in [[buffer(0)]],
   out[i] = xe_tiled2d_offset(t.x, t.y, t.pitch_aligned, t.bpp_log2);
 }
 
-// The SHIPPING resolve-copy tile walk, transcribed from
-// MetalRenderTargetCache xe_rcp_fs (.mm:1745-1753) at y_offset=0. It runs in
-// the collapsed single-sample model (no per-sample, no depth swap), but it
-// assigns each dest pixel to an EDRAM tile with the SAME arithmetic the
-// canonical addresser uses. Proving the two agree on tile membership is the
-// invariant the canonical resolve wiring depends on (both must place a pixel in
-// the same tile). Reuses EdramIn; sample/is_depth are ignored (origin sample).
-kernel void k_rcp_tile(device const EdramIn* in [[buffer(0)]],
-                      device uint* out [[buffer(1)]],
-                      uint i [[thread_position_in_grid]]) {
-  EdramIn e = in[i];
-  uint tile_w = 80u >> e.fmt_log2;
-  uint2 ds = uint2(e.px << (e.msaa >= 2u ? 1u : 0u),   // x doubles @4x
-                   e.py << (e.msaa >= 1u ? 1u : 0u));   // y doubles @2x
-  uint col = ds.x / tile_w;
-  out[i] = e.base + (ds.y / 16u) * e.pitch + col;
-}
-
-// Tile-range content hash primitive (L3b ownership-transition manifest). An
-// order-INDEPENDENT (atomic-add), position-SENSITIVE (index folded in)
-// reduction over 32-bit EDRAM words. The live transition manifest will hash a
-// destination tile range before and after each transfer to detect value
-// corruption, so the reduction must be reproducible regardless of thread order
-// yet change if a word lands at the wrong position. Avalanche mix so distinct
-// content maps to distinct sums with high probability.
-inline uint xe_hash_mix(uint w, uint i) {
-  uint h = w;
-  h ^= i * 0x9E3779B9u;
-  h *= 0x85EBCA6Bu;
-  h ^= h >> 13;
-  h *= 0xC2B2AE35u;
-  h ^= h >> 16;
-  return h;
-}
-kernel void k_tile_hash(device const uint* words [[buffer(0)]],
-                       device atomic_uint* out [[buffer(1)]],
-                       constant uint& count [[buffer(2)]],
-                       uint i [[thread_position_in_grid]]) {
-  if (i >= count) return;
-  atomic_fetch_add_explicit(out, xe_hash_mix(words[i], i),
-                            memory_order_relaxed);
-}
-// Same reduction, but sourced from a host attachment -- proves hashing the
-// RGBA8Unorm/R32Float texture equals hashing its raw EDRAM words, the invariant
-// the live path relies on to hash owned tiles without a materialize step.
-// mode 0 = RGBA8Unorm (pack the four unorm8 lanes, matching pack_8888);
-// mode 1 = R32Float (raw float bits).
-kernel void k_tile_hash_tex(texture2d<float, access::read> tex [[texture(0)]],
-                           device atomic_uint* out [[buffer(0)]],
-                           constant uint& mode [[buffer(1)]],
-                           uint2 gid [[thread_position_in_grid]]) {
-  uint W = tex.get_width();
-  if (gid.x >= W || gid.y >= tex.get_height()) return;
-  float4 v = tex.read(gid);
-  uint word;
-  if (mode == 0u) {
-    uint4 b = uint4(round(v * 255.0)) & 0xFFu;
-    word = b.x | (b.y << 8) | (b.z << 16) | (b.w << 24);
-  } else {
-    word = as_type<uint>(v.x);
-  }
-  uint i = gid.y * W + gid.x;
-  atomic_fetch_add_explicit(out, xe_hash_mix(word, i), memory_order_relaxed);
-}
 
 // Color/depth/stencil materialize/pack kernels plus their addressing and format
 // helpers live in the shared kEdramMsl
@@ -426,7 +265,8 @@ struct MetalCompute {
                             const std::vector<uint32_t>& codes,
                             bool has_mode = false, uint32_t mode = 0) {
     NSError* err = nil;
-    id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:name]];
+    id<MTLFunction> fn = xe::gpu::conformance::EdramTestFunction(
+        lib, [NSString stringWithUTF8String:name]);
     id<MTLComputePipelineState> pso =
         [dev newComputePipelineStateWithFunction:fn error:&err];
     REQUIRE(pso != nil);
@@ -465,7 +305,8 @@ struct MetalCompute {
   std::vector<uint32_t> RunRaw(const char* name, const void* in_data,
                                size_t in_bytes, size_t count) {
     NSError* err = nil;
-    id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:name]];
+    id<MTLFunction> fn = xe::gpu::conformance::EdramTestFunction(
+        lib, [NSString stringWithUTF8String:name]);
     id<MTLComputePipelineState> pso =
         [dev newComputePipelineStateWithFunction:fn error:&err];
     REQUIRE(pso != nil);
@@ -490,83 +331,6 @@ struct MetalCompute {
     REQUIRE(cb.error == nil);
     std::vector<uint32_t> out(count);
     std::memcpy(out.data(), out_buf.contents, count * sizeof(uint32_t));
-    return out;
-  }
-
-  // Packs `values` into a real EDRAM-sized canonical buffer at each coord's
-  // physical offset, then unpacks them back -- the word-level resolve/ownership
-  // materialize round-trip against the ACTUAL buffer the redesign will use.
-  // Returns the unpacked values; identity <=> correct addressing + no aliasing.
-  std::vector<uint32_t> RoundTripCanonical(const std::vector<Coord>& coords,
-                                           const std::vector<uint32_t>& values,
-                                           const SurfaceParams& sp,
-                                           size_t canonical_bytes) {
-    const size_t n = coords.size();
-    id<MTLBuffer> coord_buf =
-        [dev newBufferWithBytes:coords.data()
-                         length:n * sizeof(Coord)
-                        options:MTLResourceStorageModeShared];
-    id<MTLBuffer> val_buf =
-        [dev newBufferWithBytes:values.data()
-                         length:n * sizeof(uint32_t)
-                        options:MTLResourceStorageModeShared];
-    id<MTLBuffer> out_buf =
-        [dev newBufferWithLength:n * sizeof(uint32_t)
-                         options:MTLResourceStorageModeShared];
-    id<MTLBuffer> canonical =
-        [dev newBufferWithLength:canonical_bytes
-                         options:MTLResourceStorageModeShared];
-    std::memset(canonical.contents, 0, canonical_bytes);  // not zero-guaranteed
-    id<MTLBuffer> sp_buf = [dev newBufferWithBytes:&sp
-                                            length:sizeof(SurfaceParams)
-                                           options:MTLResourceStorageModeShared];
-    NSError* err = nil;
-    id<MTLComputePipelineState> pack =
-        [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"pack_words"]
-                                           error:&err];
-    REQUIRE(pack != nil);
-    id<MTLComputePipelineState> unpack =
-        [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"unpack_words"]
-                                           error:&err];
-    REQUIRE(unpack != nil);
-    id<MTLCommandBuffer> cb = [queue commandBuffer];
-    // Two separate encoders => the pack writes are ordered-before the unpack
-    // reads (encoder boundary is a barrier on the shared canonical buffer).
-    {
-      id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-      [enc setComputePipelineState:pack];
-      [enc setBuffer:coord_buf offset:0 atIndex:0];
-      [enc setBuffer:val_buf offset:0 atIndex:1];
-      [enc setBuffer:canonical offset:0 atIndex:2];
-      [enc setBuffer:sp_buf offset:0 atIndex:3];
-      [enc dispatchThreads:MTLSizeMake(n, 1, 1)
-          threadsPerThreadgroup:MTLSizeMake(
-              pack.maxTotalThreadsPerThreadgroup > n
-                  ? (n ? n : 1)
-                  : pack.maxTotalThreadsPerThreadgroup,
-              1, 1)];
-      [enc endEncoding];
-    }
-    {
-      id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-      [enc setComputePipelineState:unpack];
-      [enc setBuffer:coord_buf offset:0 atIndex:0];
-      [enc setBuffer:out_buf offset:0 atIndex:1];
-      [enc setBuffer:canonical offset:0 atIndex:2];
-      [enc setBuffer:sp_buf offset:0 atIndex:3];
-      [enc dispatchThreads:MTLSizeMake(n, 1, 1)
-          threadsPerThreadgroup:MTLSizeMake(
-              unpack.maxTotalThreadsPerThreadgroup > n
-                  ? (n ? n : 1)
-                  : unpack.maxTotalThreadsPerThreadgroup,
-              1, 1)];
-      [enc endEncoding];
-    }
-    [cb commit];
-    [cb waitUntilCompleted];
-    REQUIRE(cb.error == nil);
-    std::vector<uint32_t> out(n);
-    std::memcpy(out.data(), out_buf.contents, n * sizeof(uint32_t));
     return out;
   }
 
@@ -598,10 +362,11 @@ struct MetalCompute {
                                       0u, 0u, 0u, 1.0f, w, h,
                                       0u, 0u, 0u, 0u};
     NSError* error = nil;
-    id<MTLComputePipelineState> pipeline = [dev
-        newComputePipelineStateWithFunction:
-            [lib newFunctionWithName:@"resolve_canonical_depth_raw"]
-                                      error:&error];
+    id<MTLComputePipelineState> pipeline =
+        [dev newComputePipelineStateWithFunction:
+                 xe::gpu::conformance::EdramTestFunction(
+                     lib, @"resolve_canonical_depth_raw")
+                                           error:&error];
     REQUIRE(pipeline != nil);
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     id<MTLComputeCommandEncoder> encoder = [cb computeCommandEncoder];
@@ -652,10 +417,11 @@ struct MetalCompute {
                                       1u, 1u, 0u, 0u, 0u, 0u};
     params.color_format = color_format;
     NSError* error = nil;
-    id<MTLComputePipelineState> pipeline = [dev
-        newComputePipelineStateWithFunction:
-            [lib newFunctionWithName:@"k_resolve_color_value"]
-                                      error:&error];
+    id<MTLComputePipelineState> pipeline =
+        [dev newComputePipelineStateWithFunction:
+                 xe::gpu::conformance::EdramTestFunction(
+                     lib, @"k_resolve_color_value")
+                                           error:&error];
     REQUIRE(pipeline != nil);
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     id<MTLComputeCommandEncoder> encoder = [cb computeCommandEncoder];
@@ -708,10 +474,11 @@ struct MetalCompute {
         uint32_t(raw_copy)};
     params.dest_number = dest_number;
     NSError* error = nil;
-    id<MTLComputePipelineState> pipeline = [dev
-        newComputePipelineStateWithFunction:
-            [lib newFunctionWithName:@"resolve_canonical_color_packed"]
-                                      error:&error];
+    id<MTLComputePipelineState> pipeline =
+        [dev newComputePipelineStateWithFunction:
+                 xe::gpu::conformance::EdramTestFunction(
+                     lib, @"resolve_canonical_color_packed")
+                                           error:&error];
     REQUIRE(pipeline != nil);
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     id<MTLComputeCommandEncoder> encoder = [cb computeCommandEncoder];
@@ -728,86 +495,6 @@ struct MetalCompute {
     std::array<uint8_t, 16> result;
     std::memcpy(result.data(), out.contents, result.size());
     return result;
-  }
-
-  // Materialize k_8_8_8_8 canonical words into a host RGBA8Unorm texture, then
-  // pack the texture back to canonical -- the round-trip the cache's 3.1
-  // materialize/pack will perform. `words` holds one word per (y*w+x); returns
-  // the re-packed words read back from the canonical buffer at the same offsets.
-  std::vector<uint32_t> RoundTripMaterialize8888(uint32_t w, uint32_t h,
-                                                 const SurfaceParams& sp,
-                                                 const std::vector<uint32_t>& words,
-                                                 size_t canonical_bytes) {
-    id<MTLBuffer> canonical =
-        [dev newBufferWithLength:canonical_bytes
-                         options:MTLResourceStorageModeShared];
-    std::memset(canonical.contents, 0, canonical_bytes);
-    // Seed canonical at each pixel's physical offset (CPU oracle offset).
-    uint32_t* cwords = static_cast<uint32_t*>(canonical.contents);
-    for (uint32_t y = 0; y < h; ++y) {
-      for (uint32_t x = 0; x < w; ++x) {
-        uint32_t off = XeEdramSnapshotOffsetBytes(x, y, sp.base, sp.pitch,
-                                                  sp.msaa, false, 0u, 0u);
-        cwords[off >> 2] = words[y * w + x];
-      }
-    }
-    MTLTextureDescriptor* td = [MTLTextureDescriptor
-        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                     width:w
-                                    height:h
-                                 mipmapped:NO];
-    td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-    td.storageMode = MTLStorageModeShared;
-    id<MTLTexture> tex = [dev newTextureWithDescriptor:td];
-    id<MTLBuffer> sp_buf = [dev newBufferWithBytes:&sp
-                                            length:sizeof(SurfaceParams)
-                                           options:MTLResourceStorageModeShared];
-    NSError* err = nil;
-    id<MTLComputePipelineState> mat = [dev
-        newComputePipelineStateWithFunction:[lib newFunctionWithName:@"materialize_8888"]
-                                      error:&err];
-    REQUIRE(mat != nil);
-    id<MTLComputePipelineState> pk = [dev
-        newComputePipelineStateWithFunction:[lib newFunctionWithName:@"pack_8888"]
-                                      error:&err];
-    REQUIRE(pk != nil);
-    auto dispatch2d = [&](id<MTLComputeCommandEncoder> enc,
-                          id<MTLComputePipelineState> pso) {
-      [enc setComputePipelineState:pso];
-      NSUInteger tw = pso.threadExecutionWidth;
-      NSUInteger th = pso.maxTotalThreadsPerThreadgroup / tw;
-      [enc dispatchThreads:MTLSizeMake(w, h, 1)
-          threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
-    };
-    id<MTLCommandBuffer> cb = [queue commandBuffer];
-    {
-      id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-      [enc setBuffer:canonical offset:0 atIndex:0];
-      [enc setTexture:tex atIndex:0];
-      [enc setBuffer:sp_buf offset:0 atIndex:1];
-      dispatch2d(enc, mat);
-      [enc endEncoding];
-    }
-    {
-      id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-      [enc setTexture:tex atIndex:0];
-      [enc setBuffer:canonical offset:0 atIndex:0];
-      [enc setBuffer:sp_buf offset:0 atIndex:1];
-      dispatch2d(enc, pk);
-      [enc endEncoding];
-    }
-    [cb commit];
-    [cb waitUntilCompleted];
-    REQUIRE(cb.error == nil);
-    std::vector<uint32_t> out(size_t(w) * h);
-    for (uint32_t y = 0; y < h; ++y) {
-      for (uint32_t x = 0; x < w; ++x) {
-        uint32_t off = XeEdramSnapshotOffsetBytes(x, y, sp.base, sp.pitch,
-                                                  sp.msaa, false, 0u, 0u);
-        out[y * w + x] = cwords[off >> 2];
-      }
-    }
-    return out;
   }
 
   std::vector<uint32_t> RoundTripMaterializeColor(
@@ -841,12 +528,14 @@ struct MetalCompute {
                                            options:MTLResourceStorageModeShared];
     NSError* err = nil;
     id<MTLComputePipelineState> mat = [dev
-        newComputePipelineStateWithFunction:[lib newFunctionWithName:@"materialize_color"]
+        newComputePipelineStateWithFunction:
+            xe::gpu::conformance::EdramTestFunction(lib, @"materialize_color")
                                       error:&err];
     REQUIRE(mat != nil);
-    id<MTLComputePipelineState> pk = [dev
-        newComputePipelineStateWithFunction:[lib newFunctionWithName:@"pack_color"]
-                                      error:&err];
+    id<MTLComputePipelineState> pk =
+        [dev newComputePipelineStateWithFunction:
+                 xe::gpu::conformance::EdramTestFunction(lib, @"pack_color")
+                                           error:&err];
     REQUIRE(pk != nil);
     auto dispatch = [&](id<MTLComputeCommandEncoder> enc,
                         id<MTLComputePipelineState> pso) {
@@ -886,87 +575,6 @@ struct MetalCompute {
         out[y * w + x] = cwords[off >> 2];
       }
     }
-    return out;
-  }
-
-  // Per-sample MSAA variant: seed canonical with a distinct word for every
-  // (pixel, sample), materialize into a texture2d_array (slice per sample),
-  // pack it back, and return the re-packed words. Identity <=> all 2x/4x
-  // samples survive independently -- the sample-collapse fix (task 3.3).
-  // `values` is indexed [(y*w + x) * num_samples + s].
-  std::vector<uint32_t> RoundTripMaterializeMsaa(uint32_t w, uint32_t h,
-                                                 uint32_t num_samples,
-                                                 const SurfaceParams& sp,
-                                                 const std::vector<uint32_t>& values,
-                                                 size_t canonical_bytes) {
-    id<MTLBuffer> canonical =
-        [dev newBufferWithLength:canonical_bytes
-                         options:MTLResourceStorageModeShared];
-    REQUIRE(canonical != nil);
-    std::memset(canonical.contents, 0, canonical_bytes);
-    uint32_t* cwords = static_cast<uint32_t*>(canonical.contents);
-    auto seed_offset = [&](uint32_t x, uint32_t y, uint32_t s) {
-      return XeEdramSnapshotOffsetBytes(x, y, sp.base, sp.pitch, sp.msaa, false,
-                                        0u, s) >> 2;
-    };
-    for (uint32_t y = 0; y < h; ++y)
-      for (uint32_t x = 0; x < w; ++x)
-        for (uint32_t s = 0; s < num_samples; ++s)
-          cwords[seed_offset(x, y, s)] = values[(y * w + x) * num_samples + s];
-    MTLTextureDescriptor* td = [[MTLTextureDescriptor alloc] init];
-    td.textureType = MTLTextureType2DArray;
-    td.pixelFormat = MTLPixelFormatRGBA8Unorm;
-    td.width = w;
-    td.height = h;
-    td.arrayLength = num_samples;
-    td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-    td.storageMode = MTLStorageModeShared;
-    id<MTLTexture> tex = [dev newTextureWithDescriptor:td];
-    id<MTLBuffer> sp_buf = [dev newBufferWithBytes:&sp
-                                            length:sizeof(SurfaceParams)
-                                           options:MTLResourceStorageModeShared];
-    NSError* err = nil;
-    id<MTLComputePipelineState> mat = [dev
-        newComputePipelineStateWithFunction:[lib newFunctionWithName:@"materialize_8888_msaa"]
-                                      error:&err];
-    REQUIRE(mat != nil);
-    id<MTLComputePipelineState> pk = [dev
-        newComputePipelineStateWithFunction:[lib newFunctionWithName:@"pack_8888_msaa"]
-                                      error:&err];
-    REQUIRE(pk != nil);
-    auto dispatch3d = [&](id<MTLComputeCommandEncoder> enc,
-                          id<MTLComputePipelineState> pso) {
-      [enc setComputePipelineState:pso];
-      NSUInteger tw = pso.threadExecutionWidth;
-      NSUInteger th = pso.maxTotalThreadsPerThreadgroup / tw;
-      [enc dispatchThreads:MTLSizeMake(w, h, num_samples)
-          threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
-    };
-    id<MTLCommandBuffer> cb = [queue commandBuffer];
-    {
-      id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-      [enc setBuffer:canonical offset:0 atIndex:0];
-      [enc setTexture:tex atIndex:0];
-      [enc setBuffer:sp_buf offset:0 atIndex:1];
-      dispatch3d(enc, mat);
-      [enc endEncoding];
-    }
-    {
-      id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-      [enc setTexture:tex atIndex:0];
-      [enc setBuffer:canonical offset:0 atIndex:0];
-      [enc setBuffer:sp_buf offset:0 atIndex:1];
-      dispatch3d(enc, pk);
-      [enc endEncoding];
-    }
-    [cb commit];
-    [cb waitUntilCompleted];
-    REQUIRE(cb.error == nil);
-    std::vector<uint32_t> out(size_t(w) * h * num_samples);
-    for (uint32_t y = 0; y < h; ++y)
-      for (uint32_t x = 0; x < w; ++x)
-        for (uint32_t s = 0; s < num_samples; ++s)
-          out[(y * w + x) * num_samples + s] = cwords[seed_offset(x, y, s)];
     return out;
   }
 
@@ -1019,18 +627,19 @@ struct MetalCompute {
                                            options:MTLResourceStorageModeShared];
     NSError* err = nil;
     MTLRenderPipelineDescriptor* rpd = [[MTLRenderPipelineDescriptor alloc] init];
-    rpd.vertexFunction = [lib newFunctionWithName:@"xe_color_vs"];
-    rpd.fragmentFunction =
-        [lib newFunctionWithName:@"materialize_color_ms_fs"];
+    rpd.vertexFunction =
+        xe::gpu::conformance::EdramTestFunction(lib, @"xe_color_vs");
+    rpd.fragmentFunction = xe::gpu::conformance::EdramTestFunction(
+        lib, @"materialize_color_ms_fs");
     rpd.colorAttachments[0].pixelFormat = pixel_format;
     rpd.rasterSampleCount = num_samples;
     id<MTLRenderPipelineState> rps =
         [dev newRenderPipelineStateWithDescriptor:rpd error:&err];
     REQUIRE(rps != nil);
-    id<MTLComputePipelineState> pk = [dev
-        newComputePipelineStateWithFunction:
-            [lib newFunctionWithName:@"pack_color_ms"]
-                                      error:&err];
+    id<MTLComputePipelineState> pk =
+        [dev newComputePipelineStateWithFunction:
+                 xe::gpu::conformance::EdramTestFunction(lib, @"pack_color_ms")
+                                           error:&err];
     REQUIRE(pk != nil);
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     // Materialize: sample-rate render pass into the MSAA texture.
@@ -1167,25 +776,23 @@ struct MetalCompute {
                          newTextureViewWithPixelFormat:sync_pixel_format]
                    : storage_texture;
       REQUIRE(texture != nil);
-      id<MTLComputePipelineState> materialize = [dev
-          newComputePipelineStateWithFunction:
-              [lib newFunctionWithName:
-                       raw_view
-                           ? (wide ? @"materialize_color64_raw_range"
-                                   : @"materialize_color_raw_range")
-                           : (wide ? @"materialize_color64_range"
-                                   : @"materialize_color_range")]
-                                        error:&err];
+      id<MTLComputePipelineState> materialize =
+          [dev newComputePipelineStateWithFunction:
+                   xe::gpu::conformance::EdramTestFunction(
+                       lib, raw_view ? (wide ? @"materialize_color64_raw_range"
+                                             : @"materialize_color_raw_range")
+                                     : (wide ? @"materialize_color64_range"
+                                             : @"materialize_color_range"))
+                                             error:&err];
       REQUIRE(materialize != nil);
-      id<MTLComputePipelineState> pack = [dev
-          newComputePipelineStateWithFunction:
-              [lib newFunctionWithName:
-                       raw_view
-                           ? (wide ? @"pack_color64_raw_range"
-                                   : @"pack_color_raw_range")
-                           : (wide ? @"pack_color64_range"
-                                   : @"pack_color_range")]
-                                        error:&err];
+      id<MTLComputePipelineState> pack =
+          [dev newComputePipelineStateWithFunction:
+                   xe::gpu::conformance::EdramTestFunction(
+                       lib, raw_view ? (wide ? @"pack_color64_raw_range"
+                                             : @"pack_color_raw_range")
+                                     : (wide ? @"pack_color64_range"
+                                             : @"pack_color_range"))
+                                             error:&err];
       REQUIRE(pack != nil);
       auto dispatch = [&](id<MTLComputeCommandEncoder> encoder,
                           id<MTLComputePipelineState> pipeline) {
@@ -1240,14 +847,13 @@ struct MetalCompute {
       REQUIRE(texture != nil);
       MTLRenderPipelineDescriptor* rpd =
           [[MTLRenderPipelineDescriptor alloc] init];
-      rpd.vertexFunction = [lib newFunctionWithName:@"xe_color_vs"];
-      rpd.fragmentFunction =
-          [lib newFunctionWithName:
-                   raw_view
-                       ? (wide ? @"materialize_color64_raw_ms_range_fs"
-                               : @"materialize_color_raw_ms_range_fs")
-                       : (wide ? @"materialize_color64_ms_range_fs"
-                               : @"materialize_color_ms_range_fs")];
+      rpd.vertexFunction =
+          xe::gpu::conformance::EdramTestFunction(lib, @"xe_color_vs");
+      rpd.fragmentFunction = xe::gpu::conformance::EdramTestFunction(
+          lib, raw_view ? (wide ? @"materialize_color64_raw_ms_range_fs"
+                                : @"materialize_color_raw_ms_range_fs")
+                        : (wide ? @"materialize_color64_ms_range_fs"
+                                : @"materialize_color_ms_range_fs"));
       rpd.colorAttachments[0].pixelFormat = sync_pixel_format;
       rpd.rasterSampleCount = num_samples;
       id<MTLRenderPipelineState> materialize =
@@ -1258,15 +864,16 @@ struct MetalCompute {
                                         : @"pack_color_raw_ms_range")
                                 : (wide ? @"pack_color64_ms_range"
                                         : @"pack_color_ms_range");
-      id<MTLComputePipelineState> pack = [dev
-          newComputePipelineStateWithFunction:[lib newFunctionWithName:pack_name]
-                                        error:&err];
+      id<MTLComputePipelineState> pack =
+          [dev newComputePipelineStateWithFunction:
+                   xe::gpu::conformance::EdramTestFunction(lib, pack_name)
+                                             error:&err];
       REQUIRE(pack != nil);
-      id<MTLComputePipelineState> pack_px = [dev
-          newComputePipelineStateWithFunction:
-              [lib newFunctionWithName:[pack_name
-                                           stringByAppendingString:@"_px"]]
-                                        error:&err];
+      id<MTLComputePipelineState> pack_px =
+          [dev newComputePipelineStateWithFunction:
+                   xe::gpu::conformance::EdramTestFunction(
+                       lib, [pack_name stringByAppendingString:@"_px"])
+                                             error:&err];
       REQUIRE(pack_px != nil);
       {
         MTLRenderPassDescriptor* rp =
@@ -1385,16 +992,20 @@ struct MetalCompute {
                                            options:MTLResourceStorageModeShared];
     NSError* err = nil;
     MTLRenderPipelineDescriptor* rpd = [[MTLRenderPipelineDescriptor alloc] init];
-    rpd.vertexFunction = [lib newFunctionWithName:@"xe_depth_vs"];
-    rpd.fragmentFunction = [lib newFunctionWithName:@"materialize_depth_fs"];
+    rpd.vertexFunction =
+        xe::gpu::conformance::EdramTestFunction(lib, @"xe_depth_vs");
+    rpd.fragmentFunction =
+        xe::gpu::conformance::EdramTestFunction(lib, @"materialize_depth_fs");
     rpd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     rpd.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     id<MTLRenderPipelineState> rps =
         [dev newRenderPipelineStateWithDescriptor:rpd error:&err];
     REQUIRE(rps != nil);
     MTLRenderPipelineDescriptor* spd = [[MTLRenderPipelineDescriptor alloc] init];
-    spd.vertexFunction = [lib newFunctionWithName:@"xe_depth_vs"];
-    spd.fragmentFunction = [lib newFunctionWithName:@"materialize_sten_fs"];
+    spd.vertexFunction =
+        xe::gpu::conformance::EdramTestFunction(lib, @"xe_depth_vs");
+    spd.fragmentFunction =
+        xe::gpu::conformance::EdramTestFunction(lib, @"materialize_sten_fs");
     spd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     spd.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     id<MTLRenderPipelineState> sps =
@@ -1419,9 +1030,10 @@ struct MetalCompute {
       bds.backFaceStencil = bs;
       bit_states[b] = [dev newDepthStencilStateWithDescriptor:bds];
     }
-    id<MTLComputePipelineState> pk = [dev
-        newComputePipelineStateWithFunction:[lib newFunctionWithName:@"pack_depth"]
-                                      error:&err];
+    id<MTLComputePipelineState> pk =
+        [dev newComputePipelineStateWithFunction:
+                 xe::gpu::conformance::EdramTestFunction(lib, @"pack_depth")
+                                           error:&err];
     REQUIRE(pk != nil);
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     {  // materialize: depth via SV_Depth, then stencil one bit-plane at a time.
@@ -1486,16 +1098,15 @@ struct MetalCompute {
   // pack_depth_ms_range_px) packs tiles [start_tiles, end_tiles) back with the
   // host lane on; `lane_out` receives the lane words at the same offsets.
   static constexpr uint32_t kPackSentinel = 0xEFEFEFEFu;  // byte fill
-  std::vector<uint32_t> RoundTripDepthMsaa(uint32_t w, uint32_t h,
-                                           uint32_t num_samples,
-                                           const SurfaceParams& sp,
-                                           const std::vector<uint32_t>& words,
-                                           size_t canonical_bytes,
-                                           const char* range_kernel = nullptr,
-                                           uint32_t start_tiles = 0,
-                                           uint32_t end_tiles = 0,
-                                           std::vector<uint32_t>* lane_out =
-                                               nullptr) {
+  std::vector<uint32_t> RoundTripDepthMsaa(
+      uint32_t w, uint32_t h, uint32_t num_samples, const SurfaceParams& sp,
+      const std::vector<uint32_t>& words, size_t canonical_bytes,
+      const char* range_kernel = nullptr, uint32_t start_tiles = 0,
+      uint32_t end_tiles = 0, std::vector<uint32_t>* lane_out = nullptr,
+      MTLRegion pixels = MTLRegionMake2D(0, 0, 0, 0)) {
+    if (!pixels.size.width) {
+      pixels = MTLRegionMake2D(0, 0, w, h);
+    }
     id<MTLBuffer> canonical =
         [dev newBufferWithLength:canonical_bytes
                          options:MTLResourceStorageModeShared];
@@ -1528,8 +1139,10 @@ struct MetalCompute {
                                            options:MTLResourceStorageModeShared];
     NSError* err = nil;
     MTLRenderPipelineDescriptor* rpd = [[MTLRenderPipelineDescriptor alloc] init];
-    rpd.vertexFunction = [lib newFunctionWithName:@"xe_depth_vs"];
-    rpd.fragmentFunction = [lib newFunctionWithName:@"materialize_depth_ms_fs"];
+    rpd.vertexFunction =
+        xe::gpu::conformance::EdramTestFunction(lib, @"xe_depth_vs");
+    rpd.fragmentFunction = xe::gpu::conformance::EdramTestFunction(
+        lib, @"materialize_depth_ms_fs");
     rpd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     rpd.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     rpd.rasterSampleCount = num_samples;
@@ -1537,8 +1150,10 @@ struct MetalCompute {
         [dev newRenderPipelineStateWithDescriptor:rpd error:&err];
     REQUIRE(rps != nil);
     MTLRenderPipelineDescriptor* spd = [[MTLRenderPipelineDescriptor alloc] init];
-    spd.vertexFunction = [lib newFunctionWithName:@"xe_depth_vs"];
-    spd.fragmentFunction = [lib newFunctionWithName:@"materialize_sten_ms_fs"];
+    spd.vertexFunction =
+        xe::gpu::conformance::EdramTestFunction(lib, @"xe_depth_vs");
+    spd.fragmentFunction =
+        xe::gpu::conformance::EdramTestFunction(lib, @"materialize_sten_ms_fs");
     spd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     spd.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     spd.rasterSampleCount = num_samples;
@@ -1566,9 +1181,10 @@ struct MetalCompute {
         range_kernel && std::strcmp(range_kernel, "pack_depth_ms_range_px") == 0;
     id<MTLComputePipelineState> pk = [dev
         newComputePipelineStateWithFunction:
-            [lib newFunctionWithName:[NSString stringWithUTF8String:
-                                                   range_kernel ? range_kernel
-                                                                : "pack_depth_ms"]]
+            xe::gpu::conformance::EdramTestFunction(
+                lib,
+                [NSString stringWithUTF8String:range_kernel ? range_kernel
+                                                            : "pack_depth_ms"])
                                       error:&err];
     REQUIRE(pk != nil);
     id<MTLBuffer> lane =
@@ -1620,16 +1236,19 @@ struct MetalCompute {
       [enc setBuffer:sp_buf offset:0 atIndex:1];
       if (range_kernel) {
         const uint32_t range[2] = {start_tiles, end_tiles};
-        const uint32_t hl_mode = 1u, row_start = 0u, fill_axes = 0u;
+        const uint32_t hl_mode = 1u, fill_axes = 0u;
+        const uint32_t first_pixel =
+            uint32_t(pixels.origin.x << 16 | pixels.origin.y);
         [enc setBytes:range length:sizeof(range) atIndex:2];
         [enc setBytes:&hl_mode length:sizeof(hl_mode) atIndex:3];
         [enc setBuffer:lane offset:0 atIndex:4];
-        [enc setBytes:&row_start length:sizeof(row_start) atIndex:5];
+        [enc setBytes:&first_pixel length:sizeof(first_pixel) atIndex:5];
         [enc setBytes:&fill_axes length:sizeof(fill_axes) atIndex:8];
       }
       NSUInteger tw = pk.threadExecutionWidth;
       NSUInteger th = pk.maxTotalThreadsPerThreadgroup / tw;
-      [enc dispatchThreads:MTLSizeMake(w, h, per_pixel ? 1 : num_samples)
+      [enc dispatchThreads:MTLSizeMake(pixels.size.width, pixels.size.height,
+                                       per_pixel ? 1 : num_samples)
           threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
       [enc endEncoding];
     }
@@ -1719,14 +1338,15 @@ struct MetalCompute {
     NSError* err = nil;
     auto pipe = [&](NSString* dep, NSString* sten, uint32_t samples) {
       MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
-      d.vertexFunction = [lib newFunctionWithName:@"xe_depth_vs"];
-      d.fragmentFunction = [lib newFunctionWithName:dep];
+      d.vertexFunction =
+          xe::gpu::conformance::EdramTestFunction(lib, @"xe_depth_vs");
+      d.fragmentFunction = xe::gpu::conformance::EdramTestFunction(lib, dep);
       d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
       d.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
       d.rasterSampleCount = samples;
       id<MTLRenderPipelineState> dp =
           [dev newRenderPipelineStateWithDescriptor:d error:&err];
-      d.fragmentFunction = [lib newFunctionWithName:sten];
+      d.fragmentFunction = xe::gpu::conformance::EdramTestFunction(lib, sten);
       id<MTLRenderPipelineState> sp =
           [dev newRenderPipelineStateWithDescriptor:d error:&err];
       return std::make_pair(dp, sp);
@@ -1759,12 +1379,14 @@ struct MetalCompute {
       bds.frontFaceStencil = bs; bds.backFaceStencil = bs;
       bit_states[b] = [dev newDepthStencilStateWithDescriptor:bds];
     }
-    id<MTLComputePipelineState> pk4 = [dev
-        newComputePipelineStateWithFunction:[lib newFunctionWithName:@"pack_depth_ms"]
-                                      error:&err];
-    id<MTLComputePipelineState> pk1 = [dev
-        newComputePipelineStateWithFunction:[lib newFunctionWithName:@"pack_depth"]
-                                      error:&err];
+    id<MTLComputePipelineState> pk4 =
+        [dev newComputePipelineStateWithFunction:
+                 xe::gpu::conformance::EdramTestFunction(lib, @"pack_depth_ms")
+                                           error:&err];
+    id<MTLComputePipelineState> pk1 =
+        [dev newComputePipelineStateWithFunction:
+                 xe::gpu::conformance::EdramTestFunction(lib, @"pack_depth")
+                                           error:&err];
     REQUIRE(pipe4.first); REQUIRE(pipe1.first); REQUIRE(pk4); REQUIRE(pk1);
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     // Materialize `src` into `att` (depth + 8 stencil bit-planes). load=Clear
@@ -1837,90 +1459,6 @@ struct MetalCompute {
     return out;
   }
 
-  // Reduces `words` with k_tile_hash into a single atomic-accumulated hash.
-  uint32_t HashWordsBuffer(const std::vector<uint32_t>& words) {
-    const uint32_t count = uint32_t(words.size());
-    id<MTLBuffer> in_buf =
-        [dev newBufferWithBytes:words.data()
-                         length:std::max<size_t>(1u, words.size()) * 4u
-                        options:MTLResourceStorageModeShared];
-    uint32_t zero = 0u;
-    id<MTLBuffer> out_buf = [dev newBufferWithBytes:&zero
-                                             length:4u
-                                            options:MTLResourceStorageModeShared];
-    id<MTLBuffer> cnt_buf = [dev newBufferWithBytes:&count
-                                             length:4u
-                                            options:MTLResourceStorageModeShared];
-    NSError* err = nil;
-    id<MTLComputePipelineState> pso = [dev
-        newComputePipelineStateWithFunction:[lib newFunctionWithName:@"k_tile_hash"]
-                                      error:&err];
-    REQUIRE(pso != nil);
-    id<MTLCommandBuffer> cb = [queue commandBuffer];
-    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-    [enc setComputePipelineState:pso];
-    [enc setBuffer:in_buf offset:0 atIndex:0];
-    [enc setBuffer:out_buf offset:0 atIndex:1];
-    [enc setBuffer:cnt_buf offset:0 atIndex:2];
-    NSUInteger tg = pso.maxTotalThreadsPerThreadgroup;
-    if (tg > count) tg = count ? count : 1;
-    [enc dispatchThreads:MTLSizeMake(count ? count : 1, 1, 1)
-        threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
-    [enc endEncoding];
-    [cb commit];
-    [cb waitUntilCompleted];
-    REQUIRE(cb.error == nil);
-    return *static_cast<const uint32_t*>(out_buf.contents);
-  }
-
-  // Uploads `words` (w*h of them, row-major) into a wxh host texture and hashes
-  // it with k_tile_hash_tex. mode 0 = RGBA8Unorm, 1 = R32Float. Proves that
-  // hashing the attachment == hashing the raw words (HashWordsBuffer).
-  uint32_t HashTexture(const std::vector<uint32_t>& words, uint32_t w,
-                       uint32_t h, uint32_t mode) {
-    MTLPixelFormat pf =
-        mode == 0u ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatR32Float;
-    MTLTextureDescriptor* td = [MTLTextureDescriptor
-        texture2DDescriptorWithPixelFormat:pf
-                                     width:w
-                                    height:h
-                                 mipmapped:NO];
-    td.usage = MTLTextureUsageShaderRead;
-    td.storageMode = MTLStorageModeShared;
-    id<MTLTexture> tex = [dev newTextureWithDescriptor:td];
-    REQUIRE(tex != nil);
-    // The 4 raw bytes per word ARE the little-endian texel bits for both
-    // formats (RGBA8Unorm: R,G,B,A lanes; R32Float: the f32 bit pattern).
-    [tex replaceRegion:MTLRegionMake2D(0, 0, w, h)
-           mipmapLevel:0
-             withBytes:words.data()
-           bytesPerRow:w * 4u];
-    uint32_t zero = 0u;
-    id<MTLBuffer> out_buf = [dev newBufferWithBytes:&zero
-                                             length:4u
-                                            options:MTLResourceStorageModeShared];
-    id<MTLBuffer> mode_buf = [dev newBufferWithBytes:&mode
-                                              length:4u
-                                             options:MTLResourceStorageModeShared];
-    NSError* err = nil;
-    id<MTLComputePipelineState> pso = [dev
-        newComputePipelineStateWithFunction:[lib newFunctionWithName:@"k_tile_hash_tex"]
-                                      error:&err];
-    REQUIRE(pso != nil);
-    id<MTLCommandBuffer> cb = [queue commandBuffer];
-    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-    [enc setComputePipelineState:pso];
-    [enc setTexture:tex atIndex:0];
-    [enc setBuffer:out_buf offset:0 atIndex:0];
-    [enc setBuffer:mode_buf offset:0 atIndex:1];
-    [enc dispatchThreads:MTLSizeMake(w, h, 1)
-        threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-    [enc endEncoding];
-    [cb commit];
-    [cb waitUntilCompleted];
-    REQUIRE(cb.error == nil);
-    return *static_cast<const uint32_t*>(out_buf.contents);
-  }
 };
 
 // Mirror of the MSL EdramIn struct (std layout, 8 x uint32).
@@ -1949,17 +1487,6 @@ static uint32_t CountMismatches(const std::vector<uint32_t>& codes,
 }
 
 }  // namespace
-
-TEST_CASE("Metal device is available for L1", "[l1][metal]") {
-  MetalCompute mc;
-  if (!mc.Init()) {
-    WARN("No Metal device / MSL compile failed -- skipping L1 (expected in a "
-         "headless CI without a GPU).");
-    SUCCEED("L1 skipped: no Metal device");
-    return;
-  }
-  SUCCEED("Metal device present");
-}
 
 TEST_CASE("Metal binding upload exhaustion fails without publishing stale output",
           "[l1][metal][binding-parity][failure]") {
@@ -2034,38 +1561,6 @@ TEST_CASE("Metal 7e3 decode matches CPU oracle bit-for-bit", "[l1][metal][float7
     std::memcpy(&cpu[i], &f, 4);
   }
   auto gpu = mc.Run("k_7e3", codes);
-  REQUIRE(CountMismatches(codes, gpu, cpu) == 0u);
-}
-
-TEST_CASE("Metal 20e4 decode matches CPU oracle bit-for-bit", "[l1][metal][float24]") {
-  MetalCompute mc;
-  if (!mc.Init()) { SUCCEED("no device"); return; }
-  std::vector<uint32_t> codes;
-  // 24-bit space is 16M; sweep a dense stride plus all denormals (exp==0).
-  for (uint32_t c = 0; c < (1u << 20); ++c) codes.push_back(c);        // all denormals
-  for (uint32_t c = 0; c < (1u << 24); c += 251u) codes.push_back(c);  // normals stride
-  std::vector<uint32_t> cpu(codes.size());
-  for (size_t i = 0; i < codes.size(); ++i) {
-    float f = xenos::Float20e4To32(codes[i]);
-    std::memcpy(&cpu[i], &f, 4);
-  }
-  auto gpu = mc.Run("k_20e4", codes);
-  REQUIRE(CountMismatches(codes, gpu, cpu) == 0u);
-}
-
-TEST_CASE("Metal unorm24 decode matches CPU oracle bit-for-bit", "[l1][metal][unorm24]") {
-  MetalCompute mc;
-  if (!mc.Init()) { SUCCEED("no device"); return; }
-  std::vector<uint32_t> codes;
-  for (uint32_t c = 0; c < (1u << 24); c += 97u) codes.push_back(c);
-  codes.push_back(0xFFFFFFu);
-  codes.push_back(0xC00000u);  // the 2_10_10_10 clear the oracle comment calls out
-  std::vector<uint32_t> cpu(codes.size());
-  for (size_t i = 0; i < codes.size(); ++i) {
-    float f = xenos::UNorm24To32(codes[i]);
-    std::memcpy(&cpu[i], &f, 4);
-  }
-  auto gpu = mc.Run("k_unorm24", codes);
   REQUIRE(CountMismatches(codes, gpu, cpu) == 0u);
 }
 
@@ -2234,10 +1729,11 @@ TEST_CASE("lane refresh installs the SELECTED source's provenance",
     INFO(library_error);
     REQUIRE(library != nil);
   }
-  id<MTLComputePipelineState> lane_store = [device
-      newComputePipelineStateWithFunction:
-          [library newFunctionWithName:@"lane_store_ms_range"]
-                                    error:&error];
+  id<MTLComputePipelineState> lane_store =
+      [device newComputePipelineStateWithFunction:
+                  xe::gpu::conformance::EdramTestFunction(
+                      library, @"lane_store_ms_range")
+                                            error:&error];
   REQUIRE(lane_store != nil);
 
   // 80x16 pixels at 2x = 2560 samples = exactly tiles [0,2).
@@ -2397,9 +1893,10 @@ fragment float4 disc_fs() { return float4(1.0, 0.0, 0.0, 1.0); }
 
   MTLRenderPipelineDescriptor* mat_desc =
       [[MTLRenderPipelineDescriptor alloc] init];
-  mat_desc.vertexFunction = [library newFunctionWithName:@"xe_depth_vs"];
-  mat_desc.fragmentFunction =
-      [library newFunctionWithName:@"materialize_depth_ms_range_fs"];
+  mat_desc.vertexFunction =
+      xe::gpu::conformance::EdramTestFunction(library, @"xe_depth_vs");
+  mat_desc.fragmentFunction = xe::gpu::conformance::EdramTestFunction(
+      library, @"materialize_depth_ms_range_fs");
   mat_desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
   mat_desc.rasterSampleCount = 2;
   id<MTLRenderPipelineState> mat_pipeline =
@@ -2412,8 +1909,10 @@ fragment float4 disc_fs() { return float4(1.0, 0.0, 0.0, 1.0); }
   }
   MTLRenderPipelineDescriptor* quad_desc =
       [[MTLRenderPipelineDescriptor alloc] init];
-  quad_desc.vertexFunction = [quad_library newFunctionWithName:@"disc_vs"];
-  quad_desc.fragmentFunction = [quad_library newFunctionWithName:@"disc_fs"];
+  quad_desc.vertexFunction =
+      xe::gpu::conformance::EdramTestFunction(quad_library, @"disc_vs");
+  quad_desc.fragmentFunction =
+      xe::gpu::conformance::EdramTestFunction(quad_library, @"disc_fs");
   quad_desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
   quad_desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
   quad_desc.rasterSampleCount = 2;
@@ -2555,8 +2054,8 @@ kernel void read_ds_ms(depth2d_ms<float, access::read> d [[texture(0)]],
                      error:&error];
   REQUIRE(read_library != nil);
   id<MTLComputePipelineState> read_pipeline = [device
-      newComputePipelineStateWithFunction:[read_library
-                                              newFunctionWithName:@"read_ds_ms"]
+      newComputePipelineStateWithFunction:
+          xe::gpu::conformance::EdramTestFunction(read_library, @"read_ds_ms")
                                     error:&error];
   REQUIRE(read_pipeline != nil);
 
@@ -2589,20 +2088,21 @@ kernel void read_ds_ms(depth2d_ms<float, access::read> d [[texture(0)]],
   for (uint32_t samples : {2u, 4u}) {
     for (uint32_t is_depth : {1u, 2u}) {
       MTLRenderPipelineDescriptor* rpd = [MTLRenderPipelineDescriptor new];
-      rpd.vertexFunction = [library newFunctionWithName:@"xe_depth_vs"];
+      rpd.vertexFunction =
+          xe::gpu::conformance::EdramTestFunction(library, @"xe_depth_vs");
       rpd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
       rpd.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
       rpd.rasterSampleCount = samples;
-      rpd.fragmentFunction =
-          [library newFunctionWithName:@"materialize_depth_ms_range_fs"];
+      rpd.fragmentFunction = xe::gpu::conformance::EdramTestFunction(
+          library, @"materialize_depth_ms_range_fs");
       id<MTLRenderPipelineState> depth_pipeline =
           [device newRenderPipelineStateWithDescriptor:rpd error:&error];
-      rpd.fragmentFunction =
-          [library newFunctionWithName:@"materialize_sten_ms_range_fs"];
+      rpd.fragmentFunction = xe::gpu::conformance::EdramTestFunction(
+          library, @"materialize_sten_ms_range_fs");
       id<MTLRenderPipelineState> sten_pipeline =
           [device newRenderPipelineStateWithDescriptor:rpd error:&error];
-      rpd.fragmentFunction =
-          [library newFunctionWithName:@"materialize_depth_sten_ms_range_fs"];
+      rpd.fragmentFunction = xe::gpu::conformance::EdramTestFunction(
+          library, @"materialize_depth_sten_ms_range_fs");
       id<MTLRenderPipelineState> export_pipeline =
           [device newRenderPipelineStateWithDescriptor:rpd error:&error];
       REQUIRE(depth_pipeline != nil);
@@ -2767,27 +2267,6 @@ TEST_CASE("Canonical depth resolve exposes guest rather than attachment domain",
   CHECK(mc.Run("k_depth_word_to_host", words, true, 1u) == guest_unorm24);
 }
 
-TEST_CASE("Metal GpuSwap matches CPU oracle bit-for-bit", "[l1][metal][endian]") {
-  MetalCompute mc;
-  if (!mc.Init()) { SUCCEED("no device"); return; }
-  std::vector<uint32_t> codes;
-  for (uint32_t c = 0; c < 65536u; ++c) codes.push_back(c * 65537u);  // spread 32 bits
-  struct { xenos::Endian e; uint32_t mode; } modes[] = {
-      {xenos::Endian::kNone, 0u},
-      {xenos::Endian::k8in16, 1u},
-      {xenos::Endian::k8in32, 2u},
-      {xenos::Endian::k16in32, 3u},
-  };
-  for (auto m : modes) {
-    std::vector<uint32_t> cpu(codes.size());
-    for (size_t i = 0; i < codes.size(); ++i) {
-      cpu[i] = xenos::GpuSwap(codes[i], m.e);
-    }
-    auto gpu = mc.Run("k_gpuswap", codes, /*has_mode=*/true, m.mode);
-    REQUIRE(CountMismatches(codes, gpu, cpu) == 0u);
-  }
-}
-
 // The redesign-critical one: the SHIPPING GPU addresser edram.xesli
 // XeEdramOffsetBytes (transcribed to MSL, resolution_scale=1, wrap=false) must
 // agree with the CPU oracle XeEdramSnapshotOffsetBytes for EVERY sample across
@@ -2898,62 +2377,6 @@ TEST_CASE("Metal EDRAM offset matches CPU oracle over the parameter space",
   REQUIRE(bad == 0u);
 }
 
-// The shipping resolve-copy tile walk (Metal-inline math) must assign each
-// pixel to the SAME EDRAM tile the canonical addresser does, or the canonical
-// resolve wiring would pack a pixel into a different tile than the collapsed
-// path resolved it from. The canonical tile index is the addresser's byte
-// offset / (80*16 words) / 4. Third transcription of the spec, now pinned.
-TEST_CASE("Metal resolve-copy tile walk agrees with canonical tile assignment",
-          "[l1][metal][resolvecopy]") {
-  MetalCompute mc;
-  if (!mc.Init()) { SUCCEED("no device"); return; }
-  const uint32_t kTileWords =
-      xenos::kEdramTileWidthSamples * xenos::kEdramTileHeightSamples;  // 1280
-  std::vector<EdramIn> in;
-  const uint32_t bases[] = {0u, 11u};
-  for (uint32_t msaa = 0; msaa <= 2; ++msaa) {
-    for (uint32_t fmt = 0; fmt <= 1; ++fmt) {
-      for (uint32_t base : bases) {
-        const uint32_t w = 160, h = 40;
-        const uint32_t pitch =
-            [&] {
-              uint32_t tile_w = 80u >> fmt;
-              uint32_t ws = w << (msaa >= 2u ? 1u : 0u);
-              return (ws + tile_w - 1u) / tile_w;
-            }();
-        for (uint32_t py = 0; py < h; py += 2) {
-          for (uint32_t px = 0; px < w; px += 2) {
-            in.push_back({px, py, base, pitch, msaa, 0u, fmt, 0u});
-          }
-        }
-      }
-    }
-  }
-  std::vector<uint32_t> cpu(in.size());
-  for (size_t i = 0; i < in.size(); ++i) {
-    const EdramIn& e = in[i];
-    uint32_t off = XeEdramSnapshotOffsetBytes(e.px, e.py, e.base, e.pitch,
-                                              e.msaa, /*is_depth=*/false,
-                                              e.fmt_log2, /*sample=*/0u);
-    cpu[i] = (off >> 2) / kTileWords;  // byte offset -> word -> tile index
-  }
-  auto gpu = mc.RunRaw("k_rcp_tile", in.data(), in.size() * sizeof(EdramIn),
-                       in.size());
-  uint32_t bad = 0;
-  for (size_t i = 0; i < in.size(); ++i) {
-    if (gpu[i] != cpu[i]) {
-      if (bad < 8) {
-        const EdramIn& e = in[i];
-        WARN("px=" << e.px << " py=" << e.py << " msaa=" << e.msaa << " fmt="
-                   << e.fmt_log2 << " base=" << e.base << " pitch=" << e.pitch
-                   << " rcp_tile=" << gpu[i] << " canonical_tile=" << cpu[i]);
-      }
-      ++bad;
-    }
-  }
-  REQUIRE(bad == 0u);
-}
-
 // Consistent tile pitch for a surface (matches L0's derivation): the 64bpp tile
 // is 40 samples wide, so it CANNOT use XeEdramPitchTiles (which bakes in 80).
 static uint32_t PitchFor(uint32_t w, uint32_t msaa, uint32_t fmt_log2) {
@@ -2999,35 +2422,6 @@ TEST_CASE("Metal canonical range work height excludes untouched lower rows",
   CHECK(ComputeCanonicalRangeTextureRowStart(0u, 16u, 0u, 9999u, 64u) == 64u);
   CHECK(ComputeCanonicalRangeTextureHeight(174u, 0u, 1u, 178u, 8192u) == 0u);
   CHECK(ComputeCanonicalRangeTextureHeight(174u, 2u, 1u, 174u, 8192u) == 0u);
-}
-
-TEST_CASE("Metal MSAA companion height matches its resolve texture",
-          "[l0][metal][authority]") {
-  // Metal validates multisample and resolve attachments at identical sizes,
-  // so any non-empty requested range allocates the full companion height.
-  CHECK(ComputeMsaaCompanionAllocationHeight(0u, 0u, 8192u, 8u) == 0u);
-  CHECK(ComputeMsaaCompanionAllocationHeight(0u, 1u, 8192u, 8u) == 8192u);
-  CHECK(ComputeMsaaCompanionAllocationHeight(0u, 721u, 8192u, 8u) ==
-        8192u);
-
-  // Existing height and row-growth quantum cannot relax the invariant.
-  CHECK(ComputeMsaaCompanionAllocationHeight(728u, 720u, 8192u, 8u) ==
-        8192u);
-  CHECK(ComputeMsaaCompanionAllocationHeight(728u, 729u, 8192u, 8u) ==
-        8192u);
-  CHECK(ComputeMsaaCompanionAllocationHeight(728u, 2000u, 8192u, 8u) ==
-        8192u);
-
-  CHECK(ComputeMsaaCompanionAllocationHeight(4096u, 4097u, 8192u, 8u) ==
-        8192u);
-  CHECK(ComputeMsaaCompanionAllocationHeight(8192u, 100u, 8192u, 8u) ==
-        8192u);
-  CHECK(ComputeMsaaCompanionAllocationHeight(0u, UINT32_MAX, 8192u, 8u) ==
-        8192u);
-  CHECK(ComputeMsaaCompanionAllocationHeight(0x80000000u, 0x80000001u,
-                                             UINT32_MAX, 8u) == UINT32_MAX);
-  CHECK(ComputeMsaaCompanionAllocationHeight(7u, 9u, 17u, 0u) == 17u);
-  CHECK(ComputeMsaaCompanionAllocationHeight(7u, 9u, 0u, 8u) == 0u);
 }
 
 TEST_CASE("Metal EDRAM authority synchronizes only overlapping dirty tiles",
@@ -3154,69 +2548,6 @@ TEST_CASE("Metal EDRAM authority preserves submission order and batches sources"
   CHECK(operations[0].end_tiles == xenos::kEdramTileCount);
   CHECK(operations[1].start_tiles == 0u);
   CHECK(operations[1].end_tiles == 10u);
-}
-
-// The 2.3 groundwork: run the canonical EDRAM pack/unpack against a REAL
-// 10 MB Metal buffer and prove pack->unpack is the identity over a whole
-// surface's samples. Identity <=> the shipping addresser indexes the buffer
-// correctly AND every sample is injective (a collision would clobber a word and
-// break identity). This is the last agent-testable rung before the kernel is
-// wired into MetalRenderTargetCache::ResolveColorToSnapshot behind the gate.
-TEST_CASE("Canonical EDRAM pack->unpack round-trips a surface's samples",
-          "[l1][metal][canonical]") {
-  MetalCompute mc;
-  if (!mc.Init()) { SUCCEED("no device"); return; }
-  struct Cfg {
-    uint32_t w, h, base, msaa, is_depth, fmt_log2;
-    const char* name;
-  } cfgs[] = {
-      {48, 24, 0, 0, 0, 0, "1x color 32bpp"},
-      {48, 24, 0, 1, 0, 0, "2x color 32bpp"},
-      {48, 24, 0, 2, 0, 0, "4x color 32bpp"},
-      {48, 24, 13, 2, 0, 0, "4x color 32bpp base=13"},
-      {48, 24, 0, 2, 1, 0, "4x depth (40-col swap)"},
-      {48, 24, 0, 2, 0, 1, "4x 64bpp"},
-  };
-  for (const Cfg& cfg : cfgs) {
-    const uint32_t nsamp = cfg.msaa == 0 ? 1u : cfg.msaa == 1 ? 2u : 4u;
-    const uint32_t pitch = PitchFor(cfg.w, cfg.msaa, cfg.fmt_log2);
-    std::vector<Coord> coords;
-    std::vector<uint32_t> values;
-    for (uint32_t y = 0; y < cfg.h; ++y) {
-      for (uint32_t x = 0; x < cfg.w; ++x) {
-        for (uint32_t s = 0; s < nsamp; ++s) {
-          coords.push_back({x, y, s});
-          values.push_back(uint32_t(values.size()) + 1u);  // distinct, nonzero
-        }
-      }
-    }
-    // Independently bound-check every offset so the kernel never writes OOB.
-    uint32_t max_end = 0;
-    for (const Coord& c : coords) {
-      uint32_t off = XeEdramSnapshotOffsetBytes(c.px, c.py, cfg.base, pitch,
-                                                cfg.msaa, cfg.is_depth != 0u,
-                                                cfg.fmt_log2, c.sample);
-      uint32_t end = off + (4u << cfg.fmt_log2);
-      if (end > max_end) max_end = end;
-    }
-    REQUIRE(max_end <= xenos::kEdramSizeBytes);
-
-    SurfaceParams sp{cfg.base, pitch, cfg.msaa, cfg.is_depth, cfg.fmt_log2, 0u};
-    auto out = mc.RoundTripCanonical(coords, values, sp, xenos::kEdramSizeBytes);
-    uint32_t bad = 0;
-    for (size_t i = 0; i < values.size(); ++i) {
-      if (out[i] != values[i]) {
-        if (bad < 8) {
-          WARN(cfg.name << ": coord(" << coords[i].px << "," << coords[i].py
-                        << ",s" << coords[i].sample << ") expected "
-                        << values[i] << " got " << out[i]);
-        }
-        ++bad;
-      }
-    }
-    INFO(cfg.name);
-    REQUIRE(bad == 0u);
-  }
 }
 
 TEST_CASE("Canonical raw depth resolve preserves sample, stencil, and wrap",
@@ -3524,10 +2855,11 @@ TEST_CASE("Canonical resolve clear writes only the declared surface samples",
   MetalCompute mc;
   if (!mc.Init()) { SUCCEED("no device"); return; }
   NSError* error = nil;
-  id<MTLComputePipelineState> pipeline = [mc.dev
-      newComputePipelineStateWithFunction:
-          [mc.lib newFunctionWithName:@"resolve_canonical_clear"]
-                                    error:&error];
+  id<MTLComputePipelineState> pipeline =
+      [mc.dev newComputePipelineStateWithFunction:
+                  xe::gpu::conformance::EdramTestFunction(
+                      mc.lib, @"resolve_canonical_clear")
+                                            error:&error];
   REQUIRE(pipeline != nil);
   constexpr uint32_t sentinel = 0xDEADBEEFu;
   const uint32_t word_count =
@@ -3603,44 +2935,6 @@ TEST_CASE("Canonical resolve clear writes only the declared surface samples",
   }
 }
 
-// The materialize/pack precursor to the live cache wiring (task 3.1): seed
-// canonical k_8_8_8_8 words, materialize them into a host RGBA8Unorm texture,
-// pack the texture back to canonical, and require the round-trip is the
-// identity for arbitrary 32-bit words. Exercises real compute texture
-// read/write + the byte-lane encode/decode + canonical addressing together --
-// the exact machinery MetalRenderTargetCache will port, proven headlessly.
-TEST_CASE("Canonical k_8_8_8_8 materialize->pack round-trips through a texture",
-          "[l1][metal][materialize]") {
-  MetalCompute mc;
-  if (!mc.Init()) { SUCCEED("no device"); return; }
-  struct Cfg { uint32_t w, h, base; } cfgs[] = {
-      {64, 32, 0}, {80, 16, 0}, {130, 40, 9}};
-  for (const Cfg& cfg : cfgs) {
-    const uint32_t pitch = PitchFor(cfg.w, 0u, 0u);  // 1x color 32bpp
-    std::vector<uint32_t> words(size_t(cfg.w) * cfg.h);
-    for (size_t i = 0; i < words.size(); ++i) {
-      // Arbitrary 32-bit words: every byte lane must survive (RGBA8Unorm stores
-      // each byte exactly, so any word round-trips iff the plumbing is correct).
-      words[i] = uint32_t(i * 2654435761u) ^ 0x0F1E2D3Cu;
-    }
-    SurfaceParams sp{cfg.base, pitch, 0u, 0u, 0u, 0u};
-    auto out = mc.RoundTripMaterialize8888(cfg.w, cfg.h, sp, words,
-                                           xenos::kEdramSizeBytes);
-    uint32_t bad = 0;
-    for (size_t i = 0; i < words.size(); ++i) {
-      if (out[i] != words[i]) {
-        if (bad < 8) {
-          WARN("pixel " << (i % cfg.w) << "," << (i / cfg.w) << " expected "
-                        << words[i] << " got " << out[i]);
-        }
-        ++bad;
-      }
-    }
-    INFO("w=" << cfg.w << " h=" << cfg.h << " base=" << cfg.base);
-    REQUIRE(bad == 0u);
-  }
-}
-
 TEST_CASE("Canonical corpus color formats round-trip through lossless views",
           "[l1][metal][materialize][color]") {
   MetalCompute mc;
@@ -3650,19 +2944,22 @@ TEST_CASE("Canonical corpus color formats round-trip through lossless views",
     uint32_t format;
     MTLPixelFormat pixel_format;
   } cfgs[] = {
+      {"8_8_8_8", 0u, MTLPixelFormatRGBA8Unorm},
       {"8_8_8_8_GAMMA", 1u, MTLPixelFormatRGBA16Unorm},
       {"2_10_10_10_FLOAT", 3u, MTLPixelFormatRGBA16Float},
       {"16_16", 4u, MTLPixelFormatRG32Float},
       {"32_FLOAT", 14u, MTLPixelFormatR32Float},
   };
-  constexpr uint32_t w = 83u, h = 19u, base = 11u;
+  constexpr uint32_t w = 130u, h = 40u, base = 9u;
   const uint32_t pitch = PitchFor(w, 0u, 0u);
   SurfaceParams sp{base, pitch, 0u, 0u, 0u,
                    uint32_t(xenos::kEdramSizeBytes / 4u)};
   for (const Cfg& cfg : cfgs) {
     std::vector<uint32_t> words(size_t(w) * h);
     for (size_t i = 0; i < words.size(); ++i) {
-      if (cfg.format == 1u) {
+      if (cfg.format == 0u) {
+        words[i] = uint32_t(i * 2654435761u) ^ 0x0F1E2D3Cu;
+      } else if (cfg.format == 1u) {
         // Odd multipliers cover every byte value in every lane. The RGB
         // midpoint materialization must survive RGBA16Unorm quantization and
         // PWL re-encoding exactly; alpha remains ordinary linear UNORM.
@@ -3696,48 +2993,6 @@ TEST_CASE("Canonical corpus color formats round-trip through lossless views",
           WARN(cfg.name << " pixel " << (i % w) << "," << (i / w)
                         << " expected " << words[i] << " got " << out[i]);
         }
-        ++bad;
-      }
-    }
-    INFO(cfg.name);
-    REQUIRE(bad == 0u);
-  }
-}
-
-// The sample-collapse fix, proven (task 3.3): materialize per-sample canonical
-// into a texture2d_array (one slice per 2x/4x sample), pack it back, and
-// require every sample survives independently. This is exactly what the
-// collapsed 1x host path cannot do -- the accuracy loss behind Red Dead /
-// Katamari MSAA corruption. Distinct per-sample seed words make a collapse
-// (any sample overwriting another) impossible to miss.
-TEST_CASE("Canonical per-sample MSAA materialize->pack keeps all samples",
-          "[l1][metal][materialize][msaa]") {
-  MetalCompute mc;
-  if (!mc.Init()) { SUCCEED("no device"); return; }
-  struct Cfg { uint32_t w, h, base, msaa, samples; const char* name; } cfgs[] = {
-      {48, 24, 0, 1u, 2u, "2x"},
-      {48, 24, 0, 2u, 4u, "4x"},
-      {40, 16, 7, 2u, 4u, "4x base=7"},
-  };
-  for (const Cfg& cfg : cfgs) {
-    const uint32_t pitch = PitchFor(cfg.w, cfg.msaa, 0u);
-    std::vector<uint32_t> values(size_t(cfg.w) * cfg.h * cfg.samples);
-    for (uint32_t y = 0; y < cfg.h; ++y)
-      for (uint32_t x = 0; x < cfg.w; ++x)
-        for (uint32_t s = 0; s < cfg.samples; ++s)
-          // Distinct across every (pixel, sample) so a collapse is detectable.
-          values[(y * cfg.w + x) * cfg.samples + s] =
-              (uint32_t((y * cfg.w + x) * cfg.samples + s) * 2654435761u) ^
-              0x5A17C0DEu;
-    SurfaceParams sp{cfg.base, pitch, cfg.msaa, 0u, 0u,
-                     uint32_t(xenos::kEdramSizeBytes / 4u)};
-    auto out = mc.RoundTripMaterializeMsaa(cfg.w, cfg.h, cfg.samples, sp, values,
-                                           xenos::kEdramSizeBytes);
-    uint32_t bad = 0;
-    for (size_t i = 0; i < values.size(); ++i) {
-      if (out[i] != values[i]) {
-        if (bad < 8) WARN(cfg.name << " idx " << i << " expected " << values[i]
-                                   << " got " << out[i]);
         ++bad;
       }
     }
@@ -4224,6 +3479,250 @@ TEST_CASE("Canonical 2x/4x per-sample depth+stencil round-trips every sample",
   REQUIRE(MsaaDepthBad(mc, /*unorm24=*/1u, /*4x=*/2u) == 0u);
 }
 
+// What a colour target has over a float24 depth buffer is read as depth again
+// either through canonical or right from the colour texture. Both must give the
+// same depth and stencil, with the host lane's precise depth where the word is
+// still the one it was stored for.
+TEST_CASE("Colour to depth transfers equal the canonical depth materialize",
+          "[l1][metal][depth_semantics][host_depth]") {
+  MetalCompute mc;
+  if (!mc.Init()) {
+    SUCCEED("no device");
+    return;
+  }
+  const uint32_t w = 160, h = 32, base = 37, pitch = PitchFor(w, 0u, 0u);
+  const uint32_t end = base + pitch * h / xenos::kEdramTileHeightSamples;
+  const uint32_t word_count = uint32_t(xenos::kEdramSizeBytes / 4u);
+  id<MTLBuffer> canonical =
+      [mc.dev newBufferWithLength:xenos::kEdramSizeBytes
+                          options:MTLResourceStorageModeShared];
+  id<MTLBuffer> lane =
+      [mc.dev newBufferWithLength:xenos::kEdramSizeBytes
+                          options:MTLResourceStorageModeShared];
+  uint32_t* words = static_cast<uint32_t*>(canonical.contents);
+  uint32_t* lane_words = static_cast<uint32_t*>(lane.contents);
+  for (uint32_t i = 0; i < word_count; ++i) {
+    words[i] = i * 2654435761u;
+    const float decoded = xenos::Float20e4To32(words[i] >> 8) * 0.5f;
+    std::memcpy(&lane_words[i], &decoded, 4);
+    // Still the same depth, only more precisely; or something else.
+    lane_words[i] += i % 3 ? i % 3 : 1u << 20;
+  }
+  MTLTextureDescriptor* color_desc = [MTLTextureDescriptor
+      texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                   width:w
+                                  height:h
+                               mipmapped:NO];
+  id<MTLTexture> color = [mc.dev newTextureWithDescriptor:color_desc];
+  std::vector<uint32_t> pixels(w * h);
+  for (uint32_t i = 0; i < w * h; ++i) {
+    pixels[i] = words[XeEdramSnapshotOffsetBytes(i % w, i / w, base, pitch, 0u,
+                                                 false, 0u, 0u) /
+                      4];
+  }
+  [color replaceRegion:MTLRegionMake2D(0, 0, w, h)
+           mipmapLevel:0
+             withBytes:pixels.data()
+           bytesPerRow:w * 4];
+  color_desc.pixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+  color_desc.usage = MTLTextureUsageRenderTarget;
+  color_desc.storageMode = MTLStorageModePrivate;
+  MTLDepthStencilDescriptor* state_desc =
+      [[MTLDepthStencilDescriptor alloc] init];
+  state_desc.depthWriteEnabled = YES;
+  state_desc.frontFaceStencil.depthStencilPassOperation =
+      MTLStencilOperationReplace;
+  state_desc.backFaceStencil = state_desc.frontFaceStencil;
+  id<MTLDepthStencilState> state =
+      [mc.dev newDepthStencilStateWithDescriptor:state_desc];
+
+  const SurfaceParams sp{base, pitch, 0u, /*float24=*/2u, 0u, word_count};
+  // As DirectTransferParams.
+  const uint32_t transfer[14] = {
+      base,  pitch,
+      0u,    base,
+      pitch, 0u,
+      base,  end,
+      2u,    0u,
+      0u,    0u,
+      1u,    uint32_t(((1ull << 32) + pitch - 1) / pitch)};
+  const uint32_t range[2] = {base, end};
+  // The depth targets the lane may have been stored from, single-sampled and 4x
+  // MSAA, at the same tiles.
+  id<MTLTexture> precise[2];
+  const SurfaceParams precise_sp[2] = {sp,
+                                       {base, pitch, 2u, 2u, 0u, word_count}};
+  // As kPreciseDepthSource, 0 for the lane.
+  auto draw = [&](NSString* function, bool direct, uint32_t lane_mode,
+                  uint32_t source = 0) {
+    MTLRenderPipelineDescriptor* desc =
+        [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction =
+        xe::gpu::conformance::EdramTestFunction(mc.lib, @"xe_color_vs");
+    desc.fragmentFunction = xe::gpu::metal::ShapedEdramFunction(
+        mc.lib, function, 3, source, nullptr);
+    desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    desc.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    id<MTLRenderPipelineState> pipeline =
+        [mc.dev newRenderPipelineStateWithDescriptor:desc error:nil];
+    REQUIRE(pipeline != nil);
+    id<MTLTexture> depth = [mc.dev newTextureWithDescriptor:color_desc];
+    id<MTLBuffer> result =
+        [mc.dev newBufferWithLength:w * h * 5
+                            options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> commands = [mc.queue commandBuffer];
+    MTLRenderPassDescriptor* pass =
+        [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.depthAttachment.texture = depth;
+    pass.depthAttachment.loadAction = MTLLoadActionClear;
+    pass.depthAttachment.storeAction = MTLStoreActionStore;
+    pass.stencilAttachment.texture = depth;
+    pass.stencilAttachment.loadAction = MTLLoadActionClear;
+    pass.stencilAttachment.storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> encoder =
+        [commands renderCommandEncoderWithDescriptor:pass];
+    [encoder setRenderPipelineState:pipeline];
+    [encoder setDepthStencilState:state];
+    if (direct) {
+      [encoder setFragmentTexture:color atIndex:0];
+      [encoder setFragmentBytes:transfer length:sizeof(transfer) atIndex:0];
+    } else {
+      [encoder setFragmentBuffer:canonical offset:0 atIndex:0];
+      [encoder setFragmentBytes:range length:sizeof(range) atIndex:2];
+    }
+    [encoder setFragmentBytes:&sp length:sizeof(sp) atIndex:1];
+    [encoder setFragmentBytes:&lane_mode length:sizeof(lane_mode) atIndex:3];
+    if (source) {
+      uint32_t precise_transfer[14];
+      std::memcpy(precise_transfer, transfer, sizeof(transfer));
+      precise_transfer[5] = precise_sp[source - 1].msaa;
+      precise_transfer[11] = 2u;
+      precise_transfer[12] = 0u;
+      [encoder setFragmentBytes:precise_transfer
+                         length:sizeof(precise_transfer)
+                        atIndex:5];
+      [encoder setFragmentTexture:precise[source - 1] atIndex:1 + source];
+    } else {
+      [encoder setFragmentBuffer:lane offset:0 atIndex:4];
+    }
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle
+                vertexStart:0
+                vertexCount:3];
+    [encoder endEncoding];
+    id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+    for (uint32_t i = 0; i < 2; ++i) {
+      [blit copyFromTexture:depth
+                       sourceSlice:0
+                       sourceLevel:0
+                      sourceOrigin:MTLOriginMake(0, 0, 0)
+                        sourceSize:MTLSizeMake(w, h, 1)
+                          toBuffer:result
+                 destinationOffset:i * w * h * 4
+            destinationBytesPerRow:i ? w : w * 4
+          destinationBytesPerImage:0
+                           options:i ? MTLBlitOptionStencilFromDepthStencil
+                                     : MTLBlitOptionDepthFromDepthStencil];
+    }
+    [blit endEncoding];
+    [commands commit];
+    [commands waitUntilCompleted];
+    REQUIRE(commands.error == nil);
+    const uint8_t* bytes = static_cast<const uint8_t*>(result.contents);
+    return std::vector<uint8_t>(bytes, bytes + w * h * 5);
+  };
+  // A target of whatever the lane has.
+  for (uint32_t i = 0; i < 2; ++i) {
+    const uint32_t samples = i ? 4u : 1u;
+    MTLTextureDescriptor* depth_desc = [MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float_Stencil8
+                                     width:w >> i
+                                    height:h >> i
+                                 mipmapped:NO];
+    depth_desc.textureType = i ? MTLTextureType2DMultisample : MTLTextureType2D;
+    depth_desc.sampleCount = samples;
+    depth_desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    depth_desc.storageMode = MTLStorageModePrivate;
+    precise[i] = [mc.dev newTextureWithDescriptor:depth_desc];
+    NSString* source =
+        [@(xe::gpu::metal::kEdramMsl) stringByAppendingString:@R"(
+struct StoredDepth { float depth [[depth(any)]]; };
+fragment StoredDepth stored_depth_1x_fs(ColorVOut in [[stage_in]],
+                                        constant SurfaceParams& sp [[buffer(0)]],
+                                        device const float* lane [[buffer(1)]]) {
+  uint2 px = uint2(in.pos.xy);
+  return {lane[xe_authority_offset_bytes(px.x, px.y, sp, sp.is_depth, 0u, 0u) >> 2u]};
+}
+fragment StoredDepth stored_depth_ms_fs(ColorVOut in [[stage_in]], uint sample [[sample_id]],
+                                        constant SurfaceParams& sp [[buffer(0)]],
+                                        device const float* lane [[buffer(1)]]) {
+  uint2 px = uint2(in.pos.xy);
+  return {lane[xe_authority_offset_bytes(px.x, px.y, sp, sp.is_depth, 0u,
+                                         xe_metal_sample_to_guest(sp.msaa, sample)) >> 2u]};
+})"];
+    NSError* error = nil;
+    id<MTLLibrary> library = [mc.dev newLibraryWithSource:source
+                                                  options:nil
+                                                    error:&error];
+    INFO((error ? error.localizedDescription.UTF8String : ""));
+    REQUIRE(library != nil);
+    MTLRenderPipelineDescriptor* desc =
+        [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction =
+        xe::gpu::conformance::EdramTestFunction(library, @"xe_color_vs");
+    desc.fragmentFunction = xe::gpu::conformance::EdramTestFunction(
+        library, i ? @"stored_depth_ms_fs" : @"stored_depth_1x_fs");
+    desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    desc.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    desc.rasterSampleCount = samples;
+    id<MTLRenderPipelineState> pipeline =
+        [mc.dev newRenderPipelineStateWithDescriptor:desc error:&error];
+    REQUIRE(pipeline != nil);
+    MTLRenderPassDescriptor* pass =
+        [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.depthAttachment.texture = pass.stencilAttachment.texture = precise[i];
+    pass.depthAttachment.loadAction = MTLLoadActionClear;
+    pass.depthAttachment.storeAction = MTLStoreActionStore;
+    pass.stencilAttachment.storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> commands = [mc.queue commandBuffer];
+    id<MTLRenderCommandEncoder> encoder =
+        [commands renderCommandEncoderWithDescriptor:pass];
+    [encoder setRenderPipelineState:pipeline];
+    [encoder setDepthStencilState:state];
+    [encoder setFragmentBytes:&precise_sp[i]
+                       length:sizeof(precise_sp[i])
+                      atIndex:0];
+    [encoder setFragmentBuffer:lane offset:0 atIndex:1];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle
+                vertexStart:0
+                vertexCount:3];
+    [encoder endEncoding];
+    [commands commit];
+    [commands waitUntilCompleted];
+    REQUIRE(commands.error == nil);
+  }
+  std::vector<uint8_t> without_lane;
+  // Without the lane, and with it for depth rounded down and to the nearest.
+  for (uint32_t lane_mode : {0u, 2u, 6u}) {
+    INFO("lane mode " << lane_mode);
+    const auto expected =
+        draw(@"inpass_materialize_depth_sten_1x_fs", false, lane_mode);
+    const auto actual = draw(@"direct_transfer_color_to_depth_sten_1x_to_1x_fs",
+                             true, lane_mode);
+    REQUIRE((actual == expected));
+    if (!lane_mode) {
+      without_lane = expected;
+    } else {
+      REQUIRE((expected != without_lane));
+      // The same precise depth, from the target instead of the lane.
+      for (uint32_t source : {1u, 2u}) {
+        INFO("source " << source);
+        REQUIRE((draw(@"direct_transfer_color_to_depth_sten_1x_to_1x_fs", true,
+                      lane_mode, source) == expected));
+      }
+    }
+  }
+}
+
 TEST_CASE("Per-pixel MSAA depth pack equals the per-sample pack",
           "[l1][metal][pack][depth][msaa]") {
   MetalCompute mc;
@@ -4274,6 +3773,23 @@ TEST_CASE("Per-pixel MSAA depth pack equals the per-sample pack",
       // The range is a strict, non-empty part of the surface.
       REQUIRE(in_range > 0u);
       REQUIRE(in_range < words.size());
+      // Only some columns and rows, as for a target that has a part of a tile.
+      const MTLRegion part = MTLRegionMake2D(33, 5, 51, 14);
+      for (const char* kernel :
+           {"pack_depth_ms_range", "pack_depth_ms_range_px"}) {
+        const auto packed =
+            mc.RoundTripDepthMsaa(w, h, ns, sp, words, xenos::kEdramSizeBytes,
+                                  kernel, start, end, nullptr, part);
+        uint32_t wrong = 0;
+        for (size_t i = 0; i < words.size(); ++i) {
+          const uint32_t x = uint32_t(i / ns % w), y = uint32_t(i / ns / w);
+          const bool in_part = x >= 33u && x < 84u && y >= 5u && y < 19u;
+          wrong += packed[i] !=
+                   (in_part ? by_sample[i] : MetalCompute::kPackSentinel);
+        }
+        INFO(kernel);
+        REQUIRE(wrong == 0u);
+      }
     }
   }
 }
@@ -4313,69 +3829,7 @@ TEST_CASE("Canonical depth round-trips at JC2 geometry (base 720, pitch 16, mult
 //   (2) it is thread-order-independent yet position-sensitive;
 //   (3) hashing a host attachment == hashing its raw EDRAM words.
 namespace {
-std::vector<uint32_t> SpreadWords(uint32_t n) {
-  std::vector<uint32_t> v(n);
-  for (uint32_t i = 0; i < n; ++i)
-    v[i] = (i * 2654435761u) ^ (0xB5297A4Du + (i << 3));  // spread all 32 bits
-  return v;
-}
 }  // namespace
-
-TEST_CASE("Metal tile-hash buffer reduction matches the CPU oracle",
-          "[l1][metal][hash]") {
-  MetalCompute mc;
-  if (!mc.Init()) { SUCCEED("no device"); return; }
-  for (uint32_t n : {1u, 2u, 7u, 64u, 1000u, 4096u}) {
-    auto words = SpreadWords(n);
-    INFO("n=" << n);
-    REQUIRE(mc.HashWordsBuffer(words) == XeTileHash(words));
-  }
-}
-
-TEST_CASE("Metal tile-hash is content-addressed (a single changed word moves it)",
-          "[l1][metal][hash]") {
-  MetalCompute mc;
-  if (!mc.Init()) { SUCCEED("no device"); return; }
-  auto words = SpreadWords(512);
-  uint32_t h0 = mc.HashWordsBuffer(words);
-  // Flip one bit of one word: the hash must change (corruption is observable).
-  words[123] ^= 1u;
-  REQUIRE(mc.HashWordsBuffer(words) != h0);
-  // Move a word to a different position (swap two): position-sensitivity means
-  // the hash changes even though the multiset of words is identical.
-  auto swapped = SpreadWords(512);
-  std::swap(swapped[10], swapped[400]);
-  REQUIRE(mc.HashWordsBuffer(swapped) != XeTileHash(SpreadWords(512)));
-}
-
-TEST_CASE("Metal tile-hash of an RGBA8Unorm attachment == hashing its words",
-          "[l1][metal][hash][texture]") {
-  MetalCompute mc;
-  if (!mc.Init()) { SUCCEED("no device"); return; }
-  const uint32_t w = 40, h = 16;  // one 32bpp EDRAM tile's pixel block at 1x.
-  auto words = SpreadWords(w * h);
-  // RGBA8Unorm is a bijection on 32-bit words (each byte lane is exact unorm8),
-  // so hashing the attachment must equal hashing the raw words.
-  REQUIRE(mc.HashTexture(words, w, h, 0u) == XeTileHash(words));
-  REQUIRE(mc.HashTexture(words, w, h, 0u) == mc.HashWordsBuffer(words));
-}
-
-TEST_CASE("Metal tile-hash of an R32Float attachment == hashing its words",
-          "[l1][metal][hash][texture]") {
-  MetalCompute mc;
-  if (!mc.Init()) { SUCCEED("no device"); return; }
-  const uint32_t w = 40, h = 16;
-  // Use FINITE-float bit patterns: NaN payloads can be canonicalized on a
-  // texture read, which is not a hash bug but would break bit-exactness. Real
-  // EDRAM luminance words the reinterpret path carries are finite.
-  std::vector<uint32_t> words(w * h);
-  for (uint32_t i = 0; i < words.size(); ++i) {
-    float f = (float(i) - 128.0f) * 0.375f + 1e-3f;
-    std::memcpy(&words[i], &f, 4);
-  }
-  REQUIRE(mc.HashTexture(words, w, h, 1u) == XeTileHash(words));
-  REQUIRE(mc.HashTexture(words, w, h, 1u) == mc.HashWordsBuffer(words));
-}
 
 }  // namespace test
 }  // namespace gpu

@@ -44,7 +44,7 @@ TEST_CASE("same-frame rule: exact return classifies real, whole range",
           "[depth_semantics][d2c]") {
   MetalD2cLineage lineage;
   lineage.RecordColorToDepth(kColor, kDepth, 100, 120, /*swap=*/7, /*seq=*/1);
-  auto segments = lineage.Classify(kDepth, kColor, 100, 120, 7, false);
+  auto segments = lineage.Classify(kDepth, kColor, 100, 120, 7);
   REQUIRE(segments.size() == 1);
   CHECK(segments[0].verdict == MetalD2cVerdict::kRealTransfer);
   CHECK(segments[0].start_tiles == 100);
@@ -55,11 +55,9 @@ TEST_CASE("key mismatch never classifies real", "[depth_semantics][d2c]") {
   MetalD2cLineage lineage;
   lineage.RecordColorToDepth(kColor, kDepth, 100, 120, 7, 1);
   // Wrong color destination.
-  CHECK(RealTiles(lineage.Classify(kDepth, kOtherColor, 100, 120, 7,
-                                   false)) == 0);
+  CHECK(RealTiles(lineage.Classify(kDepth, kOtherColor, 100, 120, 7)) == 0);
   // Wrong depth source.
-  CHECK(RealTiles(lineage.Classify(kOtherDepth, kColor, 100, 120, 7,
-                                   false)) == 0);
+  CHECK(RealTiles(lineage.Classify(kOtherDepth, kColor, 100, 120, 7)) == 0);
 }
 
 TEST_CASE("disjoint and partial ranges split the verdict",
@@ -67,11 +65,10 @@ TEST_CASE("disjoint and partial ranges split the verdict",
   MetalD2cLineage lineage;
   lineage.RecordColorToDepth(kColor, kDepth, 100, 120, 7, 1);
   SECTION("disjoint: all persistence") {
-    CHECK(RealTiles(lineage.Classify(kDepth, kColor, 120, 140, 7, false)) ==
-          0);
+    CHECK(RealTiles(lineage.Classify(kDepth, kColor, 120, 140, 7)) == 0);
   }
   SECTION("partial: only the proven intersection is real") {
-    auto segments = lineage.Classify(kDepth, kColor, 110, 140, 7, false);
+    auto segments = lineage.Classify(kDepth, kColor, 110, 140, 7);
     REQUIRE(segments.size() == 2);
     CHECK(segments[0].start_tiles == 110);
     CHECK(segments[0].end_tiles == 120);
@@ -81,7 +78,7 @@ TEST_CASE("disjoint and partial ranges split the verdict",
     CHECK(segments[1].verdict == MetalD2cVerdict::kKeyLocalPersistence);
   }
   SECTION("interior: persistence on both flanks") {
-    auto segments = lineage.Classify(kDepth, kColor, 90, 130, 7, false);
+    auto segments = lineage.Classify(kDepth, kColor, 90, 130, 7);
     REQUIRE(segments.size() == 3);
     CHECK(segments[0].verdict == MetalD2cVerdict::kKeyLocalPersistence);
     CHECK(segments[1].verdict == MetalD2cVerdict::kRealTransfer);
@@ -97,31 +94,21 @@ TEST_CASE("intervening ownership changes supersede the overlap only",
   lineage.RecordColorToDepth(kColor, kDepth, 100, 120, 7, 1);
   // A later conflicting transfer claims the middle of the lent range.
   lineage.SupersedeRange(105, 110);
-  auto segments = lineage.Classify(kDepth, kColor, 100, 120, 7, false);
+  auto segments = lineage.Classify(kDepth, kColor, 100, 120, 7);
   CHECK(RealTiles(segments) == (105 - 100) + (120 - 110));
   // A later color->depth from ANOTHER color key supersedes its overlap too.
   lineage.RecordColorToDepth(kOtherColor, kDepth, 115, 120, 7, 2);
-  segments = lineage.Classify(kDepth, kColor, 100, 120, 7, false);
+  segments = lineage.Classify(kDepth, kColor, 100, 120, 7);
   CHECK(RealTiles(segments) == (105 - 100) + (115 - 110));
   // ...and the OTHER color key's return proves exactly its own lend.
-  CHECK(RealTiles(lineage.Classify(kDepth, kOtherColor, 100, 120, 7,
-                                   false)) == 5);
+  CHECK(RealTiles(lineage.Classify(kDepth, kOtherColor, 100, 120, 7)) == 5);
 }
 
-TEST_CASE("frame boundary: survival is measured, not acted on",
+TEST_CASE("a lend from an earlier frame is not trusted",
           "[depth_semantics][d2c]") {
   MetalD2cLineage lineage;
   lineage.RecordColorToDepth(kColor, kDepth, 100, 120, /*swap=*/7, 1);
-  // Next frame: same-frame rule refuses; the record survived unsuperseded.
-  CHECK(RealTiles(lineage.Classify(kDepth, kColor, 100, 120, /*swap=*/8,
-                                   false)) == 0);
-  // Cross-frame flag would accept — this is the MEASURED candidate.
-  CHECK(RealTiles(lineage.Classify(kDepth, kColor, 100, 120, 8, true)) == 20);
-  CHECK(lineage.CountCrossFrameCandidateTiles(kDepth, kColor, 100, 120, 8) ==
-        20);
-  // Same-frame queries measure zero candidates (same-frame already real).
-  CHECK(lineage.CountCrossFrameCandidateTiles(kDepth, kColor, 100, 120, 7) ==
-        0);
+  CHECK(RealTiles(lineage.Classify(kDepth, kColor, 100, 120, /*swap=*/8)) == 0);
 }
 
 TEST_CASE("clear/reset invalidation empties lineage",
@@ -132,8 +119,7 @@ TEST_CASE("clear/reset invalidation empties lineage",
   REQUIRE(lineage.record_count() == 2);
   lineage.InvalidateAll();
   CHECK(lineage.record_count() == 0);
-  CHECK(RealTiles(lineage.Classify(kDepth, kColor, 100, 120, 7, false)) == 0);
-  CHECK(RealTiles(lineage.Classify(kDepth, kColor, 100, 120, 7, true)) == 0);
+  CHECK(RealTiles(lineage.Classify(kDepth, kColor, 100, 120, 7)) == 0);
 }
 
 TEST_CASE("re-lend after supersession restores provability",
@@ -141,9 +127,9 @@ TEST_CASE("re-lend after supersession restores provability",
   MetalD2cLineage lineage;
   lineage.RecordColorToDepth(kColor, kDepth, 100, 120, 7, 1);
   lineage.SupersedeRange(100, 120);
-  CHECK(RealTiles(lineage.Classify(kDepth, kColor, 100, 120, 7, false)) == 0);
+  CHECK(RealTiles(lineage.Classify(kDepth, kColor, 100, 120, 7)) == 0);
   lineage.RecordColorToDepth(kColor, kDepth, 100, 120, 7, 3);
-  CHECK(RealTiles(lineage.Classify(kDepth, kColor, 100, 120, 7, false)) == 20);
+  CHECK(RealTiles(lineage.Classify(kDepth, kColor, 100, 120, 7)) == 20);
 }
 
 }  // namespace

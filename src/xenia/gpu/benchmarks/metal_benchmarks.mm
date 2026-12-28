@@ -23,6 +23,7 @@
 
 #include "version.h"
 #include "xenia/gpu/benchmarks/metal_fused_present.h"
+#include "xenia/gpu/conformance/metal_edram_test_functions.h"
 #include "xenia/gpu/metal/metal_binding_layout.h"
 #include "xenia/gpu/metal/metal_edram_msl.h"
 #include "xenia/gpu/metal/metal_vrs_msl.h"
@@ -118,8 +119,8 @@ Library Compile(id<MTLDevice> device, NSString* source, MTLCompileOptions* optio
 
 Render Pipeline(id<MTLDevice> device, Library lib, NSString* vs, NSString* fs) {
   auto d = [MTLRenderPipelineDescriptor new];
-  d.vertexFunction = [lib newFunctionWithName:vs];
-  d.fragmentFunction = [lib newFunctionWithName:fs];
+  d.vertexFunction = xe::gpu::conformance::EdramTestFunction(lib, vs);
+  d.fragmentFunction = xe::gpu::conformance::EdramTestFunction(lib, fs);
   d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
   NSError* error = nil;
   Render p = [device newRenderPipelineStateWithDescriptor:d error:&error];
@@ -131,7 +132,8 @@ Render Pipeline(id<MTLDevice> device, Library lib, NSString* vs, NSString* fs) {
 
 Compute Kernel(id<MTLDevice> device, Library lib, NSString* name) {
   NSError* error = nil;
-  Compute p = [device newComputePipelineStateWithFunction:[lib newFunctionWithName:name]
+  Compute p = [device newComputePipelineStateWithFunction:
+                          xe::gpu::conformance::EdramTestFunction(lib, name)
                                                     error:&error];
   if (!p) {
     Fail(name.UTF8String, error);

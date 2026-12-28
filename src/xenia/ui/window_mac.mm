@@ -111,6 +111,12 @@ static void ShowMacAboutPanel() {
 - (void)windowDidResize:(NSNotification*)notification {
   window_->HandleResize();
 }
+- (void)windowDidChangeScreen:(NSNotification*)notification {
+  window_->HandleScreenChange();
+}
+- (void)windowDidChangeScreenProfile:(NSNotification*)notification {
+  window_->HandleScreenChange();
+}
 - (void)windowWillClose:(NSNotification*)notification {
   window_->HandleNativeClose();
 }
@@ -1034,6 +1040,11 @@ void MacWindow::UpdateSizeFromView() {
 
 void MacWindow::HandleResize() {
   UpdateSizeFromView();
+}
+
+void MacWindow::HandleScreenChange() {
+  MonitorUpdateEvent e(this, false);
+  OnMonitorUpdate(e);
 }
 
 void MacWindow::HandleNativeFullscreenWillChange(bool /*entering*/) {

@@ -81,6 +81,7 @@
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_rgba16_snorm_float_scaled_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_rgba16_unorm_float_cs.h"
 #include "xenia/gpu/shaders/bytecode/metal/texture_load_rgba16_unorm_float_scaled_cs.h"
+#include "xenia/ui/metal/metal4_queue.h"
 
 namespace xe {
 namespace gpu {
@@ -216,7 +217,7 @@ bool MetalLoadShaderPipelines::Initialize(void* device) {
     }
     error = nil;
     id<MTLComputePipelineState> pipeline =
-        [mtl_device newComputePipelineStateWithFunction:function error:&error];
+        xe::ui::metal::NewComputePipeline(mtl_device, function, &error);
 #if !__has_feature(objc_arc)
     [function release];
     [library release];
@@ -283,7 +284,7 @@ void* MetalLoadShaderPipelines::CreateDirectRgba8Pipeline(void* device) {
   }
   error = nil;
   id<MTLComputePipelineState> pipeline =
-      [mtl_device newComputePipelineStateWithFunction:function error:&error];
+      xe::ui::metal::NewComputePipeline(mtl_device, function, &error);
 #if !__has_feature(objc_arc)
   [function release];
   [library release];

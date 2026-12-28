@@ -14,7 +14,7 @@ import { createPublicKey, verify } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const MAX_PACK_BYTES = 2_000_000;
-export const MAX_THEME_BYTES = 8_000_000;
+export const MAX_THEME_BYTES = 64_000_000;
 export const MAX_CATALOG_BYTES = 65_536;
 export const MAX_PREVIEW_BYTES = 160_000;
 export const MAX_PREVIEW_WIDTH = 1280;
@@ -43,12 +43,12 @@ const LAYER_KEYS = new Set([
   "meteor", "box", "pivot", "seconds", "frames"
 ]);
 const ENTRY_KEYS = new Set([
-  "name", "file", "release", "minAppVersion", "maxAppVersion", "notes", "experimental", "preview", "description", "versions"
+  "name", "displayName", "file", "release", "minAppVersion", "maxAppVersion", "notes", "experimental", "preview", "description", "versions"
 ]);
 const VERSION_KEYS = new Set(["file", "release", "minAppVersion", "maxAppVersion", "notes"]);
 const SIGNED_KEYS = new Set(["version", "name", "release", "theme", "signature"]);
 const THEME_KEYS = new Set([
-  "version", "api", "release", "minAppVersion", "notes", "experimental", "name", "chrome", "opens",
+  "version", "api", "release", "minAppVersion", "notes", "experimental", "name", "displayName", "chrome", "opens",
   "menu", "vignette", "ambience", "dayAmbience", "code", "css", "strings", "licenses"
 ]);
 
@@ -188,6 +188,7 @@ function validateTheme(outer, bytes, { appVersion }) {
   checkUnknownKeys(theme, THEME_KEYS, "theme", errors);
   if (theme.version !== 2 || theme.api !== 1) errors.push("theme must have version 2 and api 1");
   if (theme.name !== outer.name || theme.release !== outer.release) errors.push("name and release differ inside and outside the signature");
+  if (theme.displayName !== undefined && (typeof theme.displayName !== "string" || !NAME_RE.test(theme.displayName) || !theme.displayName.trim())) errors.push("displayName is invalid");
   if (typeof theme.name !== "string" || !NAME_RE.test(theme.name)) errors.push("name is invalid");
   if (typeof theme.release !== "string" || !RELEASE_RE.test(theme.release)) errors.push("release must be semver X.Y.Z");
   if (typeof theme.minAppVersion !== "string" || !APP_VER_RE.test(theme.minAppVersion) || !supportsAppVersion("1.4.1", theme.minAppVersion))
@@ -402,7 +403,7 @@ export function validatePack(text, { appVersion } = {}) {
     }
   }
 
-  // 1.4 had these scenes in the app. From 1.4.1 they are part of Comet Cat.
+  // 1.4 had these scenes in the app. From 1.5 they are part of Comet Cat.
   const retired = pack.character !== undefined ||
     sceneLists.some(([, list]) => list.some(layer => layer?.gorge || layer?.oak || layer?.clouds));
   if (retired) {
@@ -458,6 +459,17 @@ export function validateCatalog(indexPath, { appVersion } = {}) {
   }
 
   const seenNames = new Set();
+  // Packs too large for the repository: their size and SHA-256, by file name.
+  let elsewhere = {};
+  const listPath = join(dir, "packs", "elsewhere.json");
+  if (existsSync(listPath)) {
+    try { elsewhere = JSON.parse(readFileSync(listPath, "utf8")); } catch { /* Reported below. */ }
+    if (!isPlainObject(elsewhere) || !Object.keys(elsewhere).length || !Object.entries(elsewhere).every(([file, it]) => SLUG_FILE_RE.test(file) && isPlainObject(it) &&
+        Number.isInteger(it.bytes) && it.bytes > 0 && it.bytes <= MAX_THEME_BYTES && /^[0-9a-f]{64}$/.test(it.sha256))) {
+      errors.push("packs/elsewhere.json must map file names to { bytes, sha256 }");
+      elsewhere = {};
+    }
+  }
   const seenFiles = new Set();
   const entries = [];
 
@@ -468,6 +480,7 @@ export function validateCatalog(indexPath, { appVersion } = {}) {
       return;
     }
     checkUnknownKeys(entry, ENTRY_KEYS, loc, errors);
+    if (entry.displayName !== undefined && (typeof entry.displayName !== "string" || !NAME_RE.test(entry.displayName) || !entry.displayName.trim())) errors.push(`${loc}: displayName is invalid`);
     if (typeof entry.name !== "string" || !NAME_RE.test(entry.name) || !entry.name.trim()) {
       errors.push(`${loc}.name is invalid`);
     } else if (seenNames.has(entry.name)) {
@@ -560,7 +573,10 @@ export function validateCatalog(indexPath, { appVersion } = {}) {
       if (entry.experimental === true && existsSync(join(dir, file))) {
         errors.push(`${loc}: experimental pack ${file} must live in packs/, not the public root`);
       }
-      if (!existsSync(expectedPath)) {
+      const kept = entry.experimental === true ? elsewhere[file] : undefined;
+      if (!existsSync(expectedPath) && kept) {
+        warnings.push(`${loc}: ${file} is kept on the site only (npm run check:site-packs compares it)`);
+      } else if (!existsSync(expectedPath)) {
         errors.push(`${loc}: referenced pack missing at ${expectedPath}`);
       } else if (lstatSync(expectedPath).isSymbolicLink()) {
         errors.push(`${loc}: pack file must not be a symlink: ${expectedPath}`);

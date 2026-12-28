@@ -52,8 +52,8 @@ struct ResolvedFetchServiceInputs {
   // Built exactly the way GetTextureSlot builds it today (including the
   // stage-3 / color-bridge statics and the snapshot pixel-format checks).
   ExactCoverInputs exact = {};
-  // The covered-R32F fast-path condition, computed by the caller exactly as
-  // the serve chain computes it (incl. the XE_METAL_TIP_RAM_FETCH override).
+  // The covered-R32F fast-path condition, computed by the caller exactly as the
+  // serve chain computes it.
   bool covered_r32f = false;
   // Scaled-cover inputs (scaled_session is false at 1x).
   ScaledCoverInputs scaled = {};

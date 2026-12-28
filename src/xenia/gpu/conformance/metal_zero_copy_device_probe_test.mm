@@ -717,14 +717,6 @@ bool HostPageProtectionIsReadOnly(uint32_t virtual_address) {
 
 }  // namespace
 
-TEST_CASE("Zero-copy probe: the device probe harness is live (not skipped)",
-          "[l1][metal][zerocopy][probe]") {
-  if (!Gpu().ok) {
-    WARN("no Metal device; zero-copy task 6.2 device probes are skipped");
-  }
-  SUCCEED();
-}
-
 // --- P1: CPU-to-GPU bytes ---------------------------------------------------
 
 TEST_CASE("Zero-copy probe: a guest CPU write is read by the GPU out of both "

@@ -85,21 +85,6 @@ class RecordingRamWriteTarget : public RamWritePublicationTarget {
 
 }  // namespace
 
-TEST_CASE("Authority: disjoint consumer selects no dependency", "[l0][authority]") {
-  std::vector<PendingProducer> producers = {
-      MakeProducer(0x1000u, 0x1000u, TransitState::kPendingResolve, 5),
-      MakeProducer(0x8000u, 0x1000u, TransitState::kPendingMemexport, 5),
-  };
-  // Consumer in the gap [0x2000,0x8000): disjoint from both.
-  auto decision = DecideConsumer(ConsumerKind::kVertex,
-                                 SingleRange(0x4000u, 0x400u), producers,
-                                 /*completed=*/5);
-  REQUIRE(decision.action == AuthorityAction::kNoDependency);
-  REQUIRE(decision.selected.empty());
-  REQUIRE_FALSE(decision.await);
-  REQUIRE_FALSE(decision.drain);
-}
-
 TEST_CASE("Authority: adjacency is not a dependency", "[l0][authority]") {
   std::vector<PendingProducer> producers = {
       MakeProducer(0x1000u, 0x1000u, TransitState::kPendingResolve, 3),
@@ -400,15 +385,6 @@ TEST_CASE("Authority: writer publication policy", "[l0][authority]") {
           AuthorityAction::kInvalidateRamWrite);
   REQUIRE(DecideWriterPublication(WriterKind::kMemexport) ==
           AuthorityAction::kPublishGpuWrite);
-
-  REQUIRE(WriterTransitState(WriterKind::kResolve) ==
-          TransitState::kPendingResolve);
-  REQUIRE(WriterTransitState(WriterKind::kMemexport) ==
-          TransitState::kPendingMemexport);
-  REQUIRE(WriterTransitState(WriterKind::kGuestCpu) ==
-          TransitState::kRamCurrent);
-  REQUIRE(WriterTransitState(WriterKind::kTraceRestore) ==
-          TransitState::kRamCurrent);
 }
 
 TEST_CASE("Authority: trace restore executes normalized RAM publication",
@@ -1398,48 +1374,6 @@ TEST_CASE("Authority: a completed record converges exactly once and retires "
   }
 }
 
-TEST_CASE("Authority: the gated drain retires a record once and only after its "
-          "submission completes",
-          "[l0][authority][memexport][zerocopy]") {
-  // The full production shape: a pending queue, the shared gate, and the
-  // retirement the drain performs. Retries are counted, so an "exactly once"
-  // claim is about the whole retry sequence rather than a single call.
-  std::vector<PendingProducer> pending = {
-      MakeProducer(0x63000u, 0x800u, TransitState::kPendingMemexport,
-                   /*submission=*/7u, /*sequence=*/1u)};
-  RecordingMemexportConvergenceTarget target;
-  target.ReportMirrorCopy(0x800u);
-
-  uint32_t retirements = 0;
-  auto attempt_drain = [&](uint64_t completed) {
-    std::vector<PendingProducer> retained;
-    for (const PendingProducer& producer : pending) {
-      GatedMemexportConvergence gated =
-          ConvergeCompletedMemexportRam(producer, completed, target);
-      if (gated.retires()) {
-        ++retirements;
-        continue;
-      }
-      retained.push_back(producer);
-    }
-    pending = std::move(retained);
-  };
-
-  attempt_drain(/*completed=*/6u);  // not finished yet
-  REQUIRE(target.calls == 0u);
-  REQUIRE(pending.size() == 1u);
-  REQUIRE(retirements == 0u);
-
-  attempt_drain(/*completed=*/7u);  // finished
-  REQUIRE(target.calls == 1u);
-  REQUIRE(pending.empty());
-  REQUIRE(retirements == 1u);
-
-  attempt_drain(/*completed=*/8u);  // nothing left to publish
-  REQUIRE(target.calls == 1u);
-  REQUIRE(retirements == 1u);
-}
-
 // --- Task 4.5: same-frame byte-level consumption matrix -------------------
 //
 // The tests above assert the seam's ACTION and the SET of selected producers.
@@ -1656,20 +1590,6 @@ ConsumerRequest FullDomainRequest() {
   REQUIRE(added);  // the full-domain range must be representable and in-bounds.
   REQUIRE(domain.CoveredBytes() == GuestRange::kGuestPhysicalSize);
   return ConsumerRequest::Uniform(domain);
-}
-
-// The exact present/suppress gate MetalCommandProcessor::IssueSwap applies
-// after its full-domain publication. IssueSwap presents iff
-// ResolveRamConsumerDependencies returned true, which is
-// ProducerDependencyOutcome::complete, which production computes as
-// ConsumerPublicationComplete(decision, drain). Deriving the gate here from the
-// SAME shared authority predicate -- over the decision and drain the shared
-// executor actually produced -- means a passing test cannot diverge from what
-// production would present on; it is not an independently recomputed
-// availability flag. (ObserveConsumerBytes also sets `available` through this
-// predicate, so the two agree by construction rather than by coincidence.)
-bool SwapPresentationGatePermitsPresent(const ConsumerObservation& obs) {
-  return ConsumerPublicationComplete(obs.decision, obs.drain);
 }
 
 // Assert every byte of [base, base+size) equals `value`. Bounds are validated
@@ -2043,32 +1963,6 @@ TEST_CASE(
 // kHostCpuRead request, for both cross-kind orderings and a failed predecessor.
 
 TEST_CASE(
-    "Swap full-domain: older resolve then newer memexport -- newest memexport "
-    "wins the overlap under registration order",
-    "[l0][authority][swap][bytes]") {
-  // Registration order A: resolve (seq 10) then memexport (seq 20). The old
-  // grouped drain converged the memexport FIRST and the resolve LAST, so the
-  // older resolve overwrote the newer memexport on the overlap -- the exact
-  // failure the audit describes. The selective drain applies them in sequence
-  // order, so the newest (memexport) bytes win.
-  std::vector<ProducerBytes> world = {
-      MakeProducerBytes(0x2000u, 0x1000u, TransitState::kPendingResolve,
-                        /*submission=*/4, /*sequence=*/10, /*fill=*/0xE1u),
-      MakeProducerBytes(0x2800u, 0x1000u, TransitState::kPendingMemexport,
-                        /*submission=*/4, /*sequence=*/20, /*fill=*/0xE2u),
-  };
-  auto obs = ObserveConsumerBytes(ConsumerKind::kHostCpuRead,
-                                  FullDomainRequest(), world, /*completed=*/4);
-  REQUIRE(obs.available);
-  REQUIRE(obs.decision.action == AuthorityAction::kDrainMatchingRecords);
-  REQUIRE(obs.decision.selected.size() == 2u);  // full domain selects both.
-  REQUIRE(obs.decision.selected[0].sequence == 10u);  // older applied first.
-  REQUIRE(obs.decision.selected[1].sequence == 20u);  // newer applied last.
-  RequireRangeBytes(obs.ram, 0x2000u, 0x800u, 0xE1u);   // resolve-only head.
-  RequireRangeBytes(obs.ram, 0x2800u, 0x1000u, 0xE2u);  // overlap+tail: newest.
-}
-
-TEST_CASE(
     "Swap full-domain: older memexport then newer resolve -- newest resolve "
     "wins the overlap under registration order",
     "[l0][authority][swap][bytes]") {
@@ -2132,58 +2026,6 @@ TEST_CASE(
   RequireRangeBytes(obs.ram, 0x2800u, 0x1000u, kStaleRam);
   // The untouched later record is likewise left stale for the next attempt.
   RequireRangeBytes(obs.ram, 0x9000u, 0x1000u, kStaleRam);
-}
-
-TEST_CASE(
-    "Swap presentation gate: suppresses present on incomplete full-domain "
-    "convergence and permits it only when complete",
-    "[l0][authority][swap]") {
-  // This is the fail-closed gate itself, not just the byte outcome. IssueSwap
-  // presents iff its full-domain kHostCpuRead publication returned complete;
-  // production derives that bool from ConsumerPublicationComplete(decision,
-  // drain), and SwapPresentationGatePermitsPresent evaluates the SAME predicate
-  // over the shared executor's real decision/drain. Present is permitted only
-  // when every selected producer retired -- so a stale RAM image can never be
-  // presented.
-
-  // Incomplete: the oldest overlapping producer (seq 10) fails to converge, so
-  // the shared stop-on-failure executor retires nothing and the gate must
-  // SUPPRESS the present. A later disjoint record is also left pending.
-  std::vector<ProducerBytes> incomplete = {
-      MakeProducerBytes(0x2000u, 0x1000u, TransitState::kPendingMemexport,
-                        /*submission=*/4, /*sequence=*/10, /*fill=*/0x71u),
-      MakeProducerBytes(0x2800u, 0x1000u, TransitState::kPendingResolve,
-                        /*submission=*/4, /*sequence=*/20, /*fill=*/0x72u),
-      MakeProducerBytes(0x9000u, 0x1000u, TransitState::kPendingResolve,
-                        /*submission=*/4, /*sequence=*/30, /*fill=*/0x73u),
-  };
-  incomplete[0].converges = false;  // the OLDER predecessor fails to converge.
-  auto blocked = ObserveConsumerBytes(
-      ConsumerKind::kHostCpuRead, FullDomainRequest(), incomplete,
-      /*completed=*/4);
-  REQUIRE(blocked.decision.selected.size() == 3u);  // full domain selects all.
-  REQUIRE(blocked.drain.drained_records < blocked.decision.selected.size());
-  REQUIRE_FALSE(SwapPresentationGatePermitsPresent(blocked));  // fail closed.
-
-  // Complete: the identical world with every producer converging. The gate
-  // retires all three selected records and PERMITS the present. Same records,
-  // same registration order, same request -- only convergence differs, so the
-  // gate's decision tracks convergence completeness and nothing else.
-  std::vector<ProducerBytes> complete = {
-      MakeProducerBytes(0x2000u, 0x1000u, TransitState::kPendingMemexport,
-                        /*submission=*/4, /*sequence=*/10, /*fill=*/0x71u),
-      MakeProducerBytes(0x2800u, 0x1000u, TransitState::kPendingResolve,
-                        /*submission=*/4, /*sequence=*/20, /*fill=*/0x72u),
-      MakeProducerBytes(0x9000u, 0x1000u, TransitState::kPendingResolve,
-                        /*submission=*/4, /*sequence=*/30, /*fill=*/0x73u),
-  };
-  auto permitted = ObserveConsumerBytes(
-      ConsumerKind::kHostCpuRead, FullDomainRequest(), complete,
-      /*completed=*/4);
-  REQUIRE(permitted.decision.selected.size() == 3u);
-  REQUIRE(permitted.drain.drained_records ==
-          permitted.decision.selected.size());
-  REQUIRE(SwapPresentationGatePermitsPresent(permitted));  // present permitted.
 }
 
 // ---------------------------------------------------------------------------

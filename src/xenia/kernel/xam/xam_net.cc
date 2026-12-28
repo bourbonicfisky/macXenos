@@ -3444,8 +3444,11 @@ dword_result_t NetDll_bind_entry(dword_t caller, dword_t socket_handle,
   N_XSOCKADDR_IN native_name(name);
   X_STATUS status = socket->Bind(&native_name, namelen);
   if (XFAILED(status)) {
-    XThread::SetLastError(socket->GetLastWSAError());
-    XELOGE("NetDll_bind: failed with error {:08X}", socket->GetLastWSAError());
+    const uint32_t error = socket->last_wsa_error()
+                               ? socket->last_wsa_error()
+                               : XSocket::GetLastWSAError();
+    XThread::SetLastError(error);
+    XELOGE("NetDll_bind: failed with error {:08X}", error);
     return -1;
   }
 

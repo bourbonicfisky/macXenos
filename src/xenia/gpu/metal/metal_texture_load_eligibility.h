@@ -182,21 +182,6 @@ inline bool IsStrictRgba8MipRouteEligible(
 
 // ---- Trace-record extent ----
 
-// The guest byte extent the legacy cache records for a non-cube texture
-// upload (watched_base_bytes in MetalTextureCache::GetTextureSlot) and the
-// warm-entry trace sweep. Factored here as the documented single expression
-// of that contract. (The C1T-R route needs no matching record: it disengages
-// for captured frames, so the legacy path records the CPU-oracle read-set —
-// the gate-C identical-ranges property holds by construction.)
-// ---- Stage-1 widening (optimize-metal-gpu-resident-resolve-coherence):
-// every format in metal_shared_texture_format_table.h, same shape rules as
-// the strict RGBA8 class (tiled, 2D, not stacked, nonzero fetch pitch).
-// Signed bindings are served as views of the same host texture, so the only
-// sign exclusion is kUnsignedBiased (a value-changing class).
-inline bool IsSharedRouteFormat(xenos::TextureFormat format) {
-  return FindSharedTextureFormat(format) != nullptr;
-}
-
 inline bool IsSharedRouteShapeEligible(
     const xenos::xe_gpu_texture_fetch_t& fetch, uint32_t width,
     uint32_t height, uint32_t pitch_texels) {
@@ -369,34 +354,6 @@ inline TextureLoadSourceRange ComputeStrictRgba8SourceRange(
   return ComputeStrictRgba8SourceRangeAtOrigin(base, 0, 0, blocks_w, blocks_h,
                                                pitch_blocks_aligned,
                                                physical_size);
-}
-
-// ---- Destination layout ----
-
-// Rows are 256-byte aligned (buffer-to-texture transfer alignment); the
-// shader writes round_up(blocks_w, 8) blocks per row (full 8-block thread
-// strides), of which only blocks_w * 4 bytes are logical texture content.
-// Beyond written_row_bytes and past the last row, bytes are guard territory
-// the dispatch must never touch.
-struct TextureLoadDestLayout {
-  uint32_t logical_row_bytes = 0;  // blocks_w * 4 — texture content.
-  uint32_t written_row_bytes = 0;  // round8(blocks_w) * 4 — shader-written.
-  uint32_t host_pitch = 0;         // align256(written_row_bytes).
-  uint32_t rows = 0;               // blocks_h (exact y guard).
-  uint32_t tail_guard_bytes = 0;
-  uint32_t total_size = 0;
-};
-
-inline TextureLoadDestLayout ComputeTextureLoadDestLayout(uint32_t blocks_w,
-                                                          uint32_t blocks_h) {
-  TextureLoadDestLayout l;
-  l.logical_row_bytes = blocks_w * 4;
-  l.written_row_bytes = ((blocks_w + 7u) & ~7u) * 4;
-  l.host_pitch = (l.written_row_bytes + 255u) & ~255u;
-  l.rows = blocks_h;
-  l.tail_guard_bytes = 256;
-  l.total_size = l.host_pitch * l.rows + l.tail_guard_bytes;
-  return l;
 }
 
 }  // namespace metal

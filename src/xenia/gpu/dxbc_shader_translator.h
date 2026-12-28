@@ -19,6 +19,7 @@
 #include "xenia/base/math.h"
 #include "xenia/base/string_buffer.h"
 #include "xenia/gpu/dxbc.h"
+#include "xenia/gpu/shader_pixel_position.h"
 #include "xenia/gpu/shader_translator.h"
 #include "xenia/gpu/ucode.h"
 #include "xenia/ui/graphics_provider.h"
@@ -141,7 +142,7 @@ class DxbcShaderTranslator : public ShaderTranslator {
     // If anything in this is structure is changed in a way not compatible with
     // the previous layout, invalidate the pipeline storages by increasing this
     // version number (0xYYYYMMDD)!
-    static constexpr uint32_t kVersion = 0x20261213;
+    static constexpr uint32_t kVersion = 0x20261227;
 
     enum class DepthStencilMode : uint32_t {
       kNoModifiers,
@@ -173,6 +174,14 @@ class DxbcShaderTranslator : public ShaderTranslator {
       kPolygonOffset,
       kFloat24TruncatingPolygonOffset,
       kFloat24RoundingPolygonOffset,
+      // For guest shaders writing depth to a unorm24 depth buffer that the host
+      // keeps as unrounded float32 (the Metal backend), with a "less or equal"
+      // or "greater" test: export the smallest float32 that rounds to the same
+      // unorm24 as the guest's value. Comparing it with an unrounded depth then
+      // gives what comparing the two unorm24 values gives on the console, such
+      // as when a full-screen pass writes back a copy of the depth it is tested
+      // against (the commentators in Madden NFL 25).
+      kUnorm24Threshold,
     };
 
     uint64_t value;
@@ -887,15 +896,29 @@ class DxbcShaderTranslator : public ShaderTranslator {
   // expansion. The rectangle's 3 guest vertex indices come from the raw SRV
   // in the xe_tessellation_vertices register, 3 dwords per rectangle,
   // host-order. Hosts without working geometry emulation (Metal on AMD).
-  bool IsDxbcRectangleStripVertexShader() const {
+  // Lines are drawn the same way with draw resolution scaling, from 2 guest
+  // vertices each, widened to one guest pixel (host lines are always one host
+  // pixel thick).
+  bool IsDxbcMultiVertexStripShader() const {
+    return is_vertex_shader() &&
+           (GetDxbcShaderModification().vertex.host_vertex_shader_type ==
+                Shader::HostVertexShaderType::kRectangleListAsTriangleStrip ||
+            IsDxbcLineStripVertexShader());
+  }
+  bool IsDxbcLineStripVertexShader() const {
     return is_vertex_shader() &&
            GetDxbcShaderModification().vertex.host_vertex_shader_type ==
-               Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
+               Shader::HostVertexShaderType::kLineListAsTriangleStrip;
+  }
+  uint32_t GetMultiVertexStripGuestVertexCount() const {
+    return IsDxbcLineStripVertexShader() ? 2 : 3;
   }
   // Stores the position and interpolators of guest vertex `vertex` in
   // system_temp_rect_capture_ and advances to the next vertex.
   void CaptureRectangleVertex(uint32_t vertex);
   void CompleteRectangleVertex();
+  void CompleteLineVertex();
+  void CompleteMultiVertexStripKill();
   bool IsDxbcVertexShader() const {
     return is_vertex_shader() &&
            (!Shader::IsHostVertexShaderTypeDomain(
@@ -1210,7 +1233,30 @@ class DxbcShaderTranslator : public ShaderTranslator {
       const ParsedAluInstruction& instr,
       uint8_t memexport_eM_potentially_written_before, uint32_t& result_swizzle,
       bool& predicate_written);
-  // Reduces finite host approximations to a chosen mantissa width.
+  // On the guest, +-0 or denormal * anything = +0. IEEE multiplication differs
+  // only if the other factor is infinite or NaN, or in the sign of the zero.
+  // Emulating that takes a minimum, a comparison and a selection for each
+  // multiplication, and separates it from the addition after it. Pixel shaders
+  // instead keep infinity out of the multiplications: the operations and the
+  // textures it comes from give kPixelShaderInfinity, and reciprocals don't
+  // look at the sign of zero. All finite values stay the same. Interpolators
+  // are taken as finite.
+  bool IsZeroProductEmulated() const { return !is_pixel_shader(); }
+  // The square is still finite.
+  static constexpr float kPixelShaderInfinity = float(UINT64_C(1) << 63);
+  // Replaces infinity of the sign in the components of a temporary register.
+  void ReplaceInfinity(uint32_t temp, uint32_t components, bool negative);
+  // Whether a guest multiplication and the addition after it may be rounded
+  // once. Positions and depth must come out the same from different shaders.
+  bool FuseMultiplyAdd() const {
+    return is_pixel_shader() && !current_shader().writes_depth();
+  }
+  // 1 / sqrt(operand). Pixel shaders use the one instruction GPUs have for it;
+  // positions keep the exactly rounded pair, as passes must agree on them.
+  void ReciprocalSquareRoot(const dxbc::Dest& dest, const dxbc::Src& dest_src,
+                            const dxbc::Src& operand);
+  // Reduces finite host approximations to a chosen mantissa width. The value
+  // must be the current contents of the destination.
   // We still don't know the exact precision or rounding.
   void ReduceFloatPrecision(const dxbc::Dest& dest, const dxbc::Src& value,
                             uint32_t mantissa_bits);
@@ -1272,6 +1318,7 @@ class DxbcShaderTranslator : public ShaderTranslator {
   uint32_t draw_resolution_scale_x_;
   uint32_t draw_resolution_scale_y_;
   bool exact_scaled_pixel_position_ = false;
+  ShaderPixelPosition pixel_position_;
   bool deferred_kill_ = false;
 
   // Is currently writing the empty depth-only pixel shader, for
@@ -1381,7 +1428,8 @@ class DxbcShaderTranslator : public ShaderTranslator {
   // Special exports in vertex shaders.
   uint32_t system_temp_point_size_edge_flag_kill_vertex_;
   // Rectangle VS expansion: X = the guest vertex (0..2) the body is on, Y =
-  // whether any vertex wrote a kill, Z = whether all of them did.
+  // whether any vertex wrote a kill, Z = whether all of them did. After the
+  // bodies of a line, X = whether it is longer along X than along Y.
   uint32_t system_temp_rect_loop_;
   // Rectangle VS expansion: the interpolators of the current guest vertex
   // (one temp each), written instead of the outputs.

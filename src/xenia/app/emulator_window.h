@@ -32,6 +32,7 @@ namespace app {
 
 class BladesModel;
 class BladesOverlay;
+class FpsOverlayMac;
 class GameArt;
 class GameLibrary;
 
@@ -136,6 +137,8 @@ class EmulatorWindow {
   // Updates cursor auto-hide state to match hide_cursor_on_idle, running title,
   // and dashboard overlay visibility.
   void UpdateCursorVisibility();
+  // Holds off display sleep while a game runs and is not frozen.
+  void UpdateKeepAwake();
   // Grey the lifecycle menu items per current state (Stop when running, Reboot/
   // Full Reboot when media has been loaded). Must be called on the UI thread.
   void UpdateLifecycleMenuState();
@@ -470,9 +473,16 @@ class EmulatorWindow {
   std::string dashboard_sounds_error_;
   bool mute_before_freeze_ = false;
 
+  // Samples the current FPS readout. Empty hides the HUD.
+  std::string SampleFpsOverlayText();
+
   // Declared after window_, so they go before the window they draw in.
   std::unique_ptr<BladesModel> blades_model_;
   std::unique_ptr<BladesOverlay> blades_overlay_;
+  std::unique_ptr<FpsOverlayMac> fps_overlay_mac_;
+  double fps_sample_time_ = 0.0;
+  uint64_t fps_last_swap_count_ = 0;
+  double fps_native_ = 0.0;
   // Whether opening Preferences raised the console's system-UI state (which
   // pauses most games and hides input from them), so closing lowers it.
   bool blades_raised_system_ui_ = false;

@@ -158,6 +158,46 @@ TEST_CASE("XSocket::SetOption translates guest option widths and endianness",
   }
 }
 
+TEST_CASE("XSocket::Bind gives a title a System Link port once",
+          "[kernel][xsocket]") {
+  auto open_socket = [](uint16_t port, bool reuse, X_STATUS* status) {
+    auto sock = make_object<XSocket>(nullptr);
+    REQUIRE(sock->Initialize(kGuestAfInet, kGuestSockDgram,
+                             XSocket::Protocol::XE_IPPROTO_VDP) ==
+            X_STATUS_SUCCESS);
+    if (reuse) {
+      uint32_t on_be = xe::byte_swap<uint32_t>(1);
+      REQUIRE(sock->SetOption(kGuestSolSocket, kGuestSoReuseAddr, &on_be,
+                              sizeof(on_be)) == X_STATUS_SUCCESS);
+    }
+    N_XSOCKADDR_IN addr;
+    std::memset(&addr, 0, sizeof(addr));
+    addr.sin_family = kGuestAfInet;
+    addr.sin_port = port;
+    *status = sock->Bind(&addr, sizeof(addr));
+    return sock;
+  };
+  X_STATUS status;
+  auto first = open_socket(1000, false, &status);
+  REQUIRE(status == X_STATUS_SUCCESS);
+
+  // The host would share it (another copy of macXenos may use it as well).
+  auto second = open_socket(1000, false, &status);
+  CHECK(XFAILED(status));
+  CHECK(second->last_wsa_error() == uint32_t(X_WSAError::X_WSAEADDRINUSE));
+
+  auto other_port = open_socket(3074, false, &status);
+  CHECK(status == X_STATUS_SUCCESS);
+  auto asked = open_socket(1000, true, &status);
+  CHECK(status == X_STATUS_SUCCESS);
+  asked->Close();
+
+  // Closing it frees the port for the title's next socket.
+  first->Close();
+  auto reopened = open_socket(1000, false, &status);
+  CHECK(status == X_STATUS_SUCCESS);
+}
+
 TEST_CASE("XSocket::EventSelect switches socket to non-blocking mode",
           "[kernel][xsocket]") {
   auto sock = make_object<XSocket>(nullptr);

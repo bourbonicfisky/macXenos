@@ -716,6 +716,9 @@ class Shader {
     // strip orientation, for implementations without unconditional geometry
     // shader support.
     kRectangleListAsTriangleStrip,
+    // 2 guest vertices processed by the host shader invocation to widen a line
+    // to one guest pixel, for draw resolution scaling.
+    kLineListAsTriangleStrip,
   };
   // For packing HostVertexShaderType in bit fields.
   static constexpr uint32_t kHostVertexShaderTypeBitCount = 4;

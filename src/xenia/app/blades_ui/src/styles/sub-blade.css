@@ -231,6 +231,11 @@
   border-radius: 0;
 }
 
+/* A check box before the text. */
+.subblade[data-tone="metal"] .subblade-row.texture-cache-row {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
 /* The focus: a white sheen brightest in the middle, between two thin green
    glow lines that fade out at their ends. */
 .subblade[data-tone="metal"] .menu-row[data-focused="true"] {

@@ -37,7 +37,6 @@ class MetalShader : public DxbcShader {
         : DxbcTranslation(shader, modification) {}
     ~MetalTranslation();
 
-
     // id<MTLLibrary> / id<MTLFunction>, retained; set once the metallib has been
     // produced and loaded onto the device.
     void* metal_library() const { return metal_library_; }
@@ -61,16 +60,20 @@ class MetalShader : public DxbcShader {
       metal_translated_.store(true, std::memory_order_release);
     }
 
+    // Held for the whole of MetalPipelineCache::TranslateShader.
+    std::mutex& metal_translate_mutex() { return metal_translate_mutex_; }
+
    private:
+    std::mutex metal_translate_mutex_;
     void* metal_library_ = nullptr;   // id<MTLLibrary> (retained)
     void* metal_function_ = nullptr;  // id<MTLFunction> (retained)
     std::atomic<bool> metal_translated_{false};
   };
 
-  // Held for the whole of MetalPipelineCache::TranslateShader of any of this
-  // shader's translations, so the GPU thread and a background pipeline worker
-  // never translate it at once (the first translation also fills the
-  // shader's texture and sampler bindings).
+  // Held while any of this shader's translations goes from microcode to DXBC
+  // (MetalPipelineCache::TranslateToDxbc): the first one also fills the
+  // shader's texture and sampler bindings. The slow stages after it hold only
+  // the translation's own mutex, so the GPU thread doesn't wait for them.
   std::mutex& translate_mutex() { return translate_mutex_; }
 
   MetalShader(xenos::ShaderType shader_type, uint64_t ucode_data_hash,

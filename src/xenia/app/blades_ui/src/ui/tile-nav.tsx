@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { t } from "../i18n";
+import { t, themeText } from "../i18n";
 import { Glyph, type GlyphName } from "./glyph";
 import { LegendStack } from "./legend";
 import { usePreferences } from "./preferences";
@@ -34,7 +34,7 @@ export function TileNav({ blades, current, expanded, icons, menu, expand, toggle
       <h2>{mark?.(icon(blades[current].id))}{blades[current].title}</h2>
       <LegendStack side="left" entries={[
         { button: "a", label: t("legend.select"), onClick: expand },
-        { button: "y", label: t(shade === "dark" ? "legend.day" : "legend.night"), onClick: toggleTheme }
+        { button: "y", label: themeText(shade === "dark" ? "legend.day" : "legend.night"), onClick: toggleTheme }
       ]} />
     </div>}
   </>;

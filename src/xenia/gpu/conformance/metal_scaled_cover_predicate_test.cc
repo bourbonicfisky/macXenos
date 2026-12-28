@@ -130,6 +130,11 @@ TEST_CASE("Scaled cover: top rows of an 8-row-aligned taller snapshot",
   CHECK_FALSE(ScaledCoverSnapshotEligible(pitch));
   // Equal heights need no fit.
   CHECK_FALSE(metal::ScaledCoverNeedsFit(EligibleScaledCover()));
+  // Unless the fetch reads the bits in another format.
+  ScaledCoverInputs bits = EligibleScaledCover();
+  bits.reinterpret_bits = true;
+  CHECK(ScaledCoverSnapshotEligible(bits));
+  CHECK(metal::ScaledCoverNeedsFit(bits));
 }
 
 TEST_CASE("Scaled cover: classified only where RAM would otherwise serve",

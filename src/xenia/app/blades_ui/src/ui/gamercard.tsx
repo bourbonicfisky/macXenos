@@ -1,3 +1,4 @@
+import { cosmicIcon, useCosmicAvatar } from "./cosmic-avatar";
 import type { Profile } from "../native";
 import { t } from "../i18n";
 
@@ -10,6 +11,8 @@ import { t } from "../i18n";
  */
 export function Gamercard({ profile, picture }: { profile: Profile; picture?: string }) {
   const shown = picture ?? profile.picture;
+  const cosmic = useCosmicAvatar(profile.gamertag, profile.picture) &&
+    (shown === profile.picture || shown === cosmicIcon);
   const { stats } = profile;
   const value = (n: number | undefined) => (n === undefined ? t("profiles.card.unknown") : String(n));
   return (
@@ -17,7 +20,7 @@ export function Gamercard({ profile, picture }: { profile: Profile; picture?: st
       <h3 className="gamercard-head m-0 truncate">{profile.gamertag}</h3>
       <div className="gamercard-body grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-[0.8em]">
         {shown ? (
-          <img className="gamercard-picture" src={shown} alt={t("profiles.card.picture")} width={64} height={64} />
+          <img className="gamercard-picture" data-cosmic={cosmic || undefined} src={shown} alt={t("profiles.card.picture")} width={64} height={64} />
         ) : (
           <GamerPicture />
         )}

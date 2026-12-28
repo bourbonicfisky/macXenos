@@ -54,6 +54,9 @@ test("supportsAppVersion compares X.Y and X.Y.Z cleanly", () => {
   assert.equal(supportsAppVersion("1.4", "1.4+3"), true);
   assert.equal(supportsAppVersion("1.4", "1.4 Experimental"), true);
   assert.equal(supportsAppVersion("1.4.1", "1.4"), false);
+  // Published themes ask for 1.4.1, which was released as 1.5.
+  assert.equal(supportsAppVersion("1.4.1", "1.5"), true);
+  assert.equal(supportsAppVersion("1.4.1", "1.5 Experimental"), true);
   assert.equal(supportsAppVersion("1.5", "1.4.9"), false);
   assert.equal(supportsAppVersion("1.4", "1.10"), true);
   assert.equal(supportsAppVersion(undefined, "1.0"), true);
@@ -89,11 +92,11 @@ test("validatePack accepts valid pack and rejects unknown keys, bad minAppVersio
   const longNotes = validatePack(JSON.stringify(basePack({ notes: "x".repeat(601) })));
   assert.equal(longNotes.ok, false);
 
-  // 1.4's own scenes: fine for 1.4, and set aside from 1.4.1.
+  // 1.4's own scenes: fine for 1.4, and set aside from 1.5.
   const oak = JSON.stringify(basePack({ layers: [{ box: [0, 0, 100, 100], oak: true }] }));
   assert.equal(validatePack(oak, { appVersion: "1.4" }).ok, true);
   assert.ok(validatePack(oak).warnings.some((w) => w.includes("only work in macXenos 1.4")));
-  assert.equal(validatePack(oak, { appVersion: "1.4.1" }).ok, false);
+  assert.equal(validatePack(oak, { appVersion: "1.5" }).ok, false);
   // Looks that only macXenos's own themes can have.
   for (const more of [{ chrome: "other" }, { code: "alert(1)" }, { css: "*{}" }, { layers: [{ box: [0, 0, 100, 100], scene: true }] }]) {
     assert.equal(validatePack(JSON.stringify(basePack(more))).ok, false, JSON.stringify(more));

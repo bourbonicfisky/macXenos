@@ -103,10 +103,6 @@ class MetalSharedMemory : public SharedMemory {
   // their submission (NoteGpuWriteInFlight), so an upload over them while the
   // readback is in flight takes the staged-blit hazard path.
   static bool DiscreteMirrorEnabled();
-  // Unified-memory mirror in the default (cached) CPU mode rather than
-  // write-combined, since resolve publication and memexport drains read it
-  // on the CPU. Default on; XE_METAL_SHARED_MIRROR_CACHED=0 rolls back.
-  static bool SharedMirrorCachedEnabled();
   bool is_discrete_mirror() const { return gpu_buffer_ != nullptr; }
   void SetCpuWriteCallback(
       std::function<void(uint32_t offset, uint32_t length)> callback) {
@@ -117,18 +113,6 @@ class MetalSharedMemory : public SharedMemory {
   // a fetch can never land older VRAM bytes over the CPU's newer ones.
   void NoteCpuWrite(uint32_t offset, uint32_t length);
 
-  // On-demand readback (discrete mirror). GPU-produced ranges the CPU rarely
-  // reads (lazily published resolves) are not blitted back every frame; they
-  // are recorded here as "VRAM newer than the CPU mirror" with their
-  // producing submission. A CPU reader of the mirror calls EnsureCpuCurrent
-  // first: it waits for the newest committed producer overlapping the range,
-  // blits just those bytes to a staging buffer on a separate queue (so it
-  // does not wait behind the frames queued on the main one), and copies the
-  // still-VRAM-newer bytes into the mirror. A range fetched once is "hot":
-  // the command processor reads its later productions back with the frame.
-  // `eager` entries are frame readbacks, kept only so a fetch also waits for
-  // them; they leave when their submission completes. Any thread.
-  static bool OnDemandReadbackEnabled();
   void SetVramFetchHooks(std::function<uint64_t()> encoding_submission,
                          std::function<uint64_t()> completed_submission,
                          std::function<bool(uint64_t)> wait_for_submission) {
@@ -182,34 +166,31 @@ class MetalSharedMemory : public SharedMemory {
   }
   // Staged (no-wait) hazard upload, stage 3 of
   // optimize-metal-gpu-resident-resolve-coherence: instead of committing and
-  // WAITING for the frame so the memcpy can land, the open frame command
-  // buffer is committed without a wait (`commit`) and the new bytes travel as
-  // a blit encoded into the next command buffer (`stage`), which executes
-  // after the in-flight readers in queue order. `stage` copies
-  // [offset, offset+length) of guest RAM into a staging buffer, encodes the
-  // blit into the shared buffer and returns the submission it was encoded
-  // into (0 = could not stage; the caller falls back to commit + wait). The
-  // staged range is then recorded as consumed by that submission so a later
-  // direct memcpy over it is itself detected as a hazard until the blit has
-  // executed.
-  // Vertex-fetch rename (default on; XE_METAL_VFETCH_RENAME=0 rollback): when a vertex-fetch
-  // upload would hazard against draws still queued in the open command
-  // buffer, the fetched range is copied from guest RAM into a rename arena at
-  // the tail of the mirror buffer and the draw's fetch constant is pointed at
-  // it, so the queued draws keep their bytes, this draw gets the new ones,
-  // and no transfer encoder (= no render-pass end) is needed. The mirror's
-  // pages stay INVALID for the range: any later consumer re-requests it
-  // through the ordinary upload path (a texture or resolve consumer then
-  // takes the staged route; a draw renames again). LEGO Star Wars II: 21 of
-  // its 81 render passes per frame ended for staged hazard uploads
-  // (2026-10-04). Mirror mode only; zero-copy has no arena.
+  // WAITING for the frame so the memcpy can land, the open frame command buffer
+  // is committed without a wait (`commit`) and the new bytes travel as a blit
+  // encoded into the next command buffer (`stage`), which executes after the
+  // in-flight readers in queue order. `stage` copies [offset, offset+length) of
+  // guest RAM into a staging buffer, encodes the blit into the shared buffer
+  // and returns the submission it was encoded into (0 = could not stage; the
+  // caller falls back to commit + wait). The staged range is then recorded as
+  // consumed by that submission so a later direct memcpy over it is itself
+  // detected as a hazard until the blit has executed. Vertex-fetch rename: when
+  // a vertex-fetch upload would hazard against draws still queued in the open
+  // command buffer, the fetched range is copied from guest RAM into a rename
+  // arena at the tail of the mirror buffer and the draw's fetch constant is
+  // pointed at it, so the queued draws keep their bytes, this draw gets the new
+  // ones, and no transfer encoder (= no render-pass end) is needed. The
+  // mirror's pages stay INVALID for the range: any later consumer re-requests
+  // it through the ordinary upload path (a texture or resolve consumer then
+  // takes the staged route; a draw renames again). LEGO Star Wars II: 21 of its
+  // 81 render passes per frame ended for staged hazard uploads (2026-10-04).
+  // Mirror mode only; zero-copy has no arena.
   static constexpr uint32_t kRenameArenaBytes = 16u * 1024u * 1024u;
   struct VfetchRename {
     uint32_t guest_start = 0;
     uint32_t length = 0;
     uint32_t buffer_offset = 0;  // byte offset in the shared buffer (>= kBufferSize)
   };
-  static bool VfetchRenameEnabled();
   // RequestConsumedRange for a draw's vertex fetch: on a hazard the range is
   // renamed (rename_out->length != 0) instead of uploaded, and is then NOT a
   // consumed range of the open buffer (the arena is never rewritten while its
@@ -222,6 +203,14 @@ class MetalSharedMemory : public SharedMemory {
   void SetCompletedSubmissionProvider(std::function<uint64_t()> provider) {
     completed_submission_provider_ = std::move(provider);
   }
+  // A range requested for a draw (or its renamed copy, at kBufferSize or
+  // after) belongs to the submission open at the time. If that one was
+  // committed before the draw was encoded, the draw reads it in a later one:
+  // keeps the range from being overwritten until `submission` is completed.
+  void ExtendConsumer(uint32_t buffer_offset, uint32_t length,
+                      uint64_t submission);
+  uint64_t consumers_extended() const { return consumers_extended_; }
+
   uint64_t vfetch_renames() const { return vfetch_renames_; }
   uint64_t vfetch_rename_bytes() const { return vfetch_rename_bytes_; }
   uint64_t vfetch_rename_refusals() const { return vfetch_rename_refusals_; }
@@ -258,8 +247,8 @@ class MetalSharedMemory : public SharedMemory {
     trace_publish_callback_ = std::move(cb);
   }
   // Called before GPU-consumer RequestConsumedRange / RequestVertexFetchRange
-  // so deferred snapshot-to-RAM resolve writebacks (XE_METAL_LAZY_WRITEBACK)
-  // can materialize on demand into shared_memory_ before being read.
+  // so deferred snapshot-to-RAM resolve writebacks can materialize on demand
+  // into shared_memory_ before being read.
   void SetPreConsumeRangeCallback(std::function<void(uint32_t, uint32_t)> cb) {
     pre_consume_range_callback_ = std::move(cb);
   }
@@ -571,7 +560,7 @@ class MetalSharedMemory : public SharedMemory {
   VfetchRename rename_result_;
   std::function<uint64_t()> completed_submission_provider_;
   uint64_t vfetch_renames_ = 0, vfetch_rename_bytes_ = 0,
-           vfetch_rename_refusals_ = 0;
+           vfetch_rename_refusals_ = 0, consumers_extended_ = 0;
   std::function<uint64_t()> submission_provider_;
   const uint64_t* fast_submission_counter_ = nullptr;
   bool fast_submission_tags_off_ = false;
@@ -585,9 +574,7 @@ class MetalSharedMemory : public SharedMemory {
   std::function<void(uint32_t, uint32_t)> trace_publish_callback_;
   std::function<void(uint32_t, uint32_t)> pre_consume_range_callback_;
   uint64_t upload_bytes_skipped_gpu_current_ = 0;
-  uint64_t staged_uploads_ = 0;
   uint64_t staged_upload_bytes_ = 0;
-  uint64_t hazard_waits_ = 0;
 
   // Fixed-size (512 MiB / host page) and installed ONLY in alias mode, which is
   // what makes every other arm structurally silent rather than silent by

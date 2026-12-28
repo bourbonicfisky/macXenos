@@ -33,6 +33,7 @@
 // Stencil is NOT reconciled: the guest word's stencil byte is always
 // authoritative (the host lane stores no stencil).
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -130,6 +131,24 @@ inline bool MetalDropOverlappingTwoSourceRecords(
     }
   }
   return dropped;
+}
+
+// Whether the records, once sorted, have every tile of the range exactly once,
+// so that the whole range can be reconciled at once.
+inline bool MetalTwoSourceRecordsCover(
+    std::vector<MetalTwoSourceRecord>* records, uint32_t start_tiles,
+    uint32_t end_tiles) {
+  std::sort(records->begin(), records->end(),
+            [](const MetalTwoSourceRecord& a, const MetalTwoSourceRecord& b) {
+              return a.start_tiles < b.start_tiles;
+            });
+  for (const MetalTwoSourceRecord& record : *records) {
+    if (record.start_tiles != start_tiles) {
+      return false;
+    }
+    start_tiles = record.end_tiles;
+  }
+  return start_tiles == end_tiles;
 }
 
 // The reconciled host-domain depth for one sample.

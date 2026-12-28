@@ -12,6 +12,7 @@
     "gen:cvars": "python3 tools/gen-mock-cvars.py ../.. src/mock-cvars.json",
     "check": "node tools/check.mjs",
     "validate:theme": "node tools/validate-theme.mjs",
+    "check:site-packs": "node tools/check-site-packs.mjs",
     "test": "node --test \"tests/*.test.mjs\" \"themes/**/*.test.mjs\" && node tests/smoke.mjs",
     "screens": "node tests/screens.mjs",
     "i18n": "node tools/i18n.mjs",

@@ -13,13 +13,16 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
+#include "xenia/gpu/edram_layout.h"
 #include "xenia/gpu/metal/metal_d2c_classifier.h"
 #include "xenia/gpu/metal/metal_depth_semantics_flags.h"
 #include "xenia/gpu/metal/metal_edram_authority.h"
 #include "xenia/gpu/metal/metal_host_depth_reconcile.h"
+#include "xenia/gpu/metal/metal_pass_attachment_use.h"
 #include "xenia/gpu/metal/metal_pipeline_storage.h"
 #include "xenia/gpu/render_target_cache.h"
 #include "xenia/gpu/render_target_transfer_class.h"
@@ -93,14 +96,12 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   bool IsWindowOffsetInEdramSupported() const override;
   // On: host render targets are grown to the rows of the ranges they are used
   // with and raster views follow the range starts, so a range starting at the
-  // scissor top is drawn where the guest drew it. XE_METAL_SCISSOR_RANGE_START=0
-  // restores ranges from the base.
+  // scissor top is drawn where the guest drew it.
   bool AreScissorRangeStartsSupported() const override;
   // On: a single-sampled depth target stays bound with depth writes while an
   // 8_8_8_8 target at its base writes only the stencil byte (Dark's G-buffer
   // material mask); the depth bits are merged into the color owner before its
-  // words are read (FlushAliasedDepthMerge). XE_METAL_ALIASED_DEPTH_WRITES=0
-  // drops the depth target as before.
+  // words are read (FlushAliasedDepthMerge).
   bool AreAliasedDepthWritesSupported() const override;
   // Writes the pending aliased depth target's bits (8:31) into its color
   // owner's words. Called before anything reads the color owner's words
@@ -141,18 +142,21 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // whole materialized span lies inside opens on a clear instead of the
   // materialize (the deferred clear load path). Set before
   // PrepareCurrentRasterViews, consumed by it.
-  void SetDrawOverwrite(uint32_t slots, const float rect[4]) {
+  // filled_edges: bit 0 for the left and bit 1 for the top edge if the draw
+  // leaves it to be filled (half_pixel_offset_fill_axes).
+  // right: the draw only touches guest pixels to the left of this column.
+  void SetDrawOverwrite(uint32_t slots, const float rect[4],
+                        uint32_t filled_edges = 0,
+                        uint32_t right = UINT32_MAX) {
+    draw_right_ = right;
     draw_overwrite_slots_ = slots;
+    draw_filled_edges_ = filled_edges;
     for (uint32_t i = 0; i < 4; ++i) {
       draw_overwrite_rect_[i] = rect[i];
     }
   }
-  // Clear load action: a colour attachment whose whole tile range would be
-  // materialized from a canonical EDRAM region that still holds an untouched,
-  // whole-tile resolve clear opens its next render pass with MTLLoadActionClear
-  // of that value instead of a materialize copy.
-  bool HasPendingClearLoad(uint32_t color_index) const;
-  bool HasPendingDepthClearLoad() const;
+  // Whether `right` of SetDrawOverwrite makes a difference.
+  bool NeedsDrawRight() const { return canonical_authority_.has_split_tiles(); }
   // True when any slot has a pending clear load OR in-pass materialize that
   // requires opening a fresh render pass (BeginFrameEncoder must not reuse an
   // existing encoder).
@@ -393,10 +397,9 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // Memory-pressure trim: shrinks cold resolve snapshot spares down to 25% of
   // budget on warning or 0 on critical, returning bytes queued for release.
   uint64_t TrimColdSnapshotSparesForMemoryPressure(bool critical);
-  // Direct depth resolve (default on; XE_METAL_DIRECT_DEPTH_RESOLVE=0 rolls
-  // back): between Begin returning true and End, depth resolves read the
-  // authoritative Depth32Float_Stencil8 attachment directly instead of packing
-  // depth+stencil into canonical EDRAM first.
+  // Direct depth resolve: between Begin returning true and End, depth resolves
+  // read the authoritative Depth32Float_Stencil8 attachment directly instead of
+  // packing depth+stencil into canonical EDRAM first.
   bool BeginDirectDepthResolve(uint32_t base_tiles, uint32_t pitch_tiles,
                                uint32_t msaa_samples, uint32_t format,
                                uint32_t span_base, uint32_t span_row_length,
@@ -405,9 +408,6 @@ class MetalRenderTargetCache final : public RenderTargetCache {
                                uint32_t width, uint32_t height,
                                uint32_t sample_select, const void* snapshot);
   void EndDirectDepthResolve();
-  bool IsDirectDepthResolveActive() const {
-    return direct_depth_source_ != nullptr;
-  }
   // Resolve forwarding: a texture of the shared texture cache that a scatter
   // resolve also writes (xe_resolve_forward_store), with the load's
   // conversion (kind 1 RGBA8Unorm, 2 RGBA16Float, 3 R32Float) and the
@@ -460,9 +460,9 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       // RB_COPY_DEST_INFO copy_dest_number: fixed-point destinations pack
       // as unsigned/signed fraction or integer accordingly.
       uint32_t dest_number = 0, ResolveForward* forward = nullptr);
-  // Fused resolve (XE_METAL_RESOLVE_FUSED=0 rolls back): writes both the
-  // scaled snapshot texture and the 1x guest-tiled shared memory destination
-  // (plus optional resolve-forward texture) in a single compute dispatch.
+  // Fused resolve: writes both the scaled snapshot texture and the 1x
+  // guest-tiled shared memory destination (plus optional resolve-forward
+  // texture) in a single compute dispatch.
   bool ResolveCanonicalColorFused(
       const void* command_buffer, uint32_t base_tiles, uint32_t pitch_tiles,
       uint32_t msaa_samples, uint32_t format, bool is_64bpp,
@@ -525,8 +525,6 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // caller falls back to PerformCanonicalResolveClear) when no single
   // non-raw-view attachment with the surface's exact key holds every tile,
   // the span wraps, or the rectangle leaves the texture.
-  // Default on (reduce-edram-pass-traffic Lever 2);
-  // XE_METAL_ATTACHMENT_CLEAR=0 rolls back.
   bool PerformAttachmentColorResolveClear(
       const void* command_buffer, uint32_t span_base,
       uint32_t row_length_used, uint32_t rows, uint32_t span_pitch,
@@ -534,10 +532,10 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       uint32_t msaa_samples, bool is_64bpp, uint32_t source_x,
       uint32_t source_y, uint32_t width, uint32_t height, uint32_t clear_lo,
       uint32_t clear_hi);
-  // Depth resolve clear drawn straight into the depth attachment that holds
-  // the newest value of every span tile (e.g. USF4 partial-width 544x720 /
-  // 192x720 clears). Avoids per-row canonical packs, canonical clear, and
-  // subsequent depth materialize. XE_METAL_ATTACHMENT_DEPTH_CLEAR=0 rolls back.
+  // Depth resolve clear drawn straight into the depth attachment that holds the
+  // newest value of every span tile (e.g. USF4 partial-width 544x720 / 192x720
+  // clears). Avoids per-row canonical packs, canonical clear, and subsequent
+  // depth materialize.
   bool PerformAttachmentDepthResolveClear(
       const void* command_buffer, uint32_t span_base,
       uint32_t row_length_used, uint32_t rows, uint32_t span_pitch,
@@ -590,9 +588,6 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // smaller snapshot's row pitch (32 rows). Filtering by format, `strip_width`
   // and `strip_height` fit inside the loop prevents a mismatched snapshot in
   // unordered-map order from hiding the real parent.
-  // XE_METAL_STRIP_PARENT_FORMAT=0 restores the search without format matching;
-  // XE_METAL_STRIP_PARENT_GEOMETRY=0 restores the search without width/height
-  // matching.
   void* FindContainingSnapshot(uint32_t dest_base, uint64_t pixel_format,
                                uint32_t* y_offset_out,
                                uint32_t strip_width = 0,
@@ -744,17 +739,6 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // quiesced replay-reset boundary.
   void ResetForReplayRestore();
 
-  // Replay-determinism oracle (XE_METAL_SNAPHASH=1, default off): logs one
-  // "MetalSnapHash" line per registered resolve snapshot — FNV-1a 64 over the
-  // full texture contents, deterministic (key-sorted) order. Called by the
-  // command processor at the quiesced swap boundary so per-replay-loop
-  // snapshot content can be compared across loops (the
-  // fix-metal-trace-replay-state-reset content-hash sweep; it covers ALL
-  // registered snapshots, not just bases a bridge currently serves). Reads
-  // through its own command buffer on `queue` (blit + wait); costs nothing
-  // unless invoked.
-  void LogResolveSnapshotHashes(void* queue, uint32_t swap_index);
-
   // Frame-dissection tooling: enumerates the render targets owning each EDRAM
   // tile range (full-EDRAM span through the base class's dump-rectangle
   // machinery) so the command processor can reconstruct the 10MB tile-major
@@ -833,8 +817,6 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     return MetalGammaRenderTargetLinearEnabled();
   }
 
-  bool host_depth_enabled() const { return host_depth_gate_enabled_; }
-
  private:
   // Stage B gate state, parsed once at InitializeCommon time. f24_ps_engaged_
   // mirrors the Stage A env so the predicate can fail closed when both gates
@@ -850,6 +832,24 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   void* host_depth_lane_ = nullptr;   // id<MTLBuffer>, retained
   void* host_lane_dummy_ = nullptr;   // id<MTLBuffer>, retained
   uint32_t HostLaneMode(bool materialize) const;
+  // Host pixel rows of an EDRAM tile of the target.
+  uint32_t HostRowsPerTile(const RenderTargetKey& key) const {
+    return (xenos::kEdramTileHeightSamples >>
+            uint32_t(key.msaa_samples >= xenos::MsaaSamples::k2X)) *
+           draw_resolution_scale_y();
+  }
+  // The tiles [first, second) of the tile rows that host rows [y0, y1) touch;
+  // `end_tiles` where y1 is UINT32_MAX (unknown).
+  std::pair<uint32_t, uint32_t> HostRowTiles(const RenderTargetKey& key,
+                                             uint32_t y0, uint32_t y1,
+                                             uint32_t end_tiles) const {
+    const uint32_t rows = HostRowsPerTile(key);
+    const uint32_t pitch = key.GetPitchTiles();
+    return {key.base_tiles + (y0 / rows) * pitch,
+            y1 == UINT32_MAX
+                ? end_tiles
+                : key.base_tiles + ((y1 + rows - 1) / rows) * pitch};
+  }
   void* EnsureHostLaneBuffer(void* device);
   // Two-source records of the CURRENT transfer batch — the provenance-
   // complete join {destination key, selected host source, exact range}.
@@ -869,8 +869,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // already holds that source's floats (GTA IV: 7.6 refreshes/frame, 1.5 ms
   // on the M4, mostly right after the source's own pack). Ownership is only a
   // shortcut; reconciliation stays pointwise, so a stale entry costs
-  // precision, never correctness. XE_METAL_LANE_REFRESH_ALWAYS=1 restores the
-  // unconditional refresh.
+  // precision, never correctness.
   std::vector<const void*> lane_owner_;
   void NoteLaneOwner(const void* owner, uint32_t start_tiles,
                      uint32_t end_tiles);
@@ -1011,18 +1010,16 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // debugging.
   void ClearTextureAtCreation(void* texture, bool is_depth);
 
-  // Render target height growth (default on with the sample EDRAM,
-  // XE_METAL_RT_GROW=0 restores full-height allocation). A key's full height
-  // is every row its pitch can address in one EDRAM period -- 8192 rows for an
-  // 80-wide target -- and a private texture is resident in full once it is
-  // used at all, while draws reach a small part of it (RDR: 971 MB of render
-  // targets, 119 MB in rows a draw had reached). A target is created one tile
-  // row tall and grown to the rows of the ranges it is used with; growth
-  // copies the old rows, so the tile authority state is unaffected. Every
-  // attachment of a pass is at least as tall as the rows the pass uses (the
-  // render extent is their minimum), and a multisample companion is as tall
-  // as its target. A destroyed target's height is kept for its key, so a
-  // cache clear does not repeat the growth.
+  // Render target height growth. A key's full height is every row its pitch can
+  // address in one EDRAM period -- 8192 rows for an 80-wide target -- and a
+  // private texture is resident in full once it is used at all, while draws
+  // reach a small part of it (RDR: 971 MB of render targets, 119 MB in rows a
+  // draw had reached). A target is created one tile row tall and grown to the
+  // rows of the ranges it is used with; growth copies the old rows, so the tile
+  // authority state is unaffected. Every attachment of a pass is at least as
+  // tall as the rows the pass uses (the render extent is their minimum), and a
+  // multisample companion is as tall as its target. A destroyed target's height
+  // is kept for its key, so a cache clear does not repeat the growth.
   bool render_target_growth_enabled_ = false;
   std::unordered_map<uint32_t, uint32_t> render_target_grown_heights_;
   uint32_t GetFullRenderTargetTextureHeight(RenderTargetKey key) const;
@@ -1033,16 +1030,15 @@ class MetalRenderTargetCache final : public RenderTargetCache {
                                 uint32_t sample_count, uint32_t height);
   bool GrowRenderTarget(MetalRenderTarget* target, uint32_t height);
   bool EnsureCurrentRenderTargetHeights();
-  uint64_t render_target_growth_count_ = 0;
 
   // Allocates real-MSAA working views at the single-sample companion's
   // dimensions, as Metal resolve attachments require. Replacement first makes
   // canonical EDRAM authoritative, then retires old views by submission.
-  bool EnsureCurrentMsaaCompanions(bool depth_always_writes = false);
-  // Last binding EnsureCurrentMsaaCompanions found already satisfied. Only
-  // that function changes companion heights, and render_target_epoch_ (bumped
-  // per CreateRenderTarget) rules out a recycled target address.
-  // XE_METAL_MSAA_COMPANION_MEMO=0 disables.
+  bool EnsureCurrentMsaaCompanions(bool depth_always_writes,
+                                   uint32_t normalized_color_mask);
+  // Last binding EnsureCurrentMsaaCompanions found already satisfied. Only that
+  // function changes companion heights, and render_target_epoch_ (bumped per
+  // CreateRenderTarget) rules out a recycled target address.
   struct MsaaCompanionMemo {
     bool valid = false;
     uint64_t epoch = 0;
@@ -1077,8 +1073,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // The mirror: D32F depth encoded back to guest 24-bit raw bits as BGRA8.
   // real_bits: encode the actual depth bits (same-frame c2d->d2c ping-pong
   // bit transport — Sonic's packed vector map). Without it the shader
-  // writes ZERO words (the JC2 key-local-persistence default); the env
-  // XE_METAL_D2C_REAL probe also forces it globally.
+  // writes ZERO words (the JC2 key-local-persistence default).
   void PerformDepthToColorTransfer(const void* command_buffer,
                                    RenderTarget* source_rt,
                                    RenderTarget* dest_rt,
@@ -1108,8 +1103,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint32_t start_tiles;
     uint32_t end_tiles;
   };
-  // Appends one classified transition to the manifest and, when
-  // XE_METAL_TRANSITION_MANIFEST is set, emits an ordered log line. Pure
+  // Records one classified transition. Pure
   // instrumentation — does not touch the GPU or alter transfer behavior.
   void RecordTransition(TransferKind kind, const RenderTargetKey& src_key,
                         const RenderTargetKey& dst_key,
@@ -1153,10 +1147,18 @@ class MetalRenderTargetCache final : public RenderTargetCache {
                                            RenderTarget* render_target,
                                            uint32_t start_tiles,
                                            uint32_t end_tiles);
+  // The conversion pipelines of a 2x/4x depth target; null if it is not one, or
+  // nothing can be encoded.
+  const ShadowDepthPipelines* MsaaDepthPipelines(const void* command_buffer,
+                                                 RenderTarget* render_target);
   bool EncodeCanonicalDepthMsaaPack(const void* command_buffer,
                                     RenderTarget* render_target,
                                     uint32_t start_tiles,
                                     uint32_t end_tiles);
+  bool EncodeCanonicalDepthMaterializeRange(
+      const void* command_buffer, RenderTarget* render_target,
+      void* target_texture, const ShadowDepthPipelines* pipelines, bool msaa,
+      uint32_t start_tiles, uint32_t end_tiles);
   bool EncodeCanonicalDepthMaterialize(const void* command_buffer,
                                        RenderTarget* render_target,
                                        uint32_t start_tiles,
@@ -1224,6 +1226,26 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     return kCanonicalEdramSize * draw_resolution_scale_x() *
            draw_resolution_scale_y();
   }
+  // A render target's canonical EDRAM parameters for the kernels.
+  EdramSurfaceParams SurfaceParams(const RenderTargetKey& key) const;
+  // The texture rows a tile range of a render target can touch; none if end is
+  // 0. Full cover: every texel of rows [0, end) is in the range.
+  struct CanonicalRows {
+    uint32_t start = 0;
+    uint32_t end = 0;
+    bool full_cover = false;
+    uint32_t column_start = 0;
+    uint32_t column_end = UINT32_MAX;
+    // As xe_range_first_pixel takes it.
+    uint32_t first_pixel() const { return (column_start << 16) | start; }
+    uint32_t width(size_t texture_width) const {
+      return uint32_t(std::min<size_t>(column_end, texture_width)) -
+             uint32_t(std::min<size_t>(column_start, texture_width));
+    }
+  };
+  CanonicalRows RangeRows(const RenderTargetKey& key, uint32_t start_tiles,
+                          uint32_t end_tiles, size_t texture_height) const;
+  uint32_t ScaledFillAxes(const MetalRenderTarget& target) const;
   // Host samples per 32bpp EDRAM tile at the draw resolution scale.
   uint32_t edram_tile_width_samples() const {
     return xenos::kEdramTileWidthSamples * draw_resolution_scale_x();
@@ -1243,6 +1265,59 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // tracker version right after it. An unchanged version proves the repeat
   // SynchronizeAttachment a no-op (see MetalEdramAuthorityTracker::version),
   // so PrepareCurrentRasterViews skips it. XE_METAL_RASTER_SYNC_SKIP=0 off.
+  // Tiles, in rows and columns from the base of the render target, that the
+  // draw being prepared writes, if it's a rectangle on tile boundaries that
+  // replaces everything in them. Direct3D 9 on the console splits a clear into
+  // a strip and the rest at a multiple of 80 samples, so neither half covers
+  // the whole surface. The target takes over exactly these tiles, and what
+  // other targets hold in all tiles stays where it is.
+  struct ClaimedTiles {
+    bool valid = false;
+    uint32_t row_start = 0;
+    uint32_t row_end = 0;
+    // The last row may be written partially, it's synchronized normally.
+    uint32_t row_end_replaced = 0;
+    uint32_t column_start = 0;
+    uint32_t column_end = 0;
+    // Other targets hold tiles in the same rows.
+    bool is_strip = false;
+    // The last column is only partially replaced, and its tiles are split.
+    bool has_partial_column = false;
+  };
+  std::array<ClaimedTiles, xenos::kMaxColorRenderTargets + 1> claimed_tiles_{};
+  // The targets whose last claim was a strip, and how often in a row the draw
+  // after one didn't replace the rest.
+  std::array<uint64_t, xenos::kMaxColorRenderTargets + 1> strip_attachments_{};
+  static constexpr uint32_t kMaxLoneStrips = 4;
+  // Host pixels a clear must replace for splitting tiles to be worth the packs.
+  static constexpr uint32_t kMinSplitClearPixels = 1 << 20;
+  std::unordered_map<uint64_t, uint32_t> lone_strips_;
+  // Returns whether tiles have been claimed. start_tiles is moved to the part
+  // of the span that still needs to be synchronized.
+  bool ClaimReplacedTiles(uint32_t slot, RenderTarget* render_target,
+                          uint32_t& start_tiles, uint32_t end_tiles);
+  struct CanonicalMatSpan {
+    uint32_t start_tiles = 0;
+    uint32_t end_tiles = 0;
+    uint32_t row_start = 0;
+    uint32_t work_height = 0;
+    uint32_t column_start = 0;
+    uint32_t column_end = UINT32_MAX;
+    uint32_t host_lane_mode = 0;
+  };
+  // Splits the tiles that the draw replaces only to the left of column `right`.
+  // Returns whether the target holds anything else in them, or no value if
+  // that couldn't be encoded.
+  std::optional<bool> SplitTiles(RenderTarget* render_target,
+                                 const ClaimedTiles& claimed, uint32_t right);
+  // For a pack whose source is instead drawn into the target: what canonical
+  // has of its split tiles. False if that can't be drawn in the same pass.
+  bool AddSplitTileRests(const MetalEdramAuthorityTracker::SyncOperation& pack,
+                         uint32_t slot, RenderTarget* render_target,
+                         std::vector<CanonicalMatSpan>& spans);
+  void MarkClaimedTilesWritten(uint32_t slot, const RenderTargetKey& key,
+                               bool uniform_clear, bool stencil_cleared_to_zero,
+                               bool stencil_written);
   struct RasterSyncMemo {
     uint64_t attachment = 0;
     uint32_t start_tiles = 0;
@@ -1250,6 +1325,8 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint64_t version = 0;
     bool valid = false;
     bool stencil_marked = false;
+    // Only synchronized to the left of this column.
+    uint32_t right = UINT32_MAX;
   };
   std::array<RasterSyncMemo, xenos::kMaxColorRenderTargets + 1>
       raster_sync_memo_{};
@@ -1260,10 +1337,10 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // one strictly increasing counter). XE_METAL_RASTER_MARK_SKIP=0 off.
   std::array<RasterSyncMemo, xenos::kMaxColorRenderTargets + 1>
       raster_mark_memo_{};
-  // Draw-level fast-path memo for MetalRenderTargetCache::Update
-  // (XE_METAL_RT_UPDATE_MEMO=0 rolls back): consecutive draws inside a render
-  // pass keep the same clipped viewport/scissor/RT registers and produce zero
-  // ownership transfers, skipping RenderTargetCache::Update completely.
+  // Draw-level fast-path memo for MetalRenderTargetCache::Update: consecutive
+  // draws inside a render pass keep the same clipped viewport/scissor/RT
+  // registers and produce zero ownership transfers, skipping
+  // RenderTargetCache::Update completely.
   struct UpdateMemo {
     bool valid = false;
     uint64_t state_generation = 0;
@@ -1308,6 +1385,28 @@ class MetalRenderTargetCache final : public RenderTargetCache {
       const RenderTarget* render_target);
   RenderTarget* FindCanonicalAttachment(
       MetalEdramAuthorityTracker::AttachmentId attachment) const;
+  // While a PackBatch exists, packs are encoded into one concurrent encoder:
+  // those for one synchronization are of different tiles.
+  class PackBatch {
+   public:
+    explicit PackBatch(MetalRenderTargetCache& cache) : cache_(cache) {
+      cache_.pack_batch_open_ = true;
+    }
+    PackBatch(const PackBatch&) = delete;
+    PackBatch& operator=(const PackBatch&) = delete;
+    ~PackBatch() {
+      cache_.EndPackBatchEncoder();
+      cache_.pack_batch_open_ = false;
+    }
+
+   private:
+    MetalRenderTargetCache& cache_;
+  };
+  void* BeginPackEncoder(const void* command_buffer);
+  void EndPackEncoder(void* encoder);
+  void EndPackBatchEncoder();
+  bool pack_batch_open_ = false;
+  void* pack_batch_encoder_ = nullptr;
   bool EncodeCanonicalAuthorityOperation(
       const void* command_buffer,
       const MetalEdramAuthorityTracker::SyncOperation& operation);
@@ -1325,6 +1424,10 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   CanonicalSyncRequester sync_requester_ = CanonicalSyncRequester::kOther;
   uint32_t draw_overwrite_slots_ = 0;
   float draw_overwrite_rect_[4] = {};
+  uint32_t draw_right_ = UINT32_MAX;
+  // The column the pack being encoded ends at, 0 for all.
+  uint32_t pack_split_x_ = 0;
+  uint32_t draw_filled_edges_ = 0;
   bool draw_stencil_clear_zero_ = false;
   float draw_stencil_clear_rect_[4] = {};
   uint32_t draw_uniform_clear_slots_ = 0;
@@ -1383,9 +1486,8 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // Per EDRAM tile: canonical holds an untouched whole-tile resolve clear of
   // (lo, hi) (production state behind the clear load action). When
   // `canonical_dirty` is 1, the clear has not yet been written to
-  // `canonical_edram_` (lazy canonical clear, XE_METAL_LAZY_CANONICAL_CLEAR=0
-  // rolls back): FlushLazyCanonicalClears materializes it into canonical_edram_
-  // before any canonical reader touches those tiles.
+  // `canonical_edram_`: FlushLazyCanonicalClears materializes it into
+  // canonical_edram_ before any canonical reader touches those tiles.
   struct TileClear {
     uint32_t lo = 0;
     uint32_t hi = 0;
@@ -1454,18 +1556,19 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   std::array<PendingClearLoad, xenos::kMaxColorRenderTargets + 1>
       pending_clear_load_{};
   bool FlushPendingClearLoad(uint32_t slot, const void* command_buffer);
+  // If one untouched clear value is at least half of what is to be
+  // materialized, lets the pass open with it, and leaves only the rest in
+  // `operations`.
+  bool DeferLargerClear(
+      uint32_t slot, RenderTarget* render_target,
+      std::vector<MetalEdramAuthorityTracker::SyncOperation>& operations,
+      uint32_t start_tiles, uint32_t end_tiles);
 
   // Wave 2: Pending in-pass fragment materializes (both W2.1 direct host-to-host
   // transfers — single or multi-source, same or cross-domain/format — and W2.2
   // canonical fragment materializes).
   struct DirectSourceSpan {
     uint64_t src_attachment = 0;
-    uint32_t start_tiles = 0;
-    uint32_t end_tiles = 0;
-    uint32_t row_start = 0;
-    uint32_t work_height = 0;
-  };
-  struct CanonicalMatSpan {
     uint32_t start_tiles = 0;
     uint32_t end_tiles = 0;
     uint32_t row_start = 0;
@@ -1485,6 +1588,8 @@ class MetalRenderTargetCache final : public RenderTargetCache {
     uint32_t tex_width = 0;
     uint32_t tex_height = 0;
     uint32_t hl_mode = 0;
+    // The depth target to read the precise depth from instead of the host lane.
+    uint64_t precise_depth_attachment = 0;
     std::vector<DirectSourceSpan> direct_sources;
     std::vector<CanonicalMatSpan> canonical_spans;
     std::vector<MetalEdramAuthorityTracker::SyncOperation> fallback_operations;
@@ -1495,14 +1600,32 @@ class MetalRenderTargetCache final : public RenderTargetCache {
                                 const RenderTarget* dst) const;
   bool EncodeDirectHostTransfer(const void* command_buffer,
                                 RenderTarget* src_rt, RenderTarget* dst_rt,
-                                uint32_t start_tiles, uint32_t end_tiles);
+                                uint32_t start_tiles, uint32_t end_tiles,
+                                uint32_t lane_mode,
+                                RenderTarget* precise_depth);
+  static void* HostTexture(const RenderTarget* target);
+  // kPreciseDepthSource in the shaders.
+  static uint32_t PreciseDepthSource(const RenderTarget* target);
+  // Whether none of the pending transfer's sources is an attachment of the
+  // pass.
+  bool CanReadSourcesInPass(const PendingInPassMaterialize& pm,
+                            const void* const bound_textures[5]) const;
+  // Whether transfers to `dst` in a pass with the current render targets may
+  // read the precise depth of the whole record from the target that made it,
+  // which saves copying it to the host lane.
+  bool CanReadPreciseDepth(const MetalTwoSourceRecord& record, uint32_t slot,
+                           const RenderTarget* dst) const;
   bool FlushPendingInPassMaterialize(uint32_t slot, const void* command_buffer);
+  // Draws a pending materialize in a render pass of its own.
+  bool EncodeInPassMaterializeAlone(uint32_t slot, const void* command_buffer);
   bool FlushAllPendingPassLoads(const void* command_buffer);
+  static constexpr uint8_t kInPassNoFragmentFunction = 28;
   struct InPassMatPsoKey {
     uint8_t fn_id = 0;
     uint8_t target_slot = 0;
     uint8_t sample_count = 1;
-    uint8_t flags = 0;  // bit 0 = has_depth, bit 1 = has_stencil
+    // Bit 0 = has_depth, bit 1 = has_stencil, bits 2-3 = kPreciseDepthSource.
+    uint8_t flags = 0;
     uint32_t color_fmts[4] = {};
     bool operator==(const InPassMatPsoKey& o) const {
       return fn_id == o.fn_id && target_slot == o.target_slot &&
@@ -1528,10 +1651,20 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   std::unordered_map<uint64_t, void*> direct_raw_color_pipelines_;
   void* inpass_color_no_depth_state_ = nullptr;
   void* inpass_depth_write_state_ = nullptr;
+  void* inpass_stencil_clear_state_ = nullptr;
   void* EnsureInPassMatPipeline(const InPassMatPsoKey& key);
   bool EnsureInPassDepthStencilStates();
-  void NotePackCensusFrame() { ++pack_census_.frames; }
+
  public:
+  // Clears the stencil of the open pass to 0. Changes the pipeline and the
+  // fixed-function state of the encoder.
+  bool EncodeStencilClearInPass(MetalEncodeStream& stream,
+                                const metal::MetalPassLayout& layout);
+  // Whether the draw being prepared, whose overwrite has been set, does nothing
+  // but clear the stencil of all the depth buffer holds. The depth buffer is
+  // up to date then, and only the stencil of the returned texture has to be
+  // cleared.
+  void* PrepareStencilClear(const float rect[4]);
   void NotePackCensusSwap() { ++pack_census_.frames; }
   // Raster-view traffic by render-target pair (pass census only): packs of
   // another attachment's tiles forced by binding `dest`, and materializes
@@ -1567,14 +1700,16 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // Materialize pipeline (canonical words -> host RGBA8Unorm attachment). Built
   // lazily; retained. See metal_kernel_conformance_test.mm for the proven kernel.
   void* canonical_materialize_library_ = nullptr;   // id<MTLLibrary>.
-  void* canonical_materialize_pipeline_ = nullptr;  // Generic corpus color.
-  void* canonical_pack_pipeline_ = nullptr;         // Generic corpus color.
-  void* canonical_materialize64_pipeline_ = nullptr;
-  void* canonical_pack64_pipeline_ = nullptr;
-  void* canonical_materialize_raw_pipeline_ = nullptr;
-  void* canonical_pack_raw_pipeline_ = nullptr;
-  void* canonical_materialize64_raw_pipeline_ = nullptr;
-  void* canonical_pack64_raw_pipeline_ = nullptr;
+  // Compute pipelines (id<MTLComputePipelineState>) of kernels that are
+  // compiled for each kind of work they do: what a kernel would otherwise test
+  // for every pixel is a function constant. By name, constant index and value.
+  std::map<std::tuple<std::string_view, uint32_t, uint32_t>, void*>
+      shaped_kernels_;
+  // `name` must be a literal. Null if it fails.
+  void* ShapedKernel(std::string_view name, uint32_t constant_index,
+                     uint32_t shape);
+  // kSurfaceShape in metal_edram_msl.cc.
+  uint32_t SurfaceShape(RenderTargetKey key, uint32_t fill_axes) const;
   // Real 2x/4x color conversion pipelines. Materialize PSOs are keyed by host
   // pixel format and sample count; the texture2d_ms pack kernel is generic.
   std::unordered_map<uint64_t, void*>
@@ -1609,7 +1744,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // Its compute form for single-sample attachments (one generic kernel).
   void* attachment_clear_cs_pipeline_ = nullptr;
   void* canonical_depth_raw_resolve_pipeline_ = nullptr;
-  // XE_METAL_SNAPSHOT_COMPUTE: compute twins of the snapshot resolve passes.
+  // Compute twins of the snapshot resolve passes.
   void* canonical_color_snapshot_cs_pipeline_ = nullptr;
   void* canonical_depth_snapshot_cs_pipeline_ = nullptr;
   void* canonical_depth_raw_rgba8_cs_pipeline_ = nullptr;
@@ -1645,8 +1780,6 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   void* canonical_color_fused_fwd_pipeline_ = nullptr;
   void* canonical_depth_fused_pipeline_ = nullptr;
   void* canonical_depth_fused_fwd_pipeline_ = nullptr;
-  void* snapshot_scatter_color_pipeline_ = nullptr;
-  void* snapshot_scatter_depth_pipeline_ = nullptr;
   // Direct depth resolve: authoritative depth attachment + lazy stencil view.
   void* direct_depth_source_ = nullptr;   // MetalRenderTarget*
   void* direct_depth_texture_ = nullptr;  // id<MTLTexture>, unretained
@@ -1661,24 +1794,42 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   void* EnsureDirectDepthStencilView();
   void* canonical_resolve_clear_pipeline_ = nullptr;
   void* canonical_clear_tiles_pipeline_ = nullptr;
-  void* canonical_color_msaa_pack_pipeline_ = nullptr;
-  void* canonical_color64_msaa_pack_pipeline_ = nullptr;
-  void* canonical_color_raw_msaa_pack_pipeline_ = nullptr;
-  void* canonical_color64_raw_msaa_pack_pipeline_ = nullptr;
   bool EnsureCanonicalMaterializePipeline();
-  // Resolve forwarding: the *_fwd kernel `name` into `slot`, and its texture
-  // and parameter bindings on a compute encoder.
-  bool EnsureResolveForwardPipeline(void*& slot, const char* name);
+  // The canonical library's kernel `name` into `slot`, once.
+  bool EnsureComputePipeline(void*& slot, const char* name);
+  // The newest-value attachment of the span's first tile, if it holds every
+  // tile of the span to the left of its column `right`; 0 otherwise.
+  MetalEdramAuthorityTracker::AttachmentId SpanNewestAttachment(
+      uint32_t span_base, uint32_t row_length, uint32_t rows,
+      uint32_t span_pitch, uint32_t right) const;
+  // The attachment a resolve clear of the span may clear in place: it holds the
+  // newest value of the whole span, has the clear's surface layout, and
+  // contains the host rectangle. False if there is none.
+  struct ClearAttachment {
+    MetalEdramAuthorityTracker::AttachmentId id;
+    MetalRenderTarget* target;
+    void* texture;  // The one draws go to: 2x/4x where the target has it.
+    bool ms;
+    uint32_t x, y, width, height;  // Host pixels.
+  };
+  bool FindClearAttachment(const void* command_buffer, bool is_depth,
+                           uint32_t span_base, uint32_t row_length_used,
+                           uint32_t rows, uint32_t span_pitch,
+                           uint32_t base_tiles, uint32_t surface_pitch_tiles,
+                           uint32_t msaa_samples, uint32_t source_x,
+                           uint32_t source_y, uint32_t width, uint32_t height,
+                           ClearAttachment* out);
+  // Resolve forwarding: the *_fwd kernels' texture and parameter bindings on a
+  // compute encoder.
   void BindResolveForward(void* encoder, ResolveForward& forward);
   void* EnsureCanonicalColorMsaaMaterializePipeline(
       MetalRenderTarget* render_target);
-  // Full-view single-sample conversion primitives. Task 3.5 supplies dirty
-  // range authority and decides when to schedule them; task 3.1 owns their
-  // lossless format conversion and encoder contract.
-  bool EncodeCanonicalColorMaterialize(const void* command_buffer,
-                                       RenderTarget* render_target,
-                                       uint32_t start_tiles,
-                                       uint32_t end_tiles);
+  // Moves tiles between a single-sample color target and canonical EDRAM: into
+  // EDRAM (pack), or back into the target (materialize).
+  bool EncodeCanonicalColorRange(const void* command_buffer,
+                                 RenderTarget* render_target,
+                                 uint32_t start_tiles, uint32_t end_tiles,
+                                 bool pack);
   // The same materialize as a fragment pass, for a single-sample target
   // created without ShaderWrite so Apple GPUs can keep it losslessly
   // compressed (metal_rt_compressible, default on).
@@ -1686,9 +1837,6 @@ class MetalRenderTargetCache final : public RenderTargetCache {
                                                RenderTarget* render_target,
                                                uint32_t start_tiles,
                                                uint32_t end_tiles);
-  bool EncodeCanonicalColorPack(const void* command_buffer,
-                                RenderTarget* render_target,
-                                uint32_t start_tiles, uint32_t end_tiles);
   bool EncodeCanonicalColorMsaaMaterialize(const void* command_buffer,
                                            RenderTarget* render_target,
                                            uint32_t start_tiles,
@@ -1815,6 +1963,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // in-flight-safe retirement) at the draw resolution scale.
   bool CompressSnapshotsEnabled() const;
   uint64_t SnapshotSpareBudgetBytes() const;
+  void ReleaseSnapshotVariant(const SnapshotVariant& variant);
   uint64_t TrimColdSnapshotSparesToBudget(uint64_t protected_key,
                                           uint64_t budget);
   void TrimColdSnapshotSpares(uint64_t protected_key);
@@ -1838,8 +1987,7 @@ class MetalRenderTargetCache final : public RenderTargetCache {
   // manifest record cannot self-destroy the lineage it classifies against).
   MetalD2cLineage d2c_lineage_;
 
-  // Transitions are classified and, under XE_METAL_TRANSITION_MANIFEST, logged
-  // in order (RecordTransition); nothing retains them. A retained manifest
+  // Transitions are classified (RecordTransition); nothing retains them. A retained manifest
   // vector grew ~1.5 KB per frame for the life of the process (2026-09-26).
   uint32_t transition_counter_ = 0;
 

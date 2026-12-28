@@ -94,10 +94,14 @@ if(APPLE)
     ${CMAKE_CURRENT_SOURCE_DIR}/metal_pwl_gamma_test.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/metal_present_convert_test.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/metal_present_swizzle_test.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/metal_texture_upscaler_test.mm
+    ${PROJECT_SOURCE_DIR}/src/xenia/gpu/metal/metal_texture_upscaler.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/metal_texture_sampling_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/metal_texture_store_test.cc
+    ${PROJECT_SOURCE_DIR}/src/xenia/gpu/metal/metal_texture_store.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/metal_geometry_stage_identity_test.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/metal_load_shader_dispatch_test.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/metal_lazy_publication_test.mm
-    ${CMAKE_CURRENT_SOURCE_DIR}/metal_buffer_backed_texture_test.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/metal_direct_texture_load_test.mm
     # L1 acceptance oracle for integer texture scaling: proves a point-sampled
     # RGBA8Unorm fetch scaled by the published multiplier truncates back to the
@@ -125,12 +129,6 @@ if(APPLE)
     ${PROJECT_SOURCE_DIR}/src/xenia/gpu/metal/metal_upload_arena.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/metal_kernel_conformance_test.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/metal_primitive_restart_test.mm
-    # Typed null-slot mechanism (L1, align-metal-texture-binding-signedness
-    # task 3.2): declares the three MSC exposure shapes
-    # (texture2d_array/texture3d/texturecube_array) as typed argument-buffer
-    # fields and drives the null-resource handle through them on the device.
-    # Device + MSL only -- no backend closure, so it adds no link dependency.
-    ${CMAKE_CURRENT_SOURCE_DIR}/metal_typed_null_slot_test.mm
     # ZPD visibility mechanism (L1): drives the REAL MetalZPDVisibilityPool
     # through a real render pass, so the backend's counting semantics, its
     # depth-pass meaning, and Metal's once-per-pass offset rule are pinned on
@@ -216,7 +214,12 @@ if(APPLE)
     # and empirical Halton jitter sign directly on Metal.
     ${PROJECT_SOURCE_DIR}/src/xenia/ui/metal/metal_motion_estimator.mm
     ${PROJECT_SOURCE_DIR}/src/xenia/ui/metal/metal_fx_temporal_scaler.mm
+    ${PROJECT_SOURCE_DIR}/src/xenia/ui/metal/metal4_queue.mm
     ${CMAKE_CURRENT_SOURCE_DIR}/metal_fx_temporal_test.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/metal4_hazards_test.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/metal4_pipelines_test.mm
+    ${PROJECT_SOURCE_DIR}/src/xenia/gpu/metal/metal4_pipelines.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/metal4_queue_test.mm
     # MetalProvider::SelectedDevice (metal_pipeline_storage.mm) and
     # GuestRamWatchOverlaps (metal_lazy_publication.h) are defined in units
     # this target does not link; the stubs keep the closure lean.
@@ -227,7 +230,8 @@ if(APPLE)
     ${PROJECT_SOURCE_DIR}/third_party/metal-shader-converter/include
     ${PROJECT_SOURCE_DIR}/third_party/metal-shader-converter/include/metal_irconverter_runtime)
   target_link_libraries(xenia-gpu-conformance PRIVATE
-    "-framework Metal" "-framework MetalFX" "-framework Foundation" xxhash)
+    "-framework Metal" "-framework MetalFX" "-framework CoreML"
+    "-framework Foundation" xxhash)
 
   # Shader-ABI translation gate: like the PP3 target below, this needs the
   # monolithic GPU closure (DxbcShaderTranslator and the ucode front end), so it

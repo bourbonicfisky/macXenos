@@ -117,6 +117,7 @@ constexpr char kManifestName[] = "identity.manifest";
 constexpr char kLockName[] = ".lock";
 constexpr char kMetallibDirName[] = "metallib";
 constexpr char kBinaryArchiveName[] = "archive";
+constexpr char kMetal4ArchiveName[] = "archive4";
 constexpr uint32_t kManifestMagic = 0x584D5053u;  // 'XMPS'
 
 // On-disk manifest. Fixed layout; every field participates in the trust
@@ -287,9 +288,6 @@ std::string MetalPipelineStorageIdentity::DescribeMismatch(
 
 bool MetalDeferredKillEnabled() {
   static const bool s_enabled = [] {
-    if (const char* v = std::getenv("XE_METAL_DEFERRED_KILL")) {
-      return v[0] == '1';
-    }
     id<MTLDevice> device =
         (__bridge id<MTLDevice>)xe::ui::metal::MetalProvider::SelectedDevice();
     return device && ![device supportsFamily:MTLGPUFamilyApple7];
@@ -393,8 +391,7 @@ MetalPipelineStorageIdentity ComputeMetalPipelineStorageIdentity(
           : 0;
   // The exact scaled pixel position changes the pixel position the translator
   // emits, at a scale only (1x encodes as before).
-  if ((draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) &&
-      MetalExactScaledPixelPositionEnabled()) {
+  if (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) {
     schema.fetch_abi_revision += 128;
   }
   // A value wider than its bitfield does not fail to compile — it TRUNCATES,
@@ -494,6 +491,11 @@ std::filesystem::path MetalPipelineStorage::metallib_dir() const {
 std::filesystem::path MetalPipelineStorage::binary_archive_path() const {
   return title_root_.empty() ? std::filesystem::path()
                              : title_root_ / kBinaryArchiveName;
+}
+
+std::filesystem::path MetalPipelineStorage::metal4_archive_path() const {
+  return title_root_.empty() ? std::filesystem::path()
+                             : title_root_ / kMetal4ArchiveName;
 }
 
 bool MetalPipelineStorage::Open(
@@ -626,6 +628,9 @@ void MetalPipelineStorage::LogSizeReport(const char* reason) const {
   uint64_t archive_bytes = 0;
   if (std::filesystem::exists(binary_archive_path(), ec) && !ec) {
     archive_bytes = DirectorySizeBytes(binary_archive_path());
+  }
+  if (std::filesystem::exists(metal4_archive_path(), ec) && !ec) {
+    archive_bytes += DirectorySizeBytes(metal4_archive_path());
   }
   const uint64_t total = metallib_bytes + archive_bytes;
   const double pct_of_cap =

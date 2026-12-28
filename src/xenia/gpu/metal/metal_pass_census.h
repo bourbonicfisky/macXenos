@@ -149,8 +149,6 @@ class MetalPassCensus {
     uint64_t frames = 0;
   };
 
-  bool pass_open() const { return open_.active; }
-
   // `attachment_bytes` has kMetalPassAttachmentCount entries (depth, stencil,
   // color 0..3): the attachment's texture size in bytes (width x height x
   // bytes per pixel x samples), 0 where nothing is bound.

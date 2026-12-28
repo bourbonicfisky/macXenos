@@ -40,6 +40,7 @@ export type ThemePack = {
   notes?: string;
   experimental?: boolean;
   name: string;
+  displayName?: string;
   layout: "tiles" | "blades";
   vignette?: { day: number; night: number };
   ambience?: Track;
@@ -58,7 +59,7 @@ export type ThemePack = {
 };
 /** For anyone's packs; whole themes may be larger. */
 export const maxBytes = 2_000_000;
-export const maxThemeBytes = 8_000_000;
+export const maxThemeBytes = 64_000_000;
 const prefix = "macxenos-art-";
 const packs = new Map<string, ThemePack>();
 
@@ -132,8 +133,13 @@ function tuple(value: unknown, length: number) {
     value.every(n => Number.isFinite(n) && Math.abs(n) <= 400);
 }
 
+// A signed theme can change its title while keeping its installation and settings ID.
+export const themeTitle = (item: { name: string; displayName?: string }) => item.displayName ?? item.name;
+export function validTitle(value: unknown) {
+  return typeof value === "string" && /^[\p{L}\p{N} _.-]{1,32}$/u.test(value) && !!value.trim();
+}
 const themeKeys = new Set([
-  "version", "api", "release", "minAppVersion", "notes", "experimental", "name", "chrome", "opens",
+  "version", "api", "release", "minAppVersion", "notes", "experimental", "name", "displayName", "chrome", "opens",
   "menu", "vignette", "ambience", "dayAmbience", "code", "css", "strings", "licenses"
 ]);
 const isText = (value: unknown) => value === undefined || typeof value === "string";
@@ -153,6 +159,7 @@ export async function openPack(text: string): Promise<ThemePack> {
   // A theme for a later macXenos says which in minAppVersion.
   if (pack.api !== API) throw Error(pack.minAppVersion ? "AppVersion:" + pack.minAppVersion : "Header");
   checkKeys(pack, themeKeys, "Header");
+  if (pack.displayName !== undefined && !validTitle(pack.displayName)) throw Error("Header");
   checkTracks(pack, true);
   if (typeof pack.code !== "string" || !isText(pack.css) || (pack.opens !== undefined && pack.opens !== "day") ||
       (pack.chrome !== undefined && !/^(?!default$|blades$)[a-z][a-z-]{0,31}$/.test(pack.chrome))) throw Error("Header");

@@ -46,14 +46,6 @@ enum SessionFlags {
   LIVE_FEATURES = PRESENCE | STATS | MATCHMAKING | ARBITRATION
 };
 
-// The flags XSessionModify may change: who can join and how. The others
-// (host, presence, stats, matchmaking, arbitration, peer network) stay as
-// XSessionCreate set them.
-constexpr uint32_t kSessionModifiableFlags =
-    SessionFlags::INVITES_DISABLED | SessionFlags::JOIN_VIA_PRESENCE_DISABLED |
-    SessionFlags::JOIN_IN_PROGRESS_DISABLED |
-    SessionFlags::JOIN_VIA_PRESENCE_FRIENDS_ONLY;
-
 inline bool IsOfflineSession(const SessionFlags flags) { return !flags; }
 
 inline bool IsXboxLiveSession(const SessionFlags flags) {
@@ -81,13 +73,6 @@ inline bool ParseXSessionModify(const uint8_t* buffer, uint32_t length,
   out->max_public_slots = xe::load_and_swap<uint32_t>(buffer + 0x8);
   out->max_private_slots = xe::load_and_swap<uint32_t>(buffer + 0xC);
   return true;
-}
-
-// The flags a session has after XSessionModify: the join and invite flags
-// from the request, the rest from before.
-inline uint32_t ModifiedSessionFlags(uint32_t current, uint32_t requested) {
-  return (current & ~kSessionModifiableFlags) |
-         (requested & kSessionModifiableFlags);
 }
 
 // XGI messages 0x000B0012 (join) and 0x000B0013 (leave): 0x14 bytes, the

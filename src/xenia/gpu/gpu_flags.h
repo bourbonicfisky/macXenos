@@ -19,6 +19,14 @@ DECLARE_int32(trace_gpu_frame_repeat_count);
 
 DECLARE_path(dump_shaders);
 
+DECLARE_path(texture_pack_path);
+DECLARE_string(texture_pack_name);
+DECLARE_string(texture_generated_filter);
+DECLARE_bool(texture_auto_upscale);
+DECLARE_bool(texture_dump_png);
+DECLARE_path(texture_upscaler_model);
+DECLARE_int32(texture_cache_limit_gb);
+
 DECLARE_bool(vsync);
 DECLARE_bool(force_depth_clamp);
 

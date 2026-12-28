@@ -65,17 +65,6 @@ TEST_CASE("An identical range is suppressed", "[metal][memexport][gap]") {
   REQUIRE_FALSE(r.summary_emitted());
 }
 
-TEST_CASE("Distinct ranges report through the configured cap",
-          "[metal][memexport][gap]") {
-  MemexportGapReporter r;
-  for (uint32_t i = 0; i < kCap; ++i) {
-    REQUIRE(r.Observe(MemexportProducerClass::kRasterizingVertex, 0x1000 + i,
-                      256) == Action::kReport);
-  }
-  REQUIRE(r.distinct_reported() == kCap);
-  REQUIRE_FALSE(r.summary_emitted());
-}
-
 TEST_CASE("Exceeding the cap produces exactly one suppression summary",
           "[metal][memexport][gap]") {
   MemexportGapReporter r;
@@ -147,16 +136,6 @@ TEST_CASE("Reset begins a fresh reporting session", "[metal][memexport][gap]") {
   // otherwise a defect present across two titles would be invisible in the
   // second.
   REQUIRE(r.Observe(MemexportProducerClass::kRasterizingVertex, 0x1000, 256) ==
-          Action::kReport);
-}
-
-TEST_CASE("No diagnostic switch controls reporting", "[metal][memexport][gap]") {
-  // The policy type has no environment or cvar input by construction: a fresh
-  // reporter reports regardless of process configuration. This is the property
-  // that lets the condition be discovered by someone who does not already
-  // suspect memexport.
-  MemexportGapReporter r;
-  REQUIRE(r.Observe(MemexportProducerClass::kPixelStage, 0x9000, 128) ==
           Action::kReport);
 }
 

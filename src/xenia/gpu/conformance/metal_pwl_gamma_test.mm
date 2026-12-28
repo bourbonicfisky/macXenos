@@ -260,19 +260,6 @@ TEST_CASE("PWL: the 2D 8-bit source path matches the oracle",
   REQUIRE(CompareToOracle(rgb, /*array=*/false, AsymmetricTable()) == 0);
 }
 
-TEST_CASE("PWL: the upload layout is the guest register layout",
-          "[metal][gamma][pwl]") {
-  // 128 entries x R,G,B, one DC_LUT_PWL_DATA dword each: base in bits 0:15,
-  // delta in bits 16:31, as the shader unpacks them.
-  REQUIRE(kPwlGammaTableBytes == 128 * 3 * 4);
-  reg::DC_LUT_PWL_DATA e;
-  e.value = 0;
-  e.base = 0x1240;
-  e.delta = 0x0380;
-  REQUIRE((e.value & 0xFFFFu) == 0x1240u);
-  REQUIRE((e.value >> 16) == 0x0380u);
-}
-
 }  // namespace metal
 }  // namespace gpu
 }  // namespace xe

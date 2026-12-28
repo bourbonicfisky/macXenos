@@ -1,7 +1,7 @@
 import { getPreferences, setPreference } from "./preferences";
 import { useSyncExternalStore } from "react";
 import {
-  allowedPack, appVersionOf, demo, experimentalEnabled, experimentalToken,
+  validTitle, allowedPack, appVersionOf, demo, experimentalEnabled, experimentalToken,
   install, kept, keptPack, maxThemeBytes, newer, nightId, packFor, releaseOf,
   supportsAppVersion, themesReady, type ThemePack
 } from "./theme-pack";
@@ -21,6 +21,7 @@ export type Version = {
     use; `versions` has all of those, newest first. */
 export type Entry = Version & {
   name: string;
+  displayName?: string;
   experimental?: boolean;
   preview?: string;
   /** What it is, in a line, by language. */
@@ -113,7 +114,8 @@ export function parseEntries(entries: unknown): Entry[] {
   if (!Array.isArray(entries) || entries.length > 100) throw Error("Catalog");
   return entries.map(e => {
     const newest = parseVersion(e);
-    if (typeof e.name !== "string" || !/^[\p{L}\p{N} _.-]{1,32}$/u.test(e.name) || !e.name.trim() || names.has(e.name) ||
+    if (!validTitle(e.name) || names.has(e.name) ||
+        (e.displayName !== undefined && !validTitle(e.displayName)) ||
         (e.experimental !== undefined && typeof e.experimental !== "boolean") ||
         (e.versions !== undefined && (!Array.isArray(e.versions) || e.versions.length > 50))) throw Error("Entry");
     names.add(e.name);
@@ -126,7 +128,7 @@ export function parseEntries(entries: unknown): Entry[] {
     const description = words && typeof words === "object" && !Array.isArray(words) && typeof words.en === "string" &&
       Object.values(words).every(text => typeof text === "string" && text.length <= 200) ? words : undefined;
     return {
-      ...versions[0] ?? all[0], name: e.name, experimental: e.experimental === true ? true : undefined,
+      ...versions[0] ?? all[0], name: e.name, displayName: e.displayName, experimental: e.experimental === true ? true : undefined,
       preview: typeof e.preview === "string" && previewName.test(e.preview) ? e.preview : undefined,
       description, versions
     };

@@ -74,7 +74,10 @@
 #include "xenia/app/blades_overlay_mac.h"
 #include "xenia/app/controller_home_button_mac.h"
 #include "xenia/app/dashboard_sounds_mac.h"
+#include "xenia/app/fps_overlay_mac.h"
+#include "xenia/app/keep_awake_mac.h"
 #include "xenia/app/gamer_pictures_mac.h"
+#include "xenia/app/texture_job_mac.h"
 #include "xenia/app/x360db_mac.h"
 #include "xenia/ui/window_mac.h"
 #endif  // XE_PLATFORM_MAC
@@ -677,26 +680,41 @@ void EmulatorWindow::ContentInstallDialog::OnDraw(ImGuiIO& io) {
   ImGui::End();
 }
 
-void EmulatorWindow::FpsOverlay::OnDraw(ImGuiIO& io) {
-  Emulator* emulator = emulator_window_.emulator_;
-  gpu::GraphicsSystem* graphics =
-      emulator ? emulator->graphics_system() : nullptr;
+std::string EmulatorWindow::SampleFpsOverlayText() {
+  if (!cvars::show_fps || blades_visible_.load() || !emulator_ ||
+      !emulator_->is_title_open()) {
+    fps_sample_time_ = 0.0;
+    return {};
+  }
+  gpu::GraphicsSystem* graphics = emulator_->graphics_system();
   gpu::CommandProcessor* command_processor =
       graphics ? graphics->command_processor() : nullptr;
-  if (!cvars::show_fps || !command_processor || !emulator->is_title_open()) {
-    last_time_ = 0.0;
-    return;
+  if (!command_processor) {
+    fps_sample_time_ = 0.0;
+    return {};
   }
-  // Guest swaps per second, over half-second windows.
-  const double now = ImGui::GetTime();
-  const uint64_t count = command_processor->guest_swap_count();
-  if (last_time_ == 0.0) {
-    last_time_ = now;
-    last_count_ = count;
-  } else if (now - last_time_ >= 0.5) {
-    fps_ = double(count - last_count_) / (now - last_time_);
-    last_time_ = now;
-    last_count_ = count;
+  const double now =
+      std::chrono::duration<double>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count();
+  const uint64_t swap_count = command_processor->guest_swap_count();
+  if (fps_sample_time_ == 0.0) {
+    fps_sample_time_ = now;
+    fps_last_swap_count_ = swap_count;
+    fps_native_ = 0.0;
+  } else if (now - fps_sample_time_ >= 0.45) {
+    const double dt = now - fps_sample_time_;
+    fps_native_ = double(swap_count - fps_last_swap_count_) / dt;
+    fps_sample_time_ = now;
+    fps_last_swap_count_ = swap_count;
+  }
+  return fmt::format("{:.0f} FPS", fps_native_);
+}
+
+void EmulatorWindow::FpsOverlay::OnDraw(ImGuiIO& io) {
+  const std::string text = emulator_window_.SampleFpsOverlayText();
+  if (text.empty()) {
+    return;
   }
   ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12.0f, 12.0f),
                           ImGuiCond_Always, ImVec2(1.0f, 0.0f));
@@ -707,17 +725,35 @@ void EmulatorWindow::FpsOverlay::OnDraw(ImGuiIO& io) {
                        ImGuiWindowFlags_NoSavedSettings |
                        ImGuiWindowFlags_NoFocusOnAppearing |
                        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove)) {
-    ImGui::Text("%.0f FPS", fps_);
+    ImGui::TextUnformatted(text.c_str());
   }
   ImGui::End();
 }
 
 void EmulatorWindow::UpdateFpsOverlay() {
+#if XE_PLATFORM_MAC
+  // On macOS use a click-through native Cocoa HUD overlay so enabling show_fps
+  // never registers a Presenter::UIDrawer (keeping MetalPresenter on its direct
+  // guest-output path).
+  if (cvars::show_fps && !fps_overlay_mac_) {
+    auto* mac_window = static_cast<ui::MacWindow*>(window_.get());
+    if (mac_window && mac_window->native_container_view()) {
+      fps_overlay_mac_ = std::make_unique<FpsOverlayMac>(
+          mac_window->native_container_view(), mac_window->native_game_view(),
+          [this]() { return SampleFpsOverlayText(); });
+      fps_overlay_mac_->RefreshNow();
+    }
+  } else if (!cvars::show_fps && fps_overlay_mac_) {
+    fps_overlay_mac_.reset();
+    fps_sample_time_ = 0.0;
+  }
+#else
   if (cvars::show_fps && !fps_overlay_) {
     fps_overlay_ = std::make_unique<FpsOverlay>(imgui_drawer_.get(), *this);
   } else if (!cvars::show_fps && fps_overlay_) {
     fps_overlay_.reset();
   }
+#endif
 }
 
 void EmulatorWindow::KinectPreviewOverlay::OnDraw(ImGuiIO& io) {
@@ -1879,6 +1915,7 @@ void EmulatorWindow::UpdateLifecycleMenuState() {
     window_->CompleteMainMenuItemsUpdate();
   }
   UpdateCursorVisibility();
+  UpdateKeepAwake();
 }
 
 void EmulatorWindow::FlushBeforeRelaunch() {
@@ -2344,6 +2381,9 @@ void EmulatorWindow::ShowPreferences(const std::string& blade) {
   }
   blades_overlay_->Show(blade);
   blades_visible_ = true;
+  if (fps_overlay_mac_) {
+    fps_overlay_mac_->RefreshNow();
+  }
   UpdateCursorVisibility();
   // The page asks for state when it first loads; after that it is refreshed
   // on every open (a title may have started, DLC changed, or a controller arrived).
@@ -2357,10 +2397,16 @@ void EmulatorWindow::HidePreferences() {
   if (!blades_overlay_ || !blades_overlay_->visible()) {
     return;
   }
+  if (IsTextureJobRunning()) {
+    return;
+  }
   blades_model_->CancelCapture();
   blades_overlay_->Hide();
   kernel::nui::KinectView::Get().StopStandalonePreview();
   blades_visible_ = false;
+  if (fps_overlay_mac_) {
+    fps_overlay_mac_->RefreshNow();
+  }
   UpdateCursorVisibility();
   dashboard_frozen_ = false;
   UpdateGameFrozenState();
@@ -2441,6 +2487,13 @@ void EmulatorWindow::FreezeGame(bool freeze) {
     game_frozen_ = false;
     XELOGI("Dashboard: game resumed");
   }
+  UpdateKeepAwake();
+}
+
+void EmulatorWindow::UpdateKeepAwake() {
+#if XE_PLATFORM_MAC
+  SetKeepAwake(emulator_->is_title_open() && !game_frozen_);
+#endif
 }
 
 void EmulatorWindow::UpdateGameFrozenState() {
@@ -3211,6 +3264,12 @@ std::string EmulatorWindow::CanonicalizeFileExtension(
 
 xe::X_STATUS EmulatorWindow::RunTitle(
     const std::filesystem::path& path_to_file) {
+#if XE_PLATFORM_MAC
+  if (IsTextureJobRunning()) {
+    XELOGI("EmulatorWindow: deferring launch while texture upscaling is active");
+    return X_STATUS_UNSUCCESSFUL;
+  }
+#endif
   // However a game is started (Home, File > Open, the recent menu, F9, a
   // dropped file), the dashboard steps aside for it.
   HidePreferences();

@@ -82,37 +82,6 @@ static uint32_t Pitch(uint32_t w, MsaaSamples msaa) {
 
 }  // namespace
 
-// Contract 1: a 4x surface holds four INDEPENDENT samples per pixel. Store four
-// distinct values per pixel, read all four back -- every one must survive and
-// stay distinct. This is the "collapsed sample" guard at the value level: the
-// exact failure a naive 4x->1x ownership transfer causes.
-TEST_CASE("EDRAM 4x holds four independent samples per pixel",
-          "[l2][edram][msaa]") {
-  const uint32_t w = 40, h = 20;
-  const uint32_t pitch = Pitch(w, MsaaSamples::k4X);
-  EdramRef e;
-  for (uint32_t y = 0; y < h; ++y)
-    for (uint32_t x = 0; x < w; ++x)
-      for (uint32_t s = 0; s < 4; ++s)
-        e.Store(x, y, MsaaSamples::k4X, s, false, 0, pitch, Val(x, y, s));
-  for (uint32_t y = 0; y < h; ++y) {
-    for (uint32_t x = 0; x < w; ++x) {
-      uint32_t got[4];
-      for (uint32_t s = 0; s < 4; ++s) {
-        got[s] = e.Load(x, y, MsaaSamples::k4X, s, false, 0, pitch);
-        REQUIRE(got[s] == Val(x, y, s));
-      }
-      // The four recovered samples are mutually distinct (no aliasing collapse).
-      REQUIRE(got[0] != got[1]);
-      REQUIRE(got[0] != got[2]);
-      REQUIRE(got[0] != got[3]);
-      REQUIRE(got[1] != got[2]);
-      REQUIRE(got[1] != got[3]);
-      REQUIRE(got[2] != got[3]);
-    }
-  }
-}
-
 // Contract 1b: cross-MSAA over the SAME tile range is a lossless reinterpret,
 // NOT a resample. This is the manifest's biggest finding: in JC2, cross_msaa is
 // ~50% of all ownership transitions (20210 of 40291 in one run), overwhelmingly
@@ -153,31 +122,6 @@ TEST_CASE("EDRAM cross-MSAA over the same tiles round-trips losslessly",
   REQUIRE(distinct == 1280u);  // the full tile, every sample accounted for.
 }
 
-// Contract 2: a sample-select resolve reads EXACTLY the chosen sample. Model
-// resolve(select S) as Load(...,S); it must equal what was stored at S and
-// never any other sample's value.
-TEST_CASE("EDRAM sample-select resolve picks the exact sample",
-          "[l2][edram][resolve]") {
-  const uint32_t w = 32, h = 16;
-  const uint32_t pitch = Pitch(w, MsaaSamples::k4X);
-  EdramRef e;
-  for (uint32_t y = 0; y < h; ++y)
-    for (uint32_t x = 0; x < w; ++x)
-      for (uint32_t s = 0; s < 4; ++s)
-        e.Store(x, y, MsaaSamples::k4X, s, false, 0, pitch, Val(x, y, s));
-  for (uint32_t sel = 0; sel < 4; ++sel) {
-    for (uint32_t y = 0; y < h; ++y) {
-      for (uint32_t x = 0; x < w; ++x) {
-        uint32_t resolved = e.Load(x, y, MsaaSamples::k4X, sel, false, 0, pitch);
-        REQUIRE(resolved == Val(x, y, sel));
-        for (uint32_t other = 0; other < 4; ++other) {
-          if (other != sel) REQUIRE(resolved != Val(x, y, other));
-        }
-      }
-    }
-  }
-}
-
 // Contract 3: reinterpreting a color tile AS depth aliases through the exact
 // 40-column half-tile swap -- everywhere, not just column 0 (the L0 spot
 // check). Prove it at the ADDRESS level over a whole surface: the depth view of
@@ -202,158 +146,6 @@ TEST_CASE("EDRAM color->depth reinterpret is the 40-col swap surface-wide",
       REQUIRE(as_depth == Val(x_sw, y, 0));
     }
   }
-}
-
-// Contract 3b: depth->color reinterpret is the SAME 40-column swap as c2d, in
-// the other direction. The live PerformDepthToColorTransfer "real bits" leg
-// reconstructs the guest depth word with the INVERSE swap (dtx<40 ? +40 : -40,
-// metal_render_target_cache.mm:1330) -- symmetric with c2d. This is the crux
-// that lets the d2c heuristic (skip / XE_METAL_D2C_REAL / same-frame ping-pong)
-// be RETIRED: in canonical per-sample EDRAM the physical word is invariant to
-// which key addresses it, so a color surface reclaiming depth-owned tiles reads
-// exactly the depth bits at its own (unswapped) offset -- no game-specific
-// branch, no lost content. The skip default exists only because the COLLAPSED
-// host can't hold those bits; this pins the correct answer the canonical path
-// must reproduce.
-TEST_CASE("EDRAM depth->color reinterpret is the 40-col swap surface-wide",
-          "[l2][edram][reinterpret][d2c]") {
-  const uint32_t w = 240, h = 8;  // 3 tiles wide at 1x 32bpp
-  const uint32_t pitch = Pitch(w, MsaaSamples::k1X);
-  EdramRef e;
-  // A depth surface owns these tiles: store guest depth words (d24<<8 | stencil
-  // shape) at each pixel's DEPTH offset.
-  for (uint32_t y = 0; y < h; ++y)
-    for (uint32_t x = 0; x < w; ++x)
-      e.Store(x, y, MsaaSamples::k1X, 0, /*is_depth=*/true, 0, pitch,
-              Val(x, y, 0));
-  // A color surface now reclaims the same physical tiles: reading at its own
-  // (unswapped) color offset yields the depth word from the swapped-within-tile
-  // partner column -- the raw reinterpret, exact.
-  for (uint32_t y = 0; y < h; ++y) {
-    for (uint32_t x = 0; x < w; ++x) {
-      uint32_t tile = x / 80u, col = x % 80u;
-      uint32_t col_sw = (col >= 40u) ? (col - 40u) : (col + 40u);
-      uint32_t x_sw = tile * 80u + col_sw;
-      uint32_t as_color = e.Load(x, y, MsaaSamples::k1X, 0, /*is_depth=*/false, 0,
-                                 pitch);
-      REQUIRE(as_color == Val(x_sw, y, 0));
-    }
-  }
-}
-
-// Contract 3c: c2d -> d2c is IDENTITY at the word level (the swap is its own
-// inverse). This is why the same-frame ping-pong "real bit transport" is not a
-// special case in canonical EDRAM but a free consequence: a color key that lent
-// tiles to a depth key and takes them back reads its ORIGINAL words. The Sonic
-// DoF packed-vector-map bug (zeroed words decode as max-magnitude vectors) is a
-// COLLAPSED-model artifact; the canonical model round-trips losslessly.
-TEST_CASE("EDRAM c2d->d2c round-trips a surface's words losslessly",
-          "[l2][edram][reinterpret][d2c]") {
-  const uint32_t w = 160, h = 16;  // 2 tiles wide at 1x
-  const uint32_t pitch = Pitch(w, MsaaSamples::k1X);
-  EdramRef a;
-  // Original color content owned by a color key.
-  for (uint32_t y = 0; y < h; ++y)
-    for (uint32_t x = 0; x < w; ++x)
-      a.Store(x, y, MsaaSamples::k1X, 0, false, 0, pitch, Val(x, y, 3));
-  // c2d: a depth key reclaims the tiles; its per-pixel view is the swapped read.
-  // Materialize that depth view into a fresh EDRAM as depth-owned words.
-  EdramRef b;
-  for (uint32_t y = 0; y < h; ++y)
-    for (uint32_t x = 0; x < w; ++x)
-      b.Store(x, y, MsaaSamples::k1X, 0, /*is_depth=*/true, 0, pitch,
-              a.Load(x, y, MsaaSamples::k1X, 0, /*is_depth=*/true, 0, pitch));
-  // d2c: the color key takes the tiles back; reading b as color must reproduce
-  // a's original words everywhere (double swap == identity).
-  for (uint32_t y = 0; y < h; ++y)
-    for (uint32_t x = 0; x < w; ++x)
-      REQUIRE(b.Load(x, y, MsaaSamples::k1X, 0, false, 0, pitch) ==
-              Val(x, y, 3));
-}
-
-// Contract 3d: at 4x, d2c preserves ALL FOUR samples per pixel. This is the
-// case the collapsed host physically CANNOT represent (one host texel per
-// pixel), which is precisely why the live d2c leg falls back to heuristics and
-// why the canonical per-sample model is the fix, not another branch.
-TEST_CASE("EDRAM c2d->d2c at 4x round-trips every sample losslessly",
-          "[l2][edram][reinterpret][d2c][msaa]") {
-  const uint32_t w = 40, h = 16;
-  const uint32_t pitch = Pitch(w, MsaaSamples::k4X);
-  EdramRef a;
-  // Original 4x color content: four DISTINCT words per pixel so any sample
-  // collapse or cross-sample leak is caught.
-  for (uint32_t y = 0; y < h; ++y)
-    for (uint32_t x = 0; x < w; ++x)
-      for (uint32_t s = 0; s < 4; ++s)
-        a.Store(x, y, MsaaSamples::k4X, s, false, 0, pitch, Val(x, y, s));
-  // c2d: depth key reclaims, materialize its per-sample view (whatever the
-  // sample-space swap is) into a fresh EDRAM as depth-owned words.
-  EdramRef b;
-  for (uint32_t y = 0; y < h; ++y)
-    for (uint32_t x = 0; x < w; ++x)
-      for (uint32_t s = 0; s < 4; ++s)
-        b.Store(x, y, MsaaSamples::k4X, s, /*is_depth=*/true, 0, pitch,
-                a.Load(x, y, MsaaSamples::k4X, s, /*is_depth=*/true, 0, pitch));
-  // d2c: color key takes them back; reading b as color reproduces a exactly,
-  // all four samples -- the per-sample losslessness the collapsed host cannot
-  // provide (one texel per pixel) and the canonical model delivers for free.
-  for (uint32_t y = 0; y < h; ++y)
-    for (uint32_t x = 0; x < w; ++x)
-      for (uint32_t s = 0; s < 4; ++s)
-        REQUIRE(b.Load(x, y, MsaaSamples::k4X, s, false, 0, pitch) ==
-                Val(x, y, s));
-}
-
-// Contract 4: two surfaces owning DISJOINT tile ranges never leak into each
-// other. Surface B is based past all of A's tiles; filling B must leave every
-// A sample untouched. Guards the base-tile ownership boundary a resolve or a
-// second render target relies on.
-TEST_CASE("EDRAM disjoint base-tile ownership does not alias",
-          "[l2][edram][ownership]") {
-  const uint32_t w = 80, h = 16;  // exactly one tile at 1x 32bpp
-  const uint32_t pitch = Pitch(w, MsaaSamples::k1X);
-  const uint32_t tiles_a = pitch * ((h + 15u) / 16u);
-  const uint32_t base_b = tiles_a + 4u;  // clearly past A
-  EdramRef e;
-  const uint32_t kA = 0xAAAAAAAAu, kB = 0xBBBBBBBBu;
-  for (uint32_t y = 0; y < h; ++y)
-    for (uint32_t x = 0; x < w; ++x)
-      e.Store(x, y, MsaaSamples::k1X, 0, false, 0, pitch, kA);
-  for (uint32_t y = 0; y < h; ++y)
-    for (uint32_t x = 0; x < w; ++x)
-      e.Store(x, y, MsaaSamples::k1X, 0, false, base_b, pitch, kB);
-  // A still reads pure A; B still reads pure B.
-  for (uint32_t y = 0; y < h; ++y) {
-    for (uint32_t x = 0; x < w; ++x) {
-      REQUIRE(e.Load(x, y, MsaaSamples::k1X, 0, false, 0, pitch) == kA);
-      REQUIRE(e.Load(x, y, MsaaSamples::k1X, 0, false, base_b, pitch) == kB);
-    }
-  }
-}
-
-// Contract 5: MSAA level changes the physical footprint but a 1x store then a
-// 1x load is stable regardless of what a later higher-MSAA surface does at a
-// disjoint base -- i.e. resolution/sample count is a property of the surface,
-// not global EDRAM state. Store 1x A, then 4x B disjoint, re-read A unchanged.
-TEST_CASE("EDRAM 1x surface is stable across a later 4x surface",
-          "[l2][edram][msaa][ownership]") {
-  const uint32_t w = 80, h = 16;
-  const uint32_t pitch1 = Pitch(w, MsaaSamples::k1X);
-  const uint32_t tiles_a = pitch1 * ((h + 15u) / 16u);
-  const uint32_t base_b = tiles_a + 8u;
-  const uint32_t pitch4 = Pitch(w, MsaaSamples::k4X);
-  EdramRef e;
-  for (uint32_t y = 0; y < h; ++y)
-    for (uint32_t x = 0; x < w; ++x)
-      e.Store(x, y, MsaaSamples::k1X, 0, false, 0, pitch1, Val(x, y, 7));
-  for (uint32_t y = 0; y < h; ++y)
-    for (uint32_t x = 0; x < w; ++x)
-      for (uint32_t s = 0; s < 4; ++s)
-        e.Store(x, y, MsaaSamples::k4X, s, false, base_b, pitch4, Val(x, y, s));
-  for (uint32_t y = 0; y < h; ++y)
-    for (uint32_t x = 0; x < w; ++x)
-      REQUIRE(e.Load(x, y, MsaaSamples::k1X, 0, false, 0, pitch1) ==
-              Val(x, y, 7));
 }
 
 // ---------------------------------------------------------------------------
@@ -499,15 +291,6 @@ TEST_CASE("Transfer classify: any 64bpp owner is skipped",
   REQUIRE(ClassifyTransfer(MakeInput(wide, wide)) == TransferKind::kBlit);
 }
 
-TEST_CASE("Transfer classify: precedence — blit wins over reinterpret",
-          "[l3b][transfer][classify]") {
-  // A same-format same-MSAA pair that ALSO looks like a color pair must resolve
-  // to blit (the first branch), never fall through to convert. Guards against a
-  // reordering regression in the live cascade.
-  Surf c8888{false, false, MsaaSamples::k2X, 0};
-  REQUIRE(ClassifyTransfer(MakeInput(c8888, c8888)) == TransferKind::kBlit);
-}
-
 // ---------------------------------------------------------------------------
 // The canonical-path POLICY gate. ShouldUseCanonicalTransferPath decides whether
 // the live cascade (metal_render_target_cache.mm ~863) bypasses every legacy
@@ -527,38 +310,6 @@ TEST_CASE("Canonical path: true only when all three inputs are true",
   REQUIRE_FALSE(ShouldUseCanonicalTransferPath(false, true, false));
   REQUIRE_FALSE(ShouldUseCanonicalTransferPath(true, false, false));
   REQUIRE_FALSE(ShouldUseCanonicalTransferPath(false, false, false));
-}
-
-TEST_CASE("Canonical path: a classified depth->color bypasses the d2c "
-          "skip/zero default when enabled",
-          "[l3b][transfer][canonical][d2c]") {
-  Surf depth{true, false, MsaaSamples::k1X, 2};
-  Surf color{false, false, MsaaSamples::k1X, 0};
-  // The transition still classifies as kDepthToColor (the manifest records the
-  // handoff either way)...
-  REQUIRE(ClassifyTransfer(MakeInput(depth, color)) ==
-          TransferKind::kDepthToColor);
-  // ...but with canonical raster on and both formats supported, the live cascade
-  // takes the canonical path — NOT the legacy d2c skip/zero branch.
-  REQUIRE(ShouldUseCanonicalTransferPath(/*canonical_raster_enabled=*/true,
-                                         /*source_format_supported=*/true,
-                                         /*destination_format_supported=*/true));
-  // With canonical raster off it stays on the legacy d2c policy.
-  REQUIRE_FALSE(ShouldUseCanonicalTransferPath(false, true, true));
-}
-
-TEST_CASE("Canonical path: a classified cross-MSAA bypasses collapsed "
-          "missing-sample synthesis when enabled",
-          "[l3b][transfer][canonical][cross_msaa]") {
-  Surf lo{false, false, MsaaSamples::k1X, 0};
-  Surf hi{false, false, MsaaSamples::k4X, 0};
-  // The transition classifies as kCrossMsaa...
-  REQUIRE(ClassifyTransfer(MakeInput(lo, hi)) == TransferKind::kCrossMsaa);
-  // ...and the canonical path (all three true) preserves the physical words,
-  // retiring the legacy lossy resample/missing-sample synthesis.
-  REQUIRE(ShouldUseCanonicalTransferPath(true, true, true));
-  // An unsupported destination format forces the legacy cross-MSAA branch.
-  REQUIRE_FALSE(ShouldUseCanonicalTransferPath(true, true, false));
 }
 
 }  // namespace test

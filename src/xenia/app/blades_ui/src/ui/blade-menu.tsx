@@ -330,14 +330,23 @@ export function BladeMenu({
               return;
             }
             focusControl(next);
-            // Let the user move across previews before changing the entire layout.
+            // Let the user browse themes before changing the entire layout.
             if (next.getAttribute("role") === "radio" && !next.closest(".theme-picker")) next.click();
             else playSound("focus");
           }
         } else if (key === "ArrowUp" || key === "ArrowDown") {
           event.preventDefault();
           const found = groups();
-          toGroup(found, locate(found).g + (key === "ArrowDown" ? 1 : -1));
+          const { g, c } = locate(found);
+          const delta = key === "ArrowDown" ? 1 : -1;
+          const group = found[g];
+          if (group?.[c]?.closest(".theme-list") && group[c+delta]) {
+            focusControl(group[c+delta]);
+            playSound("focus");
+          } else if (delta < 0 && found[g-1]?.[0]?.closest(".theme-list")) {
+            focusControl(found[g-1].at(-1));
+            playSound("focus");
+          } else toGroup(found,g+delta);
         } else if (isA) {
           event.preventDefault();
           const current = document.activeElement as HTMLElement | null;

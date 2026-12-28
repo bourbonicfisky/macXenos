@@ -3248,6 +3248,18 @@ bool PhysicalHeap::TriggerCallbacks(
       }
     }
   }
+  if (contents_discarded && invalidate_unwatched) {
+    // A fresh allocation. The GPU may owe it bytes with no read watch to say
+    // so: one can't be set on memory that is free (EnableAccessCallbacks), and
+    // a copy the guest queued before freeing its destination may only run
+    // after. Lost Planet 2 loads its soldiers into such a block 0.7 s later,
+    // and they were drawn from what the GPU had left there.
+    for (auto read_callback : memory_->physical_memory_read_callbacks_) {
+      read_callback->first(read_callback->second,
+                           heap_relative_address + physical_address_offset,
+                           length, Memory::PhysicalAccess::kDiscard);
+    }
+  }
 
   // Unprotect ranges that need unprotection.
   if (unprotect) {

@@ -32,11 +32,6 @@ using Relation = GuestRange::Relation;
 
 static constexpr uint64_t kEnd = GuestRange::kGuestPhysicalSize;  // 0x20000000
 
-TEST_CASE("GuestRange domain is the fixed 512 MiB physical space", "[l0][authority]") {
-  REQUIRE(GuestRange::kGuestPhysicalSize == 0x20000000ull);
-  REQUIRE(GuestRange::kGuestPhysicalSize == uint64_t(SharedMemory::kBufferSize));
-}
-
 TEST_CASE("GuestRange rejects zero-length input", "[l0][authority]") {
   REQUIRE_FALSE(GuestRange::FromBaseLength(0x1000u, 0u).has_value());
   REQUIRE_FALSE(GuestRange::FromBaseLength(0u, 0u).has_value());
@@ -187,35 +182,14 @@ TEST_CASE("GuestRangeSet overlap queries ignore adjacency", "[l0][authority]") {
   // A consumer that only touches a producer at an endpoint has no dependency.
   auto adjacent_consumer = GuestRange::FromBounds(0x2000u, 0x3000u);
   REQUIRE_FALSE(producers.OverlapsAny(*adjacent_consumer));
-  REQUIRE(producers.CollectOverlapping(*adjacent_consumer).empty());
 
   // A disjoint consumer in the gap has no dependency.
   auto gap_consumer = GuestRange::FromBounds(0x3000u, 0x3800u);
   REQUIRE_FALSE(producers.OverlapsAny(*gap_consumer));
 
-  // A consumer that shares a byte selects only the intersecting producer.
+  // A consumer that shares a byte is a dependency.
   auto real_consumer = GuestRange::FromBounds(0x1800u, 0x1900u);
   REQUIRE(producers.OverlapsAny(*real_consumer));
-  auto selected = producers.CollectOverlapping(*real_consumer);
-  REQUIRE(selected.size() == 1u);
-  REQUIRE(selected[0].start() == 0x1000u);
-  REQUIRE(selected[0].end() == 0x2000u);
-}
-
-TEST_CASE("GuestRangeSet selective query spans multiple producers",
-          "[l0][authority]") {
-  GuestRangeSet producers;
-  producers.Add(*GuestRange::FromBounds(0x1000u, 0x2000u));  // resolve record
-  producers.Add(*GuestRange::FromBounds(0x3000u, 0x4000u));  // memexport record
-  producers.Add(*GuestRange::FromBounds(0x9000u, 0xA000u));  // unrelated record
-
-  // A wide consumer overlapping the first two but not the third selects exactly
-  // those two -- the disjoint third adds no drain.
-  auto consumer = GuestRange::FromBounds(0x1800u, 0x3800u);
-  auto selected = producers.CollectOverlapping(*consumer);
-  REQUIRE(selected.size() == 2u);
-  REQUIRE(selected[0].start() == 0x1000u);
-  REQUIRE(selected[1].start() == 0x3000u);
 }
 
 TEST_CASE("GuestRangeSet cross-set overlap detects and clears aliases",

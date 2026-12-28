@@ -358,6 +358,9 @@ class Presenter {
            effect != GuestOutputPaintConfig::Effect::kMetalFxTemporal;
   }
 
+  // Whether the metal4 setting has a renderer to switch to.
+  virtual bool SupportsMetal4() const { return false; }
+
   const GuestOutputPaintConfig& GetGuestOutputPaintConfigFromUIThread() const {
     return guest_output_paint_config_;
   }
@@ -648,6 +651,9 @@ class Presenter {
   // are held by it. Call through DisconnectPaintingFromSurfaceFromUIThread to
   // ensure the implementation is only called while the connection is active.
   virtual void DisconnectPaintingFromSurfaceFromUIThreadImpl() = 0;
+  // Called on the UI thread when the window moves to another monitor or its
+  // display refresh rate changes.
+  virtual void OnMonitorUpdatedFromUIThread() {}
 
   // Optional hook notified on the UI thread whenever the guest output paint
   // configuration changes (called after updating guest_output_paint_config_).

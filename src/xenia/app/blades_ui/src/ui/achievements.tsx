@@ -4,6 +4,7 @@ import type { BladeTone } from "./blade";
 import { Glyph } from "./glyph";
 import { playSound } from "./sound";
 import { openSubBlade, SubBlade, useSubBladeOpen } from "./sub-blade";
+import { useCosmicAchievement } from "./cosmic-achievement";
 import { showToast } from "./toast";
 import { formatDate, formatTime, t, type MessageKey } from "../i18n";
 
@@ -78,6 +79,7 @@ function GamerscoreCoin({ value, max }: { value: number; max?: number }) {
 
 export function Achievements({ tone }: { tone: BladeTone }) {
   const { achievementTitles, profiles } = useNative();
+  const awards = useCosmicAchievement(profiles);
   const isOpen = useSubBladeOpen("achievements");
   const player = profiles.find((profile) => profile.slot === 0);
 
@@ -210,7 +212,7 @@ export function Achievements({ tone }: { tone: BladeTone }) {
           ...(!selectedTitle && achievementTitles.length ? [{ button: "a" as const, label: t("legend.select") }] : [])
         ]
       })}
-      empty={
+      empty={!selectedTitle && awards.length ? null :
         <div className="subblade-empty grid justify-items-center gap-[0.6em] px-[2em] py-[4em] text-center">
           <p className="m-0">
             {selectedTitle
@@ -224,6 +226,17 @@ export function Achievements({ tone }: { tone: BladeTone }) {
     >
       {(rowProps, focus) => {
         if (!selectedTitle) {
+          const badges = awards.map(({ xuid, gamertag, when, icon }) => (
+            <div key={xuid} className="subblade-card ach-card flex items-center gap-[0.75em]">
+              <img className="ach-icon" src={icon} alt="" />
+              <div className="grid min-w-0 gap-[0.15em]">
+                <span className="subblade-sub truncate">{t("profiles.picker.macxenos")} · {gamertag}</span>
+                <strong>{t("achievements.cosmic")}</strong>
+                <span className="subblade-sub">{formatUnlockMoment(when)}</span>
+              </div>
+            </div>
+          ));
+          if (!achievementTitles.length && badges.length) return <div className="grid gap-2">{badges}</div>;
           const current = achievementTitles[focus] ?? focusedTitle;
           const pct = current && current.total ? Math.round((current.unlocked / current.total) * 100) : 0;
           return (
@@ -273,6 +286,7 @@ export function Achievements({ tone }: { tone: BladeTone }) {
                   </div>
                 ) : null}
 
+                {badges}
                 <div className="subblade-card ach-card grid gap-[0.35em]">
                   <p className="m-0 text-[0.85em] opacity-90">
                     {t("achievements.summary", {

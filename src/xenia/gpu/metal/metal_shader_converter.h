@@ -49,11 +49,6 @@ class MetalShaderConverter {
     uint32_t gs_max_input_primitives_per_mesh_threadgroup = 0;  // GS reflection.
     bool has_mesh_stage = false;
     bool has_geometry_stage = false;
-    // Hull (kHull) reflection — the COMPLETE set IRRuntimeTessellationPipelineConfig
-    // and IRRuntimeValidateTessellationPipeline consume (port notes §2/§3). Note
-    // the config's gsMaxInputPrimitivesPerMeshThreadgroup comes from the DOMAIN
-    // stage's ds_max_input_prims_per_mesh_threadgroup, not from any HS field.
-    bool has_hull_info = false;
     uint32_t hs_max_patches_per_object_threadgroup = 0;
     uint32_t hs_max_object_threads_per_patch = 0;
     uint32_t hs_patch_constants_size = 0;
@@ -65,8 +60,6 @@ class MetalShaderConverter {
     uint32_t hs_tessellator_output_primitive = 0;
     bool hs_tessellation_type_half = false;
     float hs_max_tessellation_factor = 0.0f;
-    // Domain (kDomain) reflection.
-    bool has_domain_info = false;
     uint32_t ds_max_input_prims_per_mesh_threadgroup = 0;
     uint32_t ds_input_control_point_count = 0;
     uint32_t ds_input_control_point_size = 0;

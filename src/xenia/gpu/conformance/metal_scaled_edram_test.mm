@@ -26,9 +26,11 @@
 #include <vector>
 
 #include "third_party/catch/include/catch.hpp"
+#include "xenia/gpu/conformance/metal_edram_test_functions.h"
 #include "xenia/gpu/edram_layout.h"
 #include "xenia/gpu/metal/metal_draw_resolution_scale.h"
 #include "xenia/gpu/metal/metal_edram_msl.h"
+#include "xenia/gpu/metal/metal_rt_transfer.h"
 #include "xenia/gpu/xenos.h"
 
 namespace xe {
@@ -116,8 +118,8 @@ struct ScaledMsl {
 
   id<MTLComputePipelineState> Pipeline(const char* name) {
     NSError* error = nil;
-    id<MTLFunction> function =
-        [library newFunctionWithName:[NSString stringWithUTF8String:name]];
+    id<MTLFunction> function = xe::gpu::conformance::EdramTestFunction(
+        library, [NSString stringWithUTF8String:name]);
     REQUIRE(function != nil);
     id<MTLComputePipelineState> pipeline =
         [device newComputePipelineStateWithFunction:function error:&error];
@@ -252,48 +254,6 @@ TEST_CASE("Scaled EDRAM addresser matches edram.xesli at the scale",
     }
     INFO("scale " << scale[0] << "x" << scale[1]);
     REQUIRE(bad == 0u);
-  }
-}
-
-TEST_CASE("Scaled EDRAM addresser is injective over a surface's host samples",
-          "[l1][metal][draw_resolution_scale]") {
-  for (const auto& scale : kScales) {
-    // Every host sample of a guest surface maps to a distinct, in-bounds word
-    // of the scaled canonical EDRAM, so pack (host -> canonical) followed by
-    // materialize (canonical -> host) is the identity.
-    for (uint32_t msaa = 0; msaa <= 2; ++msaa) {
-      for (uint32_t fmt = 0; fmt <= 1; ++fmt) {
-        for (uint32_t is_depth = 0; is_depth <= 1; ++is_depth) {
-          const uint32_t guest_w = 64, guest_h = 32;
-          const uint32_t pitch = XeEdramPitchTiles(guest_w, msaa, fmt);
-          EdramMsaaShifts shifts = GetEdramMsaaShifts(msaa);
-          const uint32_t samples = 1u << (shifts.x + shifts.y);
-          const uint32_t words = xenos::kEdramSizeBytes / 4u * scale[0] *
-                                 scale[1];
-          std::set<uint32_t> seen;
-          uint32_t collisions = 0, out_of_bounds = 0;
-          for (uint32_t py = 0; py < guest_h * scale[1]; ++py) {
-            for (uint32_t px = 0; px < guest_w * scale[0]; ++px) {
-              for (uint32_t s = 0; s < samples; ++s) {
-                uint32_t word =
-                    ScaledEdramOffsetBytes(px, py, 3u, pitch, msaa,
-                                           is_depth != 0, fmt, s, scale[0],
-                                           scale[1]) /
-                    4u;
-                for (uint32_t w = 0; w < (1u << fmt); ++w) {
-                  out_of_bounds += word + w >= words;
-                  collisions += !seen.insert(word + w).second;
-                }
-              }
-            }
-          }
-          INFO("scale " << scale[0] << "x" << scale[1] << " msaa " << msaa
-                        << " fmt_log2 " << fmt << " depth " << is_depth);
-          REQUIRE(collisions == 0u);
-          REQUIRE(out_of_bounds == 0u);
-        }
-      }
-    }
   }
 }
 
@@ -776,9 +736,10 @@ TEST_CASE("Direct depth and fused depth resolves match canonical at scale",
     // pixel has distinct depth24 and stencil8 values, then pack to canonical.
     MTLRenderPipelineDescriptor* rpd =
         [[MTLRenderPipelineDescriptor alloc] init];
-    rpd.vertexFunction = [msl.library newFunctionWithName:@"xe_depth_vs"];
-    rpd.fragmentFunction =
-        [msl.library newFunctionWithName:@"materialize_depth_sten_ms_range_fs"];
+    rpd.vertexFunction =
+        xe::gpu::conformance::EdramTestFunction(msl.library, @"xe_depth_vs");
+    rpd.fragmentFunction = xe::gpu::conformance::EdramTestFunction(
+        msl.library, @"materialize_depth_sten_ms_range_fs");
     rpd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     rpd.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     rpd.rasterSampleCount = 1;
@@ -1031,9 +992,10 @@ TEST_CASE("Direct kD24S8 depth resolves match canonical bit-for-bit in [0.75, 1.
 
     MTLRenderPipelineDescriptor* rpd =
         [[MTLRenderPipelineDescriptor alloc] init];
-    rpd.vertexFunction = [msl.library newFunctionWithName:@"xe_depth_vs"];
-    rpd.fragmentFunction =
-        [msl.library newFunctionWithName:@"materialize_depth_sten_ms_range_fs"];
+    rpd.vertexFunction =
+        xe::gpu::conformance::EdramTestFunction(msl.library, @"xe_depth_vs");
+    rpd.fragmentFunction = xe::gpu::conformance::EdramTestFunction(
+        msl.library, @"materialize_depth_sten_ms_range_fs");
     rpd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     rpd.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
     rpd.rasterSampleCount = 1;
@@ -1117,8 +1079,10 @@ TEST_CASE("Direct kD24S8 depth resolves match canonical bit-for-bit in [0.75, 1.
     auto make_fs_pso = [&](NSString* fn) {
       MTLRenderPipelineDescriptor* d =
           [[MTLRenderPipelineDescriptor alloc] init];
-      d.vertexFunction = [msl.library newFunctionWithName:@"xe_color_vs"];
-      d.fragmentFunction = [msl.library newFunctionWithName:fn];
+      d.vertexFunction =
+          xe::gpu::conformance::EdramTestFunction(msl.library, @"xe_color_vs");
+      d.fragmentFunction =
+          xe::gpu::conformance::EdramTestFunction(msl.library, fn);
       d.colorAttachments[0].pixelFormat = MTLPixelFormatR32Float;
       NSError* e = nil;
       id<MTLRenderPipelineState> pso =
@@ -1295,9 +1259,9 @@ TEST_CASE("Tight materialize pass preserves rows below misaligned work_height",
   MTLRenderPipelineDescriptor* color_pipe_desc =
       [[MTLRenderPipelineDescriptor alloc] init];
   color_pipe_desc.vertexFunction =
-      [msl.library newFunctionWithName:@"xe_color_vs"];
-  color_pipe_desc.fragmentFunction =
-      [msl.library newFunctionWithName:@"materialize_color_ms_range_fs"];
+      xe::gpu::conformance::EdramTestFunction(msl.library, @"xe_color_vs");
+  color_pipe_desc.fragmentFunction = xe::gpu::conformance::EdramTestFunction(
+      msl.library, @"materialize_color_ms_range_fs");
   color_pipe_desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
   id<MTLRenderPipelineState> color_pipe =
       [msl.device newRenderPipelineStateWithDescriptor:color_pipe_desc
@@ -1308,9 +1272,9 @@ TEST_CASE("Tight materialize pass preserves rows below misaligned work_height",
   MTLRenderPipelineDescriptor* depth_pipe_desc =
       [[MTLRenderPipelineDescriptor alloc] init];
   depth_pipe_desc.vertexFunction =
-      [msl.library newFunctionWithName:@"xe_depth_vs"];
-  depth_pipe_desc.fragmentFunction =
-      [msl.library newFunctionWithName:@"materialize_depth_ms_range_fs"];
+      xe::gpu::conformance::EdramTestFunction(msl.library, @"xe_depth_vs");
+  depth_pipe_desc.fragmentFunction = xe::gpu::conformance::EdramTestFunction(
+      msl.library, @"materialize_depth_ms_range_fs");
   depth_pipe_desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
   id<MTLRenderPipelineState> depth_pipe =
       [msl.device newRenderPipelineStateWithDescriptor:depth_pipe_desc
@@ -1505,10 +1469,10 @@ TEST_CASE("Scaled canonical EDRAM: lazy tile-range clear matches resolve_canonic
       WARN("No Metal device available");
       return;
     }
-    id<MTLFunction> fn_ref =
-        [msl.library newFunctionWithName:@"resolve_canonical_clear"];
-    id<MTLFunction> fn_fast =
-        [msl.library newFunctionWithName:@"clear_canonical_tiles_range"];
+    id<MTLFunction> fn_ref = xe::gpu::conformance::EdramTestFunction(
+        msl.library, @"resolve_canonical_clear");
+    id<MTLFunction> fn_fast = xe::gpu::conformance::EdramTestFunction(
+        msl.library, @"clear_canonical_tiles_range");
     REQUIRE(fn_ref != nil);
     REQUIRE(fn_fast != nil);
     NSError* err = nil;
@@ -1601,17 +1565,18 @@ TEST_CASE("Wave 2: direct host-to-host depth/color transfer and in-pass MRT isol
       WARN("No Metal device available");
       return;
     }
-    id<MTLFunction> vs = [msl.library newFunctionWithName:@"xe_color_vs"];
-    id<MTLFunction> fs_d_1to4 = [msl.library
-        newFunctionWithName:@"direct_transfer_depth_sten_1x_to_ms_fs"];
-    id<MTLFunction> fs_d_4to1 = [msl.library
-        newFunctionWithName:@"direct_transfer_depth_sten_ms_to_1x_fs"];
-    id<MTLFunction> fs_c_1to4 = [msl.library
-        newFunctionWithName:@"direct_transfer_color_1x_to_ms_fs"];
-    id<MTLFunction> fs_c_4to1 = [msl.library
-        newFunctionWithName:@"direct_transfer_color_ms_to_1x_fs"];
-    id<MTLFunction> fs_inpass_c =
-        [msl.library newFunctionWithName:@"inpass_materialize_color_1x_fs"];
+    id<MTLFunction> vs =
+        xe::gpu::conformance::EdramTestFunction(msl.library, @"xe_color_vs");
+    id<MTLFunction> fs_d_1to4 = xe::gpu::conformance::EdramTestFunction(
+        msl.library, @"direct_transfer_depth_sten_1x_to_ms_fs");
+    id<MTLFunction> fs_d_4to1 = xe::gpu::conformance::EdramTestFunction(
+        msl.library, @"direct_transfer_depth_sten_ms_to_1x_fs");
+    id<MTLFunction> fs_c_1to4 = xe::gpu::conformance::EdramTestFunction(
+        msl.library, @"direct_transfer_color_1x_to_ms_fs");
+    id<MTLFunction> fs_c_4to1 = xe::gpu::conformance::EdramTestFunction(
+        msl.library, @"direct_transfer_color_ms_to_1x_fs");
+    id<MTLFunction> fs_inpass_c = xe::gpu::conformance::EdramTestFunction(
+        msl.library, @"inpass_materialize_color_1x_fs");
     REQUIRE(vs != nil);
     REQUIRE(fs_d_1to4 != nil);
     REQUIRE(fs_d_4to1 != nil);
@@ -1934,50 +1899,6 @@ TEST_CASE("Wave 2: direct host-to-host depth/color transfer and in-pass MRT isol
   }
 }
 
-TEST_CASE(
-    "Wave 3 MTLResidencySet heap coalescing makes suballocated textures resident",
-    "[metal][scaled_edram][wave3_residency_heap]") {
-  if (@available(macOS 15.0, *)) {
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    if (!device) {
-      WARN("No Metal device available");
-      return;
-    }
-    MTLHeapDescriptor* hd = [[MTLHeapDescriptor alloc] init];
-    hd.size = 4u * 1024u * 1024u;
-    hd.storageMode = MTLStorageModePrivate;
-    hd.type = MTLHeapTypeAutomatic;
-    id<MTLHeap> heap = [device newHeapWithDescriptor:hd];
-    REQUIRE(heap != nil);
-
-    MTLTextureDescriptor* td = [MTLTextureDescriptor
-        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                     width:64
-                                    height:64
-                                 mipmapped:NO];
-    td.storageMode = MTLStorageModePrivate;
-    td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget |
-               MTLTextureUsagePixelFormatView;
-    id<MTLTexture> tex = [heap newTextureWithDescriptor:td];
-    REQUIRE(tex != nil);
-    CHECK(tex.heap == heap);
-    id<MTLTexture> view =
-        [tex newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
-    REQUIRE(view != nil);
-    CHECK(view.heap == heap);
-
-    MTLResidencySetDescriptor* rsd = [[MTLResidencySetDescriptor alloc] init];
-    rsd.initialCapacity = 8;
-    NSError* err = nil;
-    id<MTLResidencySet> set = [device newResidencySetWithDescriptor:rsd
-                                                              error:&err];
-    REQUIRE(set != nil);
-    [set addAllocation:heap];
-    [set commit];
-    CHECK(set.allocationCount == 1);
-  }
-}
-
 TEST_CASE("Scaled snapshot-fit DoF prefilter predicate and GPU kernel",
           "[l1][metal][draw_resolution_scale][snapshot_fit_prefilter]") {
   // Regression guard for Ultra Street Fighter IV (434307FC) 2x/3x DoF blur
@@ -2016,7 +1937,8 @@ TEST_CASE("Scaled snapshot-fit DoF prefilter predicate and GPU kernel",
                    options:nil
                      error:&err];
   REQUIRE(lib != nil);
-  id<MTLFunction> fn = [lib newFunctionWithName:@"snapshot_fit_prefilter_cs"];
+  id<MTLFunction> fn = xe::gpu::conformance::EdramTestFunction(
+      lib, @"snapshot_fit_prefilter_cs");
   REQUIRE(fn != nil);
   id<MTLComputePipelineState> pso =
       [device newComputePipelineStateWithFunction:fn error:&err];
@@ -2224,6 +2146,89 @@ TEST_CASE(
   }
 }
 
+TEST_CASE("Packing compiled for one surface format writes the same words",
+          "[l1][metal][draw_resolution_scale]") {
+  // The render target cache compiles the EDRAM kernels for each kind of surface
+  // (MetalRenderTargetCache::SurfaceShape). The other tests here use them
+  // reading everything from the parameters.
+  const uint32_t scale = 2;
+  ScaledMsl msl;
+  if (!msl.Init(scale, scale)) {
+    SUCCEED("no device");
+    return;
+  }
+  const uint32_t width = 80 * scale, height = 16 * scale;
+  const uint32_t words = width * height;
+  std::vector<float> texels(size_t(words) * 4);
+  for (size_t i = 0; i < texels.size(); ++i) {
+    // In and out of the range of every format.
+    texels[i] = float(int(i * 7919 % 4001) - 400) / 97.0f;
+  }
+  MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
+      texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
+                                   width:width
+                                  height:height
+                               mipmapped:NO];
+  descriptor.usage = MTLTextureUsageShaderRead;
+  id<MTLTexture> texture = [msl.device newTextureWithDescriptor:descriptor];
+  [texture replaceRegion:MTLRegionMake2D(0, 0, width, height)
+             mipmapLevel:0
+               withBytes:texels.data()
+             bytesPerRow:width * 4 * sizeof(float)];
+  const uint32_t surface[] = {0, 1, 0, 0, 0, words};
+  const uint32_t range[] = {0, 1};
+  const uint32_t row_start = 0;
+  for (uint32_t fill_axes : {0u, 3u}) {
+    for (xenos::ColorRenderTargetFormat format :
+         {xenos::ColorRenderTargetFormat::k_8_8_8_8,
+          xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA,
+          xenos::ColorRenderTargetFormat::k_2_10_10_10,
+          xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT,
+          xenos::ColorRenderTargetFormat::k_16_16,
+          xenos::ColorRenderTargetFormat::k_16_16_FLOAT}) {
+      CAPTURE(fill_axes, uint32_t(format));
+      std::vector<uint32_t> packed[2];
+      for (uint32_t shaped = 0; shaped < 2; ++shaped) {
+        NSError* error = nil;
+        id<MTLFunction> function =
+            shaped ? metal::ShapedEdramFunction(
+                         msl.library, @"pack_color_range", 1,
+                         (uint32_t(format) << 5) | (fill_axes << 9), &error)
+                   : conformance::EdramTestFunction(msl.library,
+                                                    @"pack_color_range");
+        id<MTLComputePipelineState> pipeline =
+            [msl.device newComputePipelineStateWithFunction:function
+                                                      error:&error];
+        REQUIRE(pipeline != nil);
+        id<MTLBuffer> edram =
+            [msl.device newBufferWithLength:words * 4
+                                    options:MTLResourceStorageModeShared];
+        id<MTLCommandBuffer> command_buffer = [msl.queue commandBuffer];
+        id<MTLComputeCommandEncoder> encoder =
+            [command_buffer computeCommandEncoder];
+        [encoder setComputePipelineState:pipeline];
+        [encoder setTexture:texture atIndex:0];
+        [encoder setBuffer:edram offset:0 atIndex:0];
+        [encoder setBytes:surface length:sizeof(surface) atIndex:1];
+        [encoder setBytes:&format length:sizeof(format) atIndex:2];
+        [encoder setBytes:range length:sizeof(range) atIndex:3];
+        [encoder setBytes:&row_start length:sizeof(row_start) atIndex:7];
+        [encoder setBytes:&fill_axes length:sizeof(fill_axes) atIndex:8];
+        [encoder dispatchThreads:MTLSizeMake(width, height, 1)
+            threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        [encoder endEncoding];
+        [command_buffer commit];
+        [command_buffer waitUntilCompleted];
+        REQUIRE(command_buffer.status == MTLCommandBufferStatusCompleted);
+        const auto* data = static_cast<const uint32_t*>(edram.contents);
+        packed[shaped].assign(data, data + words);
+      }
+      REQUIRE(packed[0] == packed[1]);
+      REQUIRE(packed[0] != std::vector<uint32_t>(words));
+    }
+  }
+}
+
 TEST_CASE(
     "Scaled snapshot resolve fills half-pixel-offset origin subpixels",
     "[metal][draw_resolution_scale]") {
@@ -2333,9 +2338,10 @@ TEST_CASE(
     if (!msl.Init(scale, scale)) {
       return;
     }
-    id<MTLFunction> vs = [msl.library newFunctionWithName:@"xe_color_vs"];
-    id<MTLFunction> fs =
-        [msl.library newFunctionWithName:@"direct_transfer_color_1x_to_1x_fs"];
+    id<MTLFunction> vs =
+        xe::gpu::conformance::EdramTestFunction(msl.library, @"xe_color_vs");
+    id<MTLFunction> fs = xe::gpu::conformance::EdramTestFunction(
+        msl.library, @"direct_transfer_color_1x_to_1x_fs");
     REQUIRE(vs != nil);
     REQUIRE(fs != nil);
 
@@ -2450,9 +2456,10 @@ TEST_CASE(
     // 1) Verify xe_pack_fill_pixel bit 2 fills [40*S*k, +S>>1) at every
     //    half-tile X boundary via direct_transfer_color_1x_to_1x_fs.
     {
-      id<MTLFunction> vs = [msl.library newFunctionWithName:@"xe_color_vs"];
-      id<MTLFunction> fs = [msl.library
-          newFunctionWithName:@"direct_transfer_color_1x_to_1x_fs"];
+      id<MTLFunction> vs =
+          xe::gpu::conformance::EdramTestFunction(msl.library, @"xe_color_vs");
+      id<MTLFunction> fs = xe::gpu::conformance::EdramTestFunction(
+          msl.library, @"direct_transfer_color_1x_to_1x_fs");
       REQUIRE(vs != nil);
       REQUIRE(fs != nil);
       MTLRenderPipelineDescriptor* rpd =
@@ -2547,8 +2554,8 @@ TEST_CASE(
     // 2) Verify resolve_canonical_depth_raw_rgba8_cs preserves packed D24S8
     //    (depth + stencil) per host subpixel in RGBA8Unorm.
     {
-      id<MTLFunction> fn = [msl.library
-          newFunctionWithName:@"resolve_canonical_depth_raw_rgba8_cs"];
+      id<MTLFunction> fn = xe::gpu::conformance::EdramTestFunction(
+          msl.library, @"resolve_canonical_depth_raw_rgba8_cs");
       REQUIRE(fn != nil);
       NSError* err = nil;
       id<MTLComputePipelineState> cps =

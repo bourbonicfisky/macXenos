@@ -23,6 +23,7 @@
 
 #include "xenia/apu/apu_flags.h"
 #include "xenia/apu/audio_input_device.h"
+#include "xenia/apu/audio_workgroup_mac.h"
 #include "xenia/apu/conversion.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/logging.h"
@@ -366,6 +367,27 @@ double GetDeviceNominalSampleRate(AudioDeviceID device_id) {
     return 48000.0;
   }
   return rate;
+}
+
+// The workgroup of the device's own thread, for the threads that make the
+// sound (audio_workgroup_mac.h). The same for an AUHAL and an IOProc.
+void PublishDeviceWorkgroup(const void* owner, AudioDeviceID device_id) {
+  AudioObjectPropertyAddress addr = {
+      kAudioDevicePropertyIOThreadOSWorkgroup,
+      kAudioObjectPropertyScopeGlobal,
+      kAudioObjectPropertyElementMain,
+  };
+  os_workgroup_t workgroup = nullptr;
+  UInt32 size = sizeof(workgroup);
+  const OSStatus err = AudioObjectGetPropertyData(device_id, &addr, 0, nullptr,
+                                                  &size, &workgroup);
+  if (err != noErr || !workgroup) {
+    XELOGW("CoreAudioDriver: device {} has no workgroup ({})",
+           uint32_t(device_id), int32_t(err));
+    WithdrawAudioWorkgroup(owner);
+    return;
+  }
+  PublishAudioWorkgroup(owner, workgroup);
 }
 
 AudioDeviceID GetSystemDefaultOutputDevice() {
@@ -1637,6 +1659,8 @@ bool CoreAudioDriver::OpenPassthroughStreamOnQueue(
     }
   }
 
+  PublishDeviceWorkgroup(this, device_id);
+
   XELOGI(
       "CoreAudioDriver: opened '{}' (id={}, Dolby Digital 5.1 AC-3 640 kbps "
       "IEC 61937 passthrough, {} stream={})",
@@ -1650,6 +1674,7 @@ void CoreAudioDriver::ClosePassthroughStreamOnQueue(
     bool release_pending_permits) {
   if (passthrough_io_proc_id_ &&
       passthrough_device_id_ != kAudioObjectUnknown) {
+    WithdrawAudioWorkgroup(this);
     AudioDeviceStop(passthrough_device_id_, passthrough_io_proc_id_);
     AudioDeviceDestroyIOProcID(passthrough_device_id_, passthrough_io_proc_id_);
     passthrough_io_proc_id_ = nullptr;
@@ -1857,6 +1882,8 @@ bool CoreAudioDriver::OpenAudioUnitOnQueue(AudioDeviceID device_id,
     }
   }
 
+  PublishDeviceWorkgroup(this, device_id);
+
   UInt32 hw_buf_frames = 0;
   UInt32 hw_buf_size = sizeof(hw_buf_frames);
   AudioObjectPropertyAddress buf_addr = {
@@ -1893,6 +1920,7 @@ void CoreAudioDriver::CloseAudioUnitOnQueue(bool release_queued_permits) {
   if (!audio_unit_) {
     return;
   }
+  WithdrawAudioWorkgroup(this);
   AudioOutputUnitStop(audio_unit_);
   AudioUnitUninitialize(audio_unit_);
   AudioComponentInstanceDispose(audio_unit_);

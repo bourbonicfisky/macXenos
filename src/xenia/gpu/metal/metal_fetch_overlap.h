@@ -33,26 +33,6 @@ struct FetchGuestRanges {
   uint32_t mip_end = 0;
 };
 
-// Half-open [a_begin, a_end) intersects [b_begin, b_end).
-inline bool GuestRangesIntersect(uint32_t a_begin, uint32_t a_end,
-                                 uint32_t b_begin, uint32_t b_end) {
-  return a_begin < b_end && b_begin < a_end;
-}
-
-// True iff a pending writeback [wb_begin, wb_end) intersects the base range or
-// the (present) mip range. Never the gap between them.
-inline bool WritebackOverlapsFetch(const FetchGuestRanges& r, uint32_t wb_begin,
-                                   uint32_t wb_end) {
-  if (GuestRangesIntersect(r.base_begin, r.base_end, wb_begin, wb_end)) {
-    return true;
-  }
-  if (r.mip_end > r.mip_begin &&
-      GuestRangesIntersect(r.mip_begin, r.mip_end, wb_begin, wb_end)) {
-    return true;
-  }
-  return false;
-}
-
 }  // namespace metal
 }  // namespace gpu
 }  // namespace xe

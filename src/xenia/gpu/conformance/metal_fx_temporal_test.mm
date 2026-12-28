@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "xenia/base/logging.h"
+#include "xenia/ui/metal/metal4_queue.h"
 #include "xenia/ui/metal/metal_fx_temporal_scaler.h"
 #include "xenia/ui/metal/metal_motion_estimator.h"
 
@@ -515,5 +516,78 @@ TEST_CASE("MetalFxTemporalScaler jitter sign empirically improves reconstruction
     // the wrong sign (+1) and unjittered (0).
     CHECK(rmse_neg < rmse_pos);
     CHECK(rmse_neg < rmse_zero);
+  }
+}
+
+// On a Metal 4 queue MetalFX encodes with Metal 4 itself, ordered by its fence:
+// no frame here waits for the one before, so a missing wait shows.
+TEST_CASE("MetalFX on a Metal 4 queue gives the pictures of a Metal 3 one",
+          "[metal][metalfx_temporal][metal4]") {
+  @autoreleasepool {
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    if (!dev || !xe::ui::metal::Metal4Supported(dev) ||
+        !xe::ui::metal::MetalFxTemporalScaler::IsSupported(
+            (__bridge void*)dev)) {
+      WARN("Metal 4 MetalFX not supported on this device");
+      return;
+    }
+    if (@available(macOS 26.0, *)) {
+      id<MTLComputePipelineState> scene_pso = BuildScenePipeline(dev);
+      const uint32_t w = 1280, h = 720;
+      constexpr int kFrames = 12;
+      auto run = [&](id<MTLCommandQueue> q) {
+        const MTLTextureUsage usage =
+            MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        id<MTLTexture> color =
+            MakePrivateTex(dev, MTLPixelFormatRGBA8Unorm, w, h, usage);
+        id<MTLTexture> depth =
+            MakePrivateTex(dev, MTLPixelFormatR32Float, w, h, usage);
+        xe::ui::metal::MetalFxTemporalScaler scaler((__bridge void*)dev,
+                                                    nullptr);
+        void* scaled = nullptr;
+        for (int f = 0; f < kFrames; ++f) {
+          id<MTLCommandBuffer> cb = [q commandBuffer];
+          SceneParams sp{w,     h,  float(f), 3.0f, 1.0f, 8.0f,
+                         -3.0f, 0u, 1u,       0.0f, 0.0f, 0u};
+          id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+          [enc setComputePipelineState:scene_pso];
+          [enc setTexture:color atIndex:0];
+          [enc setTexture:depth atIndex:1];
+          [enc setBytes:&sp length:sizeof(sp) atIndex:0];
+          [enc dispatchThreadgroups:MTLSizeMake((w + 15) / 16, (h + 15) / 16, 1)
+              threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+          [enc endEncoding];
+          uint32_t out_w = 0, out_h = 0;
+          REQUIRE(scaler.EncodeStep((__bridge void*)cb, (__bridge void*)color,
+                                    w, h, 2560, 1440, (__bridge void*)depth,
+                                    true, 0.0f, 0.0f, f == 0, scaled, out_w,
+                                    out_h));
+          [cb commit];
+          if (f == kFrames - 1) {
+            [cb waitUntilCompleted];
+            REQUIRE(cb.status == MTLCommandBufferStatusCompleted);
+          }
+        }
+        REQUIRE(scaled);
+        return ReadbackTexture<uint32_t>(dev, q,
+                                         (__bridge id<MTLTexture>)scaled, 1);
+      };
+      auto differing = [](const std::vector<uint32_t>& a,
+                          const std::vector<uint32_t>& b) {
+        REQUIRE(a.size() == b.size());
+        size_t count = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+          count += a[i] != b[i];
+        }
+        return count;
+      };
+      const std::vector<uint32_t> metal3 = run([dev newCommandQueue]);
+      id<MTLCommandQueue> queue4 = xe::ui::metal::NewMetal4Queue(dev);
+      REQUIRE(queue4 != nil);
+      REQUIRE(xe::ui::metal::Metal4FxCompiler([queue4 commandBuffer]) != nil);
+      for (int i = 0; i < 4; ++i) {
+        CHECK(differing(metal3, run(queue4)) == 0);
+      }
+    }
   }
 }

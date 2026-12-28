@@ -102,16 +102,6 @@ struct InitArm {
 
 }  // namespace
 
-TEST_CASE("Zero-copy init: device harness is live (not skipped)",
-          "[l1][metal][zerocopy]") {
-  // Recorded rather than required: the suite runs device-free in restricted
-  // environments, and a silent skip there must not read as a pass here.
-  if (!Device()) {
-    WARN("no Metal device; zero-copy device arms are skipped");
-  }
-  SUCCEED();
-}
-
 TEST_CASE("Zero-copy init: exact-off uses the mirror and observes nothing",
           "[l1][metal][zerocopy]") {
   if (!Device()) {

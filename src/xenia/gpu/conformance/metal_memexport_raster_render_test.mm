@@ -317,6 +317,14 @@ struct ExportArmResult {
   uint32_t covered = 0;
 };
 
+// A line from `start` to `start + delta` in the normalized device
+// coordinates, widened to `pixel_size` render target pixels.
+struct LineArm {
+  float start[2];
+  float delta[2];
+  uint32_t pixel_size;
+};
+
 struct ExportHarness {
   id<MTLDevice> device = nil;
   id<MTLCommandQueue> queue = nil;
@@ -400,7 +408,8 @@ struct ExportHarness {
   // the writable shared-memory descriptor AND kSysFlag_SharedMemoryIsUAV is
   // published. Gate-off is the exact complement.
   ExportArmResult Run(bool geometry_emulated, bool uav_bound,
-                      bool pixel_exporter = false) {
+                      bool pixel_exporter = false,
+                      const LineArm* line = nullptr) {
     ExportArmResult result;
 
     MetalShader* vertex_shader = LoadExporterShader();
@@ -417,7 +426,8 @@ struct ExportHarness {
         cache->shader_translator()->GetDefaultVertexShaderModification(
             vertex_shader->GetDynamicAddressableRegisterCount(
                 xenos::kMaxShaderTempRegisters),
-            HostVertexShaderType::kVertex));
+            line ? HostVertexShaderType::kLineListAsTriangleStrip
+                 : HostVertexShaderType::kVertex));
     vm.vertex.interpolator_mask = 0;
     DxbcShaderTranslator::Modification pm(
         cache->shader_translator()->GetDefaultPixelShaderModification(0));
@@ -521,6 +531,12 @@ struct ExportHarness {
     for (uint32_t i = 0; i < 4; ++i) {
       system_constants.color_exp_bias[i] = 1.0f;
     }
+    if (line) {
+      for (float& radius :
+           system_constants.point_screen_diameter_to_ndc_radius) {
+        radius = float(line->pixel_size) / float(kRT);
+      }
+    }
     id<MTLBuffer> system_buffer =
         NewBuffer(sizeof(system_constants), 0, @"System Constants");
     if (!system_buffer) {
@@ -565,6 +581,12 @@ struct ExportHarness {
       words[13] = FloatBits(-1.0f);
       words[14] = FloatBits(0.0f);
       words[15] = FloatBits(0.0f);
+      if (line) {
+        for (uint32_t i = 0; i < 2; ++i) {
+          words[8 + i] = FloatBits(line->delta[i]);
+          words[12 + i] = FloatBits(line->start[i]);
+        }
+      }
     }
     {
       float* c0 = static_cast<float*>([pixel_floats contents]);
@@ -597,9 +619,12 @@ struct ExportHarness {
     id<MTLBuffer> sampler_heap =
         NewBuffer(kHeapSlots * sizeof(IRDescriptorTableEntry), 0, @"Samplers");
     id<MTLBuffer> system_views =
-        NewBuffer(3 * sizeof(IRDescriptorTableEntry), 0, @"System views");
-    if (!null_texture || !null_sampler || !view_heap || !sampler_heap ||
-        !system_views) {
+        NewBuffer(5 * sizeof(IRDescriptorTableEntry), 0, @"System views");
+    // The line's 2 guest vertex indices.
+    id<MTLBuffer> line_indices =
+        NewBuffer(2 * sizeof(uint32_t), 0, @"Line indices");
+    if (!line_indices || !null_texture || !null_sampler || !view_heap ||
+        !sampler_heap || !system_views) {
       result.error = "heap alloc failed";
       return result;
     }
@@ -621,13 +646,21 @@ struct ExportHarness {
                                [null_buffer gpuAddress], 256);
     IRDescriptorTableSetBuffer(&system_view_entries[2],
                                [shared_buffer gpuAddress], kSharedBufferSize);
+    // 3 = shared-memory SRV, 4 = the line's guest vertex indices.
+    static_cast<uint32_t*>([line_indices contents])[1] = 1;
+    IRDescriptorTableSetBuffer(&system_view_entries[3],
+                               [shared_buffer gpuAddress], kSharedBufferSize);
+    IRDescriptorTableSetBuffer(&system_view_entries[4],
+                               [line_indices gpuAddress], 2 * sizeof(uint32_t));
 
     // --- Top-level AB from the PURE production builder. ---
     MetalBindingAddresses addresses;
     addresses.null_buffer = [null_buffer gpuAddress];
     addresses.view_heap = [view_heap gpuAddress];
     addresses.sampler_heap = [sampler_heap gpuAddress];
-    addresses.shared_memory_srv = [system_views gpuAddress];
+    addresses.shared_memory_srv =
+        [system_views gpuAddress] +
+        (line ? 3 * sizeof(IRDescriptorTableEntry) : 0);
     addresses.null_uav =
         [system_views gpuAddress] + sizeof(IRDescriptorTableEntry);
     addresses.shared_memory_uav =
@@ -715,9 +748,10 @@ struct ExportHarness {
     if (production_stage_mask & metal::kMetalBindingStageFragment) {
       stages |= MTLRenderStageFragment;
     }
-    for (id<MTLBuffer> resource : {ab_buffer, view_heap, sampler_heap,
-                                   system_views, system_buffer, vertex_floats,
-                                   pixel_floats, cbv_scratch, null_buffer}) {
+    for (id<MTLBuffer> resource :
+         {ab_buffer, view_heap, sampler_heap, system_views, system_buffer,
+          vertex_floats, pixel_floats, cbv_scratch, null_buffer,
+          line_indices}) {
       [encoder useResource:resource usage:MTLResourceUsageRead stages:stages];
     }
     [encoder useResource:shared_buffer
@@ -737,6 +771,12 @@ struct ExportHarness {
           encoder, IRRuntimePrimitiveTypeTriangle, geometry_config,
           /*instanceCount=*/1, /*vertexCountPerInstance=*/kDrawVertexCount,
           /*baseVertex=*/0, /*baseInstance=*/0);
+    } else if (line) {
+      IRRuntimeDrawPrimitives(encoder, MTLPrimitiveTypeTriangleStrip,
+                              /*vertexStart=*/(uint64_t)0,
+                              /*vertexCount=*/(uint64_t)4,
+                              /*instanceCount=*/(uint64_t)1,
+                              /*baseInstance=*/(uint64_t)0);
     } else {
       IRRuntimeDrawPrimitives(encoder, MTLPrimitiveTypeTriangle,
                               /*vertexStart=*/(uint64_t)0,
@@ -996,6 +1036,73 @@ void RunPixelPoisonThenProve(bool geometry_emulated) {
 }
 
 }  // namespace
+
+// With draw resolution scaling, a line has to cover whole guest pixels: Lost
+// Planet 2 draws its one pixel high fog table with lines.
+TEST_CASE("Scaled lines are one guest pixel thick",
+          "[metal][geometry][line][render][device]") {
+  auto& h = H();
+  if (!h.ok) {
+    SUCCEED("no Metal device");
+    return;
+  }
+  const uint32_t scale = GENERATE(1u, 2u, 4u);
+  const bool vertical = GENERATE(false, true);
+  // Through the center of the sixth guest pixel from the top or the left.
+  constexpr uint32_t kGuestPixel = 5;
+  const float center =
+      (float(kGuestPixel) + 0.5f) * float(scale) / (float(kRT) * 0.5f);
+  const LineArm line =
+      vertical ? LineArm{{center - 1.0f, -1.0f}, {0.0f, 2.0f}, scale}
+               : LineArm{{-1.0f, 1.0f - center}, {2.0f, 0.0f}, scale};
+  ExportArmResult result = h.Run(/*geometry_emulated=*/false,
+                                 /*uav_bound=*/false,
+                                 /*pixel_exporter=*/false, &line);
+  INFO(result.error);
+  REQUIRE(result.ok);
+  uint32_t covered_in_pixel = 0;
+  for (uint32_t i = 0; i < kRT * kRT; ++i) {
+    const uint32_t across = vertical ? i % kRT : i / kRT;
+    if (across / scale == kGuestPixel && result.rgba[i * 4]) {
+      ++covered_in_pixel;
+    }
+  }
+  CAPTURE(scale, vertical);
+  CHECK(covered_in_pixel == scale * kRT);
+  CHECK(result.covered == covered_in_pixel);
+}
+
+// A sloped line is widened along the axis it is the shortest along, so every
+// column of a flat one (or row of a steep one) has a guest pixel of coverage.
+TEST_CASE("Scaled sloped lines keep their thickness",
+          "[metal][geometry][line][render][device]") {
+  auto& h = H();
+  if (!h.ok) {
+    SUCCEED("no Metal device");
+    return;
+  }
+  const bool steep = GENERATE(false, true);
+  constexpr uint32_t kScale = 4;
+  const LineArm line = steep ? LineArm{{-0.3f, -1.0f}, {0.7f, 2.0f}, kScale}
+                             : LineArm{{-1.0f, -0.3f}, {2.0f, 0.7f}, kScale};
+  ExportArmResult result = h.Run(/*geometry_emulated=*/false,
+                                 /*uav_bound=*/false,
+                                 /*pixel_exporter=*/false, &line);
+  INFO(result.error);
+  REQUIRE(result.ok);
+  uint32_t wrong = 0;
+  for (uint32_t along = 0; along < kRT; ++along) {
+    uint32_t thickness = 0;
+    for (uint32_t across = 0; across < kRT; ++across) {
+      const uint32_t pixel =
+          steep ? along * kRT + across : across * kRT + along;
+      thickness += result.rgba[pixel * 4] != 0;
+    }
+    wrong += thickness != kScale;
+  }
+  CAPTURE(steep);
+  CHECK(wrong == 0);
+}
 
 TEST_CASE("pixel exporter fixture writes eA and eM0",
           "[memexport][raster][pixel][fixture]") {

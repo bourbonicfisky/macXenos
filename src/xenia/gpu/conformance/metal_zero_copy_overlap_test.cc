@@ -55,31 +55,6 @@ static_assert(kOverlapClasses.size() == kZeroCopyOverlapClassCount,
 
 }  // namespace
 
-TEST_CASE("Zero-copy overlap vocabulary: every class is a distinct named value "
-          "and the sentinel is never one",
-          "[l0][metal][zerocopy][overlap]") {
-  for (uint32_t i = 0; i < kOverlapClasses.size(); ++i) {
-    // Contiguous 0..kCount-1, so the sweep above cannot silently shrink.
-    CHECK(static_cast<uint32_t>(kOverlapClasses[i]) == i);
-    CHECK(IsZeroCopyOverlapClassValue(kOverlapClasses[i]));
-    CHECK(std::string(ZeroCopyOverlapClassName(kOverlapClasses[i])) !=
-          "unknown");
-  }
-  CHECK(ZeroCopyOverlapClassName(ZeroCopyOverlapClass::kIdle) ==
-        std::string("idle"));
-  CHECK(ZeroCopyOverlapClassName(ZeroCopyOverlapClass::kCompletedReader) ==
-        std::string("completed_reader"));
-  CHECK(ZeroCopyOverlapClassName(ZeroCopyOverlapClass::kInFlightReader) ==
-        std::string("in_flight_reader"));
-
-  // kCount is a bound, never an observation, and never carries a name.
-  CHECK_FALSE(IsZeroCopyOverlapClassValue(ZeroCopyOverlapClass::kCount));
-  CHECK(ZeroCopyOverlapClassName(ZeroCopyOverlapClass::kCount) ==
-        std::string("unknown"));
-  CHECK_FALSE(IsZeroCopyOverlapClassValue(
-      static_cast<ZeroCopyOverlapClass>(kZeroCopyOverlapClassCount + 7)));
-}
-
 TEST_CASE("Zero-copy overlap classification: idle, completed, and unfinished "
           "are three different facts",
           "[l0][metal][zerocopy][overlap]") {

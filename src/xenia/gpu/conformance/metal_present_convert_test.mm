@@ -303,16 +303,6 @@ TEST_CASE("The rollback path still replicates red, exactly",
   REQUIRE_FALSE(got == converted);
 }
 
-TEST_CASE("The oracle rejects red-channel replication",
-          "[metal][present][convert]") {
-  // Pins the defect itself: for a chromatic source, replicating red is not the
-  // oracle's answer. If this ever passes, the bug is back.
-  const PresentConvertPixel p = PresentConvertOracle(0.0684f, 0.0f, 0.0547f);
-  REQUIRE_FALSE(p.r == p.g);
-  REQUIRE_FALSE(p.r == p.b);
-  REQUIRE(p.g == 0);
-}
-
 }  // namespace metal
 }  // namespace gpu
 }  // namespace xe

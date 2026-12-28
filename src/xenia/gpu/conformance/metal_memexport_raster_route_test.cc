@@ -24,7 +24,7 @@ namespace xe {
 namespace gpu {
 namespace test {
 
-using metal::DecideMetalMemexportRasterRoute;
+using metal::DecideMetalMemexportRoute;
 using metal::GetMetalMemexportRasterStageMask;
 using metal::GetMetalMemexportRasterWritingStage;
 using metal::kMetalMemexportRasterStageMesh;
@@ -35,6 +35,22 @@ using metal::MetalMemexportRasterGateEngaged;
 using metal::MetalMemexportRasterRoute;
 using metal::MetalMemexportRasterRouteRoutes;
 using metal::ParseMetalMemexportRasterGate;
+
+namespace {
+
+// The vertex-stage decision with the pixel-stage gate off: pixel-stage export
+// never routes here, whatever the vertex gate says.
+MetalMemexportRasterRoute DecideMetalMemexportRasterRoute(
+    bool gate_engaged, bool render_target_bound,
+    bool vertex_export_ranges_present, bool pixel_stage_exports,
+    bool tessellated_draw) {
+  return DecideMetalMemexportRoute(
+      gate_engaged, /*pixel_gate_engaged=*/false, render_target_bound,
+      vertex_export_ranges_present, pixel_stage_exports,
+      /*pixel_export_ranges_present=*/false, tessellated_draw);
+}
+
+}  // namespace
 
 TEST_CASE("XE_METAL_MEMEXPORT_RASTER parses with the house conventions",
           "[memexport][raster][gate]") {
@@ -115,7 +131,6 @@ TEST_CASE("rasterizing memexport routing decides on inputs, not on the gate "
 
 TEST_CASE("pixel-stage memexport routes under its own gate",
           "[memexport][raster][route][pixel]") {
-  using metal::DecideMetalMemexportRoute;
   // No render target: never this class, whatever the gates.
   for (bool vg : {false, true}) {
     for (bool pg : {false, true}) {
@@ -150,23 +165,6 @@ TEST_CASE("pixel-stage memexport routes under its own gate",
         MetalMemexportRasterRoute::kUnroutedGateOff);
   CHECK(DecideMetalMemexportRoute(true, true, true, true, true, true, false) ==
         MetalMemexportRasterRoute::kRouted);
-  // With the pixel gate off, the seven-input decision is exactly the original
-  // five-input one over every input.
-  for (bool vg : {false, true}) {
-    for (bool rt : {false, true}) {
-      for (bool vr : {false, true}) {
-        for (bool ps : {false, true}) {
-          for (bool pr : {false, true}) {
-            for (bool tess : {false, true}) {
-              CHECK(DecideMetalMemexportRoute(vg, false, rt, vr, ps, pr,
-                                              tess) ==
-                    DecideMetalMemexportRasterRoute(vg, rt, vr, ps, tess));
-            }
-          }
-        }
-      }
-    }
-  }
 }
 
 TEST_CASE("gate-off routing is bit-identical across every other input",
@@ -217,7 +215,6 @@ TEST_CASE("D2 stage masks: object-only writing stage under geometry emulation",
 TEST_CASE("tessellation factor-stream consumer extent boundary matrix",
           "[memexport][raster][consumer-extent]") {
   using metal::ComputeMetalIndexStreamExtent;
-  using metal::MetalTessFactorStreamUnderCovered;
   constexpr uint32_t kBase = 0x1AFF8000u;
 
   // THE case this consumer range exists for: the tessellation route reads
@@ -232,24 +229,14 @@ TEST_CASE("tessellation factor-stream consumer extent boundary matrix",
     CHECK(guest.size == 1024);
     CHECK(host.size == 4096);
     CHECK(host.size > guest.size);
-    CHECK(MetalTessFactorStreamUnderCovered(kBase, 256, 1024, true));
     // The measured VP shape: the producer exports 4096 bytes at 1AFF8000, and
     // the consumer's HOST extent must span all of them.
     CHECK(host.base == kBase);
     CHECK(uint64_t(host.base) + host.size == uint64_t(kBase) + 4096);
   }
-  // host == guest: redundant but harmless (the range set normalizes).
-  CHECK_FALSE(MetalTessFactorStreamUnderCovered(kBase, 1024, 1024, true));
-  // host < guest: the guest interval already covers the read.
-  CHECK_FALSE(MetalTessFactorStreamUnderCovered(kBase, 1024, 256, true));
   // Zero/absent streams are never dependencies and never enter a request.
   CHECK_FALSE(ComputeMetalIndexStreamExtent(kBase, 0, true).valid);
   CHECK_FALSE(ComputeMetalIndexStreamExtent(0, 1024, true).valid);
-  CHECK_FALSE(MetalTessFactorStreamUnderCovered(kBase, 256, 0, true));
-  CHECK_FALSE(MetalTessFactorStreamUnderCovered(0, 256, 1024, true));
-  // A zero GUEST count with a real host count still under-covers: the guest
-  // interval does not exist at all, so nothing else would add the range.
-  CHECK(MetalTessFactorStreamUnderCovered(kBase, 0, 1024, true));
   // 16-bit streams halve the extent.
   {
     auto extent = ComputeMetalIndexStreamExtent(kBase, 1024,
@@ -373,24 +360,6 @@ TEST_CASE("join hash is mutation-pinned: one flipped bit must be caught",
   // Truncation is a real failure mode (a short read) and must also be caught.
   CHECK(MetalMemexportJoinHash(bytes.data(), kSize - 1) != baseline);
   CHECK(MetalMemexportJoinHash(bytes.data(), 0) != baseline);
-}
-
-TEST_CASE("backstop fault injection parses conservatively",
-          "[memexport][raster][backstop]") {
-  using metal::MetalMemexportRasterFault;
-  using metal::ParseMetalMemexportRasterFault;
-  // Default and every unrecognized value mean NO fault: a typo must never
-  // silently disable a safety mechanism.
-  for (const char* value :
-       {(const char*)nullptr, "", "0", "1", "yes", "no-tess-ranges", "TESS"}) {
-    INFO(std::string(value ? value : "(null)"));
-    CHECK(ParseMetalMemexportRasterFault(value) ==
-          MetalMemexportRasterFault::kNone);
-  }
-  CHECK(ParseMetalMemexportRasterFault("no-tess-range") ==
-        MetalMemexportRasterFault::kNoTessRange);
-  CHECK(ParseMetalMemexportRasterFault("undersize-tess-range") ==
-        MetalMemexportRasterFault::kUndersizeTessRange);
 }
 
 }  // namespace test

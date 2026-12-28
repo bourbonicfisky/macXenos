@@ -33,6 +33,8 @@
 // assertions read against named fields, and the disassembly is checked first so
 // a mis-assembled shader fails as "bad test input" rather than as a bad ABI.
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -222,12 +224,11 @@ std::vector<dxbc::Opcode> OpcodesBetweenScaleGuard(
   return body;
 }
 
-// Translates the fetch shader and returns its DXBC instructions.
-std::vector<DxbcInstruction> TranslateFetchShader(uint32_t fetch_constant,
-                                                  std::string* disasm_out) {
-  std::vector<uint32_t> ucode = BuildTextureFetchUcode(fetch_constant);
-  Shader shader(xenos::ShaderType::kPixel, 0, ucode.data(), ucode.size(),
-                std::endian::little);
+std::vector<DxbcInstruction> TranslateUcode(xenos::ShaderType type,
+                                            const std::vector<uint32_t>& ucode,
+                                            std::string* disasm_out,
+                                            uint64_t modification_bits = 0) {
+  Shader shader(type, 0, ucode.data(), ucode.size(), std::endian::little);
   StringBuffer disasm;
   shader.AnalyzeUcode(disasm);
   *disasm_out = disasm.to_string();
@@ -236,11 +237,36 @@ std::vector<DxbcInstruction> TranslateFetchShader(uint32_t fetch_constant,
                                   /*bindless_resources_used=*/true,
                                   /*edram_rov_used=*/false,
                                   /*gamma_render_target_as_unorm8=*/true);
-  uint64_t modification = translator.GetDefaultPixelShaderModification(
-      shader.GetDynamicAddressableRegisterCount(xenos::kMaxShaderTempRegisters));
-  Shader::Translation* translation = shader.GetOrCreateTranslation(modification);
+  const uint32_t registers =
+      shader.GetDynamicAddressableRegisterCount(xenos::kMaxShaderTempRegisters);
+  uint64_t modification =
+      type == xenos::ShaderType::kPixel
+          ? translator.GetDefaultPixelShaderModification(registers)
+          : translator.GetDefaultVertexShaderModification(registers);
+  Shader::Translation* translation =
+      shader.GetOrCreateTranslation(modification | modification_bits);
   REQUIRE(translator.TranslateAnalyzedShader(*translation));
   return DecodeShaderInstructions(translation->translated_binary());
+}
+
+// Translates the fetch shader and returns its DXBC instructions.
+std::vector<DxbcInstruction> TranslateFetchShader(uint32_t fetch_constant,
+                                                  std::string* disasm_out) {
+  return TranslateUcode(xenos::ShaderType::kPixel,
+                        BuildTextureFetchUcode(fetch_constant), disasm_out);
+}
+
+// `r3 = opcode(r0, r1, r2)` in one exec-end block.
+std::vector<uint32_t> BuildVectorAluUcode(ucode::AluVectorOpcode opcode) {
+  const uint32_t control_flow_0 = 1u | (1u << 12);
+  const uint32_t control_flow_1 =
+      (uint32_t(ucode::ControlFlowOpcode::kExecEnd) & 0xF) << 12;
+  const uint32_t alu_0 =
+      3u | (0xFu << 16) | (uint32_t(ucode::AluScalarOpcode::kRetainPrev) << 26);
+  // Source 1 is the highest byte. All are temporary registers.
+  const uint32_t alu_2 =
+      2u | (1u << 8) | (0u << 16) | (uint32_t(opcode) << 24) | (7u << 29);
+  return {control_flow_0, control_flow_1, 0u, alu_0, 0u, alu_2};
 }
 
 }  // namespace
@@ -377,6 +403,168 @@ TEST_CASE("The unsigned-biased decode reads each component's field",
   }
   CHECK(biased_unpacks == 4);
   CHECK(divides >= 4);
+}
+
+TEST_CASE("Only pixel shaders skip the zero rule and fuse mad",
+          "[alu][translation]") {
+  auto count = [](xenos::ShaderType type, ucode::AluVectorOpcode guest,
+                  dxbc::Opcode host) {
+    std::string disasm;
+    std::vector<DxbcInstruction> instructions =
+        TranslateUcode(type, BuildVectorAluUcode(guest), &disasm);
+    INFO(disasm);
+    CHECK(disasm.find(guest == ucode::AluVectorOpcode::kMad ? "mad" : "add") !=
+          std::string::npos);
+    return std::count_if(
+        instructions.begin(), instructions.end(),
+        [host](const DxbcInstruction& i) { return i.opcode == host; });
+  };
+  // What the guest mad adds over an add, which has neither.
+  auto added = [&count](xenos::ShaderType type, dxbc::Opcode host) {
+    return count(type, ucode::AluVectorOpcode::kMad, host) -
+           count(type, ucode::AluVectorOpcode::kAdd, host);
+  };
+  // Positions must come out the same in every pass, and 0 * infinity is 0.
+  CHECK(added(xenos::ShaderType::kVertex, dxbc::Opcode::kMAd) == 0);
+  CHECK(added(xenos::ShaderType::kVertex, dxbc::Opcode::kMul) == 1);
+  CHECK(added(xenos::ShaderType::kVertex, dxbc::Opcode::kMovC) == 1);
+  CHECK(added(xenos::ShaderType::kPixel, dxbc::Opcode::kMAd) == 1);
+  CHECK(added(xenos::ShaderType::kPixel, dxbc::Opcode::kMul) == 0);
+  CHECK(added(xenos::ShaderType::kPixel, dxbc::Opcode::kMovC) == 0);
+}
+
+namespace {
+
+// Runs the straight-line code between the first multiplication by 2^24 and the
+// move to oDepth on `depth`, for instructions on one temporary register.
+float RunDepthExport(const std::vector<DxbcInstruction>& code, float depth) {
+  union Value {
+    uint32_t u;
+    float f;
+  } r[4] = {};
+  r[0].f = depth;
+  size_t i = 0;
+  auto is_scale = [](const DxbcInstruction& c) {
+    Value scale;
+    scale.f = 16777216.0f;
+    return c.opcode == dxbc::Opcode::kMul && c.dwords.back() == scale.u;
+  };
+  while (i < code.size() && !is_scale(code[i])) {
+    ++i;
+  }
+  for (; i < code.size(); ++i) {
+    const std::vector<uint32_t>& d = code[i].dwords;
+    size_t at = 1;
+    auto type = [&] { return (d[at] >> 12) & 0xFF; };
+    if (code[i].opcode == dxbc::Opcode::kMov &&
+        type() != uint32_t(dxbc::OperandType::kTemp)) {
+      return r[0].f;
+    }
+    REQUIRE(type() == uint32_t(dxbc::OperandType::kTemp));
+    uint32_t dest = 0;
+    while (!((d[at] >> (4 + dest)) & 1)) {
+      ++dest;
+    }
+    at += 2;
+    Value s[3] = {};
+    for (uint32_t j = 0; at < d.size(); ++j) {
+      REQUIRE(j < 3);
+      const uint32_t operand = d[at];
+      const bool temp = type() == uint32_t(dxbc::OperandType::kTemp);
+      const bool vector = (operand & 3) == 2;
+      const bool negate = (operand >> 31) && ((d[at + 1] >> 6) & 1);
+      at += (operand >> 31) ? 2 : 1;
+      if (temp) {
+        s[j] = r[(operand >> 4) & 3];
+        ++at;
+      } else {
+        s[j].u = d[at + (vector ? dest : 0)];
+        at += vector ? 4 : 1;
+      }
+      if (negate) {
+        s[j].u = code[i].opcode == dxbc::Opcode::kIAdd ? 0u - s[j].u
+                                                       : s[j].u ^ 0x80000000u;
+      }
+    }
+    Value& o = r[dest];
+    switch (code[i].opcode) {
+      case dxbc::Opcode::kMul:
+        o.f = s[0].f * s[1].f;
+        break;
+      case dxbc::Opcode::kAdd:
+        o.f = s[0].f + s[1].f;
+        break;
+      case dxbc::Opcode::kIAdd:
+        o.u = s[0].u + s[1].u;
+        break;
+      case dxbc::Opcode::kRoundNE:
+        o.f = std::nearbyintf(s[0].f);
+        break;
+      case dxbc::Opcode::kEq:
+        o.u = s[0].f == s[1].f ? UINT32_MAX : 0;
+        break;
+      case dxbc::Opcode::kLT:
+        o.u = s[0].f < s[1].f ? UINT32_MAX : 0;
+        break;
+      case dxbc::Opcode::kMovC:
+        o = s[0].u ? s[1] : s[2];
+        break;
+      default:
+        FAIL("unexpected opcode " << uint32_t(code[i].opcode));
+    }
+  }
+  FAIL("no depth output");
+  return 0.0f;
+}
+
+// xe_f32_to_unorm24 and xe_unorm24_to_f32 (metal_edram_msl.cc).
+uint32_t PackUnorm24(float depth) {
+  uint32_t t = uint32_t(std::nearbyintf(depth * 16777216.0f));
+  return t > 0x800000 ? t - 1 : t;
+}
+float UnpackUnorm24(uint32_t n) {
+  return float(n + (n >> 23)) * (1.0f / 16777216.0f);
+}
+
+}  // namespace
+
+TEST_CASE("A copied unorm24 depth passes against the depth it came from",
+          "[depth_threshold][translation]") {
+  // oDepth = max(r0, r0): the export register instead of r3.
+  std::vector<uint32_t> ucode =
+      BuildVectorAluUcode(ucode::AluVectorOpcode::kMax);
+  ucode[3] = uint32_t(ucode::ExportRegister::kPSDepth) | (1u << 15) |
+             (1u << 16) | (uint32_t(ucode::AluScalarOpcode::kRetainPrev) << 26);
+  DxbcShaderTranslator::Modification mode(0);
+  mode.pixel.depth_stencil_mode =
+      DxbcShaderTranslator::Modification::DepthStencilMode::kUnorm24Threshold;
+  std::string disasm;
+  std::vector<DxbcInstruction> code =
+      TranslateUcode(xenos::ShaderType::kPixel, ucode, &disasm, mode.value);
+  INFO(disasm);
+  uint32_t checked = 0;
+  auto check = [&](uint32_t n) {
+    const float exported = RunDepthExport(code, UnpackUnorm24(n));
+    INFO("unorm24 " << n << " exported " << exported);
+    // The value itself is kept, and nothing smaller rounds to it - so
+    // "exported <= host depth" is "n <= the host depth's unorm24".
+    REQUIRE(PackUnorm24(exported) == n);
+    if (n) {
+      REQUIRE(PackUnorm24(std::nextafterf(exported, 0.0f)) < n);
+    }
+    ++checked;
+  };
+  for (uint32_t edge : {0u, 0x200000u, 0x400000u, 0x800000u, 0xFFFFFFu}) {
+    for (int32_t n = int32_t(edge) - 40; n <= int32_t(edge) + 40; ++n) {
+      if (n >= 0 && n <= 0xFFFFFF) {
+        check(uint32_t(n));
+      }
+    }
+  }
+  for (uint32_t n = 0; n < 0xFFFFFF; n += 4099) {
+    check(n);
+  }
+  CHECK(checked > 4000);
 }
 
 }  // namespace test

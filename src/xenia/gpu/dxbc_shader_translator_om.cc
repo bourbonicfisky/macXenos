@@ -1894,6 +1894,37 @@ void DxbcShaderTranslator::CompletePixelShader_DSV_DepthTo24Bit() {
                dxbc::Src::R(system_temp_depth_stencil_, dxbc::Src::kXXXX),
                dxbc::Src::LF(0.5f));
       a_.OpEndIf();
+      if (GetDxbcShaderModification().pixel.depth_stencil_mode ==
+          Modification::DepthStencilMode::kUnorm24Threshold) {
+        // The smallest float32 that packs to the same unorm24 as the guest's
+        // depth. Packing rounds z * 2^24 to the nearest even n + (n >> 23).
+        dxbc::Dest depth_x_dest(
+            dxbc::Dest::R(system_temp_depth_stencil_, 0b0001));
+        dxbc::Dest depth_y_dest(
+            dxbc::Dest::R(system_temp_depth_stencil_, 0b0010));
+        dxbc::Dest depth_z_dest(
+            dxbc::Dest::R(system_temp_depth_stencil_, 0b0100));
+        dxbc::Src depth_x_src(
+            dxbc::Src::R(system_temp_depth_stencil_, dxbc::Src::kXXXX));
+        dxbc::Src depth_y_src(
+            dxbc::Src::R(system_temp_depth_stencil_, dxbc::Src::kYYYY));
+        dxbc::Src depth_z_src(
+            dxbc::Src::R(system_temp_depth_stencil_, dxbc::Src::kZZZZ));
+        // Y = n + (n >> 23), X = the lower edge of what rounds to it.
+        a_.OpMul(depth_y_dest, depth_x_src, dxbc::Src::LF(16777216.0f));
+        a_.OpRoundNE(depth_y_dest, depth_y_src);
+        // 0.5 and the float32 after it both pack to 0x800000: use 0.5.
+        a_.OpEq(depth_z_dest, depth_y_src, dxbc::Src::LF(8388609.0f));
+        a_.OpMovC(depth_y_dest, depth_z_src, dxbc::Src::LF(8388608.0f),
+                  depth_y_src);
+        a_.OpAdd(depth_x_dest, depth_y_src, dxbc::Src::LF(-0.5f));
+        // Z = -1 if the edge itself rounds down: take the next float32 then.
+        a_.OpRoundNE(depth_z_dest, depth_x_src);
+        a_.OpLT(depth_z_dest, depth_z_src, depth_y_src);
+        a_.OpMul(depth_x_dest, depth_x_src, dxbc::Src::LF(1.0f / 16777216.0f));
+        a_.OpIAdd(depth_x_dest, depth_x_src, -depth_z_src);
+        a_.OpMovC(depth_x_dest, depth_y_src, depth_x_src, dxbc::Src::LF(0.0f));
+      }
       // Write the depth from the temporary to the system depth output.
       a_.OpMov(dxbc::Dest::ODepth(),
                dxbc::Src::R(system_temp_depth_stencil_, dxbc::Src::kXXXX));

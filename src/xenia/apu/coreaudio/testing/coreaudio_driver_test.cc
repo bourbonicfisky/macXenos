@@ -16,11 +16,13 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <thread>
 #include <vector>
 
 #include "third_party/catch/include/catch.hpp"
 #include "xenia/apu/apu_flags.h"
+#include "xenia/apu/audio_workgroup_mac.h"
 #include "xenia/apu/conversion.h"
 #include "xenia/apu/coreaudio/ac3_spdif_encoder.h"
 #include "xenia/apu/coreaudio/coreaudio_audio_driver.h"
@@ -527,6 +529,42 @@ TEST_CASE("Custom 5.1 CoreAudio channel map parsing and routing",
           ActiveOutputMode::kSurround51Pcm);
   REQUIRE(ResolveOutputMode(6, true, SurroundMode::kStereo, quad_iface, quad) ==
           ActiveOutputMode::kStereoPcm);
+}
+
+TEST_CASE("AudioWorkgroupMember follows the output device", "[coreaudio]") {
+  if (EnumerateCoreAudioOutputDevices().empty()) {
+    WARN("No CoreAudio output devices present; skipping workgroup test");
+    return;
+  }
+  const bool prev_mute = cvars::mute;
+  cvars::mute = true;
+  auto sem = xe::threading::Semaphore::Create(0, 16);
+  // On a thread of its own: it becomes a real-time one. The drivers are too
+  // large for its stack.
+  std::array<bool, 5> joined{};
+  std::thread([&] {
+    AudioWorkgroupMember member("test");
+    member.Update();
+    joined[0] = member.joined();
+    auto first = std::make_unique<CoreAudioDriver>(sem.get());
+    first->Initialize();
+    member.Update();
+    joined[1] = member.joined();
+    {
+      auto second = std::make_unique<CoreAudioDriver>(sem.get());
+      second->Initialize();
+      member.Update();
+      joined[2] = member.joined();
+    }
+    // The second output has closed; the first is still open.
+    member.Update();
+    joined[3] = member.joined();
+    first->Shutdown();
+    member.Update();
+    joined[4] = member.joined();
+  }).join();
+  cvars::mute = prev_mute;
+  REQUIRE(joined == std::array<bool, 5>{false, true, true, true, false});
 }
 
 TEST_CASE("CoreAudioSpeakerTest rotates silently and stops cleanly",

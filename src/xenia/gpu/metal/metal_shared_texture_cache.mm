@@ -57,6 +57,7 @@ static_assert(MTLPixelFormatRGBA16Float == xe::gpu::metal::kMtlPixelFormatRGBA16
 #include "xenia/gpu/metal/metal_texture_load_eligibility.h"
 #include "xenia/gpu/trace_writer.h"
 #include "xenia/memory.h"
+#include "xenia/ui/metal/metal4_queue.h"
 #include "third_party/xxhash/xxhash.h"
 
 DECLARE_uint32(texture_cache_memory_limit_soft);
@@ -110,23 +111,10 @@ uint32_t MetalSharedTextureCache::ResolveForwardKind(const TextureKey& key) {
 }
 
 namespace {
-// XE_METAL_RESOLVE_FORWARD_TRACE=<hex address>: every forwarding decision,
-// forward and load of the textures and destinations in the 8 MB from it.
 bool ResolveForwardTraced(uint32_t address) {
-  static const int64_t traced = [] {
-    const char* v = std::getenv("XE_METAL_RESOLVE_FORWARD_TRACE");
-    return v ? int64_t(strtoul(v, nullptr, 16)) : int64_t(-1);
-  }();
+  static const int64_t traced = int64_t(-1);
   return traced >= 0 && address >= uint64_t(traced) &&
          address < uint64_t(traced) + (8u << 20);
-}
-
-bool ResolveForwardEnabled() {
-  static const bool enabled = [] {
-    const char* v = std::getenv("XE_METAL_RESOLVE_FORWARD");
-    return !(v && v[0] == '0' && !v[1]);
-  }();
-  return enabled;
 }
 }  // namespace
 
@@ -308,11 +296,8 @@ MetalSharedTextureCache::~MetalSharedTextureCache() {
 }
 
 bool MetalSharedTextureCache::Initialize() {
-  // XE_METAL_PACKED16_FALLBACK=1 takes the non-Apple routes on Apple GPUs
-  // too (A/B of the expansions against the packed formats).
   SharedTexturePacked16Supported().store(
-      [(__bridge id<MTLDevice>)device_ supportsFamily:MTLGPUFamilyApple1] &&
-          !GetMetalEnvFlags().packed16_fallback,
+      [(__bridge id<MTLDevice>)device_ supportsFamily:MTLGPUFamilyApple1],
       std::memory_order_relaxed);
   SharedTextureBcSupported().store(
       [(__bridge id<MTLDevice>)device_ supportsBCTextureCompression],
@@ -331,19 +316,17 @@ bool MetalSharedTextureCache::Initialize() {
 }
 
 void MetalSharedTextureCache::SizeHostMemoryLimitsForDevice() {
-  // The texture_cache_memory_limit_* defaults (384 / 768 MB) are sized for
-  // the smallest GPUs the D3D12 and Vulkan backends run on. Dedicated-VRAM
-  // Macs have at least 4 GB (the floor is an RX 580 class card), so there
-  // the limits follow the device's working set: an eighth soft and a
-  // quarter hard, never below the defaults, at most 2 / 4 GB. 4 GB card:
-  // 512 / 1024 MB; 8 GB (RX 580, Radeon Pro 580X): 1 / 2 GB; 16 GB (RX 6900
-  // XT): 2 / 4 GB. Settings changed from the defaults are kept, and Apple
-  // GPUs, which share system memory, keep the defaults.
-  // XE_METAL_TEXTURE_LIMITS_DEFAULT=1 keeps the defaults on any GPU.
+  // The texture_cache_memory_limit_* defaults (384 / 768 MB) are sized for the
+  // smallest GPUs the D3D12 and Vulkan backends run on. Dedicated-VRAM Macs
+  // have at least 4 GB (the floor is an RX 580 class card), so there the limits
+  // follow the device's working set: an eighth soft and a quarter hard, never
+  // below the defaults, at most 2 / 4 GB. 4 GB card: 512 / 1024 MB; 8 GB (RX
+  // 580, Radeon Pro 580X): 1 / 2 GB; 16 GB (RX 6900 XT): 2 / 4 GB. Settings
+  // changed from the defaults are kept, and Apple GPUs, which share system
+  // memory, keep the defaults.
   id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
   if (!device || device.hasUnifiedMemory ||
-      [device supportsFamily:MTLGPUFamilyApple7] ||
-      std::getenv("XE_METAL_TEXTURE_LIMITS_DEFAULT")) {
+      [device supportsFamily:MTLGPUFamilyApple7]) {
     return;
   }
   constexpr uint32_t kDefaultSoftMB = 384, kDefaultHardMB = 768;
@@ -513,7 +496,6 @@ std::unique_ptr<TextureCache::Texture> MetalSharedTextureCache::CreateTexture(
 }
 
 namespace {
-bool SideLoadEnabled();  // defined below (XE_METAL_TEX_SIDE_LOAD)
 // Bounded per-reason log of shared-route load declines (the prepass then
 // reports the fetch as UNSERVED and drains it for the legacy path).
 template <typename Key>  // TextureCache::TextureKey (protected; deduced)
@@ -550,17 +532,7 @@ bool MetalSharedTextureCache::LoadTextureDataFromResidentMemoryImpl(
     return false;
   }
 
-  // ---- Content guard, the equivalent of the legacy path's: captures never
-  // record mip memory, so a trace replay restores all-zero mip pages, and
-  // loading those blacks out every minified surface. The legacy cache probes
-  // the first 4 KiB at mip_address and serves base-only when it is entirely
-  // zero; the routed path must apply the SAME rule or the two diverge on
-  // replays and on any live all-zero mip region. Direct replay non-engagement
-  // telemetry is evidence, not a substitute -- older or future traces could
-  // engage. New-capture mip recording is unaffected (that is the warm sweep,
-  // which only records regions already up to date).
-  const bool s_zero_guard_live = GetMetalEnvFlags().mip_zero_guard_live;
-  if (mipped && load_mips && (trace_playback_ || s_zero_guard_live)) {
+  if (mipped && load_mips && trace_playback_) {
     uint32_t mip_addr = uint32_t(key.mip_page) << 12;
     // Bound FIRST: the subtraction below underflows for an out-of-range
     // address, which would produce an enormous probe length.
@@ -627,7 +599,12 @@ bool MetalSharedTextureCache::LoadTextureDataFromResidentMemoryImpl(
     return false;
   }
   auto& metal_shared_memory = static_cast<MetalSharedMemory&>(shared_memory());
+  // What the load reads, from the first level or slice to the last.
+  load_begin_ = UINT32_MAX;
+  load_end_ = 0;
   for (const MipLevelPlan& p : plan) {
+    load_begin_ = std::min({load_begin_, p.consumed_begin, p.guest_offset});
+    load_end_ = std::max(load_end_, uint32_t(p.consumed_end));
     // Register each exact read range as CONSUMED by the open frame so a later
     // same-frame rewrite triggers the existing hazard flush.
     //
@@ -670,7 +647,12 @@ bool MetalSharedTextureCache::LoadTextureDataFromResidentMemoryImpl(
         NoteDecline("family-consumed-range-refused", key);
         return false;
       }
+      load_end_ = std::max(load_end_, uint32_t(end));
     }
+  }
+
+  if (load_end_ <= load_begin_) {
+    load_begin_ = load_end_ = 0;
   }
 
   // ---- Side command buffer: a FIRST load of a texture whose source pages
@@ -682,9 +664,8 @@ bool MetalSharedTextureCache::LoadTextureDataFromResidentMemoryImpl(
   // instead of ending the render pass (~40 MB of EDRAM-height attachment
   // traffic per resume; GTA IV paid 31 such ends a frame). Reloads stay in
   // the frame buffer: earlier draws of this submission sample the old content.
-  // XE_METAL_TEX_SIDE_LOAD=0 disables.
   side_load_ = false;
-  if (SideLoadEnabled() && render_pass_open_ && render_pass_open_()) {
+  if (render_pass_open_ && render_pass_open_()) {
     const uint64_t open_submission =
         submission_provider_ ? submission_provider_() : 0;
     // A reload qualifies too when no draw of the open submission has sampled
@@ -729,10 +710,7 @@ bool MetalSharedTextureCache::LoadTextureDataFromResidentMemoryImpl(
         }
       }
     }
-    // XE_METAL_TEX_SIDE_LOAD=2 (diagnostic only; reloads of a texture an
-    // earlier draw of this submission sampled then race it): every load takes
-    // the side buffer, so no load ends a render pass.
-    if (eligible || GetMetalEnvFlags().tex_side_load_force) {
+    if (eligible) {
       side_load_ = true;
       ++census_side_loads_;
     }
@@ -884,23 +862,14 @@ bool MetalSharedTextureCache::LoadLevelsDirect(
                             key.GetHeight(), uint32_t(plan.size()),
                             submission_provider_ ? submission_provider_() : 0,
                             side_load_, true});
-  // XE_METAL_ROUTE_LOAD_LOG=1: every direct load in encode order (bounded),
-  // to interleave with the scatter / draw logs when bisecting staleness.
-  static const bool s_load_log = std::getenv("XE_METAL_ROUTE_LOAD_LOG") != nullptr;
-  if (s_load_log) {
-    static uint32_t s_load_logs = 0;
-    if (s_load_logs++ < 400) {
-      XELOGI("MetalRouteLoad #{} base={:08X} {}x{} levels={} submission={}",
-             s_load_logs, uint32_t(key.base_page) << 12, key.GetWidth(),
-             key.GetHeight(), plan.size(),
-             submission_provider_ ? submission_provider_() : 0);
-    }
-  }
   [encoder setComputePipelineState:(__bridge id<MTLComputePipelineState>)
                                        direct_pipeline_];
   [encoder setBuffer:(__bridge id<MTLBuffer>)metal_shared_memory.GetBuffer()
               offset:0
              atIndex:MetalLoadShaderPipelines::kBufferIndexSource];
+  ui::metal::LimitMetal4Buffer(
+      encoder, (__bridge id<MTLBuffer>)metal_shared_memory.GetBuffer(),
+      load_begin_, load_end_ - load_begin_);
   MTLSize group = MTLSizeMake(MetalLoadShaderPipelines::kThreadgroupSizeX,
                               MetalLoadShaderPipelines::kThreadgroupSizeY, 1);
   for (size_t i = 0; i < plan.size(); ++i) {
@@ -955,10 +924,6 @@ bool MetalSharedTextureCache::LoadLevelsDirect(
   level_views.clear();
   return true;
 }
-
-namespace {
-bool SideLoadEnabled() { return GetMetalEnvFlags().tex_side_load; }
-}  // namespace
 
 bool MetalSharedTextureCache::ServedByCurrentSubmission(
     const MetalTexture& texture, uint64_t submission) {
@@ -1020,26 +985,6 @@ bool MetalSharedTextureCache::RevalidateRegions(
   if ((load_base && metal_shared_memory.AnyPageGpuWritten(base, base_bytes)) ||
       (load_mips && metal_shared_memory.AnyPageGpuWritten(mips, mips_bytes))) {
     ++census_revalidate_gpu_skipped_;
-    // XE_METAL_REVAL_LOG=1: which textures reload over GPU-written pages
-    // (bounded). A block-compressed texture here means the flag is wider
-    // than the resolve that set it, or the title really resolves there.
-    static const bool s_log = std::getenv("XE_METAL_REVAL_LOG") != nullptr;
-    static uint32_t s_logs = 0;
-    // The first 32, then one in 64 (gameplay coverage past the menus).
-    if (s_log && (s_logs++ < 32 || (s_logs & 63u) == 0)) {
-      const TextureKey key = texture.key();
-      XELOGI(
-          "MetalSharedTex GPU-WRITTEN-RELOAD fmt={} base={:08X}+{:X} "
-          "mips={:08X}+{:X} {}x{} loads={} base_gpu={} mips_gpu={}",
-          uint32_t(key.format), base, base_bytes, mips, mips_bytes,
-          key.GetWidth(), key.GetHeight(), texture.loads,
-          load_base && metal_shared_memory.AnyPageGpuWritten(base, base_bytes)
-              ? 1
-              : 0,
-          load_mips && metal_shared_memory.AnyPageGpuWritten(mips, mips_bytes)
-              ? 1
-              : 0);
-    }
     return false;
   }
   const auto t0 = std::chrono::steady_clock::now();
@@ -1223,9 +1168,20 @@ bool MetalSharedTextureCache::AllocateScratch(uint32_t size,
     *offset_out = 0;
     return true;
   }
-  // 3. Grow the ring, bounded; beyond the bound the caller falls back.
-  if (scratch_.size() >= kScratchBufferMax) {
-    return false;
+  // 3. Grow the ring, bounded, or replace a buffer the GPU has finished with
+  //    if all of those are too small; otherwise the caller falls back.
+  size_t slot = scratch_.size();
+  if (slot >= kScratchBufferMax) {
+    for (slot = 0; slot < scratch_.size(); ++slot) {
+      const ScratchBuffer& sb = scratch_[slot];
+      if (sb.submission && sb.submission != submission &&
+          sb.submission <= completed && size > sb.size) {
+        break;
+      }
+    }
+    if (slot >= scratch_.size()) {
+      return false;
+    }
   }
   uint32_t buffer_size = std::max(kScratchBufferSize, align_up(size, 1u << 20));
   id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
@@ -1241,7 +1197,12 @@ bool MetalSharedTextureCache::AllocateScratch(uint32_t size,
   sb.size = buffer_size;
   sb.head = size;
   sb.submission = submission;
-  scratch_.push_back(sb);
+  if (slot < scratch_.size()) {
+    CFRelease(scratch_[slot].buffer);
+    scratch_[slot] = sb;
+  } else {
+    scratch_.push_back(sb);
+  }
   *buffer_out = sb.buffer;
   *offset_out = 0;
   return true;
@@ -1412,7 +1373,7 @@ bool MetalSharedTextureCache::LoadLevelsFamily(
     uint64_t dest_bytes =
         uint64_t(d.host_pitch) * d.region_h * host_expand * d.depth + 256u;
     static uint32_t s_scratch_logs = 0;
-    if (dest_bytes > kScratchBufferSize) {
+    if (dest_bytes > kScratchRequestMax) {
       if (s_scratch_logs++ < 16) {
         XELOGW("MetalSharedTex FAMILY-FAIL scratch-too-big fmt={} base={:08X} "
                "L{} {}x{} needs {} bytes",
@@ -1477,6 +1438,9 @@ bool MetalSharedTextureCache::LoadLevelsFamily(
   [encoder setBuffer:(__bridge id<MTLBuffer>)metal_shared_memory.GetBuffer()
               offset:0
              atIndex:MetalLoadShaderPipelines::kBufferIndexSource];
+  ui::metal::LimitMetal4Buffer(
+      encoder, (__bridge id<MTLBuffer>)metal_shared_memory.GetBuffer(),
+      load_begin_, load_end_ - load_begin_);
   MTLSize group = MTLSizeMake(MetalLoadShaderPipelines::kThreadgroupSizeX,
                               MetalLoadShaderPipelines::kThreadgroupSizeY,
                               MetalLoadShaderPipelines::kThreadgroupSizeZ);
@@ -1525,58 +1489,9 @@ bool MetalSharedTextureCache::LoadLevelsFamily(
            destinationLevel:p.host_level
           destinationOrigin:MTLOriginMake(0, 0, 0)];
   }
-  // XE_METAL_DUMP_ROUTE=<hex base or mip address>: read every loaded level of
-  // this routed texture back after the load (host rows, bpb bytes per texel) to
-  // /tmp/xe_route_<base>_L<level>_<n>.bin -- the texel-level oracle against
-  // the legacy decode's XE_METAL_DUMP_FETCH dumps of the same base.
-  static const uint32_t s_dump_route = [] {
-    const char* v = std::getenv("XE_METAL_DUMP_ROUTE");
-    return v ? uint32_t(strtoul(v, nullptr, 16)) : 0u;
-  }();
-  if (s_dump_route && ((uint32_t(key.base_page) << 12) == s_dump_route ||
-                       (uint32_t(key.mip_page) << 12) == s_dump_route)) {
-    static uint32_t s_n = 0;
-    const uint32_t n = s_n++;
-    id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
-    for (const MipLevelPlan& p0 : plan) {
-      NSUInteger row = NSUInteger(p0.width) * bpb;
-      // Volumes: every depth slice of the level, image after image.
-      const NSUInteger depth =
-          base_texture.textureType == MTLTextureType3D
-              ? std::max<NSUInteger>(p0.depth, 1)
-              : 1;
-      id<MTLBuffer> rb =
-          [device newBufferWithLength:row * p0.height * depth
-                              options:MTLResourceStorageModeShared];
-      [blit copyFromTexture:base_texture
-                  sourceSlice:0
-                  sourceLevel:p0.host_level
-                 sourceOrigin:MTLOriginMake(0, 0, 0)
-                   sourceSize:MTLSizeMake(p0.width, p0.height, depth)
-                     toBuffer:rb
-            destinationOffset:0
-       destinationBytesPerRow:row
-     destinationBytesPerImage:row * p0.height];
-      std::string path = fmt::format("/tmp/xe_route_{:08X}_L{}_{}.bin",
-                                     s_dump_route, p0.host_level, n);
-      uint32_t w = p0.width, h = p0.height, lvl = p0.host_level,
-               go = p0.guest_offset, px = p0.px, py = p0.py,
-               pb = p0.pitch_blocks;
-      [command_buffer addCompletedHandler:^(id<MTLCommandBuffer>) {
-        if (FILE* f = fopen(path.c_str(), "wb")) {
-          fwrite([rb contents], 1, row * h * depth, f);
-          fclose(f);
-        }
-        XELOGW("MetalRouteDump {} L{} {}x{} bpb={} guest_offset={:08X} px={} py={} pitch_blocks32={}",
-               path, lvl, w, h, bpb, go, px, py, pb);
-      }];
-    }
-  }
   [blit endEncoding];
   static uint32_t s_family_logs = 0;
-  static const bool s_family_log_all =
-      std::getenv("XE_METAL_FAMILY_LOAD_LOG") != nullptr;
-  if (s_family_logs++ < 16 || s_family_log_all) {
+  if (s_family_logs++ < 16) {
     XELOGI("MetalSharedTex FAMILY-LOAD fmt={} base={:08X} {}x{} levels={} bpb={}",
            uint32_t(key.format), key.base_page << 12, key.GetWidth(),
            key.GetHeight(), plan.size(), bpb);
@@ -1792,8 +1707,7 @@ uint32_t MetalSharedTextureCache::GetServedSlot(uint32_t fetch_constant_index,
     // 2026-10-16 any outdated texture dropped, and a title streaming into a
     // texture it samples (Rage: ~140 CPU writes per frame into its 16 MB
     // DXT5 page cache) hit that window on most frames: a 2.4 ms CPU untile of
-    // the whole page cache per hit. XE_METAL_SHARED_SERVE_STALE=0 restores the
-    // strict rule.
+    // the whole page cache per hit.
     // Three ways to know the prep-time content is this draw's: the binding
     // was current when this draw's prep finished (prep_current, the D3D12
     // rule), the outdated region was loaded by this submission, or this
@@ -1944,13 +1858,8 @@ bool MetalSharedTextureCache::FindResolveForward(
     uint32_t dest_base, uint32_t dest_pitch, uint32_t bpp_log2,
     uint32_t offset_x, uint32_t offset_y, uint32_t width, uint32_t height,
     uint32_t extent_bytes, ResolveForwardTarget* out) {
-  // XE_METAL_RESOLVE_FORWARD_LOG=1: why resolves are not forwarded (the
-  // first 300, then one in 32).
-  const bool s_log = GetMetalEnvFlags().resolve_forward_log;
-  static uint32_t s_logs = 0;
   auto note = [&](const char* why, const TextureKey* key) {
-    if (ResolveForwardTraced(dest_base) ||
-        (s_log && (s_logs++ < 300 || (s_logs & 31u) == 0))) {
+    if (ResolveForwardTraced(dest_base)) {
       XELOGI(
           "MetalResolveForward {} dest={:08X} pitch={} bpp_log2={} off=({},{}) "
           "{}x{} extent={:X} tex={}",
@@ -1963,19 +1872,7 @@ bool MetalSharedTextureCache::FindResolveForward(
               : std::string());
     }
   };
-  // At a draw resolution scale the forwarding kernels store the same words
-  // they write to guest memory (the representative host pixel of each guest
-  // pixel), so the 1x texture they write is exactly what a reload would make.
-  // Without it every scaled resolve into a cached texture reloaded it from
-  // memory: a load and a pass break each, though most of those bindings
-  // sample the scaled snapshot. XE_METAL_RESOLVE_FORWARD_SCALED=0 keeps
-  // scaled sessions reloading.
-  static const bool s_forward_scaled = ParseMetalEnvironmentFlag(
-      std::getenv("XE_METAL_RESOLVE_FORWARD_SCALED"), true);
-  const bool scaled =
-      draw_resolution_scale_x() != 1 || draw_resolution_scale_y() != 1;
-  if (!ResolveForwardEnabled() || (scaled && !s_forward_scaled) ||
-      (bpp_log2 != 2 && bpp_log2 != 3)) {
+  if (bpp_log2 != 2 && bpp_log2 != 3) {
     note("disabled", nullptr);
     return false;
   }
@@ -2093,10 +1990,7 @@ void MetalSharedTextureCache::CompleteResolveForward(
   ++texture->loads;
   texture->MarkAsUsed();
   ++census_forwarded_;
-  const bool s_log = GetMetalEnvFlags().resolve_forward_log;
-  static uint32_t s_logs = 0;
-  if (ResolveForwardTraced(base) ||
-      (s_log && (s_logs++ < 300 || (s_logs & 31u) == 0))) {
+  if (ResolveForwardTraced(base)) {
     XELOGI("MetalResolveForward FORWARDED base={:08X} kind={} {}x{} endian={} "
            "origin_y={} submission={}",
            base, target.kind, target.width, target.height, target.endian,

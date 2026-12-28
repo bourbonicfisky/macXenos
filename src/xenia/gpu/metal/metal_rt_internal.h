@@ -149,18 +149,6 @@ inline bool IsVrsSupportedColorFormat(MTLPixelFormat fmt,
   }
 }
 
-inline bool PackFillHpoEnabled() {
-  static const bool s_enabled =
-      ParseMetalEnvironmentFlag(std::getenv("XE_METAL_PACK_FILL_HPO"), true);
-  return s_enabled;
-}
-
-inline bool ResolveFillHpoEnabled() {
-  static const bool s_enabled =
-      ParseMetalEnvironmentFlag(std::getenv("XE_METAL_RESOLVE_FILL_HPO"), true);
-  return s_enabled;
-}
-
 // Defined in metal_render_target_cache.mm.
 bool MsaaStencilExtract(id<MTLDevice> device);
 

@@ -17,6 +17,7 @@
 #include <mutex>
 #include <utility>
 
+#include "xenia/ui/metal/metal_present_pacer.h"
 #include "xenia/ui/presenter.h"
 #include "xenia/ui/surface.h"
 
@@ -31,7 +32,7 @@ class MetalPresenter;
 // Refresh context handed to the guest-output refresher (the command processor's
 // IssueSwap). Exposes the mailbox MTLTexture the producer must fill with the
 // current frontbuffer, plus optional scene-depth and temporal-jitter plumbing
-// for MetalFX Temporal Upscaling / Frame Interpolation. Metal objects stay
+// for MetalFX Temporal Upscaling. Metal objects stay
 // opaque (void*).
 class MetalGuestOutputRefreshContext : public Presenter::GuestOutputRefreshContext {
  public:
@@ -138,9 +139,10 @@ class MetalPresenter : public Presenter {
 
   bool SupportsGuestOutputPaintEffect(
       GuestOutputPaintConfig::Effect effect) const override;
+  bool SupportsMetal4() const override;
 
   // Shared motion/depth/reactive estimator available to MetalFX Temporal and
-  // any future temporal consumer (such as MetalFX Frame Interpolation).
+  // any future temporal consumer.
   MetalMotionEstimator* EnsureMotionEstimator();
 
  protected:
@@ -149,6 +151,7 @@ class MetalPresenter : public Presenter {
       uint32_t new_surface_height, bool was_paintable,
       bool& is_vsync_implicit_out) override;
   void DisconnectPaintingFromSurfaceFromUIThreadImpl() override;
+  void OnMonitorUpdatedFromUIThread() override;
   void OnGuestOutputPaintConfigUpdatedFromUIThread(
       const GuestOutputPaintConfig& new_config) override;
 
@@ -203,7 +206,7 @@ class MetalPresenter : public Presenter {
   // output texture is written to `output_texture_out`.
   void* EnsureMetalFxScaler(uint32_t input_width, uint32_t input_height,
                             uint32_t output_width, uint32_t output_height,
-                            void*& output_texture_out);
+                            void* command_buffer, void*& output_texture_out);
   // Encodes the post-MetalFX 1:1 RCAS sharpening pass into `render_encoder`,
   // writing directly to the drawable.
   bool EncodeMetalFxRcasPass(void* render_encoder,
@@ -223,17 +226,46 @@ class MetalPresenter : public Presenter {
   // Logs the effect chain when it differs from the previous paint's.
   void LogGuestOutputPaintFlowIfChanged(const GuestOutputPaintFlow& flow);
 
+  // Encodes scaling/sharpening/downscaling + optional UI overlays and presents
+  // `source_texture` to `layer_ptr`. Caller holds `present_mutex_`.
+  bool EncodeAndPresentTextureLocked(
+      void* layer_ptr, void* command_buffer, void* source_texture,
+      const GuestOutputProperties& guest_output_properties,
+      const GuestOutputPaintConfig& guest_output_paint_config,
+      bool execute_ui_drawers, double present_after_min_duration,
+      uint64_t frame_seq, void* guest_depth_texture = nullptr,
+      bool guest_depth_reversed = true, float guest_jitter_x = 0.0f,
+      float guest_jitter_y = 0.0f, double* out_nd_wait_seconds = nullptr);
+
   // id<MTLDevice> / id<MTLCommandQueue>, owned by the provider.
   void* device_ = nullptr;
   void* command_queue_ = nullptr;
+
+  // Guards encoding/presenting so the guest-output and UI threads never race
+  // on shared presenter resources.
+  // Lock ordering: always acquire present_mutex_ before surface_mutex_.
+  std::mutex present_mutex_;
 
   // CAMetalLayer* for the currently connected surface (not retained beyond the
   // connection; owned by the window). Guarded because painting may occur off the
   // UI thread for guest output.
   std::mutex surface_mutex_;
   void* metal_layer_ = nullptr;
-  uint32_t surface_width_ = 0;
-  uint32_t surface_height_ = 0;
+  double display_max_hz_ = 60.0;
+
+  // metal_even_frame_pacing and metal_log_frame_pacing. The log outlives the
+  // presenter in the drawables' handlers.
+  struct PresentPacingLog {
+    std::mutex mutex;
+    PresentPacingStats stats;
+    uint64_t never_shown = 0;
+  };
+  PresentPacer present_pacer_;
+  double present_blocked_seconds_ = 0.0;
+  bool log_present_pacing_ = false;
+  std::shared_ptr<PresentPacingLog> present_pacing_log_;
+
+  uint64_t last_painted_guest_seq_ = 0;
 
   // Guest-output mailbox images (id<MTLTexture>, retained), one per mailbox
   // slot, plus their current sizes so we can detect a resolution change.
@@ -275,6 +307,8 @@ class MetalPresenter : public Presenter {
   // MetalFX spatial scaling (id<MTLFXSpatialScaler> and id<MTLTexture>,
   // retained), for the sizes below.
   void* metalfx_scaler_ = nullptr;
+  // The scaler is an MTL4FXSpatialScaler.
+  bool metalfx_metal4_ = false;
   void* metalfx_output_texture_ = nullptr;
   uint32_t metalfx_input_width_ = 0;
   uint32_t metalfx_input_height_ = 0;
@@ -288,6 +322,7 @@ class MetalPresenter : public Presenter {
   std::unique_ptr<MetalMotionEstimator> motion_estimator_;
   std::unique_ptr<MetalFxTemporalScaler> temporal_scaler_;
   uint64_t temporal_last_frame_seq_ = UINT64_MAX;
+  void* temporal_last_source_tex_ = nullptr;
   bool temporal_was_active_ = false;
 
   // Embedded Lanczos-2 anti-ringing downscale pipelines ([0] plain, [1] dither).

@@ -30,6 +30,7 @@ using namespace ucode;
 
 void DxbcShaderTranslator::ProcessVertexFetchInstruction(
     const ParsedVertexFetchInstruction& instr) {
+  pixel_position_.Fetch(instr.result);
   if (emit_source_map_) {
     instruction_disassembly_buffer_.Reset();
     instr.Disassemble(&instruction_disassembly_buffer_);
@@ -660,6 +661,9 @@ bool DxbcShaderTranslator::FetchIsStaticUnsigned(uint32_t tfetch_index) const {
 
 void DxbcShaderTranslator::ProcessTextureFetchInstruction(
     const ParsedTextureFetchInstruction& instr) {
+  const bool at_pixel_position =
+      instr.operand_count && pixel_position_.IsAt(instr.operands[0]);
+  pixel_position_.Fetch(instr.result);
   if (emit_source_map_) {
     instruction_disassembly_buffer_.Reset();
     instr.Disassemble(&instruction_disassembly_buffer_);
@@ -861,6 +865,21 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
         if (instr.opcode == FetchOpcode::kGetTextureWeights) {
           offsets[0] -= 0.5f;
           offsets[1] -= 0.5f;
+        } else if (exact_scaled_pixel_position_ && at_pixel_position &&
+                   instr.attributes.unnormalized_coordinates &&
+                   instr.attributes.offset_x ==
+                       std::floor(instr.attributes.offset_x) &&
+                   instr.attributes.offset_y ==
+                       std::floor(instr.attributes.offset_y)) {
+          // The exact pixel position is an integer at the representative host
+          // pixel, (scale >> 1), and up to that many host pixels less at the
+          // others, so whole host pixels would be read up and to the left of
+          // their own. Halo: Reach reads packed colors this way, and at the
+          // edges between two encodings decoded those of the wrong one.
+          offsets[0] += float(draw_resolution_scale_x_ >> 1) /
+                        float(draw_resolution_scale_x_);
+          offsets[1] += float(draw_resolution_scale_y_ >> 1) /
+                        float(draw_resolution_scale_y_);
         }
         break;
       case xenos::FetchOpDimension::k3DOrStacked:
@@ -1293,26 +1312,30 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                                normalized_components_with_offsets),
                  offsets_src, dxbc::Src::R(size_and_is_3d_temp));
         if (normalized_components_with_scaled_offsets) {
-          // Using coord_and_sampler_temp.w as a temporary for the needed
-          // resolution scale inverse - sampler not loaded yet.
-          a_.OpAnd(dxbc::Dest::R(coord_and_sampler_temp, 0b1000),
+          // Without a branch, the whole offset is the same for all pixels, and
+          // only one addition is left for each.
+          uint32_t offset_scale_temp = PushSystemTemp();
+          a_.OpAnd(dxbc::Dest::R(offset_scale_temp, 0b1000),
                    LoadSystemConstant(
                        SystemConstants::Index::kTexturesResolutionScaled,
                        offsetof(SystemConstants, textures_resolution_scaled),
                        dxbc::Src::kXXXX),
                    dxbc::Src::LU(uint32_t(1) << tfetch_index));
-          a_.OpIf(true, dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW));
-          a_.OpMAd(dxbc::Dest::R(coord_and_sampler_temp,
+          a_.OpMovC(dxbc::Dest::R(offset_scale_temp,
+                                  normalized_components_with_scaled_offsets),
+                    dxbc::Src::R(offset_scale_temp, dxbc::Src::kWWWW),
+                    dxbc::Src::LF(1.0f / draw_resolution_scale_x_,
+                                  1.0f / draw_resolution_scale_y_, 1.0f, 1.0f),
+                    dxbc::Src::LF(1.0f));
+          a_.OpMul(dxbc::Dest::R(coord_and_sampler_temp,
                                  normalized_components_with_scaled_offsets),
                    dxbc::Src::R(coord_and_sampler_temp),
-                   dxbc::Src::LF(1.0f / draw_resolution_scale_x_,
-                                 1.0f / draw_resolution_scale_y_, 1.0f, 1.0f),
-                   coord_operand);
-          a_.OpElse();
+                   dxbc::Src::R(offset_scale_temp));
           a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp,
                                  normalized_components_with_scaled_offsets),
                    coord_operand, dxbc::Src::R(coord_and_sampler_temp));
-          a_.OpEndIf();
+          // Release offset_scale_temp.
+          PopSystemTemp();
         }
         if (normalized_components_with_unscaled_offsets) {
           a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp,
@@ -2627,11 +2650,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
         a_.OpEndIf();
       }
       // Only round unsigned normalized components to 16 fractional bits.
-      a_.OpMul(integer_scale_dest, dxbc::Src::R(system_temp_result_),
-               dxbc::Src::LF(65536.0f));
-      a_.OpRoundNE(integer_scale_dest, integer_scale_src);
-      a_.OpMul(integer_scale_dest, integer_scale_src,
-               dxbc::Src::LF(1.0f / 65536.0f));
+      // Floats between 128 and 256 have exactly 16 of them.
+      a_.OpAdd(integer_scale_dest, dxbc::Src::R(system_temp_result_),
+               dxbc::Src::LF(192.0f));
+      a_.OpAdd(integer_scale_dest, integer_scale_src, dxbc::Src::LF(-192.0f));
       a_.OpUBFE(integer_scale_flags_dest, dxbc::Src::LU(2),
                 dxbc::Src::LU(4, 10, 16, 22), integer_scale_bits_packed);
       a_.OpMovC(
@@ -2727,6 +2749,12 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
              dxbc::Src::R(exp_adjust_temp, dxbc::Src::kXXXX));
     // Release exp_adjust_temp.
     PopSystemTemp();
+  }
+
+  if (is_pixel_shader() && instr.opcode == FetchOpcode::kTextureFetch &&
+      (!fetch_static || (static_info.integer_scale_bits &
+                         texture_util::kIntegerScaleNonfiniteBit))) {
+    ReplaceInfinity(system_temp_result_, used_result_nonzero_components, false);
   }
 
   uint32_t used_result_zero_components =

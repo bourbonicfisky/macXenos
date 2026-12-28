@@ -71,6 +71,11 @@ function Warning() {
   );
 }
 
+/** The settings this Mac has a use for: `metal4` only where Metal 4 works. */
+function shownCvars(state: NativeState): Cvar[] {
+  return Object.values(state.cvars).filter((cvar) => cvar.name !== "metal4" || state.metal4Supported);
+}
+
 /** Every changed setting back to how macXenos ships, after a second press. */
 function ResetAll() {
   const { cvars } = useNative();
@@ -150,13 +155,13 @@ function SettingEntry({ cvar }: { cvar: Cvar }) {
 
 /** Finds settings by name or description, across every category. */
 function Search() {
-  const { cvars } = useNative();
+  const state = useNative();
   const [query, setQuery] = useState("");
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const found =
     terms.length === 0
       ? []
-      : Object.values(cvars)
+      : shownCvars(state)
           .filter((cvar) => {
             const text = `${cvar.name} ${cvar.description}`.toLowerCase();
             return terms.every((term) => text.includes(term));
@@ -192,7 +197,7 @@ function Search() {
 
 export function advanced(state: NativeState): BladeDef {
   const byCategory = new Map<string, Cvar[]>();
-  for (const cvar of Object.values(state.cvars)) {
+  for (const cvar of shownCvars(state)) {
     const list = byCategory.get(cvar.category) ?? [];
     list.push(cvar);
     byCategory.set(cvar.category, list);

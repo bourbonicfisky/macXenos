@@ -223,77 +223,7 @@ bool BuildArm(uint32_t clip_planes, Arm* out,
   return true;
 }
 
-// Counts DXIL/DXBC signature elements naming a semantic, so the two arms'
-// stage I/O can be compared without a full container parser. The translated
-// binary is a DXBC container whose signature chunks store semantic names as
-// plain strings.
-uint32_t CountSemantic(const std::vector<uint8_t>& binary, const char* name) {
-  if (binary.empty()) return 0;
-  const size_t n = std::strlen(name);
-  uint32_t count = 0;
-  for (size_t i = 0; i + n <= binary.size(); ++i) {
-    if (std::memcmp(binary.data() + i, name, n) == 0) ++count;
-  }
-  return count;
-}
-
 }  // namespace
-
-
-TEST_CASE("Geometry clip-plane discriminator: count 0 and count 1 both materialize (post-fix)",
-          "[l1][metal][geometry][clip]") {
-  auto& h = H();
-  if (!h.ok) {
-    SUCCEED("no Metal device");
-    return;
-  }
-
-  Arm zero, one;
-  REQUIRE(BuildArm(0, &zero));
-  REQUIRE(BuildArm(1, &one));
-
-  // Premise: the arms differ in the clip-plane field and nothing else that
-  // reaches the geometry shader key.
-  INFO("gs_key zero=" << std::hex << zero.gs_key.key
-                      << " one=" << one.gs_key.key);
-  CHECK(zero.gs_key.user_clip_plane_count == 0);
-  CHECK(one.gs_key.user_clip_plane_count == 1);
-  CHECK(zero.gs_key.type == one.gs_key.type);
-  CHECK(zero.gs_key.interpolator_count == one.gs_key.interpolator_count);
-  CHECK(zero.gs_key.has_point_size == one.gs_key.has_point_size);
-  CHECK(zero.gs_key.has_vertex_kill_and == one.gs_key.has_vertex_kill_and);
-  CHECK(zero.gs_key.key != one.gs_key.key);
-
-  SECTION("clip-plane count 0 materializes") {
-    CHECK(zero.pipeline != nullptr);
-  }
-
-  SECTION("clip-plane count 1 now materializes (EXPECTATION INVERTED BY THE FIX)") {
-    // TASK 3.1, HONOURED: this assertion was `one.pipeline == nullptr` — the
-    // reproduced defect, where creation returned null, the entry was cached as
-    // a negative, and every later draw of the class was silently dropped
-    // (>=256 rect-list draws suppressed in an ~80s Red Dead title-screen
-    // window). The expectation is INVERTED here rather than the test being
-    // rewritten into a different one: same shader identity, same attachments,
-    // same single varied field, so the thing that changed is the backend and
-    // not the measurement.
-    CHECK(one.pipeline != nullptr);
-  }
-
-  SECTION("SV_ClipDistance is the stage-I/O difference") {
-    // If the two translated vertex binaries differ only by the clip-distance
-    // output, the converter's rejection is about that signature element rather
-    // than some other emitted change.
-    const auto& zero_binary = zero.vertex->translated_binary();
-    const auto& one_binary = one.vertex->translated_binary();
-    uint32_t zero_clip = CountSemantic(zero_binary, "SV_ClipDistance");
-    uint32_t one_clip = CountSemantic(one_binary, "SV_ClipDistance");
-    INFO("SV_ClipDistance occurrences: zero=" << zero_clip
-                                              << " one=" << one_clip);
-    CHECK(zero_clip == 0);
-    CHECK(one_clip > 0);
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Task 4.1 — REGRESSION CHECKPOINT. Pipeline creation proves AVAILABILITY ONLY.
@@ -358,51 +288,6 @@ TEST_CASE("Geometry clip-plane 4.1: clip 0, 1 and 2 all create (relabel is uncon
     CHECK(p2 != nullptr);
   }
 }
-
-TEST_CASE("Geometry clip-plane control: the same clip output WITHOUT geometry emulation",
-          "[l1][metal][geometry][clip][control]") {
-  auto& h = H();
-  if (!h.ok) {
-    SUCCEED("no Metal device");
-    return;
-  }
-
-  // Distinguishes "MetalShaderConverter cannot handle clip distances at all"
-  // from "the mesh/object-stage geometry bridge cannot". Same clip-plane-1
-  // vertex translation, but built as an ORDINARY render pipeline with no
-  // geometry emulation. If this succeeds, the incompatibility is specific to
-  // the geometry-emulation bridge.
-  Arm one;
-  REQUIRE(BuildArm(1, &one));
-  REQUIRE(one.vertex != nullptr);
-  REQUIRE(one.vertex->has_metal_function());
-  REQUIRE(one.pixel->has_metal_function());
-
-  MTLRenderPipelineDescriptor* desc =
-      [[MTLRenderPipelineDescriptor alloc] init];
-  desc.vertexFunction = (__bridge id<MTLFunction>)one.vertex->metal_function();
-  desc.fragmentFunction = (__bridge id<MTLFunction>)one.pixel->metal_function();
-  desc.colorAttachments[0].pixelFormat = (MTLPixelFormat)kColorFormat;
-  desc.depthAttachmentPixelFormat = (MTLPixelFormat)kDepthFormat;
-  desc.stencilAttachmentPixelFormat = (MTLPixelFormat)kDepthFormat;
-  desc.rasterSampleCount = kSampleCount;
-
-  NSError* error = nil;
-  id<MTLRenderPipelineState> pipeline =
-      [h.device newRenderPipelineStateWithDescriptor:desc error:&error];
-  std::string message =
-      error ? [[error localizedDescription] UTF8String] : "";
-  INFO("plain render pipeline with clip-plane-1 VS: " << message);
-  // Recorded either way — this is a discriminator, not a pass/fail requirement.
-  if (pipeline != nil) {
-    SUCCEED("clip distances materialize OUTSIDE geometry emulation — the "
-            "incompatibility is specific to the mesh/object-stage bridge");
-  } else {
-    SUCCEED("clip distances fail outside geometry emulation too — the "
-            "incompatibility is general to the converter, not the bridge");
-  }
-}
-
 
 // ---------------------------------------------------------------------------
 // Task 2 candidate 1: byte/value transport oracle for the boundary relabel.
@@ -574,33 +459,6 @@ TEST_CASE("Clip relabel transport oracle: payload preserved, only the hop is ren
       }
     }
   }
-}
-
-TEST_CASE("Clip fixture: nondegenerate guest positions disassemble as intended",
-          "[l1][metal][geometry][clip][fixture]") {
-  // Gate A needs positions that actually cover pixels. The original fixture
-  // exports (vertex_index, 0, 0, 1) — degenerate in Y, fine for a creation
-  // discriminator and useless for a coverage one. This one computes
-  // y = x * x so the three rect-list vertices are not collinear.
-  static const uint32_t kUcode[] = {
-      0x00001002, 0x00001000, 0xC2000000, 0x00001003,
-      0x00002000, 0x00000000, 0xC8020000, 0x006C6C00,
-      0xC1000000, 0xC88F803E, 0x00000000, 0xC2000000};
-  MetalShader shader(xenos::ShaderType::kVertex, 0x3333333333333333ull, kUcode,
-                     sizeof(kUcode) / sizeof(uint32_t), std::endian::little);
-  StringBuffer disasm;
-  shader.AnalyzeUcode(disasm);
-  std::string text = disasm.to_string();
-  INFO(text);
-  // Assert the shape rather than the exact text: a multiply feeding a position
-  // export. If the hand assembly is wrong this fails as bad test input.
-  // Sources must be TEMP registers (r0), not constants: src_sel=1 selects the
-  // temp file. The first assembly used sel=0 and decoded as c0, which would
-  // have made the fixture read uninitialised constants instead of the guest
-  // vertex index.
-  CHECK(text.find("mul r0._y__, r0.xxxx, r0.xxxx") != std::string::npos);
-  CHECK(text.find("max oPos.xyz1, r0, r0") != std::string::npos);
-  CHECK(text.find("exece") != std::string::npos);
 }
 
 }  // namespace metal

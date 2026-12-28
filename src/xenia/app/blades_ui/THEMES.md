@@ -68,9 +68,9 @@ All fields are optional; omitted fields keep default dashboard behavior. macXeno
 | `depth` | `"far" \| "near"` | No | Differential zoom layer pivoting around `(78%, 88%)`. |
 | `meteor` | `boolean` | No | Shooting-star layer controlled by the user’s Off / ½× / 1× / 2× setting. Requires `frames`; cannot combine with `wing` or `aurora`. |
 | `wing` | `boolean` | No | Symmetric fluttering layer split on the vertical centerline. |
-| `aurora` | `boolean` | No | macXenos 1.4 shimmers this layer. From 1.4.1 it is only the picture. |
+| `aurora` | `boolean` | No | macXenos 1.4 shimmers this layer. From 1.5 it is only the picture. |
 
-macXenos 1.4 also had scenes of its own that a package could ask for: `character`, `gorge`, `oak` and `clouds`. They are now part of the Comet Cat theme. A package that uses them still works in 1.4, but 1.4.1 and later set it aside; the validator warns about it.
+macXenos 1.4 also had scenes of its own that a package could ask for: `character`, `gorge`, `oak` and `clouds`. They are now part of the Comet Cat theme. A package that uses them still works in 1.4, but 1.5 and later set it aside; the validator warns about it.
 
 ### `Track` object (`ambience` / `dayAmbience`)
 
@@ -181,7 +181,7 @@ Hosted catalogs at `https://macxenos.com/themes/index.json` use version `1` with
       "maxAppVersion": "1.4",
       "notes": "Recorded night crickets with ½×, 1×, and 2× density mixes.",
       "preview": "comet-cat-night.jpg",
-      "description": { "en": "A tuxedo cat on an oak branch, under an aurora at night and above a river gorge by day." },
+      "description": { "en": "Cosmic the tuxedo cat rests on an oak branch under the northern lights at night and above a river gorge by day." },
       "versions": [
         { "release": "1.1.0", "file": "comet-cat-1-1-0.macxenostheme", "minAppVersion": "1.4.1", "notes": "Stars twinkle and the aurora dances." }
       ]

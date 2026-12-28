@@ -25,13 +25,10 @@
 
 #include <cmath>
 #include <cstring>
-#include <optional>
 #include <vector>
 
 #include "third_party/catch/include/catch.hpp"
-#include "xenia/gpu/benchmarks/metal_fused_present.h"
 #include "xenia/gpu/metal/metal_gamma_ramp_apply.h"
-#include "xenia/gpu/metal/metal_gamma_ramp_classify.h"
 #include "xenia/gpu/metal/metal_gamma_ramp_shader.h"
 
 namespace xe {
@@ -50,11 +47,9 @@ struct Rgba {
   }
 };
 
-// A swizzle selects the fused candidate. Otherwise run the production ramp.
 // Empty on device-unavailable so the caller can skip rather than fail.
 std::vector<Rgba> RunOnDevice(const std::vector<Rgba>& pixels,
-                              const std::vector<reg::DC_LUT_30_COLOR>& table,
-                              std::optional<uint32_t> swizzle = {}) {
+                              const std::vector<reg::DC_LUT_30_COLOR>& table) {
   @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (!device) {
@@ -63,16 +58,14 @@ std::vector<Rgba> RunOnDevice(const std::vector<Rgba>& pixels,
     const uint32_t width = uint32_t(pixels.size());
     id<MTLCommandQueue> queue = [device newCommandQueue];
     NSError* err = nil;
-    NSString* source = swizzle ? FusedPresentSource() : kShader;
-    id<MTLLibrary> lib = [device newLibraryWithSource:source
+    id<MTLLibrary> lib = [device newLibraryWithSource:kShader
                                               options:nil
                                                 error:&err];
     REQUIRE(lib != nil);
     MTLRenderPipelineDescriptor* pd =
         [[MTLRenderPipelineDescriptor alloc] init];
     pd.vertexFunction = [lib newFunctionWithName:@"xe_gamma_vs"];
-    NSString* fs = swizzle ? @"xe_fused_present" : @"xe_gamma_fs";
-    pd.fragmentFunction = [lib newFunctionWithName:fs];
+    pd.fragmentFunction = [lib newFunctionWithName:@"xe_gamma_fs"];
     pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
     id<MTLRenderPipelineState> ps =
         [device newRenderPipelineStateWithDescriptor:pd error:&err];
@@ -85,9 +78,6 @@ std::vector<Rgba> RunOnDevice(const std::vector<Rgba>& pixels,
                                  mipmapped:NO];
     std_desc.usage = MTLTextureUsageShaderRead;
     std_desc.storageMode = MTLStorageModeShared;
-    if (swizzle) {
-      std_desc.textureType = MTLTextureType2DArray;
-    }
     id<MTLTexture> src = [device newTextureWithDescriptor:std_desc];
     [src replaceRegion:MTLRegionMake2D(0, 0, width, 1)
            mipmapLevel:0
@@ -120,9 +110,6 @@ std::vector<Rgba> RunOnDevice(const std::vector<Rgba>& pixels,
     [enc setRenderPipelineState:ps];
     [enc setFragmentTexture:src atIndex:0];
     [enc setFragmentBuffer:ramp offset:0 atIndex:0];
-    if (swizzle) {
-      [enc setFragmentBytes:&*swizzle length:sizeof(uint32_t) atIndex:1];
-    }
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
     [cb commit];
@@ -197,30 +184,6 @@ std::vector<Rgba> OracleOver(const std::vector<Rgba>& in,
 
 }  // namespace
 
-TEST_CASE("Fused presentation swizzles before the standard ramp",
-          "[metal][gamma][swizzle][fused]") {
-  const auto table = AsymmetricTable();
-  auto pixels = AllLevelsGrey();
-  for (uint32_t i = 0; i < pixels.size(); ++i) {
-    pixels[i] = {uint8_t(i), uint8_t(255 - i), uint8_t(i ^ 0x55), uint8_t(i * 7)};
-  }
-  for (uint32_t swizzle : {0xA0Au, 0x688u, 0x123u, 0x9C2u}) {
-    CAPTURE(swizzle);
-    const auto got = RunOnDevice(pixels, table, swizzle);
-    if (got.empty()) {
-      WARN("No Metal device; skipping");
-      return;
-    }
-    auto expected = pixels;
-    for (auto& p : expected) {
-      const uint8_t channels[] = {p.r, p.g, p.b, p.a, 0, 255, 0, 255};
-      p = {channels[swizzle & 7], channels[(swizzle >> 3) & 7],
-           channels[(swizzle >> 6) & 7], 255};
-    }
-    REQUIRE(got == OracleOver(expected, table));
-  }
-}
-
 TEST_CASE("Device matches the CPU oracle for the seeded default ramp",
           "[metal][gamma][apply]") {
   const auto table = SeededDefaultTable();
@@ -231,6 +194,17 @@ TEST_CASE("Device matches the CPU oracle for the seeded default ramp",
     return;
   }
   REQUIRE(got == OracleOver(in, table));
+}
+
+// The three ways an identity ramp widens an 8-bit index to 10 bits.
+constexpr uint32_t GammaIdentityLinear(uint32_t i) {
+  return (i * 0x3FFu) / 0xFFu;
+}
+constexpr uint32_t GammaIdentityReplicate(uint32_t i) {
+  return ((i << 2) | (i >> 6)) & 0x3FF;
+}
+constexpr uint32_t GammaIdentityScale(uint32_t i) {
+  return ((i * 1023u) + 127u) / 255u;
 }
 
 TEST_CASE("Every identity ramp is byte-identical to its input",
@@ -377,60 +351,6 @@ TEST_CASE("Alpha is forced opaque regardless of source alpha",
   REQUIRE(got[0].a == 255);
   REQUIRE(got[1].a == 255);
   REQUIRE(got == OracleOver(in, table));
-}
-
-TEST_CASE("Index selection rounds to nearest at half-step boundaries",
-          "[metal][gamma][apply]") {
-  // Exercised at the ORACLE level, on arbitrary floats. The device-level test
-  // above cannot distinguish rounding from truncation, and that is a property
-  // of the input domain rather than a weakness of the test -- see the next
-  // case. This one pins the contract itself.
-  REQUIRE(GammaRampIndexFromUnorm8(0.0f) == 0);
-  REQUIRE(GammaRampIndexFromUnorm8(1.0f) == 255);
-  // Exactly half a step below index 1 rounds up to 1; just under it stays 0.
-  REQUIRE(GammaRampIndexFromUnorm8(0.5f / 255.0f) == 1);
-  REQUIRE(GammaRampIndexFromUnorm8(0.499f / 255.0f) == 0);
-  REQUIRE(GammaRampIndexFromUnorm8(10.5f / 255.0f) == 11);
-  REQUIRE(GammaRampIndexFromUnorm8(10.4f / 255.0f) == 10);
-  // Out-of-range input must clamp rather than fetch out of bounds.
-  REQUIRE(GammaRampIndexFromUnorm8(-1.0f) == 0);
-  REQUIRE(GammaRampIndexFromUnorm8(2.0f) == 255);
-}
-
-TEST_CASE("Rounding and truncation agree over the whole 8-bit source domain",
-          "[metal][gamma][apply]") {
-  // WHY THE `+ 0.5` MUTATION IS NOT CAUGHT ON DEVICE, recorded rather than
-  // papered over: the swap source is 8-bit UNORM, so `value * 255` reproduces
-  // the original integer exactly and truncation gives the same index as
-  // rounding for every representable input. The rounding is defensive, faithful
-  // to the reference's D3D10+ UNORM rule, and behaviorally equivalent HERE --
-  // it would stop being equivalent the moment the guest-output source became
-  // wider than 8 bits, which is exactly the Contract 2 change this slice
-  // deliberately does not make.
-  for (uint32_t n = 0; n < 256; ++n) {
-    const float v = float(n) / 255.0f;
-    REQUIRE(GammaRampIndexFromUnorm8(v) == n);
-    REQUIRE(uint32_t(v * 255.0f) == n);  // truncation agrees, on this domain
-  }
-}
-
-TEST_CASE("The oracle's packed layout matches the guest register layout",
-          "[metal][gamma][apply]") {
-  // The shader unpacks bits directly; if the register layout ever moved, the
-  // shader would read the wrong field while the oracle kept reading by name.
-  reg::DC_LUT_30_COLOR e;
-  e.value = 0;
-  e.color_10_red = 0x3FF;
-  e.color_10_green = 0;
-  e.color_10_blue = 0;
-  REQUIRE(((e.value >> 20) & 0x3FF) == 0x3FF);
-  e.value = 0;
-  e.color_10_green = 0x3FF;
-  REQUIRE(((e.value >> 10) & 0x3FF) == 0x3FF);
-  e.value = 0;
-  e.color_10_blue = 0x3FF;
-  REQUIRE((e.value & 0x3FF) == 0x3FF);
-  REQUIRE(kGammaRampTableBytes == 1024);
 }
 
 }  // namespace metal

@@ -16,6 +16,9 @@
 
 #include "xenia/apu/apu_flags.h"
 #include "xenia/apu/audio_driver.h"
+#if XE_PLATFORM_MAC
+#include "xenia/apu/audio_workgroup_mac.h"
+#endif
 #include "xenia/apu/xma_decoder.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/byte_order.h"
@@ -133,8 +136,15 @@ void AudioSystem::WorkerThreadMain() {
   double stats_wait_ms = 0.0;
   auto stats_window_start = StatsClock::now();
 
+#if XE_PLATFORM_MAC
+  AudioWorkgroupMember workgroup("Audio Worker");
+#endif
+
   // Main run loop.
   while (worker_running_) {
+#if XE_PLATFORM_MAC
+    workgroup.Update();
+#endif
     const auto wait_start = stats_enabled ? StatsClock::now() : StatsClock::time_point();
     // These handles signify the number of submitted samples. Once we reach
     // 64 samples, we wait until our audio backend releases a semaphore

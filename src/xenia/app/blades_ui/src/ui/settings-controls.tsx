@@ -28,6 +28,13 @@ export type Option = {
     that describes them. */
 export const NEXT_LAUNCH = new Set([
   "gpu",
+  "texture_pack_path",
+  "texture_pack_name",
+  "texture_generated_filter",
+  "texture_auto_upscale",
+  "texture_dump_png",
+  "texture_upscaler_model",
+  "texture_cache_limit_gb",
   "vsync",
   "framerate_limit",
   "draw_resolution_scale_x",

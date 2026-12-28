@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { t } from "../i18n";
-import { keptPack } from "./theme-pack";
+import { keptPack, themeTitle } from "./theme-pack";
 import { deferUpdate, shouldPrompt, updateTheme, useThemeUpdates, type Entry } from "./theme-updates";
 
 export function ThemeUpdateOffer() {
@@ -52,7 +52,7 @@ function Prompt({ entry }: { entry: Entry }) {
   return <dialog ref={dialog} id="theme-update" aria-modal="true" aria-labelledby="theme-update-title"
     aria-describedby={entry.notes ? "theme-release theme-notes" : "theme-release"} className="offer m-auto w-full max-w-[32em] rounded-[14px] p-[1.5em] backdrop:bg-black/55"
     onCancel={event => { event.preventDefault(); if (!busy) deferUpdate(entry); }}>
-    <h2 id="theme-update-title" className="offer-title m-0 break-words">{t("themes.detected", {name: entry.name})}</h2>
+    <h2 id="theme-update-title" className="offer-title m-0 break-words">{t("themes.detected", {name: themeTitle(entry)})}</h2>
     <p id="theme-release" className="my-[0.8em]">v{current?.release} → <strong>v{entry.release}</strong></p>
     {entry.notes && <p id="theme-notes" className="offer-note my-[0.6em] break-words">{entry.notes}</p>}
     {failed && <p role="alert" className="my-[0.8em]">{t("themes.error")}</p>}

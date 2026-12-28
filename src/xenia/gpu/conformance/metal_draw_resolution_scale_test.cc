@@ -21,7 +21,10 @@ namespace gpu {
 namespace test {
 
 using metal::kMetalMaxDrawResolutionScale;
+using metal::MetalDemotionMergesLivePixels;
+using metal::MetalFillKeepsEdges;
 using metal::MetalScaledPixelShiftHostPixels;
+using metal::MetalViewportSample0Offset;
 using metal::ResolveMetalDrawResolutionScale;
 
 TEST_CASE("Draw resolution scale: in-range values pass through",
@@ -80,6 +83,64 @@ TEST_CASE("Draw resolution scale: the representative pixel is 1x-exact",
       CHECK(position == float(g));
     }
   }
+}
+
+TEST_CASE(
+    "Draw resolution scale: a multisampled fill reaches its first samples",
+    "[metal][draw_resolution_scale]") {
+  // The leftmost sample of a 4x host pixel, against a fill from its left edge.
+  constexpr float kFirstSample = 0.125f;
+  CHECK(kFirstSample < MetalScaledPixelShiftHostPixels(2));
+  CHECK(MetalFillKeepsEdges(true, 4, false, false));
+  CHECK(MetalFillKeepsEdges(true, 2, false, false));
+  // One sample a pixel is at its center, which the shift keeps covered.
+  CHECK_FALSE(MetalFillKeepsEdges(true, 1, false, false));
+  // Textures are aligned by the shift, half pixel edges are filled later.
+  CHECK_FALSE(MetalFillKeepsEdges(true, 4, true, false));
+  CHECK_FALSE(MetalFillKeepsEdges(true, 4, false, true));
+  CHECK_FALSE(MetalFillKeepsEdges(false, 4, false, false));
+}
+
+TEST_CASE("Draw resolution scale: a viewport offset by sample 0",
+          "[metal][draw_resolution_scale]") {
+  constexpr auto k1X = xenos::MsaaSamples::k1X;
+  constexpr auto k2X = xenos::MsaaSamples::k2X;
+  constexpr auto k4X = xenos::MsaaSamples::k4X;
+  // Leisure Suit Larry: Box Office Bust, back to 640, 360.
+  float correction[2] = {};
+  REQUIRE(MetalViewportSample0Offset(k2X, 639.75f, 360.25f, correction));
+  CHECK(639.75f + correction[0] == 640.0f);
+  CHECK(360.25f + correction[1] == 360.0f);
+  REQUIRE(MetalViewportSample0Offset(k4X, 639.875f, 359.875f, correction));
+  CHECK(639.875f + correction[0] == 640.0f);
+  CHECK(359.875f + correction[1] == 360.0f);
+  // No offset, one for something else, another count's, and one sample.
+  float untouched[2] = {};
+  CHECK_FALSE(MetalViewportSample0Offset(k2X, 640.0f, 360.0f, untouched));
+  CHECK_FALSE(MetalViewportSample0Offset(k2X, 639.5f, 359.5f, untouched));
+  CHECK_FALSE(MetalViewportSample0Offset(k4X, 639.75f, 360.25f, untouched));
+  CHECK_FALSE(MetalViewportSample0Offset(k1X, 639.75f, 360.25f, untouched));
+  CHECK(untouched[0] == 0.0f);
+  CHECK(untouched[1] == 0.0f);
+}
+
+TEST_CASE("Draw resolution scale: which targets keep their samples",
+          "[metal][draw_resolution_scale]") {
+  constexpr auto k1X = xenos::MsaaSamples::k1X;
+  constexpr auto k2X = xenos::MsaaSamples::k2X;
+  constexpr auto k4X = xenos::MsaaSamples::k4X;
+  // The stencil byte of 1x depth through the red of 4x color (Halo: Reach).
+  CHECK(MetalDemotionMergesLivePixels(k4X, false, true, k1X, true));
+  // Color that replaces every channel, or was color before.
+  CHECK_FALSE(MetalDemotionMergesLivePixels(k4X, false, false, k1X, true));
+  CHECK_FALSE(MetalDemotionMergesLivePixels(k4X, false, true, k1X, false));
+  // 2x depth going on as 4x depth (Red Dead Redemption), and 1x color as it.
+  CHECK(MetalDemotionMergesLivePixels(k4X, true, false, k2X, true));
+  CHECK(MetalDemotionMergesLivePixels(k4X, true, false, k1X, false));
+  CHECK_FALSE(MetalDemotionMergesLivePixels(k2X, true, false, k1X, false));
+  // As many samples: nothing is merged.
+  CHECK_FALSE(MetalDemotionMergesLivePixels(k4X, true, false, k4X, true));
+  CHECK_FALSE(MetalDemotionMergesLivePixels(k2X, false, true, k4X, true));
 }
 
 }  // namespace test

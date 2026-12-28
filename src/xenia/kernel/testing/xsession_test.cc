@@ -47,27 +47,6 @@ TEST_CASE("XSessionModify message layout", "[xsession]") {
   CHECK_FALSE(ParseXSessionModify(nullptr, 0x10, &modify));
 }
 
-TEST_CASE("XSessionModify changes only the join and invite flags",
-          "[xsession]") {
-  const uint32_t system_link_host =
-      SessionFlags::HOST | SessionFlags::PEER_NETWORK;
-  // Closing a game to joins in progress.
-  CHECK(ModifiedSessionFlags(system_link_host,
-                             system_link_host |
-                                 SessionFlags::JOIN_IN_PROGRESS_DISABLED) ==
-        (system_link_host | SessionFlags::JOIN_IN_PROGRESS_DISABLED));
-  // Opening it again.
-  CHECK(ModifiedSessionFlags(
-            system_link_host | SessionFlags::JOIN_IN_PROGRESS_DISABLED,
-            system_link_host) == system_link_host);
-  // The host and peer network bits stay whatever the request says.
-  CHECK(ModifiedSessionFlags(system_link_host, 0) == system_link_host);
-  CHECK(ModifiedSessionFlags(SessionFlags::PEER_NETWORK,
-                             SessionFlags::HOST | SessionFlags::STATS |
-                                 SessionFlags::INVITES_DISABLED) ==
-        (SessionFlags::PEER_NETWORK | SessionFlags::INVITES_DISABLED));
-}
-
 TEST_CASE("XSession join and leave messages tell local from remote",
           "[xsession]") {
   SECTION("join local: user indices, no XUIDs") {

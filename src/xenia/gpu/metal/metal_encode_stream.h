@@ -17,8 +17,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <memory>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "metal_irconverter_runtime.h"
@@ -84,6 +87,10 @@ class MetalEncodeStream {
                        __unsafe_unretained MTLRenderPassDescriptor* descriptor,
                        __unsafe_unretained NSString* label);
   void EndRenderPass();
+  // After the last EndRenderPass() into a command buffer of
+  // ui::metal::NewMetal4Passes: the replay finishes it. The command processor
+  // need not Drain() then.
+  void FinishPasses(__unsafe_unretained id<MTLCommandBuffer> passes);
 
   void SetViewport(const MTLViewport& viewport);
   void SetDepthClipMode(MTLDepthClipMode mode);
@@ -118,6 +125,9 @@ class MetalEncodeStream {
                           NSUInteger index, bool retain);
   void UseResource(__unsafe_unretained id<MTLResource> resource, MTLResourceUsage usage,
                    MTLRenderStages stages, bool retain);
+  // ui::metal::UseMetal4BufferRange.
+  void UseBufferRange(__unsafe_unretained id<MTLBuffer> buffer, uint64_t offset,
+                      uint64_t length, MTLRenderStages stages);
   // Texture heaps (discrete AMD), at most kMaxUseHeaps per call.
   static constexpr uint32_t kMaxUseHeaps = 64;
   void UseHeaps(__unsafe_unretained const id<MTLHeap>* heaps, uint32_t count,
@@ -129,14 +139,6 @@ class MetalEncodeStream {
                              __unsafe_unretained id<MTLBuffer> index_buffer, uint64_t index_offset,
                              uint64_t instance_count, int64_t base_vertex,
                              uint64_t base_instance);
-  // IRRuntime draw helpers (they bind draw parameters, then draw).
-  void IRDrawPrimitives(MTLPrimitiveType type, uint64_t vertex_start,
-                        uint64_t vertex_count);
-  void IRDrawIndexedPrimitives(MTLPrimitiveType type, uint64_t index_count,
-                               MTLIndexType index_type,
-                               __unsafe_unretained id<MTLBuffer> index_buffer,
-                               uint64_t index_offset, uint64_t instance_count,
-                               int64_t base_vertex, uint64_t base_instance);
   void IRDrawIndexedGeometryEmulation(
       IRRuntimePrimitiveType type, MTLIndexType index_type,
       __unsafe_unretained id<MTLBuffer> index_buffer, const IRRuntimeGeometryPipelineConfig& config,
@@ -161,8 +163,15 @@ class MetalEncodeStream {
     uint64_t bytes = 0;
     uint64_t consumer_sleeps = 0;
     uint64_t passes = 0;           // render passes begun on the replay thread
+    // XE_METAL_ENCODE_CENSUS=1: calls replayed by kind, and the CPU time of
+    // the replaying thread (metal4_encode_benchmark.mm takes the mix).
+    uint64_t replay_ns = 0;
+    uint64_t ops[32] = {};
   };
   Stats TakeStats();
+  static bool CensusEnabled();
+  // "buffers 2.10, offsets ..." for `draws` draws.
+  static std::string FormatCensus(const Stats& stats);
 
  private:
   enum class Op : uint16_t;
@@ -211,9 +220,12 @@ class MetalEncodeStream {
 
   Stats stats_;
   std::atomic<uint64_t> consumer_sleeps_{0};
+  std::atomic<uint64_t> census_ns_{0};
+  std::atomic<uint64_t> census_ops_[32] = {};
   // Producer side: owners of deferred pipeline contexts not yet known to be
   // replayed. Replay side: the last deferred pipeline failed.
-  std::vector<std::shared_ptr<void>> deferred_owners_;
+  // With the position after their op.
+  std::deque<std::pair<uint64_t, std::shared_ptr<void>>> deferred_owners_;
   bool replay_skip_draws_ = false;
 };
 

@@ -8,6 +8,7 @@ import { themeText as t } from "./i18n";
 import { PaneAction } from "./content/parts";
 import { getNative, SHOWN_EVENT, send, setCvar, useNative } from "./native";
 import { Options, Track, Value } from "./ui/settings-controls";
+import { cosmicIcon, useCosmicAvatar } from "./ui/cosmic-avatar";
 import { Glyph } from "./ui/glyph";
 import { LegendStack } from "./ui/legend";
 import { DetailVisible } from "./ui/menu-presentation";
@@ -17,11 +18,12 @@ import { sceneClock } from "./ui/scene-clock";
 import { toggleTheme, useTheme } from "./ui/theme";
 import { useStarDensity, useThemeOption } from "./ui/theme-options";
 import { TileNav } from "./ui/tile-nav";
+import { showToast } from "./ui/toast";
 
 export {
   DetailVisible, getNative, Glyph, LegendStack, LOWER, LOWEST, Options, pacer, PaneAction, plan,
   sceneClock, send, setCvar, SHOWN_EVENT, t, tier, TileNav, toggleTheme, Track, useNative,
-  usePreferences, useStarDensity, useTheme, useThemeOption, Value, widest
+  cosmicIcon, showToast, useCosmicAvatar, usePreferences, useStarDensity, useTheme, useThemeOption, Value, widest
 };
 export type { BladeDef } from "./ui/blade";
 export type { MenuItem } from "./ui/blade-menu";
@@ -36,6 +38,6 @@ export const api = {
   macxenos: {
     DetailVisible, getNative, Glyph, LegendStack, LOWER, LOWEST, Options, pacer, PaneAction, plan,
     sceneClock, send, setCvar, SHOWN_EVENT, t, tier, TileNav, toggleTheme, Track, useNative,
-    usePreferences, useStarDensity, useTheme, useThemeOption, Value, widest
+    cosmicIcon, showToast, useCosmicAvatar, usePreferences, useStarDensity, useTheme, useThemeOption, Value, widest
   }
 };

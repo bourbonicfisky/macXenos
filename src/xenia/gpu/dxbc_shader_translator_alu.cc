@@ -100,33 +100,48 @@ void DxbcShaderTranslator::ProcessVectorAluOperation(
       break;
     case AluVectorOpcode::kMul:
     case AluVectorOpcode::kMad: {
-      // Not using DXBC mad to prevent fused multiply-add (mul followed by add
-      // may be optimized into non-fused mad by the driver in the identical
-      // operands case also).
-      a_.OpMul(per_component_dest, operands[0], operands[1]);
-      uint32_t multiplicands_different =
-          used_result_components &
-          ~instr.vector_operands[0].GetIdenticalComponents(
-              instr.vector_operands[1]);
-      if (multiplicands_different) {
+      const uint32_t guarded =
+          IsZeroProductEmulated()
+              ? used_result_components &
+                    ~instr.vector_operands[0].GetIdenticalComponents(
+                        instr.vector_operands[1])
+              : 0;
+      // Fused where the zero rule doesn't come between the two operations. The
+      // rest, and vertex shaders, whose positions must not depend on it, don't
+      // use DXBC mad to prevent fused multiply-add (mul followed by add may be
+      // optimized into non-fused mad by the driver).
+      const uint32_t fused =
+          instr.vector_opcode == AluVectorOpcode::kMad && FuseMultiplyAdd()
+              ? used_result_components & ~guarded
+              : 0;
+      const uint32_t separate = used_result_components & ~fused;
+      if (fused) {
+        a_.OpMAd(dxbc::Dest::R(system_temp_result_, fused), operands[0],
+                 operands[1], operands[2]);
+      }
+      if (separate) {
+        a_.OpMul(dxbc::Dest::R(system_temp_result_, separate), operands[0],
+                 operands[1]);
+      }
+      if (guarded) {
         // Shader Model 3: +-0 or denormal * anything = +0.
         uint32_t is_zero_temp = PushSystemTemp();
-        a_.OpMin(dxbc::Dest::R(is_zero_temp, multiplicands_different),
-                 operands[0].Abs(), operands[1].Abs());
+        a_.OpMin(dxbc::Dest::R(is_zero_temp, guarded), operands[0].Abs(),
+                 operands[1].Abs());
         // min isn't required to flush denormals, eq is.
-        a_.OpEq(dxbc::Dest::R(is_zero_temp, multiplicands_different),
+        a_.OpEq(dxbc::Dest::R(is_zero_temp, guarded),
                 dxbc::Src::R(is_zero_temp), dxbc::Src::LF(0.0f));
         // Not replacing true `0 + term` with movc of the term because +0 + -0
         // should result in +0, not -0.
-        a_.OpMovC(dxbc::Dest::R(system_temp_result_, multiplicands_different),
+        a_.OpMovC(dxbc::Dest::R(system_temp_result_, guarded),
                   dxbc::Src::R(is_zero_temp), dxbc::Src::LF(0.0f),
                   dxbc::Src::R(system_temp_result_));
         // Release is_zero_temp.
         PopSystemTemp();
       }
-      if (instr.vector_opcode == AluVectorOpcode::kMad) {
-        a_.OpAdd(per_component_dest, dxbc::Src::R(system_temp_result_),
-                 operands[2]);
+      if (separate && instr.vector_opcode == AluVectorOpcode::kMad) {
+        a_.OpAdd(dxbc::Dest::R(system_temp_result_, separate),
+                 dxbc::Src::R(system_temp_result_), operands[2]);
       }
     } break;
 
@@ -213,14 +228,23 @@ void DxbcShaderTranslator::ProcessVectorAluOperation(
         component_count = 4;
       }
       result_swizzle = dxbc::Src::kXXXX;
-      uint32_t different = uint32_t((1 << component_count) - 1) &
-                           ~instr.vector_operands[0].GetIdenticalComponents(
-                               instr.vector_operands[1]);
+      const uint32_t guarded =
+          IsZeroProductEmulated()
+              ? ~instr.vector_operands[0].GetIdenticalComponents(
+                    instr.vector_operands[1])
+              : 0;
       for (uint32_t i = 0; i < component_count; ++i) {
+        if (i && !(guarded & (1 << i)) && FuseMultiplyAdd()) {
+          a_.OpMAd(dxbc::Dest::R(system_temp_result_, 0b0001),
+                   operands[0].SelectFromSwizzled(i),
+                   operands[1].SelectFromSwizzled(i),
+                   dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX));
+          continue;
+        }
         a_.OpMul(dxbc::Dest::R(system_temp_result_, i ? 0b0010 : 0b0001),
                  operands[0].SelectFromSwizzled(i),
                  operands[1].SelectFromSwizzled(i));
-        if ((different & (1 << i)) != 0) {
+        if (guarded & (1 << i)) {
           // Shader Model 3: +-0 or denormal * anything = +0 (also not replacing
           // true `0 + term` with movc of the term because +0 + -0 should result
           // in +0, not -0).
@@ -238,9 +262,7 @@ void DxbcShaderTranslator::ProcessVectorAluOperation(
         }
         if (i) {
           // Not using DXBC dp# to avoid fused multiply-add, PC GPUs are scalar
-          // as of 2020 anyway, and not using mad for the same reason (mul
-          // followed by add may be optimized into non-fused mad by the driver
-          // in the identical operands case also).
+          // as of 2020 anyway, and not using mad for the same reason.
           a_.OpAdd(dxbc::Dest::R(system_temp_result_, 0b0001),
                    dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX),
                    dxbc::Src::R(system_temp_result_, dxbc::Src::kYYYY));
@@ -592,7 +614,8 @@ void DxbcShaderTranslator::ProcessVectorAluOperation(
         a_.OpMul(dxbc::Dest::R(system_temp_result_, 0b0010),
                  operands[0].SelectFromSwizzled(1),
                  operands[1].SelectFromSwizzled(1));
-        if (!(instr.vector_operands[0].GetIdenticalComponents(
+        if (IsZeroProductEmulated() &&
+            !(instr.vector_operands[0].GetIdenticalComponents(
                   instr.vector_operands[1]) &
               0b0010)) {
           // Shader Model 3: +-0 or denormal * anything = +0.
@@ -660,6 +683,31 @@ void DxbcShaderTranslator::ProcessVectorAluOperation(
   PopSystemTemp(operand_temps);
 }
 
+void DxbcShaderTranslator::ReplaceInfinity(uint32_t temp, uint32_t components,
+                                           bool negative) {
+  const float sign = negative ? -1.0f : 1.0f;
+  dxbc::Dest dest(dxbc::Dest::R(temp, components));
+  dxbc::Src src(dxbc::Src::R(temp));
+  uint32_t is_infinity_temp = PushSystemTemp();
+  a_.OpEq(dxbc::Dest::R(is_infinity_temp, components), src,
+          dxbc::Src::LF(sign * INFINITY));
+  a_.OpMovC(dest, dxbc::Src::R(is_infinity_temp),
+            dxbc::Src::LF(sign * kPixelShaderInfinity), src);
+  // Release is_infinity_temp.
+  PopSystemTemp();
+}
+
+void DxbcShaderTranslator::ReciprocalSquareRoot(const dxbc::Dest& dest,
+                                                const dxbc::Src& dest_src,
+                                                const dxbc::Src& operand) {
+  if (is_pixel_shader()) {
+    a_.OpRSq(dest, operand);
+    return;
+  }
+  a_.OpSqRt(dest, operand);
+  a_.OpDiv(dest, dxbc::Src::LF(1.0f), dest_src);
+}
+
 void DxbcShaderTranslator::ReduceFloatPrecision(const dxbc::Dest& dest,
                                                 const dxbc::Src& value,
                                                 uint32_t mantissa_bits) {
@@ -668,44 +716,13 @@ void DxbcShaderTranslator::ReduceFloatPrecision(const dxbc::Dest& dest,
   // signed. Denormals still follow the host float controls.
   assert_true(mantissa_bits > 0 && mantissa_bits < 23);
 
-  uint32_t truncate_bits = 23 - mantissa_bits;
-  uint32_t discarded_mask = (uint32_t(1) << truncate_bits) - 1;
-  uint32_t truncate_mask = ~discarded_mask;
-  uint32_t round_bit = uint32_t(1) << (truncate_bits - 1);
-  uint32_t reduced_ulp = uint32_t(1) << truncate_bits;
-
-  // x keeps the original, y is truncated, z is rounded, and w is scratch.
-  uint32_t temp = PushSystemTemp();
-  dxbc::Dest temp_x_dest(dxbc::Dest::R(temp, 0b0001));
-  dxbc::Dest temp_y_dest(dxbc::Dest::R(temp, 0b0010));
-  dxbc::Dest temp_z_dest(dxbc::Dest::R(temp, 0b0100));
-  dxbc::Dest temp_w_dest(dxbc::Dest::R(temp, 0b1000));
-  dxbc::Src temp_x_src(dxbc::Src::R(temp, dxbc::Src::kXXXX));
-  dxbc::Src temp_y_src(dxbc::Src::R(temp, dxbc::Src::kYYYY));
-  dxbc::Src temp_z_src(dxbc::Src::R(temp, dxbc::Src::kZZZZ));
-  dxbc::Src temp_w_src(dxbc::Src::R(temp, dxbc::Src::kWWWW));
-
-  a_.OpMov(temp_x_dest, value);
-  a_.OpAnd(temp_y_dest, temp_x_src, dxbc::Src::LU(truncate_mask));
-  a_.OpIAdd(temp_z_dest, temp_y_src, dxbc::Src::LU(reduced_ulp));
-
-  // Don't let this rounding turn a finite host result into infinity.
-  // Keep the truncated value when it would.
-  a_.OpAnd(temp_w_dest, temp_z_src, dxbc::Src::LU(0x7F800000u));
-  a_.OpIEq(temp_w_dest, temp_w_src, dxbc::Src::LU(0x7F800000u));
-  a_.OpMovC(temp_z_dest, temp_w_src, temp_y_src, temp_z_src);
-
-  a_.OpAnd(temp_w_dest, temp_x_src, dxbc::Src::LU(discarded_mask));
-  a_.OpUGE(temp_w_dest, temp_w_src, dxbc::Src::LU(round_bit));
-  a_.OpMovC(temp_y_dest, temp_w_src, temp_z_src, temp_y_src);
-
-  // Keep Inf and NaN exactly as the host instruction gave them. This only
-  // reduces finite results and shouldn't make a nonfinite value look finite.
-  a_.OpAnd(temp_w_dest, temp_x_src, dxbc::Src::LU(0x7F800000u));
-  a_.OpIEq(temp_w_dest, temp_w_src, dxbc::Src::LU(0x7F800000u));
-  a_.OpMovC(dest, temp_w_src, temp_x_src, temp_y_src);
-
-  PopSystemTemp();
+  // Adding half of the reduced step to the bits rounds the magnitude, carrying
+  // into the exponent when needed. Infinity and the default NaN have zeros in
+  // the discarded bits and stay the same. Reciprocals of normal numbers are far
+  // from the largest finite value, so rounding can't reach infinity.
+  const uint32_t reduced_ulp = uint32_t(1) << (23 - mantissa_bits);
+  a_.OpIAdd(dest, value, dxbc::Src::LU(reduced_ulp >> 1));
+  a_.OpAnd(dest, value, dxbc::Src::LU(~(reduced_ulp - 1)));
 }
 
 void DxbcShaderTranslator::ProcessScalarAluOperation(
@@ -733,6 +750,29 @@ void DxbcShaderTranslator::ProcessScalarAluOperation(
   dxbc::Src operand_0_b(operands_loaded[0].SelectFromSwizzled(1));
   dxbc::Src operand_1(operands_loaded[1].SelectFromSwizzled(0));
 
+  if (!IsZeroProductEmulated() &&
+      (instr.scalar_opcode == AluScalarOpcode::kRcp ||
+       instr.scalar_opcode == AluScalarOpcode::kRcpc ||
+       instr.scalar_opcode == AluScalarOpcode::kRsq ||
+       instr.scalar_opcode == AluScalarOpcode::kRsqc)) {
+    // Replace zero with the reciprocal (or its square) of
+    // kPixelShaderInfinity.
+    constexpr float kZeroRcp = 1.0f / kPixelShaderInfinity;
+    const bool is_root = instr.scalar_opcode == AluScalarOpcode::kRsq ||
+                         instr.scalar_opcode == AluScalarOpcode::kRsqc;
+    const float replacement =
+        is_root ? kZeroRcp * kZeroRcp
+                : (instr.scalar_operands[0].is_negated ? -kZeroRcp : kZeroRcp);
+    uint32_t operand_temp = PushSystemTemp();
+    ++operand_temps;
+    dxbc::Dest operand_temp_dest(dxbc::Dest::R(operand_temp, 0b0001));
+    dxbc::Src operand_temp_src(dxbc::Src::R(operand_temp, dxbc::Src::kXXXX));
+    a_.OpNE(operand_temp_dest, operand_0_a, dxbc::Src::LF(0.0f));
+    a_.OpMovC(operand_temp_dest, operand_temp_src, operand_0_a,
+              dxbc::Src::LF(replacement));
+    operand_0_a = operand_temp_src;
+  }
+
   dxbc::Dest ps_dest(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0001));
   dxbc::Src ps_src(dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kXXXX));
   switch (instr.scalar_opcode) {
@@ -744,8 +784,9 @@ void DxbcShaderTranslator::ProcessScalarAluOperation(
       break;
     case AluScalarOpcode::kMuls:
       a_.OpMul(ps_dest, operand_0_a, operand_0_b);
-      if (instr.scalar_operands[0].components[0] !=
-          instr.scalar_operands[0].components[1]) {
+      if (IsZeroProductEmulated() &&
+          instr.scalar_operands[0].components[0] !=
+              instr.scalar_operands[0].components[1]) {
         // Shader Model 3: +-0 or denormal * anything = +0.
         uint32_t is_zero_temp = PushSystemTemp();
         a_.OpMin(dxbc::Dest::R(is_zero_temp, 0b0001), operand_0_a.Abs(),
@@ -766,19 +807,22 @@ void DxbcShaderTranslator::ProcessScalarAluOperation(
       if (instr.scalar_opcode == AluScalarOpcode::kMulsPrev2) {
         // Check if need to select the src0.a * ps case.
         // ps != -FLT_MAX.
+        const float finite_max =
+            IsZeroProductEmulated()
+                ? FLT_MAX
+                : std::nextafter(kPixelShaderInfinity, 0.0f);
         a_.OpNE(dxbc::Dest::R(test_temp, 0b0001), ps_src,
                 dxbc::Src::LF(-FLT_MAX));
-        // isfinite(ps), or |ps| <= FLT_MAX, or -|ps| >= -FLT_MAX, since
-        // -FLT_MAX is already loaded to an SGPR, this is also false if it's
-        // NaN.
+        // isfinite(ps), or |ps| <= FLT_MAX, or -|ps| >= -FLT_MAX, this is also
+        // false if it's NaN.
         a_.OpGE(dxbc::Dest::R(test_temp, 0b0010), -ps_src.Abs(),
-                dxbc::Src::LF(-FLT_MAX));
+                dxbc::Src::LF(-finite_max));
         a_.OpAnd(dxbc::Dest::R(test_temp, 0b0001),
                  dxbc::Src::R(test_temp, dxbc::Src::kXXXX),
                  dxbc::Src::R(test_temp, dxbc::Src::kYYYY));
         // isfinite(src0.b).
         a_.OpGE(dxbc::Dest::R(test_temp, 0b0010), -operand_0_b.Abs(),
-                dxbc::Src::LF(-FLT_MAX));
+                dxbc::Src::LF(-finite_max));
         a_.OpAnd(dxbc::Dest::R(test_temp, 0b0001),
                  dxbc::Src::R(test_temp, dxbc::Src::kXXXX),
                  dxbc::Src::R(test_temp, dxbc::Src::kYYYY));
@@ -791,15 +835,19 @@ void DxbcShaderTranslator::ProcessScalarAluOperation(
                  dxbc::Src::R(test_temp, dxbc::Src::kYYYY));
         a_.OpIf(true, dxbc::Src::R(test_temp, dxbc::Src::kXXXX));
       }
-      // Shader Model 3: +-0 or denormal * anything = +0.
-      a_.OpMin(dxbc::Dest::R(test_temp, 0b0001), operand_0_a.Abs(),
-               ps_src.Abs());
-      // min isn't required to flush denormals, eq is.
-      a_.OpEq(dxbc::Dest::R(test_temp, 0b0001),
-              dxbc::Src::R(test_temp, dxbc::Src::kXXXX), dxbc::Src::LF(0.0f));
-      a_.OpMul(ps_dest, operand_0_a, ps_src);
-      a_.OpMovC(ps_dest, dxbc::Src::R(test_temp, dxbc::Src::kXXXX),
-                dxbc::Src::LF(0.0f), ps_src);
+      if (IsZeroProductEmulated()) {
+        // Shader Model 3: +-0 or denormal * anything = +0.
+        a_.OpMin(dxbc::Dest::R(test_temp, 0b0001), operand_0_a.Abs(),
+                 ps_src.Abs());
+        // min isn't required to flush denormals, eq is.
+        a_.OpEq(dxbc::Dest::R(test_temp, 0b0001),
+                dxbc::Src::R(test_temp, dxbc::Src::kXXXX), dxbc::Src::LF(0.0f));
+        a_.OpMul(ps_dest, operand_0_a, ps_src);
+        a_.OpMovC(ps_dest, dxbc::Src::R(test_temp, dxbc::Src::kXXXX),
+                  dxbc::Src::LF(0.0f), ps_src);
+      } else {
+        a_.OpMul(ps_dest, operand_0_a, ps_src);
+      }
       if (instr.scalar_opcode == AluScalarOpcode::kMulsPrev2) {
         a_.OpElse();
         a_.OpMov(ps_dest, dxbc::Src::LF(-FLT_MAX));
@@ -856,6 +904,9 @@ void DxbcShaderTranslator::ProcessScalarAluOperation(
     case AluScalarOpcode::kExp:
       a_.OpExp(ps_dest, operand_0_a);
       ReduceFloatPrecision(ps_dest, ps_src, 21);
+      if (!IsZeroProductEmulated()) {
+        ReplaceInfinity(system_temp_ps_pc_p0_a0_, 0b0001, false);
+      }
       break;
     case AluScalarOpcode::kLogc: {
       a_.OpLog(ps_dest, operand_0_a);
@@ -871,16 +922,22 @@ void DxbcShaderTranslator::ProcessScalarAluOperation(
     case AluScalarOpcode::kLog:
       a_.OpLog(ps_dest, operand_0_a);
       ReduceFloatPrecision(ps_dest, ps_src, 21);
+      if (!IsZeroProductEmulated()) {
+        ReplaceInfinity(system_temp_ps_pc_p0_a0_, 0b0001, true);
+      }
       break;
     case AluScalarOpcode::kRcpc:
     case AluScalarOpcode::kRsqc: {
       if (instr.scalar_opcode == AluScalarOpcode::kRsqc) {
-        a_.OpSqRt(ps_dest, operand_0_a);
-        a_.OpDiv(ps_dest, dxbc::Src::LF(1.0f), ps_src);
+        ReciprocalSquareRoot(ps_dest, ps_src, operand_0_a);
       } else {
         a_.OpDiv(ps_dest, dxbc::Src::LF(1.0f), operand_0_a);
       }
       ReduceFloatPrecision(ps_dest, ps_src, 21);
+      if (!IsZeroProductEmulated()) {
+        // The reciprocal of zero is already replaced.
+        break;
+      }
       uint32_t is_infinity_temp = PushSystemTemp();
       a_.OpEq(dxbc::Dest::R(is_infinity_temp, 0b0001), ps_src.Abs(),
               dxbc::Src::LF(INFINITY));
@@ -894,8 +951,7 @@ void DxbcShaderTranslator::ProcessScalarAluOperation(
     case AluScalarOpcode::kRcpf:
     case AluScalarOpcode::kRsqf: {
       if (instr.scalar_opcode == AluScalarOpcode::kRsqf) {
-        a_.OpSqRt(ps_dest, operand_0_a);
-        a_.OpDiv(ps_dest, dxbc::Src::LF(1.0f), ps_src);
+        ReciprocalSquareRoot(ps_dest, ps_src, operand_0_a);
       } else {
         a_.OpDiv(ps_dest, dxbc::Src::LF(1.0f), operand_0_a);
       }
@@ -917,8 +973,7 @@ void DxbcShaderTranslator::ProcessScalarAluOperation(
       ReduceFloatPrecision(ps_dest, ps_src, 21);
       break;
     case AluScalarOpcode::kRsq:
-      a_.OpSqRt(ps_dest, operand_0_a);
-      a_.OpDiv(ps_dest, dxbc::Src::LF(1.0f), ps_src);
+      ReciprocalSquareRoot(ps_dest, ps_src, operand_0_a);
       ReduceFloatPrecision(ps_dest, ps_src, 21);
       break;
 
@@ -1126,7 +1181,8 @@ void DxbcShaderTranslator::ProcessScalarAluOperation(
                   dxbc::Src::R(error_temp, dxbc::Src::kYYYY), ps_src);
         PopSystemTemp(2);
       }
-      if (!(instr.scalar_operands[0].GetIdenticalComponents(
+      if (IsZeroProductEmulated() &&
+          !(instr.scalar_operands[0].GetIdenticalComponents(
                 instr.scalar_operands[1]) &
             0b0001)) {
         // Shader Model 3: +-0 or denormal * anything = +0.
@@ -1175,6 +1231,7 @@ void DxbcShaderTranslator::ProcessAluInstruction(
     // Don't even disassemble or update predication.
     return;
   }
+  pixel_position_.Alu(instr);
 
   if (emit_source_map_) {
     instruction_disassembly_buffer_.Reset();

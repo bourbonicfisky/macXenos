@@ -63,44 +63,11 @@ inline std::string MetalDxbcToDxilEffectiveOptions() {
   return std::string(kMetalDxbcToDxilDefaultOptions);
 }
 
-// Metal Shader Converter IRCompatibilityFlagPositionInvariance: marks the
-// vertex position output invariant so separately compiled shaders computing the
-// same position produce bit-identical depth (multi-pass depth EQUAL). Changes
-// the metallib, so it is part of the durable-storage identity.
-// XE_METAL_POSITION_INVARIANCE=1 enables it.
-inline bool MetalPositionInvarianceEnabled() {
-  const char* v = std::getenv("XE_METAL_POSITION_INVARIANCE");
-  return v && v[0] == '1';
-}
-
-// XE_METAL_NO_BOUNDS_CHECK=1: omit IRCompatibilityFlagBoundsCheck during
-// DXIL -> Metal AIR conversion to remove per-fetch software bounds branches.
-inline bool MetalNoBoundsCheckEnabled() {
-  const char* v = std::getenv("XE_METAL_NO_BOUNDS_CHECK");
-  return v && v[0] == '1';
-}
-
-// XE_METAL_APPLE9_IR=1: target IRGPUFamilyApple9 (M3/M4) during Metal Shader
-// Converter codegen for Apple9-specific instruction selection & scheduling.
-inline bool MetalApple9IrEnabled() {
-  const char* v = std::getenv("XE_METAL_APPLE9_IR");
-  return v && v[0] == '1';
-}
-
 // The metallib-affecting converter options, as fingerprinted by the durable
 // pipeline storage identity. Unchanged from the dxilconv string by default so
 // the default identity (and cache) is unaffected.
 inline std::string MetalConverterIdentityOptions() {
   std::string options = MetalDxbcToDxilEffectiveOptions();
-  if (MetalPositionInvarianceEnabled()) {
-    options += "|msc-position-invariance";
-  }
-  if (MetalNoBoundsCheckEnabled()) {
-    options += "|msc-no-bounds-check";
-  }
-  if (MetalApple9IrEnabled()) {
-    options += "|msc-apple9";
-  }
   return options;
 }
 

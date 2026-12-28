@@ -177,6 +177,8 @@ void DxbcShaderTranslator::Reset() {
   in_position_used_ = 0;
   in_front_face_used_ = false;
 
+  pixel_position_.Start(UINT32_MAX);
+
   system_temp_count_current_ = 0;
   system_temp_count_max_ = 0;
 
@@ -402,7 +404,7 @@ void DxbcShaderTranslator::StartVertexShader_LoadVertexIndex() {
   if (register_count() < 1) {
     return;
   }
-  bool rectangle_strip = IsDxbcRectangleStripVertexShader();
+  bool rectangle_strip = IsDxbcMultiVertexStripShader();
 
   bool uses_register_dynamic_addressing =
       current_shader().uses_register_dynamic_addressing();
@@ -429,7 +431,8 @@ void DxbcShaderTranslator::StartVertexShader_LoadVertexIndex() {
     host_index_src = dxbc::Src::R(reg, dxbc::Src::kYYYY);
   } else if (rectangle_strip) {
     // The guest vertex index of rectangle SV_VertexID >> 2, vertex 0..2 of the
-    // outer loop: dword (SV_VertexID >> 2) * 3 + vertex of the index SRV.
+    // outer loop: dword (SV_VertexID >> 2) * 3 + vertex of the index SRV (for a
+    // line, * 2).
     assert_true(bindless_resources_used_);
     if (srv_index_tessellation_vertices_ == kBindingIndexUnallocated) {
       srv_index_tessellation_vertices_ = srv_count_++;
@@ -437,7 +440,8 @@ void DxbcShaderTranslator::StartVertexShader_LoadVertexIndex() {
     dxbc::Dest offset_dest(dxbc::Dest::R(reg, 0b0010));
     dxbc::Src offset_src(dxbc::Src::R(reg, dxbc::Src::kYYYY));
     a_.OpUShR(offset_dest, host_index_src, dxbc::Src::LU(2));
-    a_.OpUMAd(offset_dest, offset_src, dxbc::Src::LU(3),
+    a_.OpUMAd(offset_dest, offset_src,
+              dxbc::Src::LU(GetMultiVertexStripGuestVertexCount()),
               dxbc::Src::R(system_temp_rect_loop_, dxbc::Src::kXXXX));
     a_.OpIShL(offset_dest, offset_src, dxbc::Src::LU(2));
     a_.OpLdRaw(offset_dest, offset_src,
@@ -600,6 +604,7 @@ void DxbcShaderTranslator::StartVertexOrDomainShader() {
     case Shader::HostVertexShaderType::kVertex:
     case Shader::HostVertexShaderType::kPointListAsTriangleStrip:
     case Shader::HostVertexShaderType::kRectangleListAsTriangleStrip:
+    case Shader::HostVertexShaderType::kLineListAsTriangleStrip:
       StartVertexShader_LoadVertexIndex();
       break;
 
@@ -802,6 +807,8 @@ void DxbcShaderTranslator::StartPixelShader() {
        shader_modification.pixel.param_gen_interpolator < register_count())
           ? shader_modification.pixel.param_gen_interpolator
           : UINT32_MAX;
+  pixel_position_.Start(
+      uses_register_dynamic_addressing ? UINT32_MAX : param_gen_interpolator);
 
   // Zero general-purpose registers to prevent crashes when the game
   // references them after only initializing them conditionally, and copy
@@ -1078,7 +1085,7 @@ void DxbcShaderTranslator::StartTranslation() {
     a_.OpMov(
         dxbc::Dest::R(system_temp_point_size_edge_flag_kill_vertex_, 0b0001),
         dxbc::Src::LF(-1.0f));
-    if (IsDxbcRectangleStripVertexShader()) {
+    if (IsDxbcMultiVertexStripShader()) {
       // X = guest vertex 0, Y = no kill yet, Z = all killed so far.
       system_temp_rect_loop_ = PushSystemTemp(0b0011);
       a_.OpMov(dxbc::Dest::R(system_temp_rect_loop_, 0b0100),
@@ -1088,7 +1095,8 @@ void DxbcShaderTranslator::StartTranslation() {
             PushSystemTemp(0, interpolator_register_count);
       }
       system_temp_rect_capture_ =
-          PushSystemTemp(0, 3 * (1 + interpolator_register_count));
+          PushSystemTemp(0, GetMultiVertexStripGuestVertexCount() *
+                                (1 + interpolator_register_count));
     }
   } else if (is_pixel_shader()) {
     if (edram_rov_used_) {
@@ -1142,7 +1150,7 @@ void DxbcShaderTranslator::StartTranslation() {
         dxbc::Dest::R(system_temp_memexport_enabled_and_eM_written_, 0b0001),
         dxbc::Src::LU(1), dxbc::Src::LU(kSysFlag_SharedMemoryIsUAV_Shift),
         LoadFlagsSystemConstant());
-    if (IsDxbcPointStripVertexShader() || IsDxbcRectangleStripVertexShader()) {
+    if (IsDxbcPointStripVertexShader() || IsDxbcMultiVertexStripShader()) {
       // The guest program runs once per host corner of the expanded point
       // (for a rectangle, the 3 guest vertices run at every corner); export
       // only from the first corner so each guest vertex exports once.
@@ -1182,7 +1190,7 @@ void DxbcShaderTranslator::StartTranslation() {
     system_temp_grad_v_vfetch_address_ = PushSystemTemp(0b1111);
   }
 
-  if (IsDxbcRectangleStripVertexShader()) {
+  if (IsDxbcMultiVertexStripShader()) {
     // The body for one of the rectangle's 3 guest vertices starts here; it is
     // copied twice more in CompleteShaderCode rather than looped, so each
     // copy's outputs are captured into fixed registers instead of a
@@ -1321,6 +1329,33 @@ void DxbcShaderTranslator::CompleteVertexOrDomainShader() {
                               offsetof(SystemConstants, ndc_offset), 0b100100),
            dxbc::Src::R(system_temp_position_, dxbc::Src::kWWWW),
            dxbc::Src::R(system_temp_position_));
+  if (IsDxbcLineStripVertexShader()) {
+    // Half a guest pixel (times W) along the axis the line is the shortest
+    // along.
+    uint32_t line_temp = PushSystemTemp();
+    dxbc::Src radius_src(LoadSystemConstant(
+        SystemConstants::Index::kPointScreenDiameterToNDCRadius,
+        offsetof(SystemConstants, point_screen_diameter_to_ndc_radius),
+        0b0100));
+    a_.OpMovC(dxbc::Dest::R(line_temp, 0b0001),
+              dxbc::Src::R(system_temp_rect_loop_, dxbc::Src::kXXXX),
+              dxbc::Src::LF(0.0f), radius_src.SelectFromSwizzled(0));
+    a_.OpMovC(dxbc::Dest::R(line_temp, 0b0010),
+              dxbc::Src::R(system_temp_rect_loop_, dxbc::Src::kXXXX),
+              radius_src.SelectFromSwizzled(1), dxbc::Src::LF(0.0f));
+    a_.OpAnd(dxbc::Dest::R(line_temp, 0b0100),
+             dxbc::Src::V1D(kInRegisterVSVertexIndex, dxbc::Src::kXXXX),
+             dxbc::Src::LU(1));
+    a_.OpMovC(dxbc::Dest::R(line_temp, 0b0011),
+              dxbc::Src::R(line_temp, dxbc::Src::kZZZZ),
+              dxbc::Src::R(line_temp), -dxbc::Src::R(line_temp));
+    a_.OpMAd(dxbc::Dest::R(system_temp_position_, 0b0011),
+             dxbc::Src::R(line_temp),
+             dxbc::Src::R(system_temp_position_, dxbc::Src::kWWWW),
+             dxbc::Src::R(system_temp_position_));
+    // Release line_temp.
+    PopSystemTemp();
+  }
   if (IsDxbcPointStripVertexShader()) {
     // Point sprite expansion in the vertex shader (the geometry shader's
     // kPointList expansion, dxbc_geometry_shader.cc, applied to this host
@@ -1581,8 +1616,71 @@ void DxbcShaderTranslator::CompleteRectangleVertex() {
                 : dxbc::Dest::R(system_temp_position_),
               dxbc::Src::R(corner_temp, dxbc::Src::kWWWW), b_src, c_src);
   }
+  CompleteMultiVertexStripKill();
+  // is_vertex_1_temp, is_vertex_0_temp, corner_temp, rotation_temp, c_temp,
+  // b_temp, a_temp.
+  PopSystemTemp(7);
+}
+
+void DxbcShaderTranslator::CompleteLineVertex() {
+  // Corners 0 and 1 of the strip are the line's vertex 0, 2 and 3 are vertex 1.
+  // CompleteVertexOrDomainShader moves the odd ones up or right and the even
+  // ones down or left by half a guest pixel.
+  uint32_t stride = 1 + xe::bit_count(GetModificationInterpolatorMask());
+  uint32_t capture = system_temp_rect_capture_;
+  // XY = the position on the screen for finding which axis the line is longer
+  // along, before the conversions done in CompleteVertexOrDomainShader.
+  uint32_t screen_temps[2] = {PushSystemTemp(), PushSystemTemp()};
+  uint32_t temp = PushSystemTemp();
+  dxbc::Src flags_src(LoadFlagsSystemConstant());
+  a_.OpAnd(dxbc::Dest::R(temp, 0b0011), flags_src,
+           dxbc::Src::LU(kSysFlag_WNotReciprocal, kSysFlag_XYDividedByW, 0, 0));
+  for (uint32_t i = 0; i < 2; ++i) {
+    dxbc::Src position_src(dxbc::Src::R(capture + i * stride));
+    dxbc::Src w_src(position_src.SelectFromSwizzled(3));
+    dxbc::Src screen_src(dxbc::Src::R(screen_temps[i]));
+    a_.OpMul(dxbc::Dest::R(screen_temps[i], 0b0011), position_src, w_src);
+    a_.OpDiv(dxbc::Dest::R(screen_temps[i], 0b1100),
+             dxbc::Src::R(capture + i * stride, 0b0100 << 4), w_src);
+    a_.OpMovC(dxbc::Dest::R(screen_temps[i], 0b0011),
+              dxbc::Src::R(temp, dxbc::Src::kXXXX),
+              dxbc::Src::R(screen_temps[i], 0b1110), screen_src);
+    a_.OpMovC(dxbc::Dest::R(screen_temps[i], 0b0011),
+              dxbc::Src::R(temp, dxbc::Src::kYYYY), position_src, screen_src);
+  }
+  // The length in pixels along each axis, times the radii of both, is compared:
+  // the radius is the reciprocal of the viewport's size in guest pixels.
+  a_.OpAdd(dxbc::Dest::R(temp, 0b0011), dxbc::Src::R(screen_temps[1]),
+           -dxbc::Src::R(screen_temps[0]));
+  a_.OpMul(dxbc::Dest::R(temp, 0b0011), dxbc::Src::R(temp),
+           LoadSystemConstant(SystemConstants::Index::kNDCScale,
+                              offsetof(SystemConstants, ndc_scale), 0b0100));
+  a_.OpMul(dxbc::Dest::R(temp, 0b0011), dxbc::Src::R(temp),
+           LoadSystemConstant(
+               SystemConstants::Index::kPointScreenDiameterToNDCRadius,
+               offsetof(SystemConstants, point_screen_diameter_to_ndc_radius),
+               0b0001));
+  a_.OpGE(dxbc::Dest::R(system_temp_rect_loop_, 0b0001),
+          dxbc::Src::R(temp, dxbc::Src::kXXXX).Abs(),
+          dxbc::Src::R(temp, dxbc::Src::kYYYY).Abs());
+  // This corner's vertex.
+  a_.OpAnd(dxbc::Dest::R(temp, 0b0001),
+           dxbc::Src::V1D(kInRegisterVSVertexIndex, dxbc::Src::kXXXX),
+           dxbc::Src::LU(2));
+  for (uint32_t i = 0; i < stride; ++i) {
+    a_.OpMovC(i ? dxbc::Dest::O(out_reg_vs_interpolators_ + (i - 1))
+                : dxbc::Dest::R(system_temp_position_),
+              dxbc::Src::R(temp, dxbc::Src::kXXXX),
+              dxbc::Src::R(capture + stride + i), dxbc::Src::R(capture + i));
+  }
+  CompleteMultiVertexStripKill();
+  // temp, screen_temps.
+  PopSystemTemp(3);
+}
+
+void DxbcShaderTranslator::CompleteMultiVertexStripKill() {
   if (current_shader().writes_point_size_edge_flag_kill_vertex() & 0b100) {
-    // The rectangle is killed as a whole: when any vertex is (OR), or all of
+    // The primitive is killed as a whole: when any vertex is (OR), or all of
     // them are (AND, pa_cl_clip_cntl.vtx_kill_or clear).
     a_.OpMovC(dxbc::Dest::R(system_temp_point_size_edge_flag_kill_vertex_,
                             0b0100),
@@ -1592,9 +1690,6 @@ void DxbcShaderTranslator::CompleteRectangleVertex() {
                                : dxbc::Src::kYYYY),
               dxbc::Src::LU(1), dxbc::Src::LU(0));
   }
-  // is_vertex_1_temp, is_vertex_0_temp, corner_temp, rotation_temp, c_temp,
-  // b_temp, a_temp.
-  PopSystemTemp(7);
 }
 
 void DxbcShaderTranslator::CompleteShaderCode() {
@@ -1614,7 +1709,7 @@ void DxbcShaderTranslator::CompleteShaderCode() {
     a_.OpEndLoop();
   }
 
-  bool rectangle_strip = IsDxbcRectangleStripVertexShader();
+  bool rectangle_strip = IsDxbcMultiVertexStripShader();
   uint8_t memexport_eM_written = current_shader().memexport_eM_written();
   if (memexport_eM_written) {
     // Write data for the last memexport.
@@ -1622,7 +1717,7 @@ void DxbcShaderTranslator::CompleteShaderCode() {
         current_shader().memexport_eM_potentially_written_before_end());
   }
   if (rectangle_strip) {
-    // Repeat the body for the other two guest vertices, capturing each after
+    // Repeat the body for the other guest vertices, capturing each after
     // its copy. DXBC flow control is structured, so the tokens are
     // position-independent; the temps below stay allocated until the end.
     std::vector<uint32_t> body(
@@ -1639,7 +1734,8 @@ void DxbcShaderTranslator::CompleteShaderCode() {
         stat[i] -= stat_begin[i];
       }
     }
-    for (uint32_t vertex = 0; vertex < 3; ++vertex) {
+    for (uint32_t vertex = 0; vertex < GetMultiVertexStripGuestVertexCount();
+         ++vertex) {
       if (vertex) {
         shader_code_.insert(shader_code_.end(), body.begin(), body.end());
         auto stat = reinterpret_cast<uint32_t*>(&statistics_);
@@ -1670,7 +1766,11 @@ void DxbcShaderTranslator::CompleteShaderCode() {
     PopSystemTemp(xe::bit_count(uint32_t(memexport_eM_written)) + 2);
   }
   if (rectangle_strip) {
-    CompleteRectangleVertex();
+    if (IsDxbcLineStripVertexShader()) {
+      CompleteLineVertex();
+    } else {
+      CompleteRectangleVertex();
+    }
   }
 
   // Write stage-specific epilogue.
@@ -1687,7 +1787,8 @@ void DxbcShaderTranslator::CompleteShaderCode() {
     if (rectangle_strip) {
       // Release system_temp_rect_capture_, system_temp_rect_interpolators_
       // and system_temp_rect_loop_.
-      PopSystemTemp(3 * (1 + xe::bit_count(GetModificationInterpolatorMask())));
+      PopSystemTemp(GetMultiVertexStripGuestVertexCount() *
+                    (1 + xe::bit_count(GetModificationInterpolatorMask())));
       if (system_temp_rect_interpolators_ != UINT32_MAX) {
         PopSystemTemp(xe::bit_count(GetModificationInterpolatorMask()));
       }
@@ -2334,6 +2435,7 @@ void DxbcShaderTranslator::ProcessLabel(uint32_t cf_index) {
     // 0 already added in the beginning.
     return;
   }
+  pixel_position_.Forget();
   // Close flow control on the deeper levels below - prevent attempts to merge
   // execs across labels.
   CloseExecConditionals();
@@ -2361,6 +2463,8 @@ void DxbcShaderTranslator::ProcessLabel(uint32_t cf_index) {
 
 void DxbcShaderTranslator::ProcessExecInstructionBegin(
     const ParsedExecInstruction& instr) {
+  pixel_position_.StartExec(instr.type ==
+                            ParsedExecInstruction::Type::kUnconditional);
   if (emit_source_map_) {
     instruction_disassembly_buffer_.Reset();
     instr.Disassemble(&instruction_disassembly_buffer_);
@@ -2389,6 +2493,7 @@ void DxbcShaderTranslator::ProcessExecInstructionEnd(
 void DxbcShaderTranslator::ProcessLoopStartInstruction(
     const ParsedLoopStartInstruction& instr) {
   // loop il<idx>, L<idx> - loop with loop data il<idx>, end @ L<idx>
+  pixel_position_.Forget();
 
   // Loop control is outside execs - actually close the last exec.
   CloseExecConditionals();
@@ -3355,7 +3460,7 @@ void DxbcShaderTranslator::WriteInputSignature() {
       vertex_id.mask = 0b0001;
       vertex_id.always_reads_mask =
           (register_count() >= 1 || IsDxbcPointStripVertexShader() ||
-           IsDxbcRectangleStripVertexShader())
+           IsDxbcMultiVertexStripShader())
               ? 0b0001
               : 0b0000;
     }
@@ -4206,7 +4311,7 @@ void DxbcShaderTranslator::WriteShaderCode() {
       }
     } else {
       if (register_count() || IsDxbcPointStripVertexShader() ||
-          IsDxbcRectangleStripVertexShader()) {
+          IsDxbcMultiVertexStripShader()) {
         // Unswapped vertex index input (only X component). The point
         // expansion reads the corner from it in the epilogue even when the
         // guest program has no registers.

@@ -51,6 +51,15 @@ constexpr uint32_t kMetalPassAttachmentAll =
 constexpr uint32_t kMetalPassAttachmentDepthStencil =
     kMetalPassAttachmentDepth | kMetalPassAttachmentStencil;
 
+// What the open render pass has bound, for draws the render target cache adds.
+struct MetalPassLayout {
+  uint32_t sample_count = 1;
+  uint64_t color_formats[xenos::kMaxColorRenderTargets] = {};
+  bool has_depth = false;
+  uint32_t width = 0;
+  uint32_t height = 0;
+};
+
 constexpr uint32_t MetalPassColorAttachmentBit(uint32_t index) {
   return 1u << (kMetalPassAttachmentColorShift + index);
 }

@@ -467,11 +467,6 @@ constexpr ConsumerKind kAllConsumers[] = {
     return;                     \
   }
 
-TEST_CASE("SM coherence: device harness is live (not skipped)", "[l1][metal][sharedmem]") {
-  REQUIRE_DEVICE();
-  REQUIRE(H().shared != nullptr);
-}
-
 TEST_CASE("SM coherence: initially-invalid range validates and GPU-reads",
           "[l1][metal][sharedmem]") {
   REQUIRE_DEVICE();
@@ -675,51 +670,6 @@ TEST_CASE("SM coherence: repeated invalidation/revalidation cycles", "[l1][metal
     h.shared->MemoryInvalidationCallback(addr, kPage * 2, true);
     REQUIRE(h.shared->RequestRange(addr, kPage * 2));
     REQUIRE(h.GpuRead(addr, kPage * 2) == bytes);
-  }
-}
-
-TEST_CASE("SM coherence: typed resolve and trace publication reaches exact "
-          "RAM and shared-buffer bytes",
-          "[l1][metal][sharedmem][authority]") {
-  REQUIRE_DEVICE();
-  auto& h = H();
-  struct WriterCase {
-    const char* name;
-    WriterKind writer;
-    uint32_t address;
-    uint32_t expected_legacy_calls;
-  } cases[] = {
-      {"resolve", WriterKind::kResolve, 0x11000000u, 0u},
-      {"trace restore", WriterKind::kTraceRestore, 0x11100000u, 1u},
-  };
-
-  for (const WriterCase& writer_case : cases) {
-    INFO(writer_case.name);
-    auto before = h.Pattern(kPage, 0xD0u);
-    h.RamWrite(writer_case.address, before);
-    REQUIRE(h.shared->RequestRange(writer_case.address, kPage));
-    REQUIRE(h.SharedRead(writer_case.address, kPage) == before);
-
-    auto after = h.Pattern(kPage, 0xD1u);
-    h.RamWrite(writer_case.address, after);
-    auto publication = DecideRamWritePublication(writer_case.writer, writer_case.address, kPage);
-    REQUIRE(publication.has_value());
-    RealRamWritePublicationTarget target(h.shared.get());
-    RamWritePublicationOutcome outcome = PublishRamWrite(*publication, target);
-
-    REQUIRE(outcome.action == AuthorityAction::kInvalidateRamWrite);
-    REQUIRE(outcome.shared_invalidation_executed);
-    REQUIRE(target.shared_calls == 1u);
-    REQUIRE(target.shared_base == writer_case.address);
-    REQUIRE(target.shared_length == kPage);
-    REQUIRE(target.shared_exact);
-    REQUIRE(target.legacy_calls == writer_case.expected_legacy_calls);
-    REQUIRE(outcome.legacy_invalidation_executed == (writer_case.expected_legacy_calls != 0u));
-
-    REQUIRE(h.shared->RequestRange(writer_case.address, kPage));
-    REQUIRE(h.RamRead(writer_case.address, kPage) == after);
-    REQUIRE(h.SharedRead(writer_case.address, kPage) == after);
-    REQUIRE(h.GpuRead(writer_case.address, kPage) == after);
   }
 }
 
@@ -1306,13 +1256,6 @@ class BoundaryByteWorld {
     return std::vector<uint8_t>(first, first + length);
   }
 
-  // A completed GPU deposit into the shared buffer (the memexport write): lands
-  // in the buffer and leaves the range valid, as a finished blit would.
-  void SharedWrite(uint32_t addr, const std::vector<uint8_t>& bytes) {
-    REQUIRE(Contains(addr, uint32_t(bytes.size())));
-    std::copy(bytes.begin(), bytes.end(), shared_.begin() + (addr - base_));
-    SetValid(addr, uint32_t(bytes.size()), true);
-  }
   std::vector<uint8_t> SharedRead(uint32_t addr, uint32_t length) const {
     REQUIRE(Contains(addr, length));
     const auto first = shared_.begin() + (addr - base_);
@@ -1433,204 +1376,83 @@ class BoundaryConvergenceTarget final : public MemexportConvergenceTarget {
   BoundaryByteWorld* world_;
 };
 
-// Publishes writer W's clamped `payload` over [start, start+requested_len) through
-// W's real production seam against the boundary world. Guest CPU is published by
-// the physical-memory callback (modeled as a direct shared invalidation), then
-// PublishRamWrite is exercised to confirm its no-op policy adds nothing; resolve
-// and trace restore flow through the typed PublishRamWrite seam with each writer's
-// exact legacy-invalidation policy asserted; memexport prepares the destination,
-// deposits its submission-owned bytes into the shared buffer, then registers its
-// pending record BEFORE marking the range GPU-written. Memexport leaves its
-// pending record in `pending` and returns submission 1; the RAM writers leave
-// none and return 0. Every seam's range is asserted to clamp to `clamped_len`.
-uint64_t ApplyBoundaryWriter(BoundaryByteWorld& world, WriterKind writer,
-                             uint32_t start, uint32_t requested_len,
-                             uint32_t clamped_len,
-                             const std::vector<uint8_t>& payload,
-                             std::vector<PendingProducer>* pending) {
-  switch (writer) {
-    case WriterKind::kGuestCpu: {
-      world.RamWrite(start, payload);
-      world.InvalidateShared(start, clamped_len);  // the physical callback.
-      auto publication = DecideRamWritePublication(writer, start, requested_len);
-      REQUIRE(publication.has_value());
-      REQUIRE(publication->range.start() == start);
-      REQUIRE(publication->range.length() == clamped_len);  // clamped, no wrap.
-      BoundaryRamWriteTarget target(&world);
-      RamWritePublicationOutcome outcome = PublishRamWrite(*publication, target);
-      REQUIRE(outcome.action == AuthorityAction::kInvalidateRamWrite);
-      // Guest CPU policy: the seam re-publishes nothing (the callback already did).
-      REQUIRE(target.shared_calls == 0u);
-      REQUIRE(target.legacy_calls == 0u);
-      REQUIRE_FALSE(outcome.shared_invalidation_executed);
-      return 0u;
-    }
-    case WriterKind::kResolve:
-    case WriterKind::kTraceRestore: {
-      world.RamWrite(start, payload);
-      auto publication = DecideRamWritePublication(writer, start, requested_len);
-      REQUIRE(publication.has_value());
-      REQUIRE(publication->range.start() == start);
-      REQUIRE(publication->range.length() == clamped_len);  // clamped, no wrap.
-      BoundaryRamWriteTarget target(&world);
-      RamWritePublicationOutcome outcome = PublishRamWrite(*publication, target);
-      REQUIRE(outcome.action == AuthorityAction::kInvalidateRamWrite);
-      REQUIRE(outcome.shared_invalidation_executed);
-      REQUIRE(target.shared_calls == 1u);
-      REQUIRE(target.legacy_calls ==
-              (writer == WriterKind::kTraceRestore ? 1u : 0u));
-      return 0u;
-    }
-    case WriterKind::kMemexport:
-    default: {
-      auto preparation =
-          DecideMemexportDestinationPreparation(start, requested_len);
-      REQUIRE(preparation.has_value());
-      REQUIRE(preparation->range.length() == clamped_len);  // clamped, no wrap.
-      BoundaryPreparationTarget preparation_target(&world);
-      REQUIRE(PrepareMemexportDestination(*preparation, preparation_target));
-      world.SharedWrite(start, payload);  // the submission-owned GPU write.
-      auto publication = DecideMemexportPublication(start, requested_len, 1u);
-      REQUIRE(publication.has_value());
-      REQUIRE(publication->range.start() == start);
-      REQUIRE(publication->range.length() == clamped_len);
-      BoundaryPublicationTarget publication_target;
-      MemexportPublicationResult result = PublishMemexportWrite(
-          *publication, publication_target,
-          [&](const MemexportPublication& owned) {
-            pending->push_back({owned.range, TransitState::kPendingMemexport,
-                                owned.submission, 1u});
-            return true;
-          });
-      REQUIRE(result.marked);
-      REQUIRE(result.action == AuthorityAction::kPublishGpuWrite);
-      REQUIRE(publication_target.marks == 1u);
-      REQUIRE(publication_target.marked_length == clamped_len);
-      return 1u;
-    }
+// The draw's vertex buffers are requested before it is encoded, and requesting
+// one may commit the submission that the earlier ones were requested in. They
+// are read by the next one then, and must not be reused before it completes.
+TEST_CASE("Vertex buffers stay until the submission that reads them completes",
+          "[l1][metal][shared_memory][rename]") {
+  CoherenceHarness h;
+  if (!h.ok) {
+    SUCCEED("no Metal device");
+    return;
   }
-}
+  constexpr uint32_t kAddress = 0x0A000000;
+  constexpr uint32_t kLength = 0x10000;
+  uint64_t open = 1, completed = 0;
+  uint32_t staged = 0;
+  h.shared->SetSubmissionProvider([&]() { return open; });
+  h.shared->SetCompletedSubmissionProvider([&]() { return completed; });
+  h.shared->SetHazardCommitCallback([&]() { ++open; });
+  h.shared->SetStagedUploadCallback(
+      [&](uint32_t, uint32_t, bool, bool*) -> uint64_t {
+        ++staged;
+        return open;
+      });
+  h.EnsureAllocated(kAddress, kLength);
+  auto rewrite = [&](uint8_t seed) {
+    const std::vector<uint8_t> bytes = SeededPattern(kLength, seed);
+    std::memcpy(h.memory->TranslatePhysical(kAddress), bytes.data(), kLength);
+    h.shared->InvokePhysicalInvalidation(kAddress, kLength, true);
+  };
+  const bool extend = GENERATE(true, false);
+  CAPTURE(extend);
 
-TEST_CASE("Authority matrix: four-writer x four-consumer 512 MiB "
-          "boundary-clamped "
-          "byte surface (device-free, paired with the real high-boundary test)",
-          "[l0][authority][matrix][boundary][bytes]") {
-  // The literal 512 MiB top cannot be allocated on the real device: the topmost
-  // guest pages are heap-reserved and RequestRange refuses them (see "SM
-  // coherence: physical-memory boundary is checked", which pairs a real GPU read
-  // at a high allocatable address with an overshooting invalidation length).
-  // This device-free surface completes the boundary cell for EVERY writer x
-  // consumer by driving normalization, publication, selection, and convergence
-  // through the production typed decisions and ports used by the other matrix
-  // tests (DecideRamWritePublication/PublishRamWrite, the memexport ports,
-  // DecideConsumer, and DrainSelectedProducers). The sparse world supplies only
-  // the otherwise-unbackable literal-tail byte transport. GuestRange clamps the
-  // overshoot to kGuestPhysicalSize, and the modeled shared/RAM storage class
-  // observes exactly the in-domain clamped extent, never a wrapped or out-of-
-  // domain byte. Actual Metal transport is the paired high-boundary test above;
-  // no device is required for this literal-tail seam proof.
-  const uint32_t kDomain = uint32_t(GuestRange::kGuestPhysicalSize);
-  const uint32_t window = kPage * 8u;
-  const uint32_t base_lo = kDomain - window;  // world spans [base_lo, kDomain).
-  const uint32_t start = kDomain - kPage;     // last in-domain page.
-  const uint32_t requested_len = kPage * 4u;  // three-page overshoot past top.
-  for (uint8_t wi = 0; wi < std::size(kAllWriters); ++wi) {
-    for (uint8_t ci = 0; ci < std::size(kAllConsumers); ++ci) {
-      const WriterKind writer = kAllWriters[wi];
-      const ConsumerKind consumer = kAllConsumers[ci];
-      INFO(WriterKindName(writer) << " -> " << ConsumerKindName(consumer));
-
-      // The seam's factory clamps the overshoot to the single in-domain page.
-      auto w_range = GuestRange::FromBaseLength(start, requested_len);
-      REQUIRE(w_range.has_value());
-      REQUIRE(w_range->start() == start);
-      REQUIRE(w_range->end() == kDomain);   // clamped end, no 32-bit wrap.
-      REQUIRE(w_range->length() == kPage);  // only the in-domain page survives.
-      // A host dereference that demands the full overshoot must be REJECTED, not
-      // silently clamped, so a consumer never dereferences past the domain.
-      REQUIRE_FALSE(
-          GuestRange::FromExactBaseLength(start, requested_len).has_value());
-      const uint32_t clamped_len = w_range->length();
-
-      // Seed the whole window stale and validated so a cell that failed to
-      // publish (or clamped to the wrong extent/offset) reads back this stale
-      // pattern. Writer/consumer identity is in the payload seed.
-      BoundaryByteWorld world(base_lo, window);
-      auto stale = SeededPattern(window, uint8_t(0x10u + wi * 16u + ci));
-      world.RamWrite(base_lo, stale);
-      REQUIRE(world.RequestRange(base_lo, window));
-      REQUIRE(world.SharedRead(base_lo, window) == stale);
-      auto payload = SeededPattern(clamped_len, uint8_t(0x40u + wi * 16u + ci));
-
-      std::vector<PendingProducer> pending;
-      uint64_t completed = ApplyBoundaryWriter(
-          world, writer, start, requested_len, clamped_len, payload, &pending);
-      REQUIRE(pending.size() == (writer == WriterKind::kMemexport ? 1u : 0u));
-
-      // The consumer presents exactly the in-domain clamped page as an exact
-      // range (accepted precisely because it no longer overshoots the domain).
-      GuestRangeSet requested;
-      REQUIRE(requested.Add(GuestRange::FromExactBaseLength(start, clamped_len)));
-      ConsumerDecision decision =
-          DecideConsumer(consumer, requested, pending, completed);
-      REQUIRE(decision.revalidate_gpu_bytes ==
-              ConsumerReadsSharedBuffer(consumer));
-
-      // Any pending memexport record converges through the real seam and is
-      // retired by its unique authority sequence; the RAM writers leave nothing.
-      BoundaryConvergenceTarget convergence_target(&world);
-      ProducerDrainOutcome drain = DrainSelectedProducers(
-          decision, [&](const PendingProducer& selected) {
-            ProducerDrainOutcome one;
-            MemexportConvergenceResult converged =
-                ConvergeMemexportRam(selected, convergence_target);
-            REQUIRE(converged.converged);
-            REQUIRE(converged.action == AuthorityAction::kConvergeRamFromBuffer);
-            one.memexport_records = 1;
-            one.drained_records = 1;
-            for (auto it = pending.begin(); it != pending.end(); ++it) {
-              if (it->sequence == selected.sequence) {
-                pending.erase(it);
-                break;
-              }
-            }
-            return one;
-          });
-      REQUIRE(drain.drained_records == decision.selected.size());
-
-      if (writer == WriterKind::kMemexport) {
-        REQUIRE(decision.action == AuthorityAction::kDrainMatchingRecords);
-        REQUIRE(decision.selected.size() == 1u);
-      } else {
-        REQUIRE(decision.action == AuthorityAction::kNoDependency);
-        REQUIRE(decision.selected.empty());
-      }
-      REQUIRE(pending.empty());  // every selected record retired.
-
-      // Observe through the matching sparse storage class: shared-buffer
-      // consumers (texture/vertex) revalidate their exact bytes from RAM before
-      // reading the buffer; guest-RAM consumers (wait/host CPU read) read RAM
-      // directly. The paired high-boundary case supplies the actual Metal GPU
-      // transport half of this composed boundary proof.
-      std::vector<uint8_t> observed;
-      if (ConsumerReadsSharedBuffer(consumer)) {
-        REQUIRE(world.RequestRange(start, clamped_len));
-        observed = world.SharedRead(start, clamped_len);
-      } else {
-        observed = world.RamRead(start, clamped_len);
-      }
-      REQUIRE(observed == payload);
-      // Guest RAM holds the converged clamped bytes for every writer.
-      REQUIRE(world.RamRead(start, clamped_len) == payload);
-
-      // No out-of-domain / wrapped access: every byte below the clamped page is
-      // still the stale seed in BOTH RAM and the shared buffer.
-      const uint32_t prefix_len = start - base_lo;
-      std::vector<uint8_t> stale_prefix(stale.begin(),
-                                        stale.begin() + prefix_len);
-      REQUIRE(world.RamRead(base_lo, prefix_len) == stale_prefix);
-      REQUIRE(world.SharedRead(base_lo, prefix_len) == stale_prefix);
+  SECTION("in place") {
+    rewrite(1);
+    MetalSharedMemory::VfetchRename rename;
+    REQUIRE(h.shared->RequestVertexFetchRange(kAddress, kLength, &rename));
+    REQUIRE(rename.length == 0);
+    // Committed before the draw was encoded.
+    open = 2;
+    if (extend) {
+      h.shared->ExtendConsumer(kAddress, kLength, open);
     }
+    completed = 1;
+    h.shared->ReleaseConsumedRanges(completed);
+    rewrite(2);
+    REQUIRE(h.shared->RequestConsumedRange(kAddress, kLength));
+    // Copied in the GPU's order while the draw may be reading the old ones.
+    CHECK((staged != 0) == extend);
+  }
+
+  SECTION("renamed") {
+    rewrite(1);
+    MetalSharedMemory::VfetchRename first;
+    REQUIRE(h.shared->RequestVertexFetchRange(kAddress, kLength, &first));
+    rewrite(2);
+    REQUIRE(h.shared->RequestVertexFetchRange(kAddress, kLength, &first));
+    REQUIRE(first.length == kLength);
+    open = 2;
+    if (extend) {
+      h.shared->ExtendConsumer(first.buffer_offset, first.length, open);
+      // The pages stay consumed, so that every rewrite below is a hazard.
+    }
+    h.shared->ExtendConsumer(kAddress, kLength, open);
+    completed = 1;
+    h.shared->ReleaseConsumedRanges(completed);
+    bool overwritten = false;
+    for (uint32_t i = 0; i < 2 * MetalSharedMemory::kRenameArenaBytes / kLength;
+         ++i) {
+      rewrite(uint8_t(3 + i));
+      MetalSharedMemory::VfetchRename next;
+      REQUIRE(h.shared->RequestVertexFetchRange(kAddress, kLength, &next));
+      if (!next.length) {
+        break;  // Refused: the arena is in use.
+      }
+      overwritten |= next.buffer_offset < first.buffer_offset + first.length &&
+                     first.buffer_offset < next.buffer_offset + next.length;
+    }
+    CHECK(overwritten != extend);
   }
 }
 

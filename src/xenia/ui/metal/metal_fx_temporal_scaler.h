@@ -44,8 +44,6 @@ class MetalFxTemporalScaler {
 
   void ResetHistory();
 
-  MetalMotionEstimator* motion_estimator() const;
-
   // Encodes motion estimation + MTLFXTemporalScaler into `command_buffer`.
   // On success returns true and populates `out_texture` (id<MTLTexture>,
   // Private, ShaderRead) and its actual dimensions (`out_width`, `out_height`,

@@ -15,6 +15,7 @@
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/ui/metal/metal4_queue.h"
 #include "xenia/ui/metal/metal_alloc_census.h"
 #include "xenia/ui/metal/metal_immediate_drawer.h"
 #include "xenia/ui/metal/metal_presenter.h"
@@ -26,9 +27,27 @@ DEFINE_string(
     "uses the system default. The log lists the devices at startup.",
     "GPU");
 
+DEFINE_bool(
+    metal4, false,
+    "Draw with Metal 4, on Macs with macOS 26 and Apple silicon that supports "
+    "it. Others, and false, use the Metal 3 renderer. Takes effect at the "
+    "next start.",
+    "GPU");
+
 namespace xe {
 namespace ui {
 namespace metal {
+
+static id<MTLCommandQueue> NewQueue(id<MTLDevice> device) {
+  if (cvars::metal4) {
+    if (id<MTLCommandQueue> queue = NewMetal4Queue(device)) {
+      XELOGI("MetalProvider: drawing with Metal 4");
+      return queue;
+    }
+    XELOGW("MetalProvider: Metal 4 is not available here; using Metal 3");
+  }
+  return [device newCommandQueue];
+}
 
 void* MetalProvider::SelectedDevice() {
   static id<MTLDevice> s_device = [] {
@@ -97,7 +116,7 @@ bool MetalProvider::Initialize() {
     XELOGE("MetalProvider: no Metal device");
     return false;
   }
-  id<MTLCommandQueue> queue = [device newCommandQueue];
+  id<MTLCommandQueue> queue = NewQueue(device);
   if (!queue) {
     XELOGE("MetalProvider: failed to create command queue");
     return false;
@@ -115,7 +134,7 @@ bool MetalProvider::RecreateQueue() {
     return false;
   }
   id<MTLDevice> device = (__bridge id<MTLDevice>)device_;
-  id<MTLCommandQueue> queue = [device newCommandQueue];
+  id<MTLCommandQueue> queue = NewQueue(device);
   if (!queue) {
     XELOGE("MetalProvider: RecreateQueue failed to create a new queue");
     return false;

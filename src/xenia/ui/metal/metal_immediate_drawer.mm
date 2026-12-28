@@ -104,6 +104,7 @@ bool MetalImmediateDrawer::Initialize(void* device) {
     white_texture_ = (void*)CFBridgingRetain(white);
 
     MTLSamplerDescriptor* sampler_desc = [[MTLSamplerDescriptor alloc] init];
+    sampler_desc.supportArgumentBuffers = YES;  // Metal 4 binds by ID.
     sampler_desc.minFilter = MTLSamplerMinMagFilterLinear;
     sampler_desc.magFilter = MTLSamplerMinMagFilterLinear;
     sampler_desc.sAddressMode = MTLSamplerAddressModeClampToEdge;
@@ -245,6 +246,7 @@ std::unique_ptr<ImmediateTexture> MetalImmediateDrawer::CreateTexture(
     texture->texture = (void*)CFBridgingRetain(mtl_texture);
 
     MTLSamplerDescriptor* sampler_desc = [[MTLSamplerDescriptor alloc] init];
+    sampler_desc.supportArgumentBuffers = YES;  // Metal 4 binds by ID.
     MTLSamplerMinMagFilter mag_min =
         filter == ImmediateTextureFilter::kLinear
             ? MTLSamplerMinMagFilterLinear

@@ -19,6 +19,7 @@
 
 #include "xenia/base/logging.h"
 #include "xenia/ui/metal/metal_motion_estimator.h"
+#include "xenia/ui/metal/metal4_queue.h"
 
 namespace xe {
 namespace ui {
@@ -29,7 +30,9 @@ struct MetalFxTemporalScaler::Impl {
   std::unique_ptr<MetalMotionEstimator> owned_motion;
   MetalMotionEstimator* motion = nullptr;
 
-  id<MTLFXTemporalScaler> scaler = nil;
+  id<MTLFXTemporalScalerBase> scaler = nil;
+  // An MTL4FXTemporalScaler; else an MTLFXTemporalScaler.
+  bool metal4 = false;
   id<MTLTexture> output_tex = nil;
   uint32_t input_width = 0;
   uint32_t input_height = 0;
@@ -79,7 +82,8 @@ struct MetalFxTemporalScaler::Impl {
   }
 
   bool EnsureScaler(uint32_t in_w, uint32_t in_h, uint32_t req_w,
-                    uint32_t req_h, bool& newly_created) {
+                    uint32_t req_h, id<MTLCommandBuffer> command_buffer,
+                    bool& newly_created) {
     newly_created = false;
     if (!device || in_w < 32 || in_h < 32 || req_w < in_w || req_h < in_h) {
       return false;
@@ -111,7 +115,8 @@ struct MetalFxTemporalScaler::Impl {
 
     // Prefer 10bpc output (matching the presenter's intermediates), fall back
     // to 8bpc if the device rejects 10bpc for temporal scaling.
-    id<MTLFXTemporalScaler> created = nil;
+    id<MTLFXTemporalScalerBase> created = nil;
+    bool created_metal4 = false;
     MTLPixelFormat chosen_fmt = MTLPixelFormatRGBA8Unorm;
     bool chosen_reactive = false;
     for (MTLPixelFormat out_fmt :
@@ -138,7 +143,18 @@ struct MetalFxTemporalScaler::Impl {
             continue;
           }
         }
-        created = [desc newTemporalScalerWithDevice:device];
+        if (@available(macOS 26.0, *)) {
+          id<MTL4Compiler> compiler = Metal4FxCompiler(command_buffer);
+          if (compiler && [MTLFXTemporalScalerDescriptor
+                              supportsMetal4FX:device]) {
+            created = [desc newTemporalScalerWithDevice:device
+                                               compiler:compiler];
+            created_metal4 = created != nil;
+          }
+        }
+        if (!created) {
+          created = [desc newTemporalScalerWithDevice:device];
+        }
         if (created) {
           chosen_fmt = out_fmt;
           chosen_reactive = use_reactive;
@@ -171,6 +187,7 @@ struct MetalFxTemporalScaler::Impl {
     tex.label = @"metalfx:temporal-output";
 
     scaler = created;
+    metal4 = created_metal4;
     output_tex = tex;
     input_width = in_w;
     input_height = in_h;
@@ -182,9 +199,10 @@ struct MetalFxTemporalScaler::Impl {
     newly_created = true;
     XELOGI(
         "MetalFxTemporalScaler: initialized {}x{} -> {}x{} (reactive={}, "
-        "fmt={})",
+        "fmt={}{})",
         in_w, in_h, clamped_w, clamped_h, chosen_reactive ? "on" : "off",
-        chosen_fmt == MTLPixelFormatRGB10A2Unorm ? "RGB10A2" : "RGBA8");
+        chosen_fmt == MTLPixelFormatRGB10A2Unorm ? "RGB10A2" : "RGBA8",
+        metal4 ? ", Metal 4" : "");
     return true;
   }
 };
@@ -208,10 +226,6 @@ void MetalFxTemporalScaler::ResetHistory() {
   }
 }
 
-MetalMotionEstimator* MetalFxTemporalScaler::motion_estimator() const {
-  return impl_->motion;
-}
-
 bool MetalFxTemporalScaler::EncodeStep(
     void* command_buffer, void* color_texture, uint32_t input_width,
     uint32_t input_height, uint32_t target_output_width,
@@ -228,11 +242,13 @@ bool MetalFxTemporalScaler::EncodeStep(
   @autoreleasepool {
     bool newly_created = false;
     if (!impl_->EnsureScaler(input_width, input_height, target_output_width,
-                             target_output_height, newly_created)) {
+                             target_output_height,
+                             (__bridge id<MTLCommandBuffer>)command_buffer,
+                             newly_created)) {
       return false;
     }
 
-    id<MTLFXTemporalScaler> ts = impl_->scaler;
+    id<MTLFXTemporalScalerBase> ts = impl_->scaler;
     uint64_t reactive_usage = 0;
     if (impl_->reactive_enabled) {
       if (@available(macOS 27.0, *)) {
@@ -275,7 +291,20 @@ bool MetalFxTemporalScaler::EncodeStep(
     ts.reset = (newly_created || force_reset || motion_out.history_reset) ? YES
                                                                           : NO;
 
-    [ts encodeToCommandBuffer:cb];
+    if (@available(macOS 26.0, *)) {
+      if (impl_->metal4) {
+        EncodeMetal4Fx(
+            cb, ts,
+            {ts.colorTexture, ts.depthTexture, ts.motionTexture,
+             ts.outputTexture,
+             impl_->reactive_enabled ? ts.reactiveMaskTexture : nil});
+      }
+    }
+    if (!impl_->metal4) {
+      EncodeWithMetal3(cb, ^(id<MTLCommandBuffer> metal3) {
+        [(id<MTLFXTemporalScaler>)ts encodeToCommandBuffer:metal3];
+      });
+    }
 
     impl_->has_valid_output = true;
     out_texture = (__bridge void*)impl_->output_tex;

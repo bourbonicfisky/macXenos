@@ -33,6 +33,7 @@ export type SubBladeId =
   | "game-folders"
   | "gamer-picture"
   | "acknowledgements"
+  | "texture-cache"
   | "installed-content"
   | "achievements";
 
@@ -40,6 +41,7 @@ const HASH_SUB_BLADES: readonly SubBladeId[] = [
   "all-games",
   "game-folders",
   "acknowledgements",
+  "texture-cache",
   "installed-content",
   "achievements"
 ];

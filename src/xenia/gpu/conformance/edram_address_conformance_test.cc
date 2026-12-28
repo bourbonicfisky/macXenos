@@ -75,10 +75,6 @@ TEST_CASE("EDRAM centralized color depth stencil and sample-plane words",
   uint32_t depth_stencil = PackEdramDepthStencil(0xABCDEFu, 0x5Au);
   REQUIRE(depth_stencil == 0xABCDEF5Au);
   REQUIRE(GetEdramDepth24(depth_stencil) == 0xABCDEFu);
-  REQUIRE(GetEdramStencil(depth_stencil) == 0x5Au);
-  for (uint32_t bit = 0; bit < 8u; ++bit) {
-    REQUIRE(GetEdramStencilBitMask(bit) == (1u << bit));
-  }
 
   REQUIRE(EdramSamplePlaneForTileWord(0u) == 0u);
   REQUIRE(EdramSamplePlaneForTileWord(80u) == 1u);

@@ -128,10 +128,6 @@ class MetalSharedTextureCache : public TextureCache {
   // index); only those are re-parsed, the rest keep their bindings.
   void PrepareEligible(uint32_t eligible_mask, uint32_t dirty_mask);
 
-  // Loads served through the buffer-writing families since creation
-  // (engagement evidence for the stage-1 widening).
-  uint64_t family_load_count() const { return family_load_count_; }
-
   // Serve at descriptor-marshal time: the bindless slot for the prepared
   // fetch-constant index, or 0 when unserved (caller falls back to the
   // legacy path). On success marks the texture used and registers encoder
@@ -158,16 +154,15 @@ class MetalSharedTextureCache : public TextureCache {
   std::string DescribeServeState(uint32_t fetch_constant_index,
                                  bool is_signed);
 
-  // Resolve forwarding (XE_METAL_RESOLVE_FORWARD=0 disables): a GPU-resident
-  // resolve into one of this cache's single-level tiled 2D textures (same
-  // pitch and texel size, starting a whole number of 32-row tile bands into
-  // it) writes that texture in its scatter dispatch too, and the texture is
-  // then marked current instead of reloading from the buffer (GTA IV: 36 such
-  // reloads, ~75 MB, a frame). A resolve covering only part of the texture
-  // (GTA IV resolves its 1280x720 targets in three strips) is forwarded only
-  // into a texture that was current, whose other texels still match memory.
-  // Any later write to its range fires its watch again and it reloads as
-  // before.
+  // Resolve forwarding: a GPU-resident resolve into one of this cache's
+  // single-level tiled 2D textures (same pitch and texel size, starting a whole
+  // number of 32-row tile bands into it) writes that texture in its scatter
+  // dispatch too, and the texture is then marked current instead of reloading
+  // from the buffer (GTA IV: 36 such reloads, ~75 MB, a frame). A resolve
+  // covering only part of the texture (GTA IV resolves its 1280x720 targets in
+  // three strips) is forwarded only into a texture that was current, whose
+  // other texels still match memory. Any later write to its range fires its
+  // watch again and it reloads as before.
   struct ResolveForwardTarget {
     void* texture = nullptr;      // this cache's texture
     void* mtl_texture = nullptr;  // id<MTLTexture>, an unsigned view of it
@@ -315,6 +310,9 @@ class MetalSharedTextureCache : public TextureCache {
   // Set per load (see LoadTextureDataFromResidentMemoryImpl): the load's
   // encoders go to the side command buffer instead of ending the render pass.
   bool side_load_ = false;
+  // Also per load: the guest memory it reads, empty if not known.
+  uint32_t load_begin_ = 0;
+  uint32_t load_end_ = 0;
   uint64_t census_side_loads_ = 0;  // loads that took the side command buffer
   uint64_t census_forwarded_ = 0;   // textures written by their resolve
   static uint32_t ResolveForwardKind(const TextureKey& key);
@@ -341,6 +339,9 @@ class MetalSharedTextureCache : public TextureCache {
     uint64_t submission = 0;
   };
   static constexpr uint32_t kScratchBufferSize = 32u * 1024u * 1024u;
+  // One level may need more than a usual buffer: Vanquish's 1536x6144 shadow
+  // map, 37 MB. Decoding it on the CPU instead took 20 ms of every frame.
+  static constexpr uint32_t kScratchRequestMax = 128u * 1024u * 1024u;
   static constexpr size_t kScratchBufferMax = 8;
   std::vector<ScratchBuffer> scratch_;
   uint64_t family_load_count_ = 0;

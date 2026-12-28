@@ -19,13 +19,14 @@
 #include <cstring>
 
 #include "xenia/base/logging.h"
+#include "xenia/ui/metal/metal4_queue.h"
 
 namespace xe {
 namespace ui {
 namespace metal {
 namespace {
 
-// Shared GPU compute kernels for temporal upscalers & frame interpolation:
+// Shared GPU compute kernels for temporal upscalers:
 //  1) frame_diff_stats: 32x32 luma MAD for zero-stall scene-cut detection.
 //  2) rgba_to_luma_grad_half / downsample_luma_grad: 4-level pyramid storing
 //     (luma, encoded grad_x, encoded grad_y) in RGBA8Unorm so flow matching is
@@ -491,6 +492,7 @@ struct MetalMotionEstimator::Impl {
 
   uint32_t width = 0;
   uint32_t height = 0;
+  uint64_t color_usage = 0;
   uint64_t motion_usage = 0;
   uint64_t depth_usage = 0;
   uint64_t reactive_usage = 0;
@@ -521,21 +523,6 @@ struct MetalMotionEstimator::Impl {
   std::shared_ptr<SharedFeedback> feedback = std::make_shared<SharedFeedback>();
 
   explicit Impl(void* dev) : device((__bridge id<MTLDevice>)dev) {
-    if (const char* v = std::getenv("XE_METAL_OPTICAL_FLOW")) {
-      if (v[0] == '0' && v[1] == '\0') {
-        optical_flow_enabled = false;
-      }
-    }
-    if (const char* v = std::getenv("XE_METAL_GUEST_DEPTH")) {
-      if (v[0] == '0' && v[1] == '\0') {
-        guest_depth_enabled = false;
-      }
-    }
-    if (const char* v = std::getenv("XE_METAL_REACTIVE_MASK")) {
-      if (v[0] == '0' && v[1] == '\0') {
-        reactive_mask_enabled = false;
-      }
-    }
   }
 
   bool EnsurePipelines() {
@@ -562,7 +549,7 @@ struct MetalMotionEstimator::Impl {
       }
       NSError* perr = nil;
       id<MTLComputePipelineState> pso =
-          [device newComputePipelineStateWithFunction:fn error:&perr];
+          xe::ui::metal::NewComputePipeline(device, fn, &perr);
       if (!pso) {
         XELOGE("MetalMotionEstimator: failed to build {}: {}",
                [name UTF8String],
@@ -628,13 +615,15 @@ struct MetalMotionEstimator::Impl {
   }
 
   bool EnsureResources(uint32_t w, uint32_t h, uint64_t extra_mv,
-                       uint64_t extra_depth, uint64_t extra_reactive) {
+                       uint64_t extra_depth, uint64_t extra_reactive,
+                       uint64_t extra_color) {
     if (!EnsurePipelines()) return false;
     if (width == w && height == h &&
+        (color_usage & extra_color) == extra_color &&
         (motion_usage & extra_mv) == extra_mv &&
         (depth_usage & extra_depth) == extra_depth &&
-        (reactive_usage & extra_reactive) == extra_reactive &&
-        history_tex[0] && motion_tex && depth_tex && reactive_tex) {
+        (reactive_usage & extra_reactive) == extra_reactive && history_tex[0] &&
+        motion_tex && depth_tex && reactive_tex) {
       return true;
     }
     ReleaseSizeResources();
@@ -654,8 +643,9 @@ struct MetalMotionEstimator::Impl {
       return tex;
     };
 
-    const MTLTextureUsage hist_usage =
-        MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    const MTLTextureUsage hist_usage = MTLTextureUsageShaderRead |
+                                       MTLTextureUsageShaderWrite |
+                                       MTLTextureUsage(extra_color);
     history_tex[0] = make_tex(MTLPixelFormatRGBA8Unorm, w, h, hist_usage,
                               @"motion:history0");
     history_tex[1] = make_tex(MTLPixelFormatRGBA8Unorm, w, h, hist_usage,
@@ -710,6 +700,7 @@ struct MetalMotionEstimator::Impl {
 
     width = w;
     height = h;
+    color_usage = extra_color;
     motion_usage = extra_mv;
     depth_usage = extra_depth;
     reactive_usage = extra_reactive;
@@ -770,21 +761,19 @@ void MetalMotionEstimator::SetReactiveMaskEnabled(bool enabled) {
   impl_->reactive_mask_enabled = enabled;
 }
 
-bool MetalMotionEstimator::IsReactiveMaskEnabled() const {
-  return impl_->reactive_mask_enabled;
-}
-
 bool MetalMotionEstimator::EncodeEstimate(
     void* command_buffer, void* color_texture, uint32_t width, uint32_t height,
     bool force_reset, Output& out, void* guest_depth_texture,
     bool guest_depth_reversed, uint64_t extra_motion_usage,
-    uint64_t extra_depth_usage, uint64_t extra_reactive_usage) {
+    uint64_t extra_depth_usage, uint64_t extra_reactive_usage,
+    uint64_t extra_color_usage) {
   out = {};
   if (!command_buffer || !color_texture || width < 16 || height < 16) {
     return false;
   }
   if (!impl_->EnsureResources(width, height, extra_motion_usage,
-                              extra_depth_usage, extra_reactive_usage)) {
+                              extra_depth_usage, extra_reactive_usage,
+                              extra_color_usage)) {
     return false;
   }
 
@@ -892,7 +881,7 @@ bool MetalMotionEstimator::EncodeEstimate(
             impl_->pyr_w[ul],
             impl_->pyr_h[ul],
             has_coarse ? 1u : 0u,
-            kCoarsestSearchRadius,
+            has_coarse ? (ul == 0 ? 1 : 2) : kCoarsestSearchRadius,
             has_coarse ? float(impl_->pyr_w[ul]) / float(impl_->pyr_w[ul + 1])
                        : 2.0f,
             has_coarse ? float(impl_->pyr_h[ul]) / float(impl_->pyr_h[ul + 1])
@@ -978,6 +967,7 @@ bool MetalMotionEstimator::EncodeEstimate(
     out.history_reset = pending_cut;
     out.has_motion = impl_->optical_flow_enabled;
     out.used_guest_depth = used_guest_depth;
+    out.diff_buffer = (__bridge void*)diff_buf;
     return true;
   }
 }

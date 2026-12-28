@@ -1045,6 +1045,7 @@ void EmulatorApp::EmulatorThread() {
     }
     app_context().CallInUIThread([this]() {
       emulator_window_->UpdateTitle();
+      emulator_window_->UpdateKeepAwake();
       // Size the host window to the guest resolution now that a title is loaded
       // and the guest video mode is known (per window_guest_resolution_mode).
       // Must run on the UI thread (window/AppKit access).

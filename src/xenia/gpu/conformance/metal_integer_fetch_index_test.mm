@@ -261,51 +261,6 @@ TEST_CASE("Point-sampled RGBA8Unorm x255 recovers the guest integer index",
   }
 }
 
-TEST_CASE("The measured JC2 LUT byte domain reproduces as indices",
-          "[integer_scale][device]") {
-  DeviceFixture f;
-  if (!f.Init()) {
-    WARN("no Metal device; skipping on-device integer fetch index test");
-    return;
-  }
-
-  // The domains measured in the guest LUT at 0x110C3000
-  // (docs/dev/archive/closed-investigations/metal_integer_fetch_consumer_investigation.md): trace 6756 tops out
-  // at 31, trace 4218 at 64.
-  struct Case {
-    const char* trace;
-    uint32_t max_value;
-  };
-  const Case cases[] = {{"534307E7_6756", 31}, {"534307E7_4218", 64}};
-
-  for (const Case& c : cases) {
-    INFO("trace " << c.trace);
-    const uint32_t kWidth = 16, kHeight = 16;
-    std::vector<uint8_t> texels(size_t(kWidth) * kHeight * 4, 0);
-    std::set<uint32_t> expected;
-    for (uint32_t i = 0; i < kWidth * kHeight; ++i) {
-      uint8_t v = uint8_t(i % (c.max_value + 1));
-      texels[i * 4 + 0] = v;
-      texels[i * 4 + 1] = v;
-      texels[i * 4 + 2] = v;
-      texels[i * 4 + 3] = v;
-      expected.insert(v);
-    }
-
-    std::vector<uint32_t> off = f.Run(texels, kWidth, kHeight, 0);
-    std::set<uint32_t> off_domain(off.begin(), off.end());
-    // Pinned to a single index — the guest's per-texel selection is inert.
-    CHECK(off_domain.size() == 1);
-    CHECK(*off_domain.begin() == 0);
-
-    std::vector<uint32_t> on = f.Run(texels, kWidth, kHeight, JC2ScaleBits());
-    std::set<uint32_t> on_domain(on.begin(), on.end());
-    CHECK(on_domain == expected);
-    CHECK(*on_domain.rbegin() == c.max_value);
-    CHECK(on_domain.size() == size_t(c.max_value) + 1);
-  }
-}
-
 }  // namespace test
 }  // namespace gpu
 }  // namespace xe

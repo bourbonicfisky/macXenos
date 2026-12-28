@@ -1,3 +1,4 @@
+import { defaultPictureUrl } from "./default-pictures";
 import cvars from "./mock-cvars.json";
 import { keptByResetAll } from "./content/advanced";
 import type { Cvar, CvarName, NativeMessage, NativeState } from "./native";
@@ -15,6 +16,7 @@ export function mockState(): NativeState {
     titleName: "",
     titleId: "",
     upscalers: ["bilinear", "cas", "fsr", "metalfx", "metalfx_temporal"],
+    metal4Supported: true,
     cvars: structuredClone(cvars as unknown as Record<string, Cvar>),
     controllers: [
       { slot: 0, present: true, kind: "Xbox", name: "Xbox Wireless Controller", rumble: true },
@@ -145,8 +147,124 @@ export function mockState(): NativeState {
       site: "the Internet Archive"
     },
     systemLanguages: [],
+    textureJob: {
+      running: false,
+      available: true,
+      state: "idle",
+      phase: "idle",
+      message: "Ready. Choose an upscaler above for automatic 2× textures with zero setup.",
+      completed: 0,
+      total: 0,
+      eta_seconds: 0,
+      effectivePath: "/Users/mock/Library/Application Support/macXenos/textures",
+      cacheBytes: 18 * 1024 * 1024,
+      hasInstalledModel: false,
+      models: [
+        {
+          id: "pipersr-2x",
+          name: "PiperSR 2×",
+          description: "Fast Apple Neural Engine upscaler (0.9 MB, zero GPU impact)",
+          license: "CC-BY-4.0",
+          sizeBytes: 928180,
+          recommended: true,
+          prescanHq: false,
+          installed: false,
+          active: false,
+          path: "/Users/mock/Library/Application Support/macXenos/models/PiperSR_2x.mlmodelc"
+        },
+        {
+          id: "span-2x",
+          name: "SPAN 2×",
+          description: "Crisp texture and edge detail (0.9 MB, GPU)",
+          license: "Apache-2.0",
+          sizeBytes: 865018,
+          recommended: false,
+          prescanHq: false,
+          installed: false,
+          active: false,
+          path: "/Users/mock/Library/Application Support/macXenos/models/2xLiveActionV1_SPAN.mlmodelc"
+        },
+        {
+          id: "realplksr-2x",
+          name: "RealPLKSR 2×",
+          description: "High-detail non-hallucinating sharpening for prescans (14.4 MB, GPU)",
+          license: "MIT",
+          sizeBytes: 15115941,
+          recommended: false,
+          prescanHq: true,
+          installed: false,
+          active: false,
+          path: "/Users/mock/Library/Application Support/macXenos/models/RealPLKSR_2x.mlmodelc"
+        },
+        {
+          id: "realplksr-4x",
+          name: "RealPLKSR 4×→2×",
+          description: "Supersampled 4× ML detail downsampled cleanly to 2× (14.5 MB, GPU)",
+          license: "MIT",
+          sizeBytes: 15188304,
+          recommended: true,
+          prescanHq: true,
+          installed: false,
+          active: false,
+          path: "/Users/mock/Library/Application Support/macXenos/models/RealPLKSR_4x.mlmodelc"
+        },
+        {
+          id: "nomos2-esrgan-4x",
+          name: "Nomos2 ESRGAN 4×→2×",
+          description: "Rich photographic texture restoration supersampled to 2× (32.5 MB, Neural Engine)",
+          license: "CC-BY-4.0",
+          sizeBytes: 34059534,
+          recommended: false,
+          prescanHq: true,
+          installed: false,
+          active: false,
+          path: "/Users/mock/Library/Application Support/macXenos/models/Nomos2_RealESRGAN_4x.mlmodelc"
+        },
+        {
+          id: "nomos2-dat2-4x",
+          name: "Nomos2 HQ DAT2 4×→2×",
+          description: "Transformer-based ultra-quality prescan upscaler supersampled to 2× (37.4 MB, GPU)",
+          license: "CC-BY-4.0",
+          sizeBytes: 39249000,
+          recommended: false,
+          prescanHq: true,
+          installed: false,
+          active: false,
+          path: "/Users/mock/Library/Application Support/macXenos/models/Nomos2_HQ_DAT2_4x.mlmodelc"
+        }
+      ],
+      installedPacks: [],
+      freeBytes: 212 * 1024 ** 3,
+      currentSet: "metalfx-2x",
+      saving: "on",
+      cacheEntries: [
+        {
+          titleFolder: "Ultra Street Fighter IV [434307FC]",
+          titleName: "Ultra Street Fighter IV",
+          titleId: "434307FC",
+          filter: "metalfx-2x",
+          generated: true,
+          keep: true,
+          lastUsed: 1798300000,
+          bytes: 12 * 1024 * 1024,
+          fileCount: 412
+        },
+        {
+          titleFolder: "Ultra Street Fighter IV [434307FC]",
+          titleName: "Ultra Street Fighter IV",
+          titleId: "434307FC",
+          filter: "coreml-2x-PiperSR_2x",
+          label: "PiperSR 2×",
+          generated: true,
+          keep: false,
+          lastUsed: 1796300000,
+          bytes: 6 * 1024 * 1024,
+          fileCount: 210
+        }
+      ]
+    },
     mac: { chip: "Apple M4 Max", lowPower: false },
-    appVersion: "1.4.1",
+    appVersion: "1.5",
     appBuild: "202611140930 (codex/metal-foundation-integration@4774abdb6)",
     updater: { available: true, asked: true },
     localNetwork: { available: true, asked: true },
@@ -417,7 +535,11 @@ export function mockApply(state: NativeState, message: NativeMessage): NativeSta
         ...state,
         profiles: [
           ...state.profiles,
-          { xuid: `E0300000${Date.now().toString(16).slice(-8).toUpperCase()}`, gamertag: message.gamertag, slot: -1, picture: "" }
+          {
+            xuid: `E0300000${Date.now().toString(16).slice(-8).toUpperCase()}`, gamertag: message.gamertag,
+            slot: state.profiles.some(p => p.slot === 0) ? -1 : 0,
+            picture: state.profiles.length ? "" : defaultPictureUrl("cosmic")
+          }
         ]
       };
     case "hotkey":
@@ -431,6 +553,31 @@ export function mockApply(state: NativeState, message: NativeMessage): NativeSta
       };
     case "rebindCancel":
       return { ...state, rebind: { ...state.rebind, capturing: "" } };
+    case "textureKeep":
+      if (!state.textureJob) return state;
+      return {
+        ...state,
+        textureJob: {
+          ...state.textureJob,
+          cacheEntries: (state.textureJob.cacheEntries ?? []).map((entry) =>
+            entry.titleFolder === message.titleFolder && entry.filter === message.filter
+              ? { ...entry, keep: message.keep }
+              : entry
+          )
+        }
+      };
+    case "textureDeleteCacheEntries": {
+      if (!state.textureJob) return state;
+      const remove = new Set(message.entries.map((e) => `${e.titleFolder}\0${e.filter}`));
+      const remaining = (state.textureJob.cacheEntries ?? []).filter(
+        (entry) => !remove.has(`${entry.titleFolder}\0${entry.filter}`)
+      );
+      const cacheBytes = remaining.reduce((sum, entry) => sum + entry.bytes, 0);
+      return {
+        ...state,
+        textureJob: { ...state.textureJob, cacheEntries: remaining, cacheBytes }
+      };
+    }
     case "action":
       if (message.id === "timeScalar" && typeof message.value === "number") {
         return { ...state, timeScalar: message.value };
