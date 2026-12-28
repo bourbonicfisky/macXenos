@@ -36,7 +36,7 @@
 }
 :root[data-layout="tiles"][data-intro="reveal"] {
   .theme-scene { transition: transform 1.6s cubic-bezier(.23,.62,.26,1); }
-  .tile-nav, .tile-caption, .deck { transition: opacity .95s ease .4s; }
+  .tile-nav, .tile-caption, .deck { transition: opacity .62s ease-in-out .1s; }
 }
 :root[data-layout="tiles"][data-intro="skip"] {
   .theme-scene, .tile-nav, .tile-caption, .deck { transition-duration: .16s; transition-delay: 0s; }
@@ -103,4 +103,26 @@
 }
 :root[data-layout="tiles"] .tile-nav[data-panel="true"] button[aria-current] {
   outline: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-layout="tiles"][data-background="shifting"]:not([data-motion="reduced"]) {
+    [data-level="detail"] .menu-aside { animation-name: comet-in; }
+    [data-level="list"] .menu-list { animation-name: comet-back; }
+  }
+}
+@keyframes comet-in { from { opacity: 0; transform: translateX(2vw); } }
+@keyframes comet-back { from { opacity: 0; transform: translateX(-2vw); } }
+
+/* Preserve the zoom and mountain parallax while looking across the valley. */
+:root[data-layout="tiles"][data-background="shifting"]:not([data-intro="watch"]):not(:has(.subblade-layer[data-entered])) {
+  &:has(.tile-nav[data-expanded="false"]) .theme-scene {
+    transform: translate(calc(2.6% - var(--category,0) * 5.2%), -3%) scale(1.14);
+  }
+  &:has(.tile-nav[data-expanded="true"]):not([data-submenu="on"]) .theme-scene {
+    transform: translate(calc(2.6% - var(--category,0) * 5.2%), calc(-3% * var(--row,0))) scale(1.09);
+  }
+  &[data-submenu="on"] .theme-scene {
+    transform: translate(calc(1.1% - var(--category,0) * 3.5%), 1.7%) scale(1.055);
+  }
 }

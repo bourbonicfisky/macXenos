@@ -1,8 +1,8 @@
 {
   "name": "Comet Cat",
-  "release": "1.1.4",
+  "release": "1.1.5",
   "minAppVersion": "1.4.1",
-  "notes": "The stars always twinkle, and the night sky uses far less of the processor.",
+  "notes": "The dashboard fades in over the landscape and pans left or right as you switch menus.",
   "vignette": {
     "day": 0.46,
     "night": 0.07
