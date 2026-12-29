@@ -19,6 +19,7 @@
 #include <queue>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
@@ -179,6 +180,10 @@ class CommandProcessor {
   // rate counter samples this). Any thread.
   uint64_t guest_swap_count() const {
     return guest_swap_count_.load(std::memory_order_relaxed);
+  }
+  // The internal resolution the running title is drawn at.
+  std::pair<uint32_t, uint32_t> draw_resolution_scale() const {
+    return {zpd_draw_resolution_scale_x_, zpd_draw_resolution_scale_y_};
   }
 
   Shader* active_vertex_shader() const { return active_vertex_shader_; }

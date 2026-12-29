@@ -86,6 +86,7 @@ extern "C" void objc_autoreleasePoolPop(void*);
 #include "xenia/gpu/metal/metal_shader_build_census.h"
 #include "xenia/gpu/metal/metal_primitive_processor.h"
 #include "xenia/gpu/metal/metal_render_target_cache.h"
+#include "xenia/gpu/metal/metal_scaled_assembly.h"
 #include "xenia/gpu/metal/metal_draw_resolution_scale.h"
 #include "xenia/gpu/texture_address.h"
 #include "xenia/gpu/metal/metal_shared_memory.h"

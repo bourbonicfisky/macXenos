@@ -118,6 +118,8 @@ struct MetalCommandProcessor::ColorResolveWritebackContext {
   uint32_t assembly_base = 0;
   uint32_t assembly_pitch = 0;
   uint32_t assembly_x = 0;
+  uint32_t assembly_y = 0;
+  uint32_t assembly_rows = 0;
 };
 
 struct MetalCommandProcessor::DepthResolveWritebackContext {
@@ -162,6 +164,8 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
   const uint32_t assembly_base = ctx.assembly_base;
   const uint32_t assembly_pitch = ctx.assembly_pitch;
   const uint32_t assembly_x = ctx.assembly_x;
+  const uint32_t assembly_y = ctx.assembly_y;
+  const uint32_t assembly_rows = ctx.assembly_rows;
   const auto& dc_lazy = resolve_info.copy_dest_coordinate_info;
   // STAGE 3 (default ON): write back at EVERY size — the composite's temporal
   // history buffer (3.7MB) and the G-buffer dests all live in guest RAM;
@@ -243,8 +247,8 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
           rec.dest_format);
       if (assembly_snap) {
         texture_cache_->RegisterScaledAssembly(
-            assembly_base, assembly_snap, assembly_pitch, rh, assembly_x,
-            rw, resolve_info.copy_dest_extent_start,
+            assembly_base, assembly_snap, assembly_pitch, assembly_rows,
+            assembly_x, assembly_y, rw, rh, resolve_info.copy_dest_extent_start,
             resolve_info.copy_dest_extent_length, rec.dest_endian);
       }
       if (parent_snap) {
@@ -547,11 +551,12 @@ void MetalCommandProcessor::IssueCopyColorWriteback(
             wb_pitch_texels,
             uint32_t(resolve_info.copy_dest_info.copy_dest_format));
         if (assembly_snap) {
-          // Draw resolution scaling: this column is in its assembly and
+          // Draw resolution scaling: this tile is in its assembly and
           // in guest RAM.
           texture_cache_->RegisterScaledAssembly(
-              assembly_base, assembly_snap, assembly_pitch, rh,
-              assembly_x, rw, resolve_info.copy_dest_extent_start,
+              assembly_base, assembly_snap, assembly_pitch, assembly_rows,
+              assembly_x, assembly_y, rw, rh,
+              resolve_info.copy_dest_extent_start,
               resolve_info.copy_dest_extent_length,
               uint32_t(resolve_info.copy_dest_info.copy_dest_endian));
         }
@@ -1012,13 +1017,16 @@ void MetalCommandProcessor::IssueCopyColor(
             dest_pixel_format, rw, rh, strip_y_offset, exp_bias_scale,
             dest_int_bits);
       }
-      // Draw resolution scaling: a column of a destination wider than the
-      // resolve (no offset, dest pitch > width, not a vertical strip) also
-      // renders into the destination's column assembly at its x offset, so
-      // a fetch of the whole destination can be served at scale. The x
-      // offset is the column whose tiled address is this base's delta from
-      // an assembly's x = 0 base. Only formats scaled cover serves.
-      uint32_t assembly_base = 0, assembly_x = 0, assembly_pitch = 0;
+      // Draw resolution scaling: a tile of a destination wider than the
+      // resolve (no offset, not a vertical strip) also renders into the
+      // destination's assembly at its place, so a fetch of the whole
+      // destination can be served at scale. The place is the one whose tiled
+      // address is this base's delta from an assembly's first base. FIFA
+      // Street 3 draws 1280x720 with 4x MSAA in two rows of two tiles
+      // (640x384 and 640x336); with only the first row joined, its scene was
+      // always the 1x copy. Only formats scaled cover serves.
+      uint32_t assembly_base = 0, assembly_x = 0, assembly_y = 0,
+               assembly_pitch = 0, assembly_rows = 0;
       void* assembly_snap = nullptr;
       if (resolved && canonical_resolve && canonical_prepared && !parent_snap &&
           (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1)) {
@@ -1051,37 +1059,49 @@ void MetalCommandProcessor::IssueCopyColor(
                        uint64_t(MTLPixelFormatRGBA16Snorm)))))
                 ? 2u
                 : 0u;
+        // One with only padding beside it never completes, so a fetch narrower
+        // than the resolve still reads the 1x copy. That suits the glow of
+        // Gears of War 3 and Batman: Arkham Asylum (328 wide, pitch 352): their
+        // blurs step by texels, and leave streaks in a scaled one.
         if (bpp_log2 && dest_pitch > rw && !dca.offset_x_div_8 &&
             !dca.offset_y_div_8) {
           assembly_base = resolve_info.copy_dest_base;
-          for (const auto& assembly : scaled_assembly_pitches_) {
-            if (assembly.second != dest_pitch ||
-                resolve_info.copy_dest_base <= assembly.first) {
-              continue;
-            }
-            uint32_t delta = resolve_info.copy_dest_base - assembly.first;
-            for (uint32_t x = 32; x < dest_pitch; x += 32) {
-              if (uint32_t(texture_address::Tiled2D(int32_t(x), 0, dest_pitch,
-                                                    bpp_log2)) == delta) {
-                assembly_base = assembly.first;
-                assembly_x = x;
-                break;
-              }
-            }
-            if (assembly_x) {
+          for (const auto& assembly : scaled_assembly_layouts_) {
+            if (assembly.second.pitch == dest_pitch &&
+                resolve_info.copy_dest_base > assembly.first &&
+                metal::FindScaledAssemblyPiece(
+                    resolve_info.copy_dest_base - assembly.first, dest_pitch,
+                    bpp_log2, assembly.second.first_rows, assembly.second.rows,
+                    &assembly_x, &assembly_y)) {
+              assembly_base = assembly.first;
               break;
             }
           }
+          if (assembly_base != resolve_info.copy_dest_base) {
+            // It may have been taken for a first tile before the rows were
+            // known. The tiles beside it belong to this assembly too.
+            scaled_assembly_layouts_.erase(resolve_info.copy_dest_base);
+          }
+          ScaledAssemblyLayout& layout =
+              scaled_assembly_layouts_[assembly_base];
+          if (!assembly_x && !assembly_y) {
+            // The first tile. How many rows the destination has is known once
+            // it was fetched, so later rows of tiles join from the next frame.
+            layout = {dest_pitch, rh,
+                      std::max(rh, texture_cache_->TakeScaledAssemblyFetchRows(
+                                       assembly_base, dest_pitch))};
+          }
+          layout.rows = std::max(layout.rows, assembly_y + rh);
+          assembly_rows = layout.rows;
           if (assembly_x + rw <= dest_pitch) {
             assembly_snap = render_target_cache_->EnsureAssemblySnapshot(
-                assembly_base, dest_pitch, rh, dest_pixel_format);
+                assembly_base, dest_pitch, assembly_rows, dest_pixel_format);
           }
           if (assembly_snap) {
-            scaled_assembly_pitches_[assembly_base] = dest_pitch;
             assembly_pitch = dest_pitch;
             if (!ResolveColorSnapshot(*render_target_cache_,
                 frame_command_buffer_, resolve_info, canonical_raw_copy,
-                assembly_snap, dest_pixel_format, rw, rh, assembly_x, 0,
+                assembly_snap, dest_pixel_format, rw, rh, assembly_x, assembly_y,
                 exp_bias_scale, dest_int_bits)) {
               assembly_snap = nullptr;
             } else {
@@ -1186,6 +1206,8 @@ void MetalCommandProcessor::IssueCopyColor(
       wb_ctx.assembly_base = assembly_base;
       wb_ctx.assembly_pitch = assembly_pitch;
       wb_ctx.assembly_x = assembly_x;
+      wb_ctx.assembly_y = assembly_y;
+      wb_ctx.assembly_rows = assembly_rows;
       IssueCopyColorWriteback(resolve_info, wb_ctx);
       if (resolved && !parent_snap && texture_cache_) {
         texture_cache_->RefreshExistingFittedSnapshot(
@@ -1680,7 +1702,11 @@ void MetalCommandProcessor::IssueCopyDepth(
             strip_y_offset = y;
             if (!y) {
               raw_depth_base = base0;
-              raw_depth_w = dest_pitch;
+              // MLB 2K7's shadow map is 680 wide with a pitch of 704, and is
+              // read back as color: not the first of two columns.
+              raw_depth_w = x || metal::IsScaledAssemblyColumn(dest_pitch, rw)
+                                ? dest_pitch
+                                : rw;
               raw_depth_h = rh;
             }
             // The x = 0 column (re)registers the parent base; a later column
@@ -1908,7 +1934,7 @@ void MetalCommandProcessor::IssueCopyDepth(
                 resolve_info.depth_edram_info.fill_half_pixel_offset != 0)) {
           texture_cache_->SetResolvedTargetRawDepthTexture(
               raw_depth_base, raw_depth_snap, raw_depth_w, raw_depth_h,
-              strip_x_offset, rw, is_new_snapshot,
+              piece_dest_pitch, strip_x_offset, rw, is_new_snapshot,
               uint32_t(resolve_info.copy_dest_info.copy_dest_endian));
         }
       }

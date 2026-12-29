@@ -514,8 +514,14 @@ class MetalCommandProcessor : public CommandProcessor {
   float frame_temporal_jitter_x_ = 0.0f;
   float frame_temporal_jitter_y_ = 0.0f;
   bool frame_temporal_jitter_applied_ = false;
-  // Draw resolution scaling: column assemblies by x = 0 base -> dest pitch.
-  std::unordered_map<uint32_t, uint32_t> scaled_assembly_pitches_;
+  // Draw resolution scaling: assemblies (see metal_scaled_assembly.h) by the
+  // base of their first tile.
+  struct ScaledAssemblyLayout {
+    uint32_t pitch = 0;
+    uint32_t first_rows = 0;  // of the first tile
+    uint32_t rows = 0;        // of the whole assembly
+  };
+  std::unordered_map<uint32_t, ScaledAssemblyLayout> scaled_assembly_layouts_;
   // Depth column strips: x = 0 base -> dest pitch of a depth destination the
   // guest resolves as vertical columns (Viva Pinata's 2 x 640x720 strips of a
   // 1280-pitch scene depth, fetched 1280x720 from the first column's base).

@@ -250,6 +250,15 @@ TEST_CASE(
   CHECK(ClassifyResolvedFetch(no_raw_depth) ==
         ResolvedFetchService::kRamContent);
 
+  // MLB 2K7's shadow map: 680 wide in a destination with a pitch of 704.
+  auto padded = in;
+  padded.scaled.fetch_width = padded.scaled.snapshot_width = 680;
+  padded.scaled.fetch_height = padded.scaled.snapshot_height = 384;
+  padded.scaled.rows_written = 384;
+  padded.scaled.fetch_pitch_texels = padded.scaled.wb_pitch_texels = 704;
+  CHECK(ClassifyResolvedFetch(padded) ==
+        ResolvedFetchService::kScaledCoverSnapshot);
+
   // Incomplete column coverage (rows_written == 0) must fall back to RAM.
   auto partial_cols = in;
   partial_cols.scaled.rows_written = 0;

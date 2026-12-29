@@ -24,6 +24,7 @@
 
 #include "xenia/gpu/metal/metal_guest_range.h"
 #include "xenia/gpu/metal/metal_resolved_fetch_service.h"
+#include "xenia/gpu/metal/metal_scaled_assembly.h"
 #include "xenia/gpu/shared_memory.h"
 #include "xenia/gpu/xenos.h"
 
@@ -119,22 +120,24 @@ class MetalTextureCache {
                                     uint32_t rows, uint32_t extent_start,
                                     uint32_t extent_length,
                                     uint32_t wb_endian);
-  // Draw resolution scaling: a column resolve rendered into the assembly
-  // snapshot `texture` (the destination's full pitch x height, at guest x
-  // offset x, width w, full height) and wrote guest bytes [extent_start,
-  // + extent_length) with endian wb_endian, after its writeback was encoded.
-  // The assembly at base0 serves scaled cover once its columns contiguously
-  // cover its width from x = 0. No-op at 1x.
+  // Draw resolution scaling: a tile's resolve rendered into the assembly
+  // snapshot `texture` (the destination's full pitch x height) at guest texels
+  // (x, y), w x h, and wrote guest bytes [extent_start, + extent_length) with
+  // endian wb_endian, after its writeback was encoded. The assembly at base0
+  // serves scaled cover once its tiles cover it. No-op at 1x.
   void RegisterScaledAssembly(uint32_t base0, void* texture, uint32_t width,
-                              uint32_t height, uint32_t x, uint32_t w,
-                              uint32_t extent_start, uint32_t extent_length,
-                              uint32_t wb_endian);
+                              uint32_t height, uint32_t x, uint32_t y,
+                              uint32_t w, uint32_t h, uint32_t extent_start,
+                              uint32_t extent_length, uint32_t wb_endian);
+  // The most rows a fetch of the assembly's width read at base0 since the last
+  // call that saw one, or 0 if none ever did.
+  uint32_t TakeScaledAssemblyFetchRows(uint32_t base0, uint32_t width);
   // Draw resolution scaling: attach the exact-sized RGBA8Unorm raw packed
   // D24S8/D24FS8 companion snapshot to a registered depth resolve target so
   // color-aliased k_8_8_8_8 depth+stencil restores sample at scaled resolution.
   void SetResolvedTargetRawDepthTexture(uint32_t base, void* texture,
                                         uint32_t width, uint32_t height,
-                                        uint32_t x, uint32_t w,
+                                        uint32_t pitch, uint32_t x, uint32_t w,
                                         bool reset_coverage,
                                         uint32_t wb_endian);
   bool IsResolvedDepthTarget(uint32_t base) const;
@@ -847,6 +850,7 @@ class MetalTextureCache {
     uint32_t raw_depth_slot = 0;
     uint32_t raw_depth_width = 0;
     uint32_t raw_depth_height = 0;
+    uint32_t raw_depth_pitch = 0;  // of the guest destination
     uint32_t raw_depth_covered_width = 0;
     uint32_t raw_depth_endian = 0;
     std::unordered_map<uint32_t, SwizzleView> raw_depth_swizzle_views;
@@ -938,17 +942,16 @@ class MetalTextureCache {
   std::function<bool(void*, void*, uint32_t, uint32_t, bool)>
       snapshot_fit_blit_;
   std::function<bool(void*, uint32_t, uint32_t)> snapshot_zero_;
-  // Draw resolution scaling: column assemblies (see RegisterScaledAssembly),
-  // keyed by the destination's x = 0 base. The texture is owned by the
+  // Draw resolution scaling: assemblies (see RegisterScaledAssembly), keyed by
+  // the base of the destination's first tile. The texture is owned by the
   // render-target cache; the slot and swizzle views are ours.
   struct ScaledAssembly {
     void* texture = nullptr;
     uint32_t slot = 0;
     uint32_t width = 0;
     uint32_t height = 0;
-    // Contiguous guest columns from x = 0 written by column resolves since the
-    // texture was created.
-    uint32_t covered_width = 0;
+    // Written by resolves since the texture was created.
+    ScaledAssemblyCoverage coverage;
     uint32_t extent_start = 0;
     uint32_t extent_length = 0;
     uint32_t wb_endian = 0;
@@ -956,6 +959,14 @@ class MetalTextureCache {
   };
   std::unordered_map<uint32_t, ScaledAssembly> scaled_assemblies_;
   void RetireScaledAssembly(ScaledAssembly& assembly);
+  // Fetches at bases that are the first tile of an assembly.
+  struct ScaledAssemblyFetch {
+    uint32_t width = 0;
+    uint32_t rows = 0;       // since the last take
+    uint32_t last_rows = 0;  // what it returned
+  };
+  mutable std::unordered_map<uint32_t, ScaledAssemblyFetch>
+      scaled_assembly_fetches_;
 
   // Retires descriptors and cache-owned views without releasing the snapshot
   // or tip texture objects, whose ownership remains outside this cache.

@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "third_party/xxhash/xxhash.h"
@@ -1159,9 +1160,19 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
     scaled.fetch_endianness = uint32_t(fetch.endianness);
     scaled.wb_endian = rt.wb_endian;
     scaled.wb_pitch_texels = rt.wb_pitch_texels;
-    // A fetch wider than the base's own snapshot may span a column assembly
-    // at this base (columns of a wider destination).
+    // A fetch wider than the base's own snapshot may span an assembly at this
+    // base (tiles of a wider destination).
     auto assembly_it = scaled_assemblies_.find(fetch.base_address << 12);
+    if (assembly_it != scaled_assemblies_.end() &&
+        assembly_it->second.width == fetch_w &&
+        fetch.dimension == xenos::DataDimension::k2DOrStacked) {
+      ScaledAssemblyFetch& seen =
+          scaled_assembly_fetches_[fetch.base_address << 12];
+      if (seen.width != fetch_w) {
+        seen = {fetch_w};
+      }
+      seen.rows = std::max(seen.rows, fetch_h);
+    }
     if (scaled.snapshot_width != fetch_w &&
         assembly_it != scaled_assemblies_.end() &&
         assembly_it->second.texture) {
@@ -1177,9 +1188,7 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
           !assembly_native_signed;
       scaled.snapshot_width = assembly.width;
       scaled.snapshot_height = assembly.height;
-      // Rows are complete once the full-height columns cover the width.
-      scaled.rows_written =
-          assembly.covered_width >= assembly.width ? assembly.height : 0;
+      scaled.rows_written = assembly.coverage.rows();
       scaled.wb_endian = assembly.wb_endian;
       scaled.wb_pitch_texels = 0u;
       scaled.from_assembly = true;
@@ -1218,6 +1227,7 @@ bool MetalTextureCache::BuildResolvedServiceInputs(
                                 ? rt.raw_depth_height
                                 : 0;
       scaled.wb_endian = rt.raw_depth_endian;
+      scaled.wb_pitch_texels = rt.raw_depth_pitch;
       scaled.allow_taller_snapshot = false;
     }
   }
@@ -3804,15 +3814,15 @@ void MetalTextureCache::RetireScaledAssembly(ScaledAssembly& assembly) {
 
 void MetalTextureCache::RegisterScaledAssembly(
     uint32_t base0, void* texture, uint32_t width, uint32_t height, uint32_t x,
-    uint32_t w, uint32_t extent_start, uint32_t extent_length,
-    uint32_t wb_endian) {
+    uint32_t y, uint32_t w, uint32_t h, uint32_t extent_start,
+    uint32_t extent_length, uint32_t wb_endian) {
   ++registry_epoch_;
   if (!IsDrawResolutionScaled() || !texture) {
     return;
   }
   ScaledAssembly& assembly = scaled_assemblies_[base0];
   if (assembly.texture != texture) {
-    // A new texture (or first use) holds only this column. Allocate before
+    // A new texture (or first use) holds only this tile. Allocate before
     // retiring so exhaustion leaves the previous state consistent.
     uint32_t slot = AllocateSlot();
     if (!slot) {
@@ -3824,16 +3834,16 @@ void MetalTextureCache::RegisterScaledAssembly(
     assembly.slot = slot;
     assembly.width = width;
     assembly.height = height;
-    assembly.covered_width = 0;
+    assembly.coverage.Reset(width);
     assembly.extent_start = 0;
     assembly.extent_length = 0;
     assembly.wb_endian = wb_endian;
   }
-  // Only a column contiguous with the covered columns, written back like
-  // them, extends the coverage; a gap would leave columns holding content
-  // guest RAM never received.
-  if (x <= assembly.covered_width && wb_endian == assembly.wb_endian) {
-    assembly.covered_width = std::max(assembly.covered_width, x + w);
+  // Only a tile written back like the others is covered.
+  if (wb_endian == assembly.wb_endian) {
+    assembly.coverage.AddPiece(x, y, w, h);
+  } else {
+    assembly.coverage.RemovePiece(x, y, w);
   }
   auto extent = metal::GuestRange::FromBaseLength(extent_start, extent_length);
   if (extent) {
@@ -3846,6 +3856,19 @@ void MetalTextureCache::RegisterScaledAssembly(
     assembly.extent_start = union_start;
     assembly.extent_length = union_end - union_start;
   }
+}
+
+uint32_t MetalTextureCache::TakeScaledAssemblyFetchRows(uint32_t base0,
+                                                        uint32_t width) {
+  auto it = scaled_assembly_fetches_.find(base0);
+  if (it == scaled_assembly_fetches_.end() || it->second.width != width) {
+    return 0;
+  }
+  ScaledAssemblyFetch& seen = it->second;
+  if (seen.rows) {
+    seen.last_rows = std::exchange(seen.rows, 0);
+  }
+  return seen.last_rows;
 }
 
 void MetalTextureCache::RetireResolvedTarget(ResolvedTarget& target) {
@@ -3890,13 +3913,15 @@ void MetalTextureCache::RetireRawDepthView(ResolvedTarget& target) {
   target.raw_depth_slot = 0;
   target.raw_depth_width = 0;
   target.raw_depth_height = 0;
+  target.raw_depth_pitch = 0;
   target.raw_depth_covered_width = 0;
   target.raw_depth_endian = 0;
 }
 
 void MetalTextureCache::SetResolvedTargetRawDepthTexture(
-    uint32_t base, void* texture, uint32_t width, uint32_t height, uint32_t x,
-    uint32_t w, bool reset_coverage, uint32_t wb_endian) {
+    uint32_t base, void* texture, uint32_t width, uint32_t height,
+    uint32_t pitch, uint32_t x, uint32_t w, bool reset_coverage,
+    uint32_t wb_endian) {
   auto it = resolved_targets_.find(base);
   if (it == resolved_targets_.end() || !it->second.is_depth) {
     return;
@@ -3921,6 +3946,7 @@ void MetalTextureCache::SetResolvedTargetRawDepthTexture(
     rt.raw_depth_endian = wb_endian;
     ++registry_epoch_;
   }
+  rt.raw_depth_pitch = pitch;
   if (reset_coverage || rt.raw_depth_width != width ||
       rt.raw_depth_height != height || rt.raw_depth_endian != wb_endian) {
     rt.raw_depth_width = width;
