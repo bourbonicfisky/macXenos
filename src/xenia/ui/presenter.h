@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -360,6 +361,8 @@ class Presenter {
 
   // Whether the metal4 setting has a renderer to switch to.
   virtual bool SupportsMetal4() const { return false; }
+  // The renderer in use, for the frame rate counter.
+  virtual std::string_view renderer_short_name() const { return {}; }
 
   const GuestOutputPaintConfig& GetGuestOutputPaintConfigFromUIThread() const {
     return guest_output_paint_config_;

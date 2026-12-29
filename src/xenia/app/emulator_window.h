@@ -475,6 +475,8 @@ class EmulatorWindow {
 
   // Samples the current FPS readout. Empty hides the HUD.
   std::string SampleFpsOverlayText();
+  // Its first line, the frame rate.
+  std::string SampleFrameRateText();
 
   // Declared after window_, so they go before the window they draw in.
   std::unique_ptr<BladesModel> blades_model_;

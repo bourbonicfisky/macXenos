@@ -283,6 +283,11 @@ bool MetalPresenter::SupportsMetal4() const {
   return Metal4Supported((__bridge id<MTLDevice>)device_);
 }
 
+std::string_view MetalPresenter::renderer_short_name() const {
+  return IsMetal4Queue((__bridge id<MTLCommandQueue>)command_queue_) ? "M4"
+                                                                    : "M3";
+}
+
 namespace {
 double DetectDisplayMaxHzForLayer(CAMetalLayer* layer) {
   double detected_hz = 60.0;

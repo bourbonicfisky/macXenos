@@ -22,6 +22,7 @@ import { Acknowledgements } from "./acknowledgements";
 import { PicturePicker } from "./picture-picker";
 import { TextureProgressBar } from "./texture-progress-bar";
 import { TextureCacheManager } from "./texture-cache-manager";
+import { TextureStorageNotice } from "./texture-storage-notice";
 import { t } from "../i18n";
 
 /**
@@ -266,6 +267,7 @@ export function BladeDeck({ blades }: { blades: BladeDef[] }) {
       <Acknowledgements />
       <PicturePicker tone="indigo" />
       <TextureProgressBar />
+      <TextureStorageNotice />
     </GlyphSet.Provider>
   );
 }

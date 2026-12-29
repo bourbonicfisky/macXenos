@@ -125,6 +125,7 @@ FpsOverlayMac::FpsOverlayMac(void* container_view, void* game_view,
     label.bordered = NO;
     label.editable = NO;
     label.selectable = NO;
+    label.alignment = NSTextAlignmentRight;
     [hud addSubview:label];
 
     // Place right above the Metal game view, staying underneath BladesOverlay.

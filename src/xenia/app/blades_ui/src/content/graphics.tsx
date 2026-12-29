@@ -15,6 +15,7 @@ import { Aside, PaneAction } from "./parts";
 import { showToast } from "../ui/toast";
 import { openTextureCacheManager } from "../ui/texture-cache-manager";
 import { formatTextureBytes } from "../ui/texture-format";
+import { noticeTextureStorage } from "../ui/texture-storage-notice";
 import { t } from "../i18n";
 import {
   ConsoleCheck,
@@ -131,6 +132,7 @@ export function graphics(state: NativeState): BladeDef {
       glyph: "folder",
       value: <>{textureFilterValue}</>,
       heading: t("textures.title"),
+      onOpen: noticeTextureStorage,
       detail: (
         <>
           <p>{t("textures.workflow")}</p>
@@ -636,6 +638,12 @@ export function graphics(state: NativeState): BladeDef {
             ]}
           />
           <Aside>{t("graphics.fps.note")}</Aside>
+          {state.cvars.show_fps?.value === true ? (
+            <>
+              <Check name="show_fps_renderer" label={t("graphics.fps.renderer")} />
+              <Aside>{t("graphics.fps.rendererNote")}</Aside>
+            </>
+          ) : null}
         </>
       )
     },

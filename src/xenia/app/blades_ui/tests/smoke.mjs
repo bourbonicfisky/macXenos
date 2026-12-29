@@ -112,6 +112,109 @@ const tests = {
     expect(await rows() === "false", "nothing left that isn't needed: " + await rows());
   },
 
+  async "The FPS counter's second line is offered with the counter on"(page, base) {
+    await page.open(base, "#graphics/fps");
+    const pane = "document.querySelector('#graphics-fps-detail')";
+    const boxes = pane + ".querySelectorAll('input[type=checkbox]').length";
+    const value = "import('/src/native.ts').then(n => n.getNative().cvars.show_fps_renderer.value)";
+    expect(await page.eval(boxes) === 0, "not with the counter off");
+    await page.key("Enter");
+    await page.key("ArrowRight");
+    expect(await page.eval(boxes) === 1 && await page.eval(value) === false, "offered, and off");
+    await page.key("ArrowDown");
+    await page.key("Enter");
+    expect(await page.eval(value) === true, "turned on");
+    expect(/M3 2x/.test(await page.eval(pane + ".textContent")), "with an example");
+  },
+
+  async "The first time High-resolution textures is opened, a pop-up says what it takes"(page, base) {
+    const notice = "!!document.querySelector('#texture-storage-notice[open]')";
+    const at = "document.documentElement.dataset.submenu";
+    const row = "document.querySelector('.blade[data-state=open] .menu-row[data-focused=true]')";
+    const forget = "localStorage.removeItem('macxenos-texture-storage-notice')";
+    // The Graphics blade starts on that row, which is not opening it.
+    await page.open(base, "#graphics");
+    expect(!await page.eval(notice), "not on the way past");
+    await page.key("Enter");
+    expect(await page.eval(notice), "A opens the page, and the notice");
+    const text = await page.eval("document.querySelector('#texture-storage-notice').textContent");
+    expect(/10 GB or more/.test(text) && /external drive/.test(text) && /Storage limit50 GB/.test(text), text);
+    // Its keys are its own.
+    await page.key("ArrowRight");
+    expect(await page.eval("document.activeElement.textContent.includes('Choose')"), "→ goes to the folder button");
+    await page.key("ArrowLeft");
+    // Not answered yet: it comes back.
+    await page.open(base, "#graphics");
+    await page.key("Enter");
+    expect(await page.eval(notice), "still unanswered");
+    await page.key("a");
+    expect(!await page.eval(notice) && await page.eval(at) === "on", "on to the page");
+    expect(await page.eval("!!document.activeElement.closest('#graphics-texture-packs-detail')"), "focus is back in the page");
+    await page.key("b");
+    await page.key("Enter");
+    expect(!await page.eval(notice), "once only");
+    await page.open(base, "#graphics");
+    await page.key("Enter");
+    expect(!await page.eval(notice), "also after a restart");
+
+    // By pointer: the row, or straight to an option, which still applies.
+    for (const [what, target] of [["row", row], ["option", "document.querySelector('#graphics-texture-packs-detail [role=radio][aria-checked=false]')"]]) {
+      await page.eval(forget);
+      await page.open(base, "#graphics");
+      const option = await page.eval(`(() => { const o = ${target}; o.click(); return o.textContent; })()`);
+      await new Promise(r => setTimeout(r, 100));
+      expect(await page.eval(notice), "a click on the " + what);
+      if (what === "option") expect(await page.eval("document.querySelector('#graphics-texture-packs-detail [role=radio][aria-checked=true]').textContent") === option, "the option clicked is chosen");
+      await page.key("Escape");
+      expect(!await page.eval(notice), "Escape answers it");
+    }
+    // The folder, from the notice.
+    await page.eval(forget);
+    await page.open(base, "#graphics");
+    await page.key("Enter");
+    await page.key("ArrowRight");
+    await page.key("Enter");
+    expect(!await page.eval(notice) && await page.eval("import('/src/native.ts').then(n => !!n.getNative().cvars.texture_pack_path.value)"), "a folder is chosen");
+    // Other pages have no such thing.
+    await page.eval(forget);
+    await page.open(base, "#graphics/resolution");
+    await page.key("Enter");
+    expect(!await page.eval(notice), "not on another page");
+
+    // Themes, day and night: above their windows, and readable on their sheets.
+    for (const dir of themes()) for (const look of ["pack:", "day:"]) {
+      const opening = await addTheme(page, base, basename(dir));
+      expect(/^(pack|day):/.test(opening), basename(dir) + ": " + opening);
+      const slug = look + basename(dir);
+      await page.eval(`${forget}; localStorage.setItem("macxenos-theme", ${JSON.stringify(look + opening.replace(/^\w+:/, ""))})`);
+      await page.open(base, "#graphics/texture-packs");
+      // A theme's own first question comes first.
+      for (let i = 0; i < 3 && await page.eval("!!document.querySelector('dialog[open], .offer')"); i++) await page.key("b");
+      expect(!await page.eval(notice), slug + ": not by itself");
+      await page.eval(row + ".click()");
+      await new Promise(r => setTimeout(r, 100));
+      expect(await page.eval(notice), slug + ": opened");
+      expect(await page.eval(`(() => {
+        const box = document.querySelector("#texture-storage-notice"), { x, y, right, bottom } = box.getBoundingClientRect();
+        return x >= 0 && y >= 0 && right <= innerWidth && bottom <= innerHeight && box.scrollHeight <= box.clientHeight + 1
+          && [...box.querySelectorAll("button")].every(b => { const r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); });
+      })()`), slug + ": all of it is in view and on top");
+      expect(await page.eval(`(() => {
+        const paint = new OffscreenCanvas(1, 1).getContext("2d");
+        const light = part => {
+          paint.clearRect(0, 0, 1, 1);
+          paint.fillStyle = getComputedStyle(document.querySelector("#texture-storage-notice " + part)).color;
+          paint.fillRect(0, 0, 1, 1);
+          const [r, g, b] = paint.getImageData(0, 0, 1, 1).data;
+          return r + g + b > 382;
+        };
+        return light("h2") === light("p") && light("p") === light("dd");
+      })()`), slug + ": its small print is as light or dark as the rest");
+      await page.key("Enter");
+      expect(!await page.eval(notice) && await page.eval(at) === "on", slug + ": on to the page");
+    }
+  },
+
   async "A page made for Blades is readable in every theme, which knows nothing of it"(page, base) {
     // The color a text really has, as its brightness from 0 to 1.
     const light = selector => page.eval(`(() => {
@@ -302,6 +405,7 @@ const tests = {
   },
   async "Comet Cat shares navigation, respects still mode and installs offline themes"(page, base) {
     await downloadDemo(page, base);
+    await page.eval("localStorage.setItem('macxenos-texture-storage-notice', 'seen')");
     await page.open(base, "#home");
     expect(await page.eval("document.querySelector('.tile-nav [aria-current]')?.textContent === 'home'"), "home tile");
     expect(await page.eval("!!document.querySelector('.moonlit-oak:only-child')"), "night oak rendered");

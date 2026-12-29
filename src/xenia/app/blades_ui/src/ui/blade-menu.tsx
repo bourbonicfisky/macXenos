@@ -23,6 +23,9 @@ export type MenuItem = {
   /** Rows that do something when chosen (launch a game, hide the menu)
       instead of opening their pane's options. */
   onSelect?: () => void;
+  /** Told when somebody goes into the pane, by A, a tap or a click in it;
+      the cursor only resting on the row doesn't count. */
+  onOpen?: () => void;
   /** A heading set above this row, starting a group ("Dashboard"). */
   section?: string;
   /** A picture in place of the glyph (a game's icon). */
@@ -147,6 +150,7 @@ export function BladeMenu({
   // Taps click through the page-wide select sound (blade-deck.tsx); the
   // keyboard path plays its own.
   const toggleRow = (index: number) => {
+    if (expanded !== index) items[index]?.onOpen?.();
     setExpanded((open) => (open === index ? -1 : index));
   };
 
@@ -189,6 +193,9 @@ export function BladeMenu({
     document.documentElement.dataset.submenu = submenu ? "on" : "off";
     return () => { document.documentElement.dataset.submenu = "off"; };
   }, [submenu, active]);
+
+  const opened = active && submenu ? items[focus] : undefined;
+  useEffect(() => opened?.onOpen?.(), [opened?.id]);
 
   // Leaving the blade closes its sub-menu.
   useEffect(() => {
@@ -429,6 +436,7 @@ export function BladeMenu({
       id={detailId(item)}
       className="menu-detail grid content-start gap-[0.35em]"
       hidden={!visible}
+      onClickCapture={item.onOpen}
     >
       {/* A pane with a place of its own has its title there. */}
       <h3 className="menu-detail-heading m-0" hidden={!!Detail && item.heading === item.label}>{item.heading}</h3>
@@ -515,6 +523,7 @@ export function BladeMenu({
                     else {
                       focusRow(index);
                       if (tiles) setSubmenu(true);
+                      else item.onOpen?.();
                     }
                   }}
                 >

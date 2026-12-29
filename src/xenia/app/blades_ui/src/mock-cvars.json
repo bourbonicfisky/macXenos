@@ -1880,6 +1880,15 @@
 "description": "Show the frame rate in a corner of the window while a game runs.",
 "changed": false
 },
+"show_fps_renderer": {
+"name": "show_fps_renderer",
+"category": "Display",
+"type": "bool",
+"value": false,
+"defaultValue": false,
+"description": "Under the frame rate (show_fps), show the renderer, M3 or M4 for Metal 3 or Metal 4, and the internal resolution, such as 2x.",
+"changed": false
+},
 "hide_cursor_on_idle": {
 "name": "hide_cursor_on_idle",
 "category": "Display",

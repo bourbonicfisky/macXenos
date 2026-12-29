@@ -141,6 +141,10 @@ DEFINE_bool(download_game_art, false,
 DEFINE_bool(show_fps, false,
             "Show the frame rate in a corner of the window while a game runs.",
             "Display");
+DEFINE_bool(show_fps_renderer, false,
+            "Under the frame rate (show_fps), show the renderer, M3 or M4 for "
+            "Metal 3 or Metal 4, and the internal resolution, such as 2x.",
+            "Display");
 DECLARE_bool(kinect_preview);
 DECLARE_string(kinect_preview_mode);
 DECLARE_bool(kinect_preview_skeleton);
@@ -680,7 +684,7 @@ void EmulatorWindow::ContentInstallDialog::OnDraw(ImGuiIO& io) {
   ImGui::End();
 }
 
-std::string EmulatorWindow::SampleFpsOverlayText() {
+std::string EmulatorWindow::SampleFrameRateText() {
   if (!cvars::show_fps || blades_visible_.load() || !emulator_ ||
       !emulator_->is_title_open()) {
     fps_sample_time_ = 0.0;
@@ -709,6 +713,26 @@ std::string EmulatorWindow::SampleFpsOverlayText() {
     fps_last_swap_count_ = swap_count;
   }
   return fmt::format("{:.0f} FPS", fps_native_);
+}
+
+std::string EmulatorWindow::SampleFpsOverlayText() {
+  std::string text = SampleFrameRateText();
+  if (text.empty() || !cvars::show_fps_renderer) {
+    return text;
+  }
+  // What the game runs with, not the settings: those wait for the next start,
+  // and a game's own configuration may have another scale.
+  gpu::GraphicsSystem* graphics = emulator_->graphics_system();
+  const ui::Presenter* presenter = graphics->presenter();
+  const std::string_view renderer =
+      presenter ? presenter->renderer_short_name() : std::string_view();
+  const auto [x, y] = graphics->command_processor()->draw_resolution_scale();
+  text += '\n';
+  if (!renderer.empty()) {
+    text += fmt::format("{} ", renderer);
+  }
+  text += x == y ? fmt::format("{}x", x) : fmt::format("{}x{}", x, y);
+  return text;
 }
 
 void EmulatorWindow::FpsOverlay::OnDraw(ImGuiIO& io) {

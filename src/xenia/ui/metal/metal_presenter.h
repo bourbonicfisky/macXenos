@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <utility>
 
 #include "xenia/ui/metal/metal_present_pacer.h"
@@ -140,6 +141,7 @@ class MetalPresenter : public Presenter {
   bool SupportsGuestOutputPaintEffect(
       GuestOutputPaintConfig::Effect effect) const override;
   bool SupportsMetal4() const override;
+  std::string_view renderer_short_name() const override;
 
   // Shared motion/depth/reactive estimator available to MetalFX Temporal and
   // any future temporal consumer.

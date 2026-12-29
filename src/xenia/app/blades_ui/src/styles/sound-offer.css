@@ -25,7 +25,8 @@
 }
 
 .offer-note {
-  color: rgba(255, 255, 255, 0.66);
+  /* Of the sheet it is on: a theme may have a light one. */
+  color: color-mix(in srgb, currentColor 70%, transparent);
   font-size: 0.82em;
 }
 
