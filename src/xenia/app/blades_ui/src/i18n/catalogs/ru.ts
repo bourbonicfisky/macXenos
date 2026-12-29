@@ -620,7 +620,7 @@ export default {
   "graphics.renderer.label": "Рендерер",
   "graphics.renderer.metal3": "Metal 3 (стандартный)",
   "graphics.renderer.metal4": "Metal 4 (бета)",
-  "graphics.renderer.detail": "Способ отрисовки игр. Metal 4 — более новый метод Apple, он ещё проходит проверку. Если игра выглядит неправильно или работает хуже, вернитесь к Metal 3.",
+  "graphics.renderer.detail": "Способ отрисовки игр. Metal 4 — новейшая графическая технология Apple, в некоторых играх она может работать немного быстрее. Она ещё в бета-версии: если игра выглядит неправильно или работает хуже, вернитесь к Metal 3.",
   "graphics.internalResolution": "Внутреннее разрешение",
   "graphics.videoOutput": "Видеовыход",
   "graphics.upscaling": "Масштабирование",

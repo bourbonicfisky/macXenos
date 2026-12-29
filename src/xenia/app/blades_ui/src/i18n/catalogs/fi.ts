@@ -640,7 +640,7 @@ export default {
   "graphics.renderer.label": "Renderöijä",
   "graphics.renderer.metal3": "Metal 3 (vakio)",
   "graphics.renderer.metal4": "Metal 4 (beta)",
-  "graphics.renderer.detail": "Tapa, jolla pelit piirretään. Metal 4 on Applen uudempi menetelmä, ja sitä testataan vielä. Jos peli näyttää väärältä tai toimii huonommin, palaa Metal 3:een.",
+  "graphics.renderer.detail": "Tapa, jolla pelit piirretään. Metal 4 on Applen uusin grafiikkatekniikka, ja se voi olla joissakin peleissä hieman nopeampi. Se on vielä beetavaiheessa, joten jos peli näyttää väärältä tai toimii huonommin, palaa Metal 3:een.",
   "graphics.internalResolution": "Sisäinen resoluutio",
   "graphics.videoOutput": "Videolähtö",
   "graphics.upscaling": "Skaalaus",

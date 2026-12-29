@@ -709,7 +709,7 @@ export const en = {
   "graphics.renderer.label": "Renderer",
   "graphics.renderer.metal3": "Metal 3 (standard)",
   "graphics.renderer.metal4": "Metal 4 (beta)",
-  "graphics.renderer.detail": "How games are drawn. Metal 4 is Apple's newer way to do it and is still being tested. If a game looks wrong or runs worse, go back to Metal 3.",
+  "graphics.renderer.detail": "How games are drawn. Metal 4 is Apple's newest graphics technology and can be a little faster in some games. It is still in beta, so if a game looks wrong or runs worse, go back to Metal 3.",
   "graphics.internalResolution": "Internal resolution",
   "graphics.videoOutput": "Video output",
   "graphics.upscaling": "Upscaling",

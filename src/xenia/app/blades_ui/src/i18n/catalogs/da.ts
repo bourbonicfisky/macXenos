@@ -640,7 +640,7 @@ export default {
   "graphics.renderer.label": "Renderer",
   "graphics.renderer.metal3": "Metal 3 (standard)",
   "graphics.renderer.metal4": "Metal 4 (beta)",
-  "graphics.renderer.detail": "Sådan tegnes spillene. Metal 4 er Apples nyere metode og er stadig under afprøvning. Hvis et spil ser forkert ud eller kører dårligere, så gå tilbage til Metal 3.",
+  "graphics.renderer.detail": "Sådan tegnes spillene. Metal 4 er Apples nyeste grafikteknologi og kan være lidt hurtigere i nogle spil. Den er stadig i beta, så hvis et spil ser forkert ud eller kører dårligere, så gå tilbage til Metal 3.",
   "graphics.internalResolution": "Intern opløsning",
   "graphics.videoOutput": "Videoudgang",
   "graphics.upscaling": "Opskalering",

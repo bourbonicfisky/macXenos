@@ -640,7 +640,7 @@ export default {
   "graphics.renderer.label": "Moteur de rendu",
   "graphics.renderer.metal3": "Metal 3 (standard)",
   "graphics.renderer.metal4": "Metal 4 (bêta)",
-  "graphics.renderer.detail": "La façon dont les jeux sont dessinés. Metal 4 est la méthode plus récente d'Apple, encore en test. Si un jeu s'affiche mal ou tourne moins bien, revenez à Metal 3.",
+  "graphics.renderer.detail": "La façon dont les jeux sont dessinés. Metal 4 est la technologie graphique la plus récente d'Apple et peut être un peu plus rapide dans certains jeux. Elle est encore en bêta : si un jeu s'affiche mal ou tourne moins bien, revenez à Metal 3.",
   "graphics.internalResolution": "Résolution interne",
   "graphics.videoOutput": "Sortie vidéo",
   "graphics.upscaling": "Mise à l’échelle",

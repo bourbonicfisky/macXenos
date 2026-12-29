@@ -640,7 +640,7 @@ export default {
   "graphics.renderer.label": "算繪器",
   "graphics.renderer.metal3": "Metal 3(標準)",
   "graphics.renderer.metal4": "Metal 4(測試版)",
-  "graphics.renderer.detail": "遊戲的繪製方式。Metal 4 是 Apple 較新的方式,仍在測試中。如果遊戲畫面異常或執行變差,請改回 Metal 3。",
+  "graphics.renderer.detail": "遊戲的繪製方式。Metal 4 是 Apple 最新的圖形技術,在部分遊戲中會稍快一些。它仍是測試版,如果遊戲畫面異常或執行變差,請改回 Metal 3。",
   "graphics.internalResolution": "內部解析度",
   "graphics.videoOutput": "視訊輸出",
   "graphics.upscaling": "放大",

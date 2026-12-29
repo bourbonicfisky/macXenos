@@ -640,7 +640,7 @@ export default {
   "graphics.renderer.label": "렌더러",
   "graphics.renderer.metal3": "Metal 3(표준)",
   "graphics.renderer.metal4": "Metal 4(베타)",
-  "graphics.renderer.detail": "게임을 그리는 방식입니다. Metal 4는 Apple의 새로운 방식이며 아직 테스트 중입니다. 게임이 이상하게 보이거나 성능이 떨어지면 Metal 3으로 되돌리세요.",
+  "graphics.renderer.detail": "게임을 그리는 방식입니다. Metal 4는 Apple의 최신 그래픽 기술이며 일부 게임에서는 조금 더 빠를 수 있습니다. 아직 베타이므로 게임이 이상하게 보이거나 성능이 떨어지면 Metal 3으로 되돌리세요.",
   "graphics.internalResolution": "내부 해상도",
   "graphics.videoOutput": "비디오 출력",
   "graphics.upscaling": "업스케일링",
